@@ -236,6 +236,17 @@ are short of events to share a round with, not of steps: a cirrus path is
 2 / 4 / 8 cells; cirrus 0.84 (at 0.1) / 0.82 / 0.77 s; the thick crop 8.2
 to 8.7 s at 2 against 9.0 at 4, before the index. 4 stays.
 
+**Against behold at equal noise**, the congestus still, both films a box
+(behold's own is a Gaussian of 0.5 px, which shares each sample among
+neighbouring pixels and gives a pixel 1 / pi of the variance; a filter
+either tracer could have). behold with every lever that helps it
+(`peak_by_shadow`, the sun's roulette, the work queue at 16 spp a launch;
+its results.md): 326.5 s to a cloud median relative error of 0.055, from
+256 spp in 76.7 s at 0.1135. The tracer: 31.3 s at 0.0555, so 31.9 s to
+0.055. A factor of 10.2. Per sample the two have the same variance to 7%
+(behold scaled to 1024 spp: 0.0568 / 0.0944 median / p90; the tracer
+0.0555 / 0.0927).
+
 What a step is made of on the stills (bricks of 4, roulette 0.3): congestus
 211.5 a path = 78.8 jumps across empty bricks + 82.1 tentative collisions +
 50.6 crossings of occupied bricks; cirrus 44.2 = 22.5 + 2.7 + 19.0.
