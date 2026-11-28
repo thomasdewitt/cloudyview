@@ -223,7 +223,15 @@ fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
 
 /** The light cache's texture format: red is the optical depth to the sun,
  *  green the optical depth of the cloud overhead. */
-const LIGHT_CACHE_FORMAT = "rg16float";
+// THE A/B BRANCH (ab-fitted-lighting): four channels, was rg16float. Blue and
+// alpha are the optical depths straight up and straight down.
+const LIGHT_CACHE_FORMAT = "rgba16float";
+// THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
+// FitLighting): two rows of four floats, then a table of 50 x 50 rows. The
+// gain puts the fitted light at the tuned lighting's mean cloud brightness
+// on the congestus still (cloudyview/soar/renderer.py has the same number).
+const FIT_FLOATS = 8 + 2500 * 4;
+const FIT_GAIN = 0.29;
 /** The lighting method the bake is compiled with; see _bakePipeline. */
 const BAKE_LIGHTING = Object.freeze({ lightCache: false });
 
@@ -336,6 +344,16 @@ export class Renderer {
     // rendering offline; see beginOffline.
     this._offline = null;
 
+    // THE A/B BRANCH: the fitted lighting's block. Off, and its table empty,
+    // until init() has read the table.
+    this.fitBuf = device.createBuffer({
+      label: "soar-fit-lighting", size: FIT_FLOATS * 4,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this._fitBlock = new Float32Array(FIT_FLOATS);
+    this.fit = { on: false, sun: true, sky: true, down: true,
+                 gain: FIT_GAIN, loaded: false };
+
     this.uniformBuf = device.createBuffer({
       label: "soar-uniforms",
       size: K.UNIFORM_NBYTES,
@@ -383,6 +401,7 @@ export class Renderer {
           texture: { sampleType: "float", viewDimension: "3d" } },
         { binding: 8, visibility: rayVis,
           texture: { sampleType: "float", viewDimension: "3d" } },
+        { binding: 9, visibility: rayVis, buffer: {} },
       ],
     });
     // Group 1: the surface pre-pass's targets — the final surface, which
@@ -437,8 +456,8 @@ export class Renderer {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     device.queue.writeTexture(
-      { texture: this._lightTauDummy }, new Uint16Array([0, 0]),
-      { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
+      { texture: this._lightTauDummy }, new Uint16Array([0, 0, 0, 0]),
+      { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1]);
     // Binding 8 (ice-detection mode): the scene's ice-fraction
     // volume when it has one, this zero stand-in otherwise. The mode flag is
     // packed into u.ice_mode only when a real texture is bound.
@@ -604,6 +623,15 @@ export class Renderer {
   async init() {
     this._shaderModules.push(this._module(this._shaderSpec()));
 
+    // THE A/B BRANCH: the fitted lighting's table, beside the shader files.
+    const fitTable = await (await fetch(
+      new URL("./shader/fit_table.json", import.meta.url))).json();
+    this._fitBlock.set([fitTable.view_scale, fitTable.tau_first,
+                        fitTable.tau_last], 5);
+    this._fitBlock.set(fitTable.table, 8);
+    this.fit.loaded = true;
+    this.setFit();
+
     const problems = [];
     for (const module of this._shaderModules) {
       const info = await module.getCompilationInfo?.();
@@ -675,8 +703,25 @@ export class Renderer {
             (this._lightTauTex ?? this._lightTauDummy).createView() },
         { binding: 8, resource:
             scene.iceView ?? this._iceDummy.createView() },
+        { binding: 9, resource: { buffer: this.fitBuf } },
       ],
     });
+  }
+
+  /**
+   * THE A/B BRANCH: change the fitted lighting's switches (`on`, `sun`,
+   * `sky`, `down`, `gain`; those not named stay) and start the picture
+   * again. Returns the switches as they now are.
+   */
+  setFit(patch = {}) {
+    Object.assign(this.fit, patch);
+    const f = this.fit;
+    const block = this._fitBlock;
+    block.set([f.on ? 1 : 0, f.sun ? 1 : 0, f.sky ? 1 : 0, f.down ? 1 : 0,
+               f.gain], 0);
+    this.device.queue.writeBuffer(this.fitBuf, 0, block);
+    this._resetAccumulation();
+    return { ...f };
   }
 
   /** Whether this scene and tier draw the city's steam live (after the

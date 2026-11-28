@@ -260,6 +260,27 @@ export const input = {
       // key can start a load — so the gate is here, before anything is asked
       // of the file.
       case "i": if (this.ui.allows("ice")) this.toggleIceMode(); return;
+      // THE A/B BRANCH (ab-fitted-lighting): 7 flips between the tuned
+      // lighting and the fitted one; 8, 9 and 0 flip the fitted one's
+      // parts (the sun's light, the sky's, the use of the optical depth
+      // straight down); - and = turn its gain down and up.
+      case "7": case "8": case "9": case "0": case "-": case "=": {
+        const f = this.renderer.fit;
+        const patch = {
+          "7": { on: !f.on }, "8": { sun: !f.sun }, "9": { sky: !f.sky },
+          "0": { down: !f.down }, "-": { gain: f.gain / 1.1 },
+          "=": { gain: f.gain * 1.1 },
+        }[key];
+        const now = this.renderer.setFit(patch);
+        const onOff = (v) => (v ? "on" : "off");
+        this.ui.say(now.on
+          ? `FITTED lighting — sun ${onOff(now.sun)} (8), sky `
+            + `${onOff(now.sky)} (9), depth-down ${onOff(now.down)} (0), `
+            + `gain ${now.gain.toFixed(2)} (- =)`
+          : "TUNED lighting (7 for the fitted one)", 4);
+        this._wake("fit lighting");
+        return;
+      }
       case "m": this.toggleMinimap(); return;
       case "r": this.toggleTrackRecording(); return;
       case "z": this.startZen(); return;

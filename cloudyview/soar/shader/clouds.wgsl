@@ -585,6 +585,66 @@ fn sky_probe_tau(p: vec3<f32>) -> f32 {
     return tau;
 }
 
+// THE A/B BRANCH: the optical depth from p straight up (way = 1) or straight
+// down (way = -1) to the box's face, in steps of about the light march's.
+fn column_tau(p: vec3<f32>, way: f32) -> f32 {
+    let span = select(p.z - u.bmin.z, u.bmax.z - p.z, way > 0.0);
+    if (span <= 0.0) {
+        return 0.0;
+    }
+    let steps = clamp(i32(ceil(span / u.dt_light)), 1, MAX_LIGHT_STEPS);
+    let dt = span / f32(steps);
+    var tau = 0.0;
+    for (var i: i32 = 0; i < steps; i = i + 1) {
+        let t = (f32(i) + 0.5) * dt;
+        tau = tau + sample_sigma(p + vec3<f32>(0.0, 0.0, way * t)) * dt;
+    }
+    return tau;
+}
+
+// THE A/B BRANCH: an optical depth's place among the table's bins, as a
+// continuous index (bin k's middle at k). Bin 0 is below params.z; the
+// last is above params.w; those between are even in the logarithm.
+fn fit_place(tau: f32) -> f32 {
+    let first = fit.params.z;
+    if (tau < first) {
+        return 0.5 * max(tau, 0.0) / first;
+    }
+    let inner = f32(FIT_N - 2u);
+    // @domain: tau >= first > 0 on this branch
+    let above = log(tau / first);
+    // @domain: the last bin's edge is above the first's, both positive
+    let whole = log(fit.params.w / first);
+    return min(0.5 + inner * above / whole, f32(FIT_N - 1u));
+}
+
+// One row of the table at place a along its first axis and place b along
+// its second, between cells.
+fn fit_read(a: f32, b: f32) -> vec4<f32> {
+    let last = f32(FIT_N - 1u);
+    let a0 = min(floor(a), last - 1.0);
+    let b0 = min(floor(b), last - 1.0);
+    let i = u32(a0);
+    let j = u32(b0);
+    let low = mix(fit.table[i * FIT_N + j], fit.table[i * FIT_N + j + 1u],
+                  b - b0);
+    let high = mix(fit.table[(i + 1u) * FIT_N + j],
+                   fit.table[(i + 1u) * FIT_N + j + 1u], b - b0);
+    return mix(low, high, a - a0);
+}
+
+// The fitted light at a sample: the sun's scalar flux and the sky's, from
+// the optical depths toward the sun, straight up and straight down.
+fn fit_light(tau_sun: f32, tau_up: f32, tau_down: f32) -> vec2<f32> {
+    let down = fit_place(tau_down);
+    let by_sun = fit_read(fit_place(tau_sun), down);
+    let by_up = fit_read(fit_place(tau_up), down);
+    if (fit.flags.w > 0.5) {
+        return vec2<f32>(by_sun.x, by_up.y);
+    }
+    return vec2<f32>(by_sun.z, by_up.w);
+}
+
 // Optical depth along the view ray from t0 to t1 (see AHEAD_STEP_SCALE): one
 // coarse pass per pixel before compositing, so that the main march can
 // subtract what it has crossed and know what is still ahead.

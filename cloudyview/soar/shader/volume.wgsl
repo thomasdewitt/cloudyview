@@ -151,6 +151,17 @@ fn sample_level(t: texture_3d<f32>, q: vec3<f32>,
 // Clamp-to-edge is right on the vertical: above the top slice tau is ~0,
 // and below the bottom slice the nearest baked value is the best available.
 fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
+    return sample_light_cache_all(p).rg;
+}
+
+// THE A/B BRANCH: the cache's other two channels, the optical depth straight
+// up and straight down from p to the box's faces (column_tau), which the
+// fitted lighting reads.
+fn sample_light_columns(p: vec3<f32>) -> vec2<f32> {
+    return sample_light_cache_all(p).ba;
+}
+
+fn sample_light_cache_all(p: vec3<f32>) -> vec4<f32> {
     let q = wrap_to_domain(p);
     let tex_dims = vec3<f32>(textureDimensions(light_tau, 0));
     let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
@@ -161,9 +172,9 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
         data_g.x + 0.5
     ) / tex_dims;
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0).rg;
+        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0);
     }
-    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
+    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0);
 }
 
 // Extinction from a chosen level at an already-wrapped point.

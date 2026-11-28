@@ -249,5 +249,7 @@ fn fs_bake_light(@builtin(position) frag_pos: vec4<f32>)
     let p = u.bmin
         + ((data_g + 0.5) / dims) * (u.bmax - u.bmin);
     let tau = light_march_tau(p, u.sun_dir, 0.0, 0.0);
-    return vec4<f32>(tau, sky_probe_tau(p), 0.0, 1.0);
+    // THE A/B BRANCH: blue and alpha are the whole columns above and below.
+    return vec4<f32>(tau, sky_probe_tau(p), column_tau(p, 1.0),
+                     column_tau(p, -1.0));
 }

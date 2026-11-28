@@ -372,7 +372,11 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 }
             }
             was_in_nest = level.in_nest;
-            let sigma = level.sigma;
+            // THE A/B BRANCH: under the fitted lighting the camera ray's
+            // extinction is the similarity-scaled one. Off, the factor is
+            // exactly 1.
+            let fitted = fit.flags.x > 0.5;
+            let sigma = level.sigma * select(1.0, fit.params.y, fitted);
 
             // Distance LOD: the step is at least t * u.view_lod_tan, a fixed
             // angle, so distant cloud is marched at angular and not metric
@@ -470,6 +474,22 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 tau_sun = light_march_tau(p, sun_shadow, t * u.light_lod_tan,
                                           step_shadow_jitter);
             }
+            // THE A/B BRANCH: the fitted lighting, in place of every term
+            // from here to the surface bounce.
+            if (fitted) {
+                let columns = sample_light_columns(p);
+                let light = fit_light(tau_sun, columns.x, columns.y);
+                let sky_tint = u.ambient_tint
+                    * (dot(u.cloud_sun, LUMA_WEIGHTS)
+                       / max(dot(u.ambient_tint, LUMA_WEIGHTS), 1e-6));
+                let emitted = fit.params.x * ISO_PHASE
+                    * (fit.flags.y * light.x * u.cloud_sun
+                       + fit.flags.z * light.y * sky_tint);
+                col = col + ice_recolor(
+                    transmittance * (1.0 - exp(-d_tau)) * air_t * emitted,
+                    phase_tint, ice_on);
+            }
+            if (!fitted) {
             let light_transfer_split_strength = u.light_split;
             // The deep-shadow gate, in log tau (see DEEP_SHADOW_TAU_START).
             // It is computed whatever the strengths of the deep-shadow terms
@@ -797,6 +817,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                     transmittance * d_tau * bounce * air_t * BOUNCE_TINT,
                     phase_tint, ice_on);
             }
+            }   // THE A/B BRANCH: end of `if (!fitted)`
 
             // This step's attenuation, computed once for the in-scatter and
             // for the transmittance update.

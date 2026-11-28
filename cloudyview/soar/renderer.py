@@ -15,7 +15,10 @@ transpose.
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
+import os
+from pathlib import Path
 import time
 from typing import Optional, Tuple
 
@@ -43,7 +46,13 @@ INITIAL_BAND_PIXELS = 65536
 # sample: its round-off is ~0.03 8-bit levels, unbiased, and it averages away.
 SAMPLE_FORMAT = "rgba16float"
 # The baked light cache: optical depth to the sun and optical depth overhead.
-LIGHT_CACHE_FORMAT = "rg16float"
+LIGHT_CACHE_FORMAT = "rgba16float"   # THE A/B BRANCH: was rg16float
+# THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
+# FitLighting): two rows of four floats, then the table.
+FIT_TABLE_PATH = Path(__file__).parent / "shader" / "fit_table.json"
+FIT_NBYTES = 32 + 2500 * 16
+# The gain on the fitted light (web/soar/renderer.js has the same number).
+FIT_GAIN = 0.29
 # The running mean. It is a feedback loop: this pass's output is the next
 # pass's input, so its round-off does not average away, it accumulates. In
 # half precision the mean drifts darker with the number of passes (~10 8-bit
@@ -174,6 +183,21 @@ class SoarRenderer:
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self._accum_buf = device.create_buffer(
             size=16, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        # THE A/B BRANCH: the fitted lighting, off until set_fit() says.
+        self._fit_buf = device.create_buffer(
+            size=FIT_NBYTES,
+            usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self._fit_table = json.loads(FIT_TABLE_PATH.read_text())
+        # CLOUDYVIEW_FIT="on,sun,sky,down[,gain]" (each 0 or 1) turns it on
+        # for everything this process renders, witness and the bakers too.
+        env = os.environ.get("CLOUDYVIEW_FIT")
+        if env:
+            parts = env.split(",")
+            on, sun, sky, down = (p == "1" for p in parts[:4])
+            self.set_fit(on=on, sun=sun, sky=sky, down=down,
+                         gain=float(parts[4]) if len(parts) > 4 else FIT_GAIN)
+        else:
+            self.set_fit(on=False)
 
         self._vol_sampler = device.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
@@ -367,6 +391,8 @@ class SoarRenderer:
              "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "texture": tex3d},
             {"binding": 8, "visibility": vis, "texture": tex3d},
+            {"binding": 9, "visibility": vis,
+             "buffer": {"type": "uniform"}},
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
@@ -608,8 +634,22 @@ class SoarRenderer:
                 {"binding": 6, "resource": self._vol_wrap_sampler},
                 {"binding": 7, "resource": self._light_tau_tex.create_view()},
                 {"binding": 8, "resource": self._ice_frac_tex.create_view()},
+                {"binding": 9, "resource": {"buffer": self._fit_buf,
+                                            "offset": 0, "size": FIT_NBYTES}},
             ])
         return self._bind_group
+
+    def set_fit(self, *, on: bool, sun: bool = True, sky: bool = True,
+                down: bool = True, gain: float = FIT_GAIN) -> None:
+        """THE A/B BRANCH: the fitted lighting's switches (uniforms.wgsl's
+        FitLighting): the whole thing, the sun's light, the sky's, and
+        whether the optical depth straight down is used."""
+        t = self._fit_table
+        block = np.zeros(FIT_NBYTES // 4, np.float32)
+        block[0:4] = (on, sun, sky, down)
+        block[4:8] = (gain, t["view_scale"], t["tau_first"], t["tau_last"])
+        block[8:] = t["table"]
+        self.device.queue.write_buffer(self._fit_buf, 0, block.tobytes())
 
     def _check_scene(self, state: SceneState) -> None:
         """The surface, periodicity and nest are compiled in at construction.

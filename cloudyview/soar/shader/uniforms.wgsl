@@ -219,6 +219,27 @@ struct Uniforms {
 // ice-detection mode (u.ice_mode).
 @group(0) @binding(8) var ice_frac: texture_3d<f32>;
 
+// THE A/B BRANCH (ab-fitted-lighting): a second lighting for the march, to
+// set beside the tuned one in flight. Where flags.x is on, a cloud sample's
+// light is not the terms of clouds.wgsl but two scalar fluxes read from
+// `table` by optical depth (benchmarking/2026-11-28-full-monte-carlo/
+// fit_table.py says what the table holds and where it came from), emitted
+// evenly in all directions, and the camera ray's extinction is view_scale
+// of the field's (the similarity-scaled cloud the fit was tested in).
+const FIT_N: u32 = 50u;
+struct FitLighting {
+    // x: the fitted lighting is on. y: the sun's light is. z: the sky's is.
+    // w: the optical depth straight down is used (columns 0 and 1 of the
+    // table; off, columns 2 and 3, which do not know it).
+    flags: vec4<f32>,
+    // x: a gain on the fitted light. y: view_scale. z: the first bin's
+    // upper edge (an optical depth). w: the last bin's lower edge.
+    params: vec4<f32>,
+    // Cell (i, j) at i * FIT_N + j.
+    table: array<vec4<f32>, 2500>,
+};
+@group(0) @binding(9) var<uniform> fit: FitLighting;
+
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;
 // a pass that does not use one is given a 1x1 stand-in.
