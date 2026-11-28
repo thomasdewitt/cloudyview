@@ -165,6 +165,81 @@ time the short sea range), by optical-depth band on behold's map, tracer /
 behold: 1.006 (0.1-1), 1.014 (1-10), 1.000 (10-100), 0.987 (100+). Not
 attributed band by band.
 
+## 8. The stepping (`levers.py`, `analytic_checks.py`)
+
+Four changes to how the lanes are stepped, none to a sample's mean. What
+each is, is at the top of `pathtrace.wgsl`.
+
+| | before (`2fdd99a`) | after | |
+|---|---|---|---|
+| thick TWP-ICE crop of section 7, liquid, 1024 spp | 45 s | 7.5 s | tracer / behold 1.0002 +- 0.0009 and 0.9998 +- 0.0009 (two seeds), block z rms 1.03 and 0.98; behold 226 s |
+| the same, liquid and ice mixed | 59 s | 11.7 s | 0.9999 +- 0.0009; behold 303 s |
+| congestus still, 1920 x 963, 1024 spp | 53.6 s | 31.3 s | cloud relative error, median / p90: 0.0552 / 0.0921 before, 0.0555 / 0.0927 after |
+| cirrus still, 4096 spp | 31 s | 22.6 s | 0.016 / 0.023 before, 0.0158 / 0.0236 after |
+
+The same configuration timed at different hours of the afternoon varied by
+up to 30% (the congestus still at 960 wide and 256 spp: 1.99 to 2.65 s),
+on a GPU the lock gave to one job at a time; the comparisons below are each
+within one process.
+
+**Events, then a bounded walk.** Congestus still at 480 wide, 512 spp,
+seconds against the tracker steps of a round: 1: 2.57, 2: 2.19, 4: 2.04,
+8: 2.16, 16: 2.65, 32: 3.04. The film is bit for bit the single loop's at
+every value. Two of those give the price of the parts: an event phase about
+0.10 ns a lane, a tracker step about 0.026. behold's version of the same
+restructure, in Dr.Jit, is slower than its nested loop at every length (its
+results.md).
+
+**The sun's roulette.** Congestus at 960 wide, 256 spp, bricks of 4:
+
+| threshold | seconds | shadow collisions a path | summed variance over cloud | median relative error | 1 / (variance x seconds) |
+|---|---|---|---|---|---|
+| none | 2.92 | 106.1 | 1 | 0.1090 | 1 |
+| 0.1 | 2.03 | 32.5 | 1.002 | 0.1091 | 1.44 |
+| 0.3 | 1.99 | 26.9 | 1.010 | 0.1094 | 1.45 |
+| 1 | 1.80 | 17.8 | 1.096 | 0.1129 | 1.48 |
+
+Cloud sums against the run without it: within 0.0004 +- 0.0004 at every
+threshold. On the cirrus still the roulette is worth 1.02 to 1.05 at 0.1 to
+0.3 and costs at 1: there are few shadow collisions to save. On the thick
+crop the shadow collisions go from 2882 a path to 91. The default is 0.3.
+`analytic_checks.py` holds a sunlit render with the roulette (0.3, and 10,
+which walks 4% of the shadow collisions) against one without, 16,384 spp
+each: sums 1.00001 and 0.99992, per-pixel z rms 1.02 and 1.00.
+
+The guide is the least optical depth toward the sun over a brick's eight
+corners. With bricks of 2 it is finer and the shadow collisions fewer (14.3
+a path on congestus at 0.3, against 26.9), and the variance is 3% more.
+
+**The tail packed.** The thick crop at 256 spp is 9.4 paths to a lane, and
+its last ticket was taken 1.28 s into a render of 4.41 s: the rest was a few
+long paths among resting lanes. Packed, 2.62 s. What is left of the tail is
+the longest path's own length, a second or so in thick cloud whatever the
+image; a still of 2e9 paths does not notice either.
+
+**Indexed phase tables.** With the tables thinned to 30 nodes the congestus
+still (960 wide, 256 spp) took 2.05 s against 2.35 to 2.66 s: the search
+from a table's two ends was 15 to 25% of a render. The index leaves it a
+step or two, and the film is bit for bit the same.
+
+**Tried and taken out: larger cubes where the cloud is thin.** Each brick
+named a cube of bricks about itself, and the field's bound over it, chosen
+to make a metre of ray cheapest (1 / distance to the cube's face +
+a cost x the bound). It did what it was for: tracker steps a path from 211.6
+to 195 to 204 on congestus, and from 43.3 to 17.6 on the cirrus. The time
+did not follow: congestus 2.65 s to 2.64 to 2.75, cirrus 0.83 s to 0.94.
+A render is rounds, each an event phase and a few steps, and these scenes
+are short of events to share a round with, not of steps: a cirrus path is
+17 steps and still a start, a sea, a shadow ray, a sky and a deposit.
+
+**Brick size**, with the roulette at 0.3: congestus 2.09 / 1.99 / 2.15 s at
+2 / 4 / 8 cells; cirrus 0.84 (at 0.1) / 0.82 / 0.77 s; the thick crop 8.2
+to 8.7 s at 2 against 9.0 at 4, before the index. 4 stays.
+
+What a step is made of on the stills (bricks of 4, roulette 0.3): congestus
+211.5 a path = 78.8 jumps across empty bricks + 82.1 tentative collisions +
+50.6 crossings of occupied bricks; cirrus 44.2 = 22.5 + 2.7 + 19.0.
+
 ## Regenerating
 
     uv run python benchmarking/2026-11-28-full-monte-carlo/analytic_checks.py

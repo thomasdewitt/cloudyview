@@ -556,8 +556,13 @@ fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
         let tau = textureLoad(pt_sun_tau,
                               vec3<i32>(cell.z, cell.y, cell.x), 0).r;
         // The shadow ray's own optical depth is scaled; so is the guide's.
-        let chance = exp(-pp.shadow_scale * tau) / pp.sun_roulette;
-        if (chance < 1.0) {
+        let wanted = exp(-pp.shadow_scale * tau) / pp.sun_roulette;
+        if (wanted < 1.0) {
+            // pt_rand is a multiple of 2^-24, so the chance a comparison
+            // with it really gives is one too: the wanted chance rounded
+            // up to the next, and never none. The weight is that chance's
+            // reciprocal, exactly, and at most 2^24.
+            let chance = max(ceil(wanted * 16777216.0), 1.0) * PT_INV_2P24;
             if (pt_rand(rng) >= chance) {
                 if (dot(d_next, d_next) > 0.0) {
                     pt_aim(ln, rng, here, d_next);
