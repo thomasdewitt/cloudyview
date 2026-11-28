@@ -487,6 +487,7 @@ class PathTracer:
         tau = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
             bz + 1, by + 1, bx + 1)
         out.destroy()
+        self.sun_tau_corners = tau               # (z, y, x) over the corners
         least = np.minimum.reduce([tau[k:k + bz, j:j + by, i:i + bx]
                                    for k in (0, 1) for j in (0, 1)
                                    for i in (0, 1)])

@@ -251,6 +251,43 @@ What a step is made of on the stills (bricks of 4, roulette 0.3): congestus
 211.5 a path = 78.8 jumps across empty bricks + 82.1 tentative collisions +
 50.6 crossings of occupied bricks; cirrus 44.2 = 22.5 + 2.7 + 19.0.
 
+## 9. A ray march lit by a function of optical depth (`march_fit.py`)
+
+The congestus still at 960 x 482, a black sea (the tally below has no sea
+and no light from under the horizon; with the horizon's sky shown below the
+horizon instead, the path tracer's clouds are lit from underneath and a
+march lit by the tally reads 0.62 of them). Four pictures:
+`cases/fit/congestus_march_fit.png`.
+
+The marcher works in the similarity-scaled cloud (extinction x
+(1 - albedo g), scattering even in all directions) and emits at each step
+the scalar flux there over 4 pi. The flux is the sun's and the sky's, from
+the forward tally of the field (`tools/behold_fluence.py` on
+`behold-majorants`, cells of 4 voxels, median relative error 1.85% in
+cloud), or from that tally's mean at each value of one or two optical
+depths (50 bins a variable, weighted by extinction).
+
+| light at each point | variance of the sun's flux over cloudy cells accounted for | the sky's | luminance over cloud pixels, march / path tracer: sum | pixels, 5 / 50 / 95% | rms of the log ratio | correlation |
+|---|---|---|---|---|---|---|
+| the tally | (all) | (all) | 1.006 | 0.71 / 1.01 / 1.35 | 0.186 | 0.899 |
+| f(depth to sun), g(depth straight up) | 0.42 | 0.42 | 1.342 | 0.83 / 1.30 / 2.43 | 0.340 | 0.681 |
+| f(depth to sun, depth straight down), g(depth up, depth down) | 0.77 | 0.82 | 0.931 | 0.58 / 0.94 / 1.38 | 0.260 | 0.817 |
+
+With the right light at each point a march gives the path tracer's
+picture: its brightness to 1% and its shading, with a pixel scatter of 19%
+that includes the path tracer's own noise (about 5%) and the tally's 40 m
+cells. Knowing only the depth toward the sun, the cloud comes out flat and
+a third too bright: cells at one depth from the sun are far darker near a
+cloud's underside, where light leaves, than in its middle, where it is
+held, and the function gives both the middle's value. The depth straight
+down tells them apart.
+
+Not shown by this: the fits were made on the scene they light, and are
+tables of means, so they are the best any function of those variables
+could do here and say nothing yet of another cloud or another sun
+(tallies of DYCOMS and the stratified cirrus exist; `--fit-from`). The
+marcher is this script's, not witness's.
+
 ## Regenerating
 
     uv run python benchmarking/2026-11-28-full-monte-carlo/analytic_checks.py
