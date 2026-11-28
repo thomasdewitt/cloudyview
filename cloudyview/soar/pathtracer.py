@@ -21,7 +21,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 96
+PARAMS_NBYTES = 112
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -240,8 +240,8 @@ class PathTracer:
         self._shape = None
         self._ice_tex = None
         self._phase_buf = None
-        self._liquid_nodes = 0
-        self._ice_nodes = 0
+        self._phase_tables = {}
+        self._peak_share = 0.0
         self._sky_tex = None
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
@@ -323,22 +323,42 @@ class PathTracer:
                     (nz, ny, slab.shape[0]))
 
     def set_phase(self, liquid: np.ndarray,
-                  ice: Optional[np.ndarray] = None) -> None:
+                  ice: Optional[np.ndarray] = None, *,
+                  liquid_rest: Optional[np.ndarray] = None,
+                  ice_rest: Optional[np.ndarray] = None,
+                  peak_share: float = 0.0) -> None:
         """The phase functions: tables as phase_table() and its two
         relatives return them. `ice` is needed by a field uploaded with an
-        ice fraction, and unused by any other."""
-        tables = [np.asarray(liquid, np.float32)]
-        if ice is not None:
-            tables.append(np.asarray(ice, np.float32))
-        for t in tables:
+        ice fraction, and unused by any other.
+
+        `peak_share` > 0 turns on the shader's treatment of the forward
+        peak (the top of pathtrace.wgsl): the share of each function's
+        energy that is its peak, with `liquid_rest` (and `ice_rest`, if
+        there is `ice`) the functions without it. 0, the default, follows
+        the peak literally.
+        """
+        if not 0.0 <= peak_share < 1.0:
+            raise ValueError(f"peak_share is in [0, 1); got {peak_share}")
+        rests = [liquid_rest] + ([ice_rest] if ice is not None else [])
+        if peak_share > 0 and any(t is None for t in rests):
+            raise ValueError("peak_share needs the rest of every phase "
+                             "function it is given")
+        if peak_share == 0 and (liquid_rest is not None
+                                or ice_rest is not None):
+            raise ValueError("the rests are only read with peak_share > 0")
+        tables = {"liquid": liquid, "ice": ice, "liquid_rest": liquid_rest,
+                  "ice_rest": ice_rest}
+        self._phase_tables = {}
+        for name, t in tables.items():
+            if t is None:
+                continue
+            t = np.asarray(t, np.float32)
             if t.ndim != 2 or t.shape[1] != 4 or t.shape[0] < 2:
                 raise ValueError("a phase table is (nodes, 4); build it "
                                  "with phase_table()")
-        self._liquid_nodes = tables[0].shape[0]
-        self._ice_nodes = 0 if ice is None else tables[1].shape[0]
-        self._phase_buf = self.device.create_buffer_with_data(
-            data=np.concatenate(tables).tobytes(),
-            usage=self.wgpu.BufferUsage.STORAGE)
+            self._phase_tables[name] = t
+        self._peak_share = float(peak_share)
+        self._phase_buf = None
 
     def set_sky(self, radiance: np.ndarray) -> None:
         """The sky's radiance over the upper hemisphere, (rows, columns, 3).
@@ -366,6 +386,7 @@ class PathTracer:
                sun_irradiance, albedo: float = 0.9999,
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
+               aim: float = 0.0,
                seed: int = 0, steps: int = 64, lanes: int = DEFAULT_LANES,
                sea_range_m: Optional[float] = None,
                time_limit_s: Optional[float] = None,
@@ -375,7 +396,10 @@ class PathTracer:
         `sun_irradiance` is the sun's linear-RGB irradiance on a plane
         facing it, in the units of the sky table. `shadow_roulette` and
         `weight_roulette` are the thresholds of the shader's two roulettes
-        (0 turns one off); neither changes the mean. `lanes` is the paths
+        (0 turns one off); neither changes the mean. `aim` is the share of
+        scattered directions drawn about the sun and weighted to match
+        (the scattering in pt_step says why); it changes the noise and not
+        the mean. `lanes` is the paths
         in flight at once and `steps` the tracker steps each takes in one
         dispatch; neither changes a sample. `sea_range_m` is how far along
         a ray the sea reaches before it gives way to the sky's horizon; the
@@ -387,7 +411,7 @@ class PathTracer:
         """
         wgpu, d = self.wgpu, self.device
         for name, have in (("upload_volume", self._vol_tex),
-                           ("set_phase", self._phase_buf),
+                           ("set_phase", self._phase_tables.get("liquid")),
                            ("set_sky", self._sky_tex)):
             if have is None:
                 raise RuntimeError(f"call {name}() before render()")
@@ -397,10 +421,24 @@ class PathTracer:
                 "scene is not built yet")
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
-        if self._ice_tex is not None and not self._ice_nodes:
+        mixed = self._ice_tex is not None
+        if mixed and "ice" not in self._phase_tables:
             raise RuntimeError(
                 "the field was uploaded with an ice fraction: set_phase() "
                 "needs the ice table too")
+        # The tables this field reads, in the shader's order: liquid, ice,
+        # liquid's rest, ice's rest. Ice's are left out for a field with no
+        # ice fraction to mix by.
+        names = ["liquid"] + (["ice"] if mixed else [])
+        if self._peak_share > 0:
+            names += ["liquid_rest"] + (["ice_rest"] if mixed else [])
+        nodes = {k: self._phase_tables[k].shape[0] for k in names}
+        if self._phase_buf is None or self._phase_buf[0] != tuple(names):
+            self._phase_buf = (tuple(names), d.create_buffer_with_data(
+                data=np.concatenate([self._phase_tables[k] for k in names]
+                                    ).tobytes(),
+                usage=wgpu.BufferUsage.STORAGE))
+        phase_buf = self._phase_buf[1]
         w, h = (int(v) for v in view.render_size)
         box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
                                                               np.float64)
@@ -425,15 +463,20 @@ class PathTracer:
         params[12] = albedo
         params[13] = shadow_roulette
         ints[14] = seed
-        ints[15] = self._liquid_nodes
+        ints[15] = nodes["liquid"]
         ints[16:18] = (w, h)
         params[18] = 1e-3 * brick_size.min()
         params[19] = weight_roulette
-        # The ice table is read only where there is an ice fraction to mix
-        # by.
-        ints[20] = self._ice_nodes if self._ice_tex is not None else 0
+        ints[20] = nodes.get("ice", 0)
+        ints[24] = nodes.get("liquid_rest", 0)
+        ints[25] = nodes.get("ice_rest", 0)
+        params[26] = self._peak_share
+        params[27] = 1.0 - albedo * self._peak_share
         params[22] = (100.0 * 0.5 * float(box[:2].max())
                       if sea_range_m is None else sea_range_m)
+        if not 0.0 <= aim < 1.0:
+            raise ValueError(f"aim is in [0, 1); got {aim}")
+        params[23] = aim
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
@@ -463,8 +506,7 @@ class PathTracer:
             {"binding": 1, "resource": self._majorant_tex.create_view()},
             {"binding": 2, "resource": whole(lane_buf, lane_buf.size)},
             {"binding": 3, "resource": whole(film, film.size)},
-            {"binding": 4, "resource": whole(self._phase_buf,
-                                             self._phase_buf.size)},
+            {"binding": 4, "resource": whole(phase_buf, phase_buf.size)},
             {"binding": 5, "resource": self._sky_tex.create_view()},
             {"binding": 6, "resource": self._sky_sampler},
             {"binding": 7, "resource": whole(status, STATUS_NBYTES)},

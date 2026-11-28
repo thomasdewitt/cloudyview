@@ -12,6 +12,12 @@ with clear air around it. The phase functions are cloudyview.phase's: both
 on their own angle grids, the ice forward. --sky is what bake_sky.py wrote
 for this demo's sun.
 
+The forward peak is gathered by the shadow rays (the top of pathtrace.wgsl
+says how, and what it approximates). --exact follows the peak literally
+instead, with a share of scattered directions aimed at the sun and no
+throughput roulette: unbiased, and many times the samples for the same
+noise.
+
 Writes <demo>_mc_linear.npy, <demo>_mc_se.npy (the standard error of the
 luminance), <demo>_mc.png (the still's tone map) and <demo>_mc.json.
 """
@@ -67,6 +73,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--lanes", type=int, default=1 << 20)
     ap.add_argument("--time-limit", type=float, default=None)
+    ap.add_argument("--exact", action="store_true")
     ap.add_argument("--liquid-only", action="store_true",
                     help="scatter the ice with the liquid phase function")
     args = ap.parse_args()
@@ -116,8 +123,14 @@ def main():
     t0 = time.perf_counter()
     pt.upload_volume(sigma, ice_fraction=ice, brick=args.brick)
     del sigma, ice
-    pt.set_phase(phase_table_from_angles(*phase.liquid_phase()),
-                 phase_table_from_angles(*phase.ice_phase()))
+    table = phase_table_from_angles
+    if args.exact:
+        pt.set_phase(table(*phase.liquid_phase()), table(*phase.ice_phase()))
+    else:
+        pt.set_phase(table(*phase.liquid_phase()), table(*phase.ice_phase()),
+                     liquid_rest=table(*phase.liquid_rest()),
+                     ice_rest=table(*phase.ice_rest()),
+                     peak_share=phase.PEAK_SHARE)
     pt.set_sky(np.load(args.sky / "sky.npy"))
     print(f"  uploaded in {time.perf_counter() - t0:.0f} s; "
           f"{pt.empty_fraction:.3f} of bricks empty", flush=True)
@@ -132,7 +145,8 @@ def main():
 
     r = pt.render(state, view, spp=args.spp,
                   sun_irradiance=sun["sun_irradiance"],
-                  weight_roulette=args.weight_roulette, seed=args.seed,
+                  weight_roulette=0.0 if args.exact else args.weight_roulette,
+                  aim=0.3 if args.exact else 0.0, seed=args.seed,
                   lanes=args.lanes,
                   time_limit_s=args.time_limit, progress=progress)
     n = int(r.samples.sum(dtype=np.int64))
@@ -152,6 +166,8 @@ def main():
         "cloud_rse_p90": float(np.percentile(rse[cloud], 90)) if cloud.any() else None,
         "look": look, "sun": sun, "brick": args.brick,
         "weight_roulette": args.weight_roulette,
+        "forward_peak": ("followed literally, aim 0.3" if args.exact else
+                         f"through the shadow rays, share {phase.PEAK_SHARE}"),
         "phase": "cloudyview.phase (angle grids; ice forward)"
                  + ("; ice scattered as liquid" if args.liquid_only else ""),
     }

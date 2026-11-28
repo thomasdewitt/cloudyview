@@ -19,6 +19,13 @@ Both are returned forward angle first, as (angles in degrees, values), for
 one colour channel or in grey (luminance weights on the three). The values'
 scale is arbitrary: a reader normalises.
 
+Each function also comes as two parts, a forward peak that holds
+PEAK_SHARE of its energy and the rest (liquid_rest, ice_rest), for a reader
+that treats light scattered through the peak as not turned at all (the
+path tracer's shadow rays). Liquid's parts are Bouthors' own. Ice's are cut
+here: the rest is the function capped at the level that leaves the peak
+that share, which is its value 6 degrees from forward.
+
 A reader that wants a function evenly spaced in the scattering cosine
 (Mitsuba's `tabphase`) takes it from cosine_table(), which says how the
 forward peak survives the change of grid.
@@ -32,6 +39,10 @@ import numpy as np
 TABLE_DIR = Path(__file__).resolve().parent / "Mie_tables"
 LUMINANCE = np.array((0.2126, 0.7152, 0.0722))
 LIQUID_PEAK_WEIGHT = 0.5
+# The share of each function's energy in its forward peak, when it is taken
+# in two parts. One number for both, so that a reader who needs it along a
+# ray does not have to ask what phase the cloud is there.
+PEAK_SHARE = LIQUID_PEAK_WEIGHT
 CHANNELS = ("R", "G", "B", "gray")
 # Nodes of a cosine_table: 2^16 intervals, the first of them 0.3 degrees of
 # angle at the forward end.
@@ -92,6 +103,49 @@ def ice_phase(channel: str = "gray"):
     if angles[0] != 0.0 or angles[-1] != 180.0 or np.any(np.diff(angles) <= 0):
         raise ValueError("IceP11.txt's angles must rise from 0 to 180 degrees")
     return angles, _channel(table[:, 1:4], channel)
+
+
+@lru_cache(maxsize=None)
+def liquid_rest(channel: str = "gray"):
+    """(angles, values) of the liquid function without its forward peak:
+    Bouthors' second table. With the peak it makes liquid_phase(), each
+    carrying half."""
+    rest = _channel(np.loadtxt(TABLE_DIR / "MiePF3_normalized.txt")[::-1],
+                    channel)
+    return 0.1 * np.arange(1801), rest
+
+
+@lru_cache(maxsize=None)
+def ice_rest(channel: str = "gray"):
+    """(angles, values) of the ice function without its forward peak: the
+    function capped at the level that leaves PEAK_SHARE of its energy above
+    the cap. One angle is added, where the function crosses the cap."""
+    angles, values = ice_phase(channel)
+    x = 2.0 * np.sin(0.5 * np.radians(angles)) ** 2
+    v = values / sphere_integral(angles, values)
+
+    def capped(level):
+        """The nodes with one added wherever the function crosses `level`,
+        the function capped there, and the energy above the cap."""
+        cross = np.nonzero((v[:-1] - level) * (v[1:] - level) < 0)[0]
+        f = (v[cross] - level) / (v[cross] - v[cross + 1])
+        xs = np.concatenate((x, x[cross] + f * (x[cross + 1] - x[cross])))
+        vs = np.concatenate((v, np.full(cross.size, level)))
+        order = np.argsort(xs, kind="stable")
+        xs, vs = xs[order], vs[order]
+        e = np.maximum(vs - level, 0.0)
+        over = 2.0 * np.pi * np.sum(0.5 * (e[1:] + e[:-1]) * np.diff(xs))
+        return xs, np.minimum(vs, level), over
+
+    lo, hi = float(v.min()), float(v.max())
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if capped(mid)[2] > PEAK_SHARE:
+            lo = mid
+        else:
+            hi = mid
+    xs, rest, _ = capped(0.5 * (lo + hi))
+    return np.degrees(2.0 * np.arcsin(np.sqrt(0.5 * xs))), rest
 
 
 def cosine_table(angles_deg, values, nodes: int = COSINE_NODES) -> np.ndarray:
