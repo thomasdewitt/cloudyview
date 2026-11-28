@@ -161,6 +161,8 @@ def main():
         "scatterings_per_path": float(r.scatterings.sum()) / n,
         "path_tentatives_per_path": float(r.path_tentatives.sum()) / n,
         "shadow_tentatives_per_path": float(r.shadow_tentatives.sum()) / n,
+        "steps_per_path": r.steps / n,
+        "nanoseconds_per_step": r.seconds / r.steps * 1e9,
         "violations": r.violations, "cloud_pixels": float(cloud.mean()),
         "cloud_rse_median": float(np.median(rse[cloud])) if cloud.any() else None,
         "cloud_rse_p90": float(np.percentile(rse[cloud], 90)) if cloud.any() else None,

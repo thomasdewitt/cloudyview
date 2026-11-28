@@ -25,7 +25,7 @@ PARAMS_NBYTES = 112
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
-STATUS_NBYTES = 16
+STATUS_NBYTES = 24
 
 # The shader's workgroup, in lanes.
 WORKGROUP = 64
@@ -161,6 +161,7 @@ class PathTraceResult:
     violations: int             # reads above their majorant; must be 0
     seconds: float              # wall time of the stepping
     dispatches: int
+    steps: int                  # loop iterations, all lanes
     lanes: int
     complete: bool              # every pixel has all its samples
 
@@ -518,7 +519,7 @@ class PathTracer:
         ])
 
         groups = math.ceil(lanes / WORKGROUP)
-        per_submit, dispatches, finished = 1, 0, 0
+        per_submit, dispatches, finished, total_steps = 1, 0, 0, 0
         stopped = False
         t_start = time.perf_counter()
         # Rounds: each gives every pixel the same number of samples, as
@@ -551,9 +552,11 @@ class PathTracer:
                 cp.end()
                 d.queue.submit([enc.finish()])
                 # Reading the status waits for the batch.
-                _next, resting, got, _ = np.frombuffer(
-                    d.queue.read_buffer(status), np.uint32)
+                (_next, resting, got, _, steps_low,
+                 steps_high) = np.frombuffer(d.queue.read_buffer(status),
+                                             np.uint32)
                 got = int(got)
+                round_steps = int(steps_low) + (int(steps_high) << 32)
                 dispatches += per_submit
                 took = time.perf_counter() - t0
                 elapsed = time.perf_counter() - t_start
@@ -565,6 +568,7 @@ class PathTracer:
                 per_submit = int(min(max(per_submit * SUBMIT_BUDGET_S
                                          / max(took, 1e-4), 1), 4096))
             finished += got
+            total_steps += round_steps
             base += round_spp
         seconds = time.perf_counter() - t_start
 
@@ -597,5 +601,6 @@ class PathTracer:
             scatterings=wide(9), path_tentatives=wide(11),
             shadow_tentatives=wide(13),
             violations=int(words[..., 15].sum()),
-            seconds=seconds, dispatches=dispatches, lanes=lanes,
+            seconds=seconds, dispatches=dispatches, steps=total_steps,
+            lanes=lanes,
             complete=bool(not stopped and finished == pixels * spp))

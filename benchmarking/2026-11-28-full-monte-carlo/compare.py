@@ -117,6 +117,8 @@ def main():
           f"{r.seconds:.2f} s, {n / r.seconds:.3g} paths/s, "
           f"{r.dispatches} dispatches of {r.lanes} lanes, complete {r.complete}, "
           f"violations {r.violations}")
+    print(f"  {r.steps / n:.1f} loop iterations a path, "
+          f"{r.seconds / r.steps * 1e9:.3f} ns each")
     print(f"  per path: scatterings {r.scatterings.sum() / n:.2f}, "
           f"path tentatives {r.path_tentatives.sum() / n:.2f}, "
           f"shadow tentatives {r.shadow_tentatives.sum() / n:.2f}")

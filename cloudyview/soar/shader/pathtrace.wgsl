@@ -199,6 +199,10 @@ struct PathStatus {
     done: atomic<u32>,
     samples: atomic<u32>,
     spare: atomic<u32>,
+    // Loop iterations taken by all lanes, 64 bits in two words, low then
+    // high: what a render cost, in the unit a dispatch is made of.
+    steps_low: atomic<u32>,
+    steps_high: atomic<u32>,
 };
 
 @group(2) @binding(0) var<uniform> pp: PathParams;
@@ -525,7 +529,9 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     var violations = 0u;
     let dims = vec3<i32>(pp.brick_dims);
 
+    var taken = 0u;
     for (var n = 0u; n < pp.steps; n = n + 1u) {
+        taken = n + 1u;
         if (ln.mode == PT_END) {
             // The sample is finished: it and its counts go to its pixel.
             pt_deposit(ln.pixel, ln.radiance);
@@ -769,6 +775,10 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     ln.rng = rng;
     pt_lanes[lane] = ln;
+    let steps_before = atomicAdd(&pt_status.steps_low, taken);
+    if (steps_before + taken < steps_before) {
+        atomicAdd(&pt_status.steps_high, 1u);
+    }
     // The counts of the sample in flight, so far. (A lane that has just
     // found the tickets gone has none: its last sample reported its own.)
     pt_count(ln.pixel, scatterings, path_tentatives, shadow_tentatives,
