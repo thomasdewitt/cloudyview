@@ -32,13 +32,10 @@ mkdirSync(saveDir, { recursive: true });
 
 const SETTINGS = [
   ["tuned", { mode: 0 }],
-  ["fitted_all", { mode: 1, sun: true, sky: true, down: true }],
-  ["fitted_no-depth-down", { mode: 1, sun: true, sky: true, down: false }],
-  ["fitted_sun-only", { mode: 1, sun: true, sky: false, down: true }],
-  ["fitted_sky-only", { mode: 1, sun: false, sky: true, down: true }],
-  ["offline-mc_all", { mode: 2, sun: true, sky: true }],
-  ["offline-mc_sun-only", { mode: 2, sun: true, sky: false }],
-  ["offline-mc_sky-only", { mode: 2, sun: false, sky: true }],
+  ["tier-1_one-ray", { mode: 1, tier: 1, sun: true, sky: true }],
+  ["tier-2_three-rays", { mode: 1, tier: 2, sun: true, sky: true }],
+  ["tier-3_ten-rays", { mode: 1, tier: 3, sun: true, sky: true }],
+  ["offline-monte-carlo", { mode: 2, sun: true, sky: true }],
 ];
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -64,11 +61,20 @@ try {
   for (const [name, patch] of SETTINGS) {
     const r = await tab.eval(`(async () => {
       const s = window.soar;
+      let bakeMs = 0;
       const cap = await import("${server.base}/soar/capture.js");
       s._capturing = true;               // the live loop stays off
       try {
         s.renderer.setFit(${JSON.stringify(
           gain === null ? patch : { ...patch, gain: Number(gain) })});
+        // A new tier bakes the light cache again; wait for it.
+        const t0 = performance.now();
+        if (!s.renderer.lightCacheReady && !s.renderer.lightBakePending) {
+          s.renderer.startLightBake(s._viewKwargs());
+        }
+        await s.renderer.finishLightBake();
+        await s.device.queue.onSubmittedWorkDone();
+        bakeMs = performance.now() - t0;
         const look = s._captureLook(${JSON.stringify(tier)});
         const view = { ...s._captureViewKwargs(look), frameIndex: 0,
                        sceneTime: 0.0 };
@@ -88,10 +94,12 @@ try {
         }
         return { png: btoa(bin),
                  mean: (sum / (img.data.length / 4) / 3).toFixed(2),
+                 bakeMs: Math.round(bakeMs),
                  fit: JSON.stringify(s.renderer.fit) };
       } finally { s._capturing = false; }
     })()`);
-    console.log(`${name}: mean 8-bit level ${r.mean}  ${r.fit}`);
+    console.log(`${name}: mean 8-bit level ${r.mean}, light cache baked ` +
+                `in ${r.bakeMs} ms  ${r.fit}`);
     writeFileSync(join(saveDir, `soar_${demo}_${name}.png`),
                   Buffer.from(r.png, "base64"));
   }

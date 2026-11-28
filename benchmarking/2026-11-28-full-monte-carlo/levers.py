@@ -43,7 +43,11 @@ def load_still(demo, sky_dir, width, demo_src=REPO / "data" / "demos"):
     if spec.get("src") is None:
         spec = dict(spec, src=demo_src)
     still = spec["still"]
-    sun = json.loads((Path(sky_dir) / "sun.json").read_text())
+    # Without a baked sky, the demo's own sun and no irradiance.
+    sun = ({"sun_azimuth": float(spec["sun"]["azimuth"]),
+            "sun_elevation": float(spec["sun"]["elevation"])}
+           if sky_dir is None
+           else json.loads((Path(sky_dir) / "sun.json").read_text()))
     field = pb.load_demo(spec)
     behold = importlib.import_module("cloudyview.behold")
     sigma, ice, geom, _dx, _dy, _dz = behold._prepare_extinction(field)

@@ -151,11 +151,12 @@ struct PathParams {
     shadow_scale: f32,
     // The tracker steps of one round (see Lanes, top of the file). The
     // threshold of the sun's roulette, 0 for none. Then the length of
-    // pt_guide's marching step (m), and a spare.
+    // pt_guide's marching step (m), and whether pt_guide starts from the
+    // bricks' centres (1) and not their corners (0).
     walk: u32,
     sun_roulette: f32,
     guide_step: f32,
-    spare: u32,
+    guide_centres: u32,
 };
 
 // What a lane is doing.
@@ -929,11 +930,14 @@ fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= PT_GUIDE_ROW || index >= arrayLength(&pt_guide_out)) {
         return;
     }
-    let nx = pp.brick_dims.x + 1u;
-    let ny = pp.brick_dims.y + 1u;
+    // Corners are one more than the bricks along an axis; centres as many.
+    let nx = pp.brick_dims.x + 1u - pp.guide_centres;
+    let ny = pp.brick_dims.y + 1u - pp.guide_centres;
     let corner = vec3<u32>(index % nx, (index / nx) % ny, index / (nx * ny));
     // The last bricks of an axis may overhang the box.
-    let origin = min(u.bmin + vec3<f32>(corner) * pp.brick_size, u.bmax);
+    let origin = min(u.bmin + (vec3<f32>(corner)
+                               + 0.5 * f32(pp.guide_centres)) * pp.brick_size,
+                     u.bmax);
     let far = max(ray_box(origin, safe_inv_dir(u.sun_dir)).y, 0.0);
     let count = u32(ceil(far / pp.guide_step));
     let h = far / f32(max(count, 1u));

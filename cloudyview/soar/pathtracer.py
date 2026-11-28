@@ -449,6 +449,75 @@ class PathTracer:
 
     # -- rendering ----------------------------------------------------------
 
+    def _scene_group(self):
+        """Group 0 as the tracer binds it: the uniform block, the field
+        and the ice fraction, stand-ins for the rest."""
+        return self.device.create_bind_group(
+            layout=self._scene_layout, entries=[
+                {"binding": 0, "resource": {"buffer": self._uniform_buf,
+                                            "offset": 0,
+                                            "size": UNIFORM_NBYTES}},
+                {"binding": 1, "resource": self._vol_tex.create_view()},
+                {"binding": 2, "resource": self._clamp_sampler},
+                {"binding": 3, "resource": self._dummy_2d.create_view()},
+                {"binding": 4, "resource": self._clamp_sampler},
+                {"binding": 5, "resource": self._dummy_3d.create_view()},
+                {"binding": 6, "resource": self._clamp_sampler},
+                {"binding": 7, "resource": self._dummy_3d.create_view()},
+                {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
+                                            ).create_view()},
+            ])
+
+    def ray_tau(self, state: SceneState, direction) -> np.ndarray:
+        """The optical depth from the centre of every brick along the unit
+        vector `direction` to the edge of the box: (z, y, x) over the
+        bricks. pt_guide's march, pointed anywhere."""
+        if self._vol_tex is None:
+            raise RuntimeError("call upload_volume() before ray_tau()")
+        wgpu, d = self.wgpu, self.device
+        dx, dy, dz = (float(v) for v in direction)
+        view = ViewState(
+            camera_position=list(state.bmin), azimuth=0.0, elevation=0.0,
+            fov=40.0, output_size=(64, 64), render_size=(64, 64),
+            sun_azimuth=math.degrees(math.atan2(dx, dy)),
+            sun_elevation=math.degrees(math.asin(max(-1.0, min(1.0, dz)))))
+        d.queue.write_buffer(self._uniform_buf, 0,
+                             pack_uniforms(state, view).tobytes())
+        box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
+                                                              np.float64)
+        params = np.zeros(PARAMS_NBYTES // 4, np.float32)
+        ints = params.view(np.uint32)
+        ints[0:3] = self._brick_dims
+        params[4:7] = box / np.asarray(self._shape) * self._brick
+        params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
+        ints[31] = 1
+        d.queue.write_buffer(self._params_buf, 0, params.tobytes())
+        bx, by, bz = self._brick_dims
+        count = bx * by * bz
+        out = d.create_buffer(size=count * 4, usage=(
+            wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC))
+        group = d.create_bind_group(layout=self._guide_layout, entries=[
+            {"binding": 0, "resource": {"buffer": self._params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 9, "resource": {"buffer": out, "offset": 0,
+                                        "size": out.size}},
+        ])
+        enc = d.create_command_encoder()
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(self._guide_pipeline)
+        cp.set_bind_group(0, self._scene_group())
+        cp.set_bind_group(1, self._empty_group)
+        cp.set_bind_group(2, group)
+        cp.dispatch_workgroups(min(math.ceil(count / WORKGROUP),
+                                   GUIDE_ROW // WORKGROUP),
+                               math.ceil(count / GUIDE_ROW), 1)
+        cp.end()
+        d.queue.submit([enc.finish()])
+        tau = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
+            bz, by, bx).copy()
+        out.destroy()
+        return tau
+
     def _sun_tau(self, state, view, scene_group):
         """The sun's roulette's guide for this scene and sun, as a texture:
         per brick, the least optical depth toward the sun over its corners.

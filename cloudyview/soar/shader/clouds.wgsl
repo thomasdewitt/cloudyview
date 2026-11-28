@@ -585,64 +585,126 @@ fn sky_probe_tau(p: vec3<f32>) -> f32 {
     return tau;
 }
 
-// THE A/B BRANCH: the optical depth from p straight up (way = 1) or straight
-// down (way = -1) to the box's face, in steps of about the light march's.
-fn column_tau(p: vec3<f32>, way: f32) -> f32 {
-    let span = select(p.z - u.bmin.z, u.bmax.z - p.z, way > 0.0);
-    if (span <= 0.0) {
+// THE A/B BRANCH: the fitted illumination (uniforms.wgsl, FitLighting).
+
+const FIT_RAY_STEPS: i32 = 160;
+const FIT_RAY_TAU_CUTOFF: f32 = 64.0;
+
+// The optical depth from p along the unit vector d to where the ray leaves
+// the box, in at most FIT_RAY_STEPS equal steps, ended early once it is
+// past what the network can tell apart. In a tiled domain there is no side
+// to leave by: the ray ends at the top or the floor, or after half the
+// box's width sideways, about as far as the sides of the single box the
+// fit was made in.
+fn fit_ray_tau(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    var reach: f32;
+    if (PERIODIC_DOMAIN) {
+        let box = u.bmax - u.bmin;
+        let face = select(u.bmin.z, u.bmax.z, d.z > 0.0);
+        reach = min((face - p.z) / select(d.z, 1e-6, abs(d.z) < 1e-6),
+                    0.5 * min(box.x, box.y) / max(length(d.xy), 1e-6));
+    } else {
+        reach = ray_box(p, safe_inv_dir(d)).y;
+    }
+    if (reach <= 0.0) {
         return 0.0;
     }
-    let steps = clamp(i32(ceil(span / u.dt_light)), 1, MAX_LIGHT_STEPS);
-    let dt = span / f32(steps);
+    let steps = clamp(i32(ceil(reach / u.dt_light)), 1, FIT_RAY_STEPS);
+    let dt = reach / f32(steps);
     var tau = 0.0;
     for (var i: i32 = 0; i < steps; i = i + 1) {
-        let t = (f32(i) + 0.5) * dt;
-        tau = tau + sample_sigma(p + vec3<f32>(0.0, 0.0, way * t)) * dt;
+        tau = tau + sample_sigma(p + (f32(i) + 0.5) * dt * d) * dt;
+        if (tau > FIT_RAY_TAU_CUTOFF) {
+            break;
+        }
     }
     return tau;
 }
 
-// THE A/B BRANCH: an optical depth's place among the table's bins, as a
-// continuous index (bin k's middle at k). Bin 0 is below params.z; the
-// last is above params.w; those between are even in the logarithm.
-fn fit_place(tau: f32) -> f32 {
-    let first = fit.params.z;
-    if (tau < first) {
-        return 0.5 * max(tau, 0.0) / first;
+// The direction of a ray of the tier (FitLighting.rays). In the sun's
+// frame the axes are the sun's direction s, e1 level and at right angles
+// to it, and e2 = s x e1, which leans up; tiers_fit.py's sun_frame builds
+// the same.
+fn fit_ray_direction(ray: vec4<f32>) -> vec3<f32> {
+    if (ray.x > 1.5) {
+        return ray.yzw;
     }
-    let inner = f32(FIT_N - 2u);
-    // @domain: tau >= first > 0 on this branch
-    let above = log(tau / first);
-    // @domain: the last bin's edge is above the first's, both positive
-    let whole = log(fit.params.w / first);
-    return min(0.5 + inner * above / whole, f32(FIT_N - 1u));
+    let s = u.sun_dir;
+    let level = cross(vec3<f32>(0.0, 0.0, 1.0), s);
+    var e1 = vec3<f32>(1.0, 0.0, 0.0);
+    if (length(level) > 1e-4) {
+        // @domain: a cross product longer than 1e-4
+        e1 = normalize(level);
+    }
+    let e2 = cross(s, e1);
+    // @domain: a combination of three orthonormal axes with unit coefficients
+    return normalize(ray.y * s + ray.z * e1 + ray.w * e2);
 }
 
-// One row of the table at place a along its first axis and place b along
-// its second, between cells.
-fn fit_read(a: f32, b: f32) -> vec4<f32> {
-    let last = f32(FIT_N - 1u);
-    let a0 = min(floor(a), last - 1.0);
-    let b0 = min(floor(b), last - 1.0);
-    let i = u32(a0);
-    let j = u32(b0);
-    let low = mix(fit.table[i * FIT_N + j], fit.table[i * FIT_N + j + 1u],
-                  b - b0);
-    let high = mix(fit.table[(i + 1u) * FIT_N + j],
-                   fit.table[(i + 1u) * FIT_N + j + 1u], b - b0);
-    return mix(low, high, a - a0);
+// Four of the network's rows, as the matrix whose columns they are.
+fn fit_rows(first: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(fit.net[first], fit.net[first + 1u],
+                       fit.net[first + 2u], fit.net[first + 3u]);
 }
 
-// The fitted light at a sample: the sun's scalar flux and the sky's, from
-// the optical depths toward the sun, straight up and straight down.
-fn fit_light(tau_sun: f32, tau_up: f32, tau_down: f32) -> vec2<f32> {
-    let down = fit_place(tau_down);
-    let by_sun = fit_read(fit_place(tau_sun), down);
-    let by_up = fit_read(fit_place(tau_up), down);
-    if (fit.flags.w > 0.5) {
-        return vec2<f32>(by_sun.x, by_up.y);
+// The illumination at p, for the bake: the sun's scalar flux without its
+// direct beam, and the sky's as a share of the open sky's. The network's
+// inputs are log(1 + tau) / 4 along the tier's rays (tau_sun is slot 0's);
+// two hidden layers of sixteen, tanh; two outputs through a softplus.
+fn fit_illumination(p: vec3<f32>, tau_sun: f32) -> vec2<f32> {
+    var x0 = vec4<f32>(0.0);
+    var x1 = vec4<f32>(0.0);
+    var x2 = vec4<f32>(0.0);
+    for (var i = 0u; i < FIT_RAYS; i = i + 1u) {
+        let ray = fit.rays[i];
+        if (ray.x < 0.5) {
+            continue;
+        }
+        var tau = tau_sun;
+        if (i > 0u) {
+            tau = fit_ray_tau(p, fit_ray_direction(ray));
+        }
+        // @domain: 1 + an optical depth, at least 1
+        let input = 0.25 * log(1.0 + max(tau, 0.0));
+        let place = input * vec4<f32>(vec4<u32>(i % 4u)
+                                      == vec4<u32>(0u, 1u, 2u, 3u));
+        if (i < 4u) {
+            x0 = x0 + place;
+        } else if (i < 8u) {
+            x1 = x1 + place;
+        } else {
+            x2 = x2 + place;
+        }
     }
-    return vec2<f32>(by_sun.z, by_up.w);
+    // Rows 0-47: the first layer, a matrix for each block of four hidden
+    // units and each block of four inputs. 48-51: its biases.
+    let a0 = tanh(fit_rows(0u) * x0 + fit_rows(4u) * x1 + fit_rows(8u) * x2
+                  + fit.net[48]);
+    let a1 = tanh(fit_rows(12u) * x0 + fit_rows(16u) * x1 + fit_rows(20u) * x2
+                  + fit.net[49]);
+    let a2 = tanh(fit_rows(24u) * x0 + fit_rows(28u) * x1 + fit_rows(32u) * x2
+                  + fit.net[50]);
+    let a3 = tanh(fit_rows(36u) * x0 + fit_rows(40u) * x1 + fit_rows(44u) * x2
+                  + fit.net[51]);
+    // 52-115: the second layer. 116-119: its biases.
+    let b0 = tanh(fit_rows(52u) * a0 + fit_rows(56u) * a1 + fit_rows(60u) * a2
+                  + fit_rows(64u) * a3 + fit.net[116]);
+    let b1 = tanh(fit_rows(68u) * a0 + fit_rows(72u) * a1 + fit_rows(76u) * a2
+                  + fit_rows(80u) * a3 + fit.net[117]);
+    let b2 = tanh(fit_rows(84u) * a0 + fit_rows(88u) * a1 + fit_rows(92u) * a2
+                  + fit_rows(96u) * a3 + fit.net[118]);
+    let b3 = tanh(fit_rows(100u) * a0 + fit_rows(104u) * a1
+                  + fit_rows(108u) * a2 + fit_rows(112u) * a3 + fit.net[119]);
+    // 120-127: the outputs' rows, a pair for each hidden block. 128: their
+    // biases.
+    let z = vec2<f32>(
+        dot(fit.net[120], b0) + dot(fit.net[122], b1)
+        + dot(fit.net[124], b2) + dot(fit.net[126], b3),
+        dot(fit.net[121], b0) + dot(fit.net[123], b1)
+        + dot(fit.net[125], b2) + dot(fit.net[127], b3)) + fit.net[128].xy;
+    // softplus, in the form that does not overflow for a large z.
+    // @domain: 1 + exp of a non-positive number, in (1, 2]
+    return max(z, vec2<f32>(0.0)) + log(1.0 + exp(-abs(z)));
 }
 
 // Optical depth along the view ray from t0 to t1 (see AHEAD_STEP_SCALE): one

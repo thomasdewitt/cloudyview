@@ -260,29 +260,40 @@ export const input = {
       // key can start a load — so the gate is here, before anything is asked
       // of the file.
       case "i": if (this.ui.allows("ice")) this.toggleIceMode(); return;
-      // THE A/B BRANCH (ab-fitted-lighting): 7 steps the lighting: the
-      // tuned one, the fitted one, and, where the demo has one, the offline
-      // Monte Carlo cache. 8 and 9 flip the sun's light and the sky's; 0
-      // flips the fitted one's use of the optical depth straight down; -
-      // and = turn the gain down and up.
-      case "7": case "8": case "9": case "0": case "-": case "=": {
+      // THE A/B BRANCH (ab-fitted-lighting): 1, 2 and 3 light the cloud
+      // with the illumination this device bakes from one ray, three and
+      // ten; 4 with the offline Monte Carlo cache, where the demo has one;
+      // 7 with the old tuned lighting. 8 and 9 flip the sun's light and
+      // the sky's; - and = turn the gain down and up.
+      case "1": case "2": case "3": case "4": case "7": case "8": case "9":
+      case "-": case "=": {
         const f = this.renderer.fit;
-        const modes = f.offline ? 3 : 2;
+        if (key === "4" && !f.offline) {
+          this.ui.say("This field has no offline Monte Carlo cache.", 4);
+          return;
+        }
         const patch = {
-          "7": { mode: (f.mode + 1) % modes }, "8": { sun: !f.sun },
-          "9": { sky: !f.sky }, "0": { down: !f.down },
+          "1": { mode: 1, tier: 1 }, "2": { mode: 1, tier: 2 },
+          "3": { mode: 1, tier: 3 }, "4": { mode: 2 }, "7": { mode: 0 },
+          "8": { sun: !f.sun }, "9": { sky: !f.sky },
           "-": { gain: f.gain / 1.1 }, "=": { gain: f.gain * 1.1 },
         }[key];
         const now = this.renderer.setFit(patch);
+        // A new tier has the light cache baked again.
+        if (!this.renderer.lightCacheReady
+            && !this.renderer.lightBakePending) {
+          this.renderer.startLightBake(this._viewKwargs());
+        }
         const onOff = (v) => (v ? "on" : "off");
-        const parts = `sun ${onOff(now.sun)} (8), sky ${onOff(now.sky)} (9)`;
+        const parts = `sun ${onOff(now.sun)} (8), sky ${onOff(now.sky)} (9), `
+          + `gain ${now.gain.toFixed(2)} (- =)`;
+        const rays = { 1: "one ray", 2: "three rays", 3: "ten rays" };
         this.ui.say([
-          "TUNED lighting (7 for the next)",
-          `FITTED lighting — ${parts}, depth-down ${onOff(now.down)} (0), `
-            + `gain ${now.gain.toFixed(2)} (- =)`,
-          `OFFLINE MONTE CARLO lighting — ${parts}, gain `
-            + `${now.gain.toFixed(2)} (- =); baked for the sun at `
-            + `${now.offline?.sun.azimuth}°, ${now.offline?.sun.elevation}°`,
+          "TUNED lighting, the old one (1 2 3 for the tiers, 4 offline)",
+          `TIER ${now.tier}: baked here from ${rays[now.tier]} — ${parts}`,
+          `OFFLINE MONTE CARLO cache, baked for the sun at `
+            + `${now.offline?.sun.azimuth}°, ${now.offline?.sun.elevation}° `
+            + `— ${parts}`,
         ][now.mode], 4);
         this._wake("fit lighting");
         return;

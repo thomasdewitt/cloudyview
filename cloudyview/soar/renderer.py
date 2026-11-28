@@ -47,10 +47,11 @@ INITIAL_BAND_PIXELS = 65536
 SAMPLE_FORMAT = "rgba16float"
 # The baked light cache: optical depth to the sun and optical depth overhead.
 LIGHT_CACHE_FORMAT = "rgba16float"   # THE A/B BRANCH: was rg16float
-# THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
-# FitLighting): two rows of four floats, then the table.
-FIT_TABLE_PATH = Path(__file__).parent / "shader" / "fit_table.json"
-FIT_NBYTES = 48 + 2500 * 16
+# THE A/B BRANCH: the illumination's uniform block (uniforms.wgsl's
+# FitLighting): three rows of four floats, twelve rays, the network's 129
+# rows. The tiers' rays and weights are tiers_fit.py's.
+FIT_TABLE_PATH = Path(__file__).parent / "shader" / "fit_tiers.json"
+FIT_NBYTES = (3 + 12 + 129) * 16
 # The gain on the fitted light (web/soar/renderer.js has the same number).
 FIT_GAIN = 0.29
 # The running mean. It is a feedback loop: this pass's output is the next
@@ -189,16 +190,17 @@ class SoarRenderer:
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self._fit_mc_dummy = self._dummy_volume()
         self._fit_table = json.loads(FIT_TABLE_PATH.read_text())
-        # CLOUDYVIEW_FIT="on,sun,sky,down[,gain]" (each 0 or 1) turns it on
-        # for everything this process renders, witness and the bakers too.
+        # CLOUDYVIEW_FIT="mode,sun,sky,tier[,gain]" sets it for everything
+        # this process renders, witness and the bakers too: mode 0 the
+        # tuned lighting, 1 the baked illumination of tier 1, 2 or 3.
         env = os.environ.get("CLOUDYVIEW_FIT")
         if env:
             parts = env.split(",")
-            on, sun, sky, down = (p == "1" for p in parts[:4])
-            self.set_fit(on=on, sun=sun, sky=sky, down=down,
+            self.set_fit(mode=int(parts[0]), sun=parts[1] == "1",
+                         sky=parts[2] == "1", tier=int(parts[3]),
                          gain=float(parts[4]) if len(parts) > 4 else FIT_GAIN)
         else:
-            self.set_fit(on=False)
+            self.set_fit(mode=0)
 
         self._vol_sampler = device.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
@@ -644,17 +646,20 @@ class SoarRenderer:
             ])
         return self._bind_group
 
-    def set_fit(self, *, on: bool, sun: bool = True, sky: bool = True,
-                down: bool = True, gain: float = FIT_GAIN) -> None:
-        """THE A/B BRANCH: the fitted lighting's switches (uniforms.wgsl's
-        FitLighting): the whole thing, the sun's light, the sky's, and
-        whether the optical depth straight down is used."""
+    def set_fit(self, *, mode: int, sun: bool = True, sky: bool = True,
+                tier: int = 2, gain: float = FIT_GAIN) -> None:
+        """THE A/B BRANCH: the lighting (uniforms.wgsl's FitLighting): 0 the
+        tuned one, 1 the illumination the bake fits with `tier`'s rays.
+        Call it before the first render: the light cache is baked with the
+        tier in force then."""
         t = self._fit_table
+        chosen = t["tiers"][str(tier)]
         block = np.zeros(FIT_NBYTES // 4, np.float32)
-        block[0:4] = (on, sun, sky, down)
-        block[4:8] = (gain, t["view_scale"], t["tau_first"], t["tau_last"])
+        block[0:4] = (mode, sun, sky, tier)
+        block[4:8] = (gain, t["view_scale"], t["open_sky"], 0.0)
         block[8:12] = (1.0, 1.0, 1.0, 0.0)
-        block[12:] = t["table"]
+        block[12:60] = np.asarray(chosen["rays"], np.float32).ravel()
+        block[60:] = chosen["net"]
         self.device.queue.write_buffer(self._fit_buf, 0, block.tobytes())
 
     def _check_scene(self, state: SceneState) -> None:

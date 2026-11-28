@@ -495,8 +495,11 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                     }
                     light = vec2<f32>(exp(-tau_sun) + stored.x, stored.y);
                 } else {
-                    let columns = sample_light_columns(p);
-                    light = fit_light(tau_sun, columns.x, columns.y);
+                    // The device cache's fitted illumination, and the
+                    // direct beam likewise.
+                    let lit = sample_light_fit(p);
+                    light = vec2<f32>(exp(-tau_sun) + lit.x,
+                                      lit.y * fit.params.z);
                 }
                 let sky_tint = u.ambient_tint
                     * (dot(u.cloud_sun, LUMA_WEIGHTS)

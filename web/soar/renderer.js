@@ -226,11 +226,12 @@ fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
 // THE A/B BRANCH (ab-fitted-lighting): four channels, was rg16float. Blue and
 // alpha are the optical depths straight up and straight down.
 const LIGHT_CACHE_FORMAT = "rgba16float";
-// THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
-// FitLighting): three rows of four floats, then a table of 50 x 50 rows. The
-// gain puts the fitted light at the tuned lighting's mean cloud brightness
-// on the congestus still (cloudyview/soar/renderer.py has the same number).
-const FIT_FLOATS = 12 + 2500 * 4;
+// THE A/B BRANCH: the illumination's uniform block (uniforms.wgsl's
+// FitLighting): three rows of four floats, twelve rays, the network's 129
+// rows. The gain puts the first fitted light at the tuned lighting's mean
+// cloud brightness on the congestus still (cloudyview/soar/renderer.py has
+// the same number).
+const FIT_FLOATS = (3 + 12 + 129) * 4;
 const FIT_GAIN = 0.29;
 /** The lighting method the bake is compiled with; see _bakePipeline. */
 const BAKE_LIGHTING = Object.freeze({ lightCache: false });
@@ -351,8 +352,9 @@ export class Renderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this._fitBlock = new Float32Array(FIT_FLOATS);
-    this.fit = { mode: 0, sun: true, sky: true, down: true,
+    this.fit = { mode: 1, sun: true, sky: true, tier: 2,
                  gain: FIT_GAIN, loaded: false, offline: null };
+    this._fitTiers = null;
     this._fitMcTex = null;
     this._fitBlock.set([1, 1, 1, 0], 8);
 
@@ -627,12 +629,9 @@ export class Renderer {
   async init() {
     this._shaderModules.push(this._module(this._shaderSpec()));
 
-    // THE A/B BRANCH: the fitted lighting's table, beside the shader files.
-    const fitTable = await (await fetch(
-      new URL("./shader/fit_table.json", import.meta.url))).json();
-    this._fitBlock.set([fitTable.view_scale, fitTable.tau_first,
-                        fitTable.tau_last], 5);
-    this._fitBlock.set(fitTable.table, 12);
+    // THE A/B BRANCH: the tiers' rays and networks, beside the shader files.
+    this._fitTiers = await (await fetch(
+      new URL("./shader/fit_tiers.json", import.meta.url))).json();
     this.fit.loaded = true;
     this.setFit();
 
@@ -756,19 +755,27 @@ export class Renderer {
   }
 
   /**
-   * THE A/B BRANCH: change the lighting's switches (`mode`: 0 the tuned
-   * lighting, 1 the fitted one, 2 the offline cache; `sun`, `sky`, `down`,
-   * `gain`; those not named stay) and start the picture again. Returns the
-   * switches as they now are.
+   * THE A/B BRANCH: change the lighting's switches and start the picture
+   * again: `mode` (0 the tuned lighting, 1 the illumination this device
+   * bakes, 2 the offline cache), `tier` (1, 2 or 3: the rays the bake fits
+   * with), `sun`, `sky`, `gain`. Those not named stay. A new tier starts
+   * the light cache's bake again. Returns the switches as they now are.
    */
   setFit(patch = {}) {
+    const tierBefore = this.fit.tier;
     Object.assign(this.fit, patch);
     const f = this.fit;
-    if (f.mode === 2 && !f.offline) f.mode = 0;   // no offline cache here
+    if (f.mode === 2 && !f.offline) f.mode = 1;   // no offline cache here
     const block = this._fitBlock;
-    block.set([f.mode, f.sun ? 1 : 0, f.sky ? 1 : 0, f.down ? 1 : 0,
-               f.gain], 0);
+    block.set([f.mode, f.sun ? 1 : 0, f.sky ? 1 : 0, f.tier, f.gain], 0);
+    const tiers = this._fitTiers;
+    if (tiers) {
+      block.set([tiers.view_scale, tiers.open_sky], 5);
+      block.set(tiers.tiers[f.tier].rays.flat(), 12);
+      block.set(tiers.tiers[f.tier].net, 60);
+    }
     this.device.queue.writeBuffer(this.fitBuf, 0, block);
+    if (f.tier !== tierBefore) this.invalidateLightCache();
     this._resetAccumulation();
     return { ...f };
   }

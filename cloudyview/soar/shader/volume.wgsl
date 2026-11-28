@@ -154,10 +154,10 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return sample_light_cache_all(p).rg;
 }
 
-// THE A/B BRANCH: the cache's other two channels, the optical depth straight
-// up and straight down from p to the box's faces (column_tau), which the
-// fitted lighting reads.
-fn sample_light_columns(p: vec3<f32>) -> vec2<f32> {
+// THE A/B BRANCH: the cache's other two channels, the illumination the bake
+// fitted: the sun's scalar flux without its direct beam, and the sky's as a
+// share of the open sky's (fit_illumination).
+fn sample_light_fit(p: vec3<f32>) -> vec2<f32> {
     return sample_light_cache_all(p).ba;
 }
 
