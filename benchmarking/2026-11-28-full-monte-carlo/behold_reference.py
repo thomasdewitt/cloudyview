@@ -78,6 +78,11 @@ def main():
     ap.add_argument("--passes", type=int, default=64)
     ap.add_argument("--spp-per-pass", type=int, default=16)
     ap.add_argument("--transmittance-rr", type=float, default=0.1)
+    ap.add_argument("--peak-by-shadow", action="store_true",
+                    help="the reference gathers the forward peak by its "
+                         "shadow rays (local_majorant's peak_by_shadow, "
+                         "with sky_by_escape), and the functions' rests "
+                         "are written out for the tracer to do the same")
     ap.add_argument("--scene-only", action="store_true")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -183,6 +188,13 @@ def main():
         np.save(args.out / "ice_fraction.npy", ice)
     else:
         phase = table(node)
+    if args.peak_by_shadow:
+        from cloudyview import phase as tables
+        np.save(args.out / "phase_rest.npy", unit(tables.cosine_table(
+            *tables.liquid_rest())))
+        if ice is not None:
+            np.save(args.out / "phase_ice_rest.npy", unit(tables.cosine_table(
+                *tables.ice_rest())))
 
     ocean = sd["ocean"]["to_world"].matrix if "ocean" in sd else None
     scene = {
@@ -202,6 +214,8 @@ def main():
         "sea_reflectance": vc["ocean_reflectance"],
         "crop": args.crop, "ice_as_liquid": bool(has_ice and not mixed),
         "mixed_phase": bool(ice is not None),
+        "peak_by_shadow": bool(args.peak_by_shadow),
+        "peak_share": 0.5 if args.peak_by_shadow else 0.0,
         "albedo": 0.9999, "transmittance_rr": args.transmittance_rr,
         "turbidity": vc["turbidity"],
     }
@@ -219,7 +233,9 @@ def main():
     sigma_scene = (sigma * vc["extinction_multiplier"] * scale).astype(np.float32)
     scn, integrator = local_majorant.build(
         sd, sigma_scene, brick=4, max_depth=MAX_DEPTH, rr_depth=-1,
-        transmittance_rr=args.transmittance_rr)
+        transmittance_rr=args.transmittance_rr,
+        **({"sky_by_escape": True, "peak_by_shadow": True}
+           if args.peak_by_shadow else {}))
     total = None
     total_lum_sq = None
     t0 = time.perf_counter()

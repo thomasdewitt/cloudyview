@@ -33,6 +33,12 @@ WORKGROUP = 64
 # the GPU has threads to run, so that it is never short of work, and few
 # enough that their state (128 bytes each) is small.
 DEFAULT_LANES = 1 << 20
+# How far along a ray the sea reaches when the caller does not say (m). Far
+# enough that what lies beyond it, a sliver under the horizon where the
+# shader shows the horizon's sky, is under a thousandth of a radian from
+# any cloud, and near enough that a float32 position there still means
+# something.
+DEFAULT_SEA_RANGE_M = 1e7
 # The most tickets in one round. The ticket counter is 32 bits and every
 # lane runs it one past the end.
 MAX_ROUND_TICKETS = 1 << 31
@@ -402,9 +408,8 @@ class PathTracer:
         the mean. `lanes` is the paths
         in flight at once and `steps` the tracker steps each takes in one
         dispatch; neither changes a sample. `sea_range_m` is how far along
-        a ray the sea reaches before it gives way to the sky's horizon; the
-        default is a hundred times the box's larger half-width, the size of
-        the sea behold lays out. With `time_limit_s` the
+        a ray the sea reaches before it gives way to the sky's horizon
+        (DEFAULT_SEA_RANGE_M). With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
         every pixel had its `spp`; `progress(samples_done, lanes_resting,
         seconds)` is called after each batch.
@@ -472,8 +477,8 @@ class PathTracer:
         ints[25] = nodes.get("ice_rest", 0)
         params[26] = self._peak_share
         params[27] = 1.0 - albedo * self._peak_share
-        params[22] = (100.0 * 0.5 * float(box[:2].max())
-                      if sea_range_m is None else sea_range_m)
+        params[22] = (DEFAULT_SEA_RANGE_M if sea_range_m is None
+                      else sea_range_m)
         if not 0.0 <= aim < 1.0:
             raise ValueError(f"aim is in [0, 1); got {aim}")
         params[23] = aim

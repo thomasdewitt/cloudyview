@@ -77,6 +77,11 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--weight-roulette", type=float, default=0.0)
     ap.add_argument("--lanes", type=int, default=1 << 20)
+    ap.add_argument("--sea-range", type=float, default=None,
+                    help="metres along a ray that the sea reaches; beyond "
+                         "it the tracer sees the horizon's sky, where "
+                         "behold, whose sea is 100 box half-widths, sees "
+                         "black")
     ap.add_argument("--save", action="store_true")
     args = ap.parse_args()
 
@@ -88,16 +93,24 @@ def main():
     pt.upload_volume(sigma, brick=args.brick,
                      ice_fraction=(np.load(args.case / "ice_fraction.npy")
                                    if mixed else None))
-    # behold's functions as behold reads them: evenly spaced in the cosine.
-    pt.set_phase(phase_table_from_cosines(np.load(args.case / "phase.npy")),
-                 phase_table_from_cosines(np.load(args.case / "phase_ice.npy"))
-                 if mixed else None)
+    # behold's functions as it hands them to Mitsuba: evenly spaced in the
+    # cosine. With peak_by_shadow, the rests the same way.
+    def table(name):
+        return phase_table_from_cosines(np.load(args.case / name))
+    rests = {}
+    if sc.get("peak_by_shadow"):
+        rests = {"liquid_rest": table("phase_rest.npy"),
+                 "ice_rest": table("phase_ice_rest.npy") if mixed else None,
+                 "peak_share": sc["peak_share"]}
+    pt.set_phase(table("phase.npy"), table("phase_ice.npy") if mixed else None,
+                 **rests)
     pt.set_sky(np.load(args.case / "sky.npy"))
     r = pt.render(state, view, spp=args.spp,
                   sun_irradiance=sc["sun_irradiance"], albedo=sc["albedo"],
                   shadow_roulette=sc["transmittance_rr"],
                   weight_roulette=args.weight_roulette, seed=args.seed,
                   lanes=args.lanes,
+                  sea_range_m=args.sea_range,
                   steps=args.steps)
     n = float(r.samples.sum(dtype=np.int64))
     print(f"{args.case.name}: {args.spp} spp, brick {args.brick}, "

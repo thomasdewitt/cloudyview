@@ -135,6 +135,36 @@ the shadow rays, behold's sky as a table.
 behold's local-majorant integrator on the congestus still the night before
 (old tables, no levers): 2.3e6 paths / s.
 
+## 7. Like for like on the corrected tables
+
+Both tracers with the corrected phase functions and the forward peak by
+the shadow rays (behold: `local_majorant` at `a4e5d00`, `sky_by_escape` and
+`peak_by_shadow`), the scene pinned as in section 2, the TWP-ICE demo
+cropped to 128 x 128 columns from below, 1024 spp each, 1360 scatterings a
+path:
+
+| | tracer / behold over cloud | per-pixel z rms | 8 x 8 block z rms | seconds, behold / tracer |
+|---|---|---|---|---|
+| ice scattered as liquid | 0.9995 +- 0.0009 (R, G, B: 0.9994, 0.9996, 0.9996) | 1.006 | 0.951 | 226 / 45 |
+| liquid and ice mixed by the ice fraction | 1.0000 +- 0.0009 | 1.007 | 0.954 | 303 / 59 |
+
+That is with the tracer's sea reaching far. With the sea ending at behold's
+100 box half-widths the tracer read 1.0061 +- 0.0009 (R, G, B: 1.0069,
+1.0062, 1.0039), on the liquid scene and the mixed-phase one alike: beyond
+the sea's edge the tracer shows the horizon's sky and behold shows black,
+and that sliver under the horizon is 0.6% of the light under this cloud.
+The tracer's default range is now 1e7 m, where the sliver is nothing. (The
+mixed-phase scene is a weak test of the ice mix: the ice in this crop is
+above what the view from below shows, and the two scenes' results agree to
+three digits.)
+
+The full congestus stills of the two tracers, each with its own scene
+(behold: mirrored box faces, Gaussian film filter, cosine tables, its
+finite sea; the tracer: tapered faces, box filter, angle tables, and at the
+time the short sea range), by optical-depth band on behold's map, tracer /
+behold: 1.006 (0.1-1), 1.014 (1-10), 1.000 (10-100), 0.987 (100+). Not
+attributed band by band.
+
 ## Regenerating
 
     uv run python benchmarking/2026-11-28-full-monte-carlo/analytic_checks.py
