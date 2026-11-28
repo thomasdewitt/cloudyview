@@ -15,9 +15,13 @@ al., effective radius 30 um, at the database's own 498 angles (0.01 degrees
 apart near forward). `IceP11.txt` holds the angles beside the values; g is
 0.80.
 
-Both are returned forward angle first, in grey (luminance weights on the
-colour channels), as (angles in degrees, values). The values' scale is
-arbitrary: a reader normalises.
+Both are returned forward angle first, as (angles in degrees, values), for
+one colour channel or in grey (luminance weights on the three). The values'
+scale is arbitrary: a reader normalises.
+
+A reader that wants a function evenly spaced in the scattering cosine
+(Mitsuba's `tabphase`) takes it from cosine_table(), which says how the
+forward peak survives the change of grid.
 """
 
 from functools import lru_cache
@@ -28,6 +32,19 @@ import numpy as np
 TABLE_DIR = Path(__file__).resolve().parent / "Mie_tables"
 LUMINANCE = np.array((0.2126, 0.7152, 0.0722))
 LIQUID_PEAK_WEIGHT = 0.5
+CHANNELS = ("R", "G", "B", "gray")
+# Nodes of a cosine_table: 2^16 intervals, the first of them 0.3 degrees of
+# angle at the forward end.
+COSINE_NODES = 65537
+
+
+def _channel(rgb: np.ndarray, channel: str) -> np.ndarray:
+    """One column of an (angles, 3) table, or its luminance."""
+    if channel not in CHANNELS:
+        raise ValueError(f"channel must be one of {CHANNELS}; got {channel!r}")
+    if channel == "gray":
+        return rgb @ LUMINANCE
+    return rgb[:, "RGB".index(channel)]
 
 
 def sphere_integral(angles_deg, values) -> float:
@@ -51,10 +68,12 @@ def asymmetry(angles_deg, values) -> float:
 
 
 @lru_cache(maxsize=None)
-def liquid_phase():
-    """(angles, values) of the liquid phase function, forward first."""
+def liquid_phase(channel: str = "gray"):
+    """(angles, values) of the liquid phase function, forward first. The
+    peak is one table for every channel; the rest has three."""
     peak = np.loadtxt(TABLE_DIR / "Mie0_normalized.txt")[::-1]
-    rest = np.loadtxt(TABLE_DIR / "MiePF3_normalized.txt")[::-1] @ LUMINANCE
+    rest = _channel(np.loadtxt(TABLE_DIR / "MiePF3_normalized.txt")[::-1],
+                    channel)
     if peak.shape != (1801,) or rest.shape != (1801,):
         raise ValueError("the liquid Mie tables are 1801 values, one per "
                          "0.1 degree; these are not")
@@ -66,10 +85,42 @@ def liquid_phase():
 
 
 @lru_cache(maxsize=None)
-def ice_phase():
+def ice_phase(channel: str = "gray"):
     """(angles, values) of the ice phase function, forward first."""
     table = np.loadtxt(TABLE_DIR / "IceP11.txt")
     angles = table[:, 0]
     if angles[0] != 0.0 or angles[-1] != 180.0 or np.any(np.diff(angles) <= 0):
         raise ValueError("IceP11.txt's angles must rise from 0 to 180 degrees")
-    return angles, table[:, 1:4] @ LUMINANCE
+    return angles, _channel(table[:, 1:4], channel)
+
+
+def cosine_table(angles_deg, values, nodes: int = COSINE_NODES) -> np.ndarray:
+    """The function at `nodes` values evenly spaced in the scattering cosine
+    from -1 (backward) to 1 (forward): the grid Mitsuba's `tabphase` reads,
+    in the order it reads it.
+
+    Each value is the function's mean over the node's own interval of
+    cosine (half an interval at the two ends), not its value at the node.
+    Read back as linear between nodes, the result has the original's
+    integral exactly, and so the forward peak keeps its energy although a
+    grid even in cosine cannot draw its shape: the peak is a fraction of a
+    degree wide, and the first interval at the forward end is 0.3 degrees.
+    """
+    x = 2.0 * np.sin(0.5 * np.radians(np.asarray(angles_deg, np.float64))) ** 2
+    v = np.asarray(values, np.float64)
+    if abs(x[0]) > 1e-12 or abs(x[-1] - 2.0) > 1e-9 or np.any(np.diff(x) <= 0):
+        raise ValueError("the angles must rise from 0 to 180 degrees")
+    h = np.diff(x)
+    whole = np.concatenate(([0.0], np.cumsum(0.5 * (v[1:] + v[:-1]) * h)))
+
+    def integral_to(at):
+        """The integral of the function from x = 0 (forward) to `at`."""
+        i = np.clip(np.searchsorted(x, at, side="right") - 1, 0, x.size - 2)
+        d = at - x[i]
+        return whole[i] + v[i] * d + (v[i + 1] - v[i]) * d * d / (2.0 * h[i])
+
+    step = 2.0 / (nodes - 1)
+    centre = np.linspace(2.0, 0.0, nodes)          # backward first
+    lo = np.clip(centre - 0.5 * step, 0.0, 2.0)
+    hi = np.clip(centre + 0.5 * step, 0.0, 2.0)
+    return (integral_to(hi) - integral_to(lo)) / (hi - lo)

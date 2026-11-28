@@ -5,7 +5,7 @@ Features:
 - Physically-based sky models (Preetham sunsky)
 - Optional ocean surface with waves
 - Proper atmospheric perspective
-- Accurate Mie scattering phase functions with dual-table importance sampling
+- Tabulated phase functions for liquid and ice (cloudyview.phase)
 """
 
 import os
@@ -35,152 +35,25 @@ except ImportError:
     raise RuntimeError("Mitsuba 3 is required for radiative transfer rendering but was not found")
 
 
-def load_mie_phase_tables(channel: Literal['R', 'G', 'B', 'gray'] = 'gray'):
+def phase_values(kind: Literal['liquid', 'ice'],
+                 channel: Literal['R', 'G', 'B', 'gray'] = 'gray') -> str:
+    """A cloud phase function as Mitsuba's `tabphase` takes it: values
+    evenly spaced in the scattering cosine, backward first, comma-separated.
+
+    The functions are cloudyview.phase's, which are tabulated by angle (the
+    liquid one at 0.1 degree steps, the ice one at its database's uneven
+    498, both forward first); phase.cosine_table puts one on tabphase's
+    grid. Handing tabphase the angle tables as they are stored is what
+    behold did until 2026-11-28: it widened the liquid forward peak
+    (a true 1 degree was rendered at 8.5) and turned the ice function back
+    to front.
     """
-    Load Mie scattering phase function tables from Bouthors (2008) thesis.
-
-    Returns forward peak (Mie0) and rest of distribution (MiePF3) as comma-separated strings
-    for use with Mitsuba's tabphase plugin.
-
-    Parameters
-    ----------
-    channel : {'R', 'G', 'B', 'gray'}
-        Which wavelength channel to use. MiePF3 has RGB values, Mie0 is monochrome.
-        'gray' uses luminance-weighted average of RGB.
-
-    Returns
-    -------
-    mie0_str : str
-        Forward peak phase function values (comma-separated)
-    mie_pf3_str : str
-        Rest of distribution phase function values (comma-separated)
-
-    References
-    ----------
-    Antoine Bouthors (2008) - "Real-time realistic rendering of clouds"
-    PhD Thesis, Université Grenoble I - Joseph Fourier
-    https://theses.hal.science/tel-00319974
-    """
-    # Find the Mie_tables directory relative to this module
-    module_dir = Path(__file__).parent
-    mie_dir = module_dir / 'Mie_tables'
-
-    # Load normalized tables
-    mie0_path = mie_dir / 'Mie0_normalized.txt'
-    mie_pf3_path = mie_dir / 'MiePF3_normalized.txt'
-
-    if not mie0_path.exists() or not mie_pf3_path.exists():
-        raise FileNotFoundError(
-            f"Mie phase function tables not found in {mie_dir}. "
-            "Expected Mie0_normalized.txt and MiePF3_normalized.txt"
-        )
-
-    mie0 = np.loadtxt(mie0_path)
-    mie_pf3 = np.loadtxt(mie_pf3_path)
-
-    # Select channel for MiePF3 (RGB)
-    if channel == 'R':
-        mie_pf3_values = mie_pf3[:, 0]
-    elif channel == 'G':
-        mie_pf3_values = mie_pf3[:, 1]
-    elif channel == 'B':
-        mie_pf3_values = mie_pf3[:, 2]
-    elif channel == 'gray':
-        # Luminance weights: R=0.2126, G=0.7152, B=0.0722
-        mie_pf3_values = (0.2126 * mie_pf3[:, 0] +
-                          0.7152 * mie_pf3[:, 1] +
-                          0.0722 * mie_pf3[:, 2])
-    else:
-        raise ValueError(f"channel must be 'R', 'G', 'B', or 'gray', got {channel}")
-
-    # Convert to comma-separated strings for Mitsuba tabphase
-    mie0_str = ','.join(map(str, mie0))
-    mie_pf3_str = ','.join(map(str, mie_pf3_values))
-
-    return mie0_str, mie_pf3_str
-
-
-def load_ice_phase_tables(channel: Literal['R', 'G', 'B', 'gray'] = 'gray'):
-    """
-    Load ice crystal scattering phase function tables.
-
-    Ice phase tables must exist in Mie_tables/ as
-    IceMie0_normalized.txt and IceMiePF3_normalized.txt.
-
-    Parameters
-    ----------
-    channel : {'R', 'G', 'B', 'gray'}
-        Which wavelength channel to use (for future compatibility)
-
-    Returns
-    -------
-    ice_mie0_str : str
-        Forward peak phase function values (comma-separated)
-    ice_mie_pf3_str : str
-        Rest of distribution phase function values (comma-separated)
-
-    References
-    ----------
-    Ice scattering properties from Yang et al. (2000, 2013) databases
-    """
-    # Find the Mie_tables directory relative to this module
-    module_dir = Path(__file__).parent
-    mie_dir = module_dir / 'Mie_tables'
-
-    # Check that ice tables exist
-    ice_mie0_path = mie_dir / 'IceMie0_normalized.txt'
-    ice_mie_pf3_path = mie_dir / 'IceMiePF3_normalized.txt'
-    if not ice_mie0_path.exists() or not ice_mie_pf3_path.exists():
-        raise FileNotFoundError(
-            f"Ice Mie phase tables not found in {mie_dir}. "
-            "Expected IceMie0_normalized.txt and IceMiePF3_normalized.txt"
-        )
-
-    # Load ice tables
-    ice_mie0 = np.loadtxt(ice_mie0_path)
-    ice_mie_pf3 = np.loadtxt(ice_mie_pf3_path)
-
-    # Handle channel selection for IceMie0
-    # Ice tables may have RGB columns (unlike liquid which is monochrome)
-    if ice_mie0.ndim == 2:
-        # RGB format - select channel
-        if channel == 'R':
-            ice_mie0_values = ice_mie0[:, 0]
-        elif channel == 'G':
-            ice_mie0_values = ice_mie0[:, 1]
-        elif channel == 'B':
-            ice_mie0_values = ice_mie0[:, 2]
-        elif channel == 'gray':
-            # Luminance weights: R=0.2126, G=0.7152, B=0.0722
-            ice_mie0_values = (0.2126 * ice_mie0[:, 0] +
-                               0.7152 * ice_mie0[:, 1] +
-                               0.0722 * ice_mie0[:, 2])
-        else:
-            raise ValueError(f"channel must be 'R', 'G', 'B', or 'gray', got {channel}")
-    else:
-        # Monochrome format - use directly
-        ice_mie0_values = ice_mie0
-
-    # Select channel for IceMiePF3 (RGB)
-    if channel == 'R':
-        ice_mie_pf3_values = ice_mie_pf3[:, 0]
-    elif channel == 'G':
-        ice_mie_pf3_values = ice_mie_pf3[:, 1]
-    elif channel == 'B':
-        ice_mie_pf3_values = ice_mie_pf3[:, 2]
-    elif channel == 'gray':
-        # Luminance weights: R=0.2126, G=0.7152, B=0.0722
-        ice_mie_pf3_values = (0.2126 * ice_mie_pf3[:, 0] +
-                              0.7152 * ice_mie_pf3[:, 1] +
-                              0.0722 * ice_mie_pf3[:, 2])
-    else:
-        raise ValueError(f"channel must be 'R', 'G', 'B', or 'gray', got {channel}")
-
-    # Convert to comma-separated strings for Mitsuba tabphase
-    ice_mie0_str = ','.join(map(str, ice_mie0_values))
-    ice_mie_pf3_str = ','.join(map(str, ice_mie_pf3_values))
-
-    return ice_mie0_str, ice_mie_pf3_str
+    from . import phase
+    tables = {'liquid': phase.liquid_phase, 'ice': phase.ice_phase}
+    if kind not in tables:
+        raise ValueError(f"kind must be 'liquid' or 'ice'; got {kind!r}")
+    angles, values = tables[kind](channel)
+    return ','.join(repr(float(v)) for v in phase.cosine_table(angles, values))
 
 
 def look_at_world_up(origin, target, fallback_up=(0, 1, 0), world_up=(0, 0, 1)):
@@ -380,7 +253,7 @@ def sun_direction_to_sun(azimuth_deg=0.0, elevation_deg=90.0):
 
 
 def create_mitsuba_scene(sigma_ext, dx, dy, dz, camera_config, spp=256,
-                        use_mie_phase=True, mie_channel='gray', mie_blend_weight=0.5,
+                        use_mie_phase=True, mie_channel='gray',
                         wavelength_nm=None, ice_fraction=None,
                         ar_x=None, ar_y=None, height_z=None, verbose=True):
     """
@@ -409,10 +282,6 @@ def create_mitsuba_scene(sigma_ext, dx, dy, dz, camera_config, spp=256,
         Must be True. Henyey-Greenstein fallback has been removed.
     mie_channel : {'R', 'G', 'B', 'gray'}
         Wavelength channel for Mie phase function (only used if use_mie_phase=True)
-    mie_blend_weight : float
-        Blend weight for dual-table importance sampling (0-1). Controls sampling balance
-        between forward peak (weight) and rest of distribution (1-weight). Default 0.5
-        ensures equal sampling of both regions despite strong forward peak.
     wavelength_nm : float, optional
         Wavelength in nanometers for spectral rendering. If specified, sets sensor to
         render at this specific wavelength. Used for RGB channel rendering.
@@ -576,44 +445,14 @@ def create_mitsuba_scene(sigma_ext, dx, dy, dz, camera_config, spp=256,
         )
         ice_fraction_grid = mi.VolumeGrid(ice_fraction_data)
 
-        # Load liquid water Mie tables
-        mie0_str, mie_pf3_str = load_mie_phase_tables(channel=mie_channel)
-
-        # Load ice Mie tables (required)
-        ice_mie0_str, ice_mie_pf3_str = load_ice_phase_tables(channel=mie_channel)
-
-        # Create liquid phase (dual-table blended)
-        liquid_phase = {
-            'type': 'blendphase',
-            'weight': mie_blend_weight,
-            'phase_0': {
-                'type': 'tabphase',
-                'values': mie_pf3_str
-            },
-            'phase_1': {
-                'type': 'tabphase',
-                'values': mie0_str
-            }
-        }
-
-        # Create ice phase (dual-table blended)
-        ice_phase = {
-            'type': 'blendphase',
-            'weight': mie_blend_weight,
-            'phase_0': {
-                'type': 'tabphase',
-                'values': ice_mie_pf3_str
-            },
-            'phase_1': {
-                'type': 'tabphase',
-                'values': ice_mie0_str
-            }
-        }
+        liquid_phase = {'type': 'tabphase',
+                        'values': phase_values('liquid', mie_channel)}
+        ice_phase = {'type': 'tabphase',
+                     'values': phase_values('ice', mie_channel)}
 
         if verbose:
-            print(f"  Liquid phase: Mie tables (channel={mie_channel})")
-            print(f"  Ice phase: Mie tables (channel={mie_channel})")
-            print(f"  Spatially-varying blend via ice fraction grid")
+            print(f"  Liquid and ice phase tables (channel={mie_channel}), "
+                  "mixed by the ice fraction grid")
 
         # Spatially-varying blend between liquid and ice
         scene_dict['cloud']['interior']['phase'] = {
@@ -629,23 +468,12 @@ def create_mitsuba_scene(sigma_ext, dx, dy, dz, camera_config, spp=256,
         }
 
     else:
-        # Liquid-only with Mie scattering tables from Bouthors (2008)
-        mie0_str, mie_pf3_str = load_mie_phase_tables(channel=mie_channel)
+        # Liquid only: Bouthors' (2008) Mie function.
         if verbose:
-            print(f"  Using Mie phase function (channel={mie_channel}, blend_weight={mie_blend_weight:.2f})")
-
-        # Dual-table blended phase function for efficient importance sampling
+            print(f"  Liquid phase table (channel={mie_channel})")
         scene_dict['cloud']['interior']['phase'] = {
-            'type': 'blendphase',
-            'weight': mie_blend_weight,  # Balance between peak and rest sampling
-            'phase_0': {  # Rest of distribution (sideways/backward)
-                'type': 'tabphase',
-                'values': mie_pf3_str
-            },
-            'phase_1': {  # Forward peak
-                'type': 'tabphase',
-                'values': mie0_str
-            }
+            'type': 'tabphase',
+            'values': phase_values('liquid', mie_channel),
         }
 
     if camera_inside:

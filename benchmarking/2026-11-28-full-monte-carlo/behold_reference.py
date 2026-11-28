@@ -21,9 +21,14 @@ problem:
   WGSL tracer's uniform draw over the pixel;
 - with --ice-as-liquid, the ice's extinction is kept and scattered with the
   liquid phase function. Without it a field with ice is rendered as behold
-  renders it, the two phase functions mixed by the ice fraction, and the
-  ice function is written out as behold reads it (which is backward: see
-  the 2026-11-28 notes), so that the tracer can be given the same one.
+  renders it, the two phase functions mixed by the ice fraction.
+
+The phase functions written out are the ones the checkout's behold hands
+Mitsuba, read back from its scene: values evenly spaced in the scattering
+cosine, backward first. A behold from before 2026-11-28 builds each from
+two tables mixed half and half (and has the ice one back to front); a later
+one hands over cloudyview.phase's. Either way the tracer is given the same
+function the reference used.
 
 It writes scene.json (the box, camera, sun and sea in metres and degrees),
 sigma.npy (m^-1), phase.npy (behold's phase function at its table's nodes),
@@ -156,24 +161,28 @@ def main():
     sun_dir = np.array(emitter["sun_direction"], np.float64)
     sun_dir /= np.linalg.norm(sun_dir)
 
-    mie0, pf3 = rt.load_mie_phase_tables(channel="gray")
-    v_peak = np.array([float(x) for x in mie0.split(",")])
-    v_rest = np.array([float(x) for x in pf3.split(",")])
-
     def unit(v):
         h = 2.0 / (v.size - 1)
         return v / (2 * math.pi * 0.5 * (v[1:] + v[:-1]).sum() * h)
-    blend = sd["cloud"]["interior"]["phase"]
+
+    def table(node):
+        """The function a phase node of behold's scene dict stands for, on
+        tabphase's grid: a tabphase's own values, or a fixed-weight mix of
+        two tables of one length."""
+        if node["type"] == "tabphase":
+            return unit(np.array([float(x) for x in node["values"].split(",")]))
+        if node["type"] == "blendphase" and isinstance(node["weight"], float):
+            w = node["weight"]
+            return (1.0 - w) * table(node["phase_0"]) + w * table(node["phase_1"])
+        raise ValueError(f"cannot tabulate a {node['type']} phase node")
+
+    node = sd["cloud"]["interior"]["phase"]
     if ice is not None:
-        blend = blend["phase_0"]             # the liquid half of the mix
-    w = float(blend["weight"])
-    phase = (1.0 - w) * unit(v_rest) + w * unit(v_peak)
-    if ice is not None:
-        i0, i3 = rt.load_ice_phase_tables(channel="gray")
-        phase_ice = ((1.0 - w) * unit(np.array([float(x) for x in i3.split(",")]))
-                     + w * unit(np.array([float(x) for x in i0.split(",")])))
-        np.save(args.out / "phase_ice.npy", phase_ice)
+        phase = table(node["phase_0"])       # liquid where the weight is 0
+        np.save(args.out / "phase_ice.npy", table(node["phase_1"]))
         np.save(args.out / "ice_fraction.npy", ice)
+    else:
+        phase = table(node)
 
     ocean = sd["ocean"]["to_world"].matrix if "ocean" in sd else None
     scene = {
@@ -194,7 +203,7 @@ def main():
         "crop": args.crop, "ice_as_liquid": bool(has_ice and not mixed),
         "mixed_phase": bool(ice is not None),
         "albedo": 0.9999, "transmittance_rr": args.transmittance_rr,
-        "turbidity": vc["turbidity"], "phase_blend_weight": w,
+        "turbidity": vc["turbidity"],
     }
     np.save(args.out / "sigma.npy", sigma)
     np.save(args.out / "phase.npy", phase)
