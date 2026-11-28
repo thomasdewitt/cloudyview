@@ -50,7 +50,7 @@ LIGHT_CACHE_FORMAT = "rgba16float"   # THE A/B BRANCH: was rg16float
 # THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
 # FitLighting): two rows of four floats, then the table.
 FIT_TABLE_PATH = Path(__file__).parent / "shader" / "fit_table.json"
-FIT_NBYTES = 32 + 2500 * 16
+FIT_NBYTES = 48 + 2500 * 16
 # The gain on the fitted light (web/soar/renderer.js has the same number).
 FIT_GAIN = 0.29
 # The running mean. It is a feedback loop: this pass's output is the next
@@ -187,6 +187,7 @@ class SoarRenderer:
         self._fit_buf = device.create_buffer(
             size=FIT_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self._fit_mc_dummy = self._dummy_volume()
         self._fit_table = json.loads(FIT_TABLE_PATH.read_text())
         # CLOUDYVIEW_FIT="on,sun,sky,down[,gain]" (each 0 or 1) turns it on
         # for everything this process renders, witness and the bakers too.
@@ -393,6 +394,7 @@ class SoarRenderer:
             {"binding": 8, "visibility": vis, "texture": tex3d},
             {"binding": 9, "visibility": vis,
              "buffer": {"type": "uniform"}},
+            {"binding": 10, "visibility": vis, "texture": tex3d},
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
@@ -636,6 +638,9 @@ class SoarRenderer:
                 {"binding": 8, "resource": self._ice_frac_tex.create_view()},
                 {"binding": 9, "resource": {"buffer": self._fit_buf,
                                             "offset": 0, "size": FIT_NBYTES}},
+                # The offline cache is the browser's to load; a stand-in.
+                {"binding": 10,
+                 "resource": self._fit_mc_dummy.create_view()},
             ])
         return self._bind_group
 
@@ -648,7 +653,8 @@ class SoarRenderer:
         block = np.zeros(FIT_NBYTES // 4, np.float32)
         block[0:4] = (on, sun, sky, down)
         block[4:8] = (gain, t["view_scale"], t["tau_first"], t["tau_last"])
-        block[8:] = t["table"]
+        block[8:12] = (1.0, 1.0, 1.0, 0.0)
+        block[12:] = t["table"]
         self.device.queue.write_buffer(self._fit_buf, 0, block.tobytes())
 
     def _check_scene(self, state: SceneState) -> None:

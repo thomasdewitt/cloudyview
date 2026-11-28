@@ -227,10 +227,10 @@ fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
 // alpha are the optical depths straight up and straight down.
 const LIGHT_CACHE_FORMAT = "rgba16float";
 // THE A/B BRANCH: the fitted lighting's uniform block (uniforms.wgsl's
-// FitLighting): two rows of four floats, then a table of 50 x 50 rows. The
+// FitLighting): three rows of four floats, then a table of 50 x 50 rows. The
 // gain puts the fitted light at the tuned lighting's mean cloud brightness
 // on the congestus still (cloudyview/soar/renderer.py has the same number).
-const FIT_FLOATS = 8 + 2500 * 4;
+const FIT_FLOATS = 12 + 2500 * 4;
 const FIT_GAIN = 0.29;
 /** The lighting method the bake is compiled with; see _bakePipeline. */
 const BAKE_LIGHTING = Object.freeze({ lightCache: false });
@@ -351,8 +351,10 @@ export class Renderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this._fitBlock = new Float32Array(FIT_FLOATS);
-    this.fit = { on: false, sun: true, sky: true, down: true,
-                 gain: FIT_GAIN, loaded: false };
+    this.fit = { mode: 0, sun: true, sky: true, down: true,
+                 gain: FIT_GAIN, loaded: false, offline: null };
+    this._fitMcTex = null;
+    this._fitBlock.set([1, 1, 1, 0], 8);
 
     this.uniformBuf = device.createBuffer({
       label: "soar-uniforms",
@@ -402,6 +404,8 @@ export class Renderer {
         { binding: 8, visibility: rayVis,
           texture: { sampleType: "float", viewDimension: "3d" } },
         { binding: 9, visibility: rayVis, buffer: {} },
+        { binding: 10, visibility: rayVis,
+          texture: { sampleType: "float", viewDimension: "3d" } },
       ],
     });
     // Group 1: the surface pre-pass's targets — the final surface, which
@@ -628,7 +632,7 @@ export class Renderer {
       new URL("./shader/fit_table.json", import.meta.url))).json();
     this._fitBlock.set([fitTable.view_scale, fitTable.tau_first,
                         fitTable.tau_last], 5);
-    this._fitBlock.set(fitTable.table, 8);
+    this._fitBlock.set(fitTable.table, 12);
     this.fit.loaded = true;
     this.setFit();
 
@@ -704,20 +708,65 @@ export class Renderer {
         { binding: 8, resource:
             scene.iceView ?? this._iceDummy.createView() },
         { binding: 9, resource: { buffer: this.fitBuf } },
+        { binding: 10, resource:
+            (this._fitMcTex ?? this._lightTauDummy).createView() },
       ],
     });
   }
 
   /**
-   * THE A/B BRANCH: change the fitted lighting's switches (`on`, `sun`,
-   * `sky`, `down`, `gain`; those not named stay) and start the picture
-   * again. Returns the switches as they now are.
+   * THE A/B BRANCH: the demo's offline light cache, if it has one
+   * (light_mc.json and light_mc.bin beside its volume; see
+   * benchmarking/2026-11-28-full-monte-carlo/offline_cache.py). After it,
+   * setFit({ mode: 2 }) lights the march from it.
+   */
+  async loadOfflineLight(baseUrl) {
+    const head = await fetch(`${baseUrl}/light_mc.json`);
+    if (!head.ok) return false;
+    const info = await head.json();
+    const [cx, cy, cz] = info.cells_xyz;
+    const bytes = new Uint8Array(
+      await (await fetch(`${baseUrl}/${info.file}`)).arrayBuffer());
+    if (bytes.length !== cx * cy * cz * 4) {
+      throw new Error(`${baseUrl}/${info.file} is ${bytes.length} bytes, not `
+                      + `the ${cx * cy * cz * 4} of ${cx} x ${cy} x ${cz} cells`);
+    }
+    const tex = this.device.createTexture({
+      label: "soar-offline-light", size: [cz, cy, cx], dimension: "3d",
+      format: "rg16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    // In slabs along x, the texture's depth: one write of the whole thing
+    // is over what a queue takes at once.
+    const slab = cz * cy * 4;
+    const step = Math.max(1, Math.floor((1 << 26) / slab));
+    for (let x0 = 0; x0 < cx; x0 += step) {
+      const n = Math.min(step, cx - x0);
+      this.device.queue.writeTexture(
+        { texture: tex, origin: [0, 0, x0] },
+        bytes.subarray(x0 * slab, (x0 + n) * slab),
+        { bytesPerRow: cz * 4, rowsPerImage: cy }, [cz, cy, n]);
+    }
+    this._fitMcTex = tex;
+    this._fitBlock.set([...info.scale_xyz, 0], 8);
+    this.fit.offline = { sun: info.sun };
+    this.refreshBindGroup();
+    this.setFit();
+    return true;
+  }
+
+  /**
+   * THE A/B BRANCH: change the lighting's switches (`mode`: 0 the tuned
+   * lighting, 1 the fitted one, 2 the offline cache; `sun`, `sky`, `down`,
+   * `gain`; those not named stay) and start the picture again. Returns the
+   * switches as they now are.
    */
   setFit(patch = {}) {
     Object.assign(this.fit, patch);
     const f = this.fit;
+    if (f.mode === 2 && !f.offline) f.mode = 0;   // no offline cache here
     const block = this._fitBlock;
-    block.set([f.on ? 1 : 0, f.sun ? 1 : 0, f.sky ? 1 : 0, f.down ? 1 : 0,
+    block.set([f.mode, f.sun ? 1 : 0, f.sky ? 1 : 0, f.down ? 1 : 0,
                f.gain], 0);
     this.device.queue.writeBuffer(this.fitBuf, 0, block);
     this._resetAccumulation();

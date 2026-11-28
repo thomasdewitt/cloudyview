@@ -2,7 +2,7 @@
 // browser's own renderer under each setting of the fitted lighting.
 //
 //   node tools/fit_stills.mjs --save DIR [--demo congestus] [--tier high]
-//        [--size 1280x642] [--cdp 9333]
+//        [--size 1280x642] [--gain G] [--cdp 9333]
 //
 // Like tools/pinned_still.mjs (which see for the Chrome it needs): the
 // demo's opening view, every input pinned, rendered once with the tuned
@@ -22,6 +22,8 @@ const saveDir = option("--save", null);
 const demo = option("--demo", "congestus");
 const tier = option("--tier", "high");
 const [w, h] = option("--size", "1280x642").split("x").map(Number);
+// The gain on the fitted and offline lightings; the app's own when absent.
+const gain = option("--gain", null);
 if (!saveDir) {
   console.error("usage: node tools/fit_stills.mjs --save DIR [--demo ID]");
   process.exit(2);
@@ -29,11 +31,14 @@ if (!saveDir) {
 mkdirSync(saveDir, { recursive: true });
 
 const SETTINGS = [
-  ["tuned", { on: false }],
-  ["fitted_all", { on: true, sun: true, sky: true, down: true }],
-  ["fitted_no-depth-down", { on: true, sun: true, sky: true, down: false }],
-  ["fitted_sun-only", { on: true, sun: true, sky: false, down: true }],
-  ["fitted_sky-only", { on: true, sun: false, sky: true, down: true }],
+  ["tuned", { mode: 0 }],
+  ["fitted_all", { mode: 1, sun: true, sky: true, down: true }],
+  ["fitted_no-depth-down", { mode: 1, sun: true, sky: true, down: false }],
+  ["fitted_sun-only", { mode: 1, sun: true, sky: false, down: true }],
+  ["fitted_sky-only", { mode: 1, sun: false, sky: true, down: true }],
+  ["offline-mc_all", { mode: 2, sun: true, sky: true }],
+  ["offline-mc_sun-only", { mode: 2, sun: true, sky: false }],
+  ["offline-mc_sky-only", { mode: 2, sun: false, sky: true }],
 ];
 
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..", "web");
@@ -62,7 +67,8 @@ try {
       const cap = await import("${server.base}/soar/capture.js");
       s._capturing = true;               // the live loop stays off
       try {
-        s.renderer.setFit(${JSON.stringify(patch)});
+        s.renderer.setFit(${JSON.stringify(
+          gain === null ? patch : { ...patch, gain: Number(gain) })});
         const look = s._captureLook(${JSON.stringify(tier)});
         const view = { ...s._captureViewKwargs(look), frameIndex: 0,
                        sceneTime: 0.0 };

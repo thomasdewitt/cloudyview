@@ -477,8 +477,27 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
             // THE A/B BRANCH: the fitted lighting, in place of every term
             // from here to the surface bounce.
             if (fitted) {
-                let columns = sample_light_columns(p);
-                let light = fit_light(tau_sun, columns.x, columns.y);
+                var light: vec2<f32>;
+                if (fit.flags.x > 1.5) {
+                    // The offline cache, and the direct beam from this
+                    // march's own optical depth toward the sun.
+                    let c = (wrap_to_domain(p) - u.bmin) / (u.bmax - u.bmin)
+                          * fit.mc.xyz;
+                    var stored: vec2<f32>;
+                    if (PERIODIC_DOMAIN) {
+                        stored = textureSampleLevel(
+                            fit_mc, vol_wrap_samp,
+                            vec3<f32>(c.z, c.y, c.x), 0.0).rg;
+                    } else {
+                        stored = textureSampleLevel(
+                            fit_mc, vol_samp,
+                            vec3<f32>(c.z, c.y, c.x), 0.0).rg;
+                    }
+                    light = vec2<f32>(exp(-tau_sun) + stored.x, stored.y);
+                } else {
+                    let columns = sample_light_columns(p);
+                    light = fit_light(tau_sun, columns.x, columns.y);
+                }
                 let sky_tint = u.ambient_tint
                     * (dot(u.cloud_sun, LUMA_WEIGHTS)
                        / max(dot(u.ambient_tint, LUMA_WEIGHTS), 1e-6));

@@ -228,17 +228,26 @@ struct Uniforms {
 // of the field's (the similarity-scaled cloud the fit was tested in).
 const FIT_N: u32 = 50u;
 struct FitLighting {
-    // x: the fitted lighting is on. y: the sun's light is. z: the sky's is.
-    // w: the optical depth straight down is used (columns 0 and 1 of the
-    // table; off, columns 2 and 3, which do not know it).
+    // x: the lighting. 0, the tuned one; 1, the fitted one; 2, the offline
+    // cache (fit_mc below). y: the sun's light is on. z: the sky's is.
+    // w: the fitted one uses the optical depth straight down (columns 0 and
+    // 1 of the table; off, columns 2 and 3, which do not know it).
     flags: vec4<f32>,
     // x: a gain on the fitted light. y: view_scale. z: the first bin's
     // upper edge (an optical depth). w: the last bin's lower edge.
     params: vec4<f32>,
+    // xyz: a position's fraction of the box, times this, is its coordinate
+    // in fit_mc. w is spare.
+    mc: vec4<f32>,
     // Cell (i, j) at i * FIT_N + j.
     table: array<vec4<f32>, 2500>,
 };
 @group(0) @binding(9) var<uniform> fit: FitLighting;
+// The offline cache: a forward Monte Carlo tally of the field for one sun
+// (benchmarking/2026-11-28-full-monte-carlo/offline_cache.py), stored like
+// the field. r: the sun's scalar flux without its direct beam. g: the
+// sky's. A 1-texel stand-in where the scene has none.
+@group(0) @binding(10) var fit_mc: texture_3d<f32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;
