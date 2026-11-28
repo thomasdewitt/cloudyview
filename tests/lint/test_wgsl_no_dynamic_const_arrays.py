@@ -35,8 +35,11 @@ SOURCES = sorted((REPO / "cloudyview" / "soar" / "shader").rglob("*.wgsl"))
 
 # `const NAME = array<`, `const NAME: array<...> =`, `var NAME: array<`,
 # `var<private> NAME: array<`, `let NAME = array<`, `var NAME = array<`.
+# A `var<storage, ...>` array is not one of these: it is a buffer the host
+# binds (the path tracer's lanes), read from memory wherever it is indexed,
+# and it has no other way to be read.
 DECL = re.compile(
-    r"\b(?:const|let|var(?:<[^>]*>)?)\s+(\w+)\s*"
+    r"\b(?:const|let|var(?:<(?!storage)[^>]*>)?)\s+(\w+)\s*"
     r"(?::\s*array\s*<|=\s*array\s*<)")
 LITERAL = re.compile(r"^\s*\d+[iu]?\s*$")
 

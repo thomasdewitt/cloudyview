@@ -44,6 +44,17 @@ def assemble(surface: str) -> str:
                      for f in shader_files(surface))
 
 
+PATHTRACE_FILE = "pathtrace.wgsl"
+
+
+@lru_cache(maxsize=None)
+def assemble_pathtrace() -> str:
+    """The path tracer's module, without the switch header: the ocean's
+    module (whose uniform block, field reads and box test it uses) and then
+    pathtrace.wgsl, which is in no other module."""
+    return assemble("ocean") + "\n" + (SHADER_DIR / PATHTRACE_FILE).read_text()
+
+
 def switches(*, periodic: bool, nested: bool, tone_map: bool = True,
              light_cache: bool = False, motion_guide: bool = False,
              ahead_march: bool = True, fine_gradient: bool = True) -> str:

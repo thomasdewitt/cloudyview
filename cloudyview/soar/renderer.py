@@ -107,6 +107,21 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 """
 
 
+def write_r16_volume(device, tex, sigma: np.ndarray,
+                     slab_texels: int = 1 << 24) -> None:
+    """Write (nx, ny, nz) `sigma` into r16float texture `tex` (nz, ny, nx),
+    at most `slab_texels` texels per call. See
+    SoarRenderer._write_r16_volume, which says why it goes in slabs."""
+    nx, ny, nz = sigma.shape
+    step = max(1, slab_texels // max(1, ny * nz))
+    for i0 in range(0, nx, step):
+        slab = np.ascontiguousarray(sigma[i0:i0 + step], dtype=np.float16)
+        device.queue.write_texture(
+            {"texture": tex, "origin": (0, 0, i0)}, slab,
+            {"bytes_per_row": nz * 2, "rows_per_image": ny},
+            (nz, ny, slab.shape[0]))
+
+
 class SoarRenderer:
     """A device, one surface's shader, and one uploaded field.
 
@@ -305,14 +320,7 @@ class SoarRenderer:
         bytes_per_row rule applies to buffer copies, and nz*2 almost never
         satisfies it.
         """
-        nx, ny, nz = sigma.shape
-        step = max(1, self._UPLOAD_SLAB_TEXELS // max(1, ny * nz))
-        for i0 in range(0, nx, step):
-            slab = np.ascontiguousarray(sigma[i0:i0 + step], dtype=np.float16)
-            self.device.queue.write_texture(
-                {"texture": tex, "origin": (0, 0, i0)}, slab,
-                {"bytes_per_row": nz * 2, "rows_per_image": ny},
-                (nz, ny, slab.shape[0]))
+        write_r16_volume(self.device, tex, sigma, self._UPLOAD_SLAB_TEXELS)
 
     def upload_nest(self, sigma: np.ndarray) -> None:
         """Upload the finer level bound at binding 5.
