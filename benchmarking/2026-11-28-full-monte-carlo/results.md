@@ -91,6 +91,50 @@ tables take nodes at any spacing. Section 2 used behold's reading so that
 the comparison was of the transport; the stills below use
 `cloudyview/phase.py`.
 
+## 5. The forward peak (`forward_peak_check.py`)
+
+Read as tabulated, half of each function's energy is in a forward peak a
+degree or a few wide. Followed literally, the sunlight that reaches a point
+through such scatterings is found only when a path happens to be heading at
+the sun as it scatters, and the picture is speckled at every angle from the
+sun: 1.5% of the cirrus still's cloud pixels above twice their
+neighbourhood at 1024 spp, 0.03% with the peaks cut out of the tables.
+
+The tracer's default gathers that light by the shadow rays instead (the top
+of `pathtrace.wgsl`), which approximates the direct beam's angular spread
+and nothing else. Against the peak followed literally, two independent
+literal runs each, at 240 x 121:
+
+| view | literal runs | ratio of sums over cloud | 8 x 8 block ratios, 5th to 95th percentile | the two literal runs against each other |
+|---|---|---|---|---|
+| stratified cirrus (ice, sun 4.5 degrees up) | 262,144 spp, a share 0.3 of directions aimed at the sun | 1.0004 | 0.998 to 1.003 | 1.0003; 0.997 to 1.004 |
+| marine congestus (thick liquid, sun 51.5 degrees up) | 65,536 spp, plain | 0.9993 | 0.984 to 1.014 | 0.9996; 0.980 to 1.016 |
+
+In neither is the approximation resolved: it sits inside the scatter of two
+exact answers. For equal noise it took about a hundredth of the samples on
+the cirrus and about a thirtieth on the congestus.
+
+Aiming a share of scattered directions at the sun (with the matching
+weight) keeps the literal estimate unbiased and tames the peak where paths
+are short. It cannot be used in thick cloud: the weights multiply along a
+path, and over hundreds of scatterings a few paths carry everything. Two
+aimed runs of 32,768 spp on the congestus view differed by 15% in their
+sums, with block ratios from 0.54 to 1.69. The throughput roulette has to
+be off with it for a related reason.
+
+## 6. The demo stills
+
+1920 x 963, `still.py`, the corrected phase functions, the forward peak by
+the shadow rays, behold's sky as a table.
+
+| still | samples | seconds of stepping | paths / s | cloud relative error, median / p90 |
+|---|---|---|---|---|
+| stratified cirrus | 4096 | 31 | 2.5e8 | 0.016 / 0.023 |
+| marine congestus | 1024 | 54 | 3.5e7 | 0.055 / 0.092 |
+
+behold's local-majorant integrator on the congestus still the night before
+(old tables, no levers): 2.3e6 paths / s.
+
 ## Regenerating
 
     uv run python benchmarking/2026-11-28-full-monte-carlo/analytic_checks.py
