@@ -21,7 +21,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 112
+PARAMS_NBYTES = 128
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -46,6 +46,17 @@ MAX_ROUND_TICKETS = 1 << 31
 # watchdog kills a command buffer that runs too long, and the status is read
 # between batches.
 SUBMIT_BUDGET_S = 0.25
+# pt_guide's dispatch row, in corners (the shader's PT_GUIDE_ROW), and its
+# marching step in voxels of the field's finest axis.
+GUIDE_ROW = 262144
+GUIDE_STEP_VOXELS = 0.5
+# The tail (the top of pathtrace.wgsl): the lanes in flight are packed
+# together when no more than this share of those being stepped still are,
+# and not below this many.
+PACK_SHARE = 0.5
+PACK_FLOOR = 4096
+# Rows of a phase table's index (the shader's PT_PHASE_BINS).
+PHASE_BINS = 1024
 # The sun's angular radius (degrees).
 SUN_HALF_ANGLE_DEG = 0.2665
 LUM = np.array((0.2126, 0.7152, 0.0722))
@@ -134,6 +145,31 @@ def phase_table(one_minus_mu, values) -> np.ndarray:
     return out
 
 
+def phase_index(table: np.ndarray, bins: Optional[int] = None) -> np.ndarray:
+    """A phase table's index (the shader's binding 4): (bins, 4) float32.
+
+    Row j brackets, by node number, every node position with
+    j <= bins sqrt((1 - mu) / 2) < j + 1 (columns 0 and 1) and every value
+    of the cumulative column with j <= bins c < j + 1 (columns 2 and 3).
+    The brackets are a hair wider than their bins, so that the shader's
+    float32 arithmetic cannot put a value outside its bin's bracket.
+    """
+    bins = PHASE_BINS if bins is None else bins
+    n = table.shape[0]
+    edges = np.arange(bins + 1) / bins
+    hair = 1e-6
+    out = np.zeros((bins, 4), np.float32)
+    columns = (np.sqrt(0.5 * table[:, 0].astype(np.float64)),
+               table[:, 2].astype(np.float64))
+    for k, column in enumerate(columns):
+        lo = np.searchsorted(column, edges[:-1] - hair, side="right") - 1
+        hi = np.searchsorted(column, edges[1:] + hair, side="left")
+        lo = np.clip(lo, 0, n - 2)
+        out[:, 2 * k] = lo
+        out[:, 2 * k + 1] = np.clip(hi, lo + 1, n - 1)
+    return out
+
+
 def phase_table_from_angles(angles_deg, values) -> np.ndarray:
     """phase_table() for a function tabulated by scattering angle, rising
     from 0 degrees (forward) to 180."""
@@ -161,7 +197,7 @@ class PathTraceResult:
     violations: int             # reads above their majorant; must be 0
     seconds: float              # wall time of the stepping
     dispatches: int
-    steps: int                  # loop iterations, all lanes
+    steps: int                  # tracker steps, all lanes
     lanes: int
     complete: bool              # every pixel has all its samples
 
@@ -217,11 +253,33 @@ class PathTracer:
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "buffer": storage},
+            {"binding": 8, "visibility": vis,
+             "texture": {"sample_type": "unfilterable-float",
+                         "view_dimension": "3d"}},
         ])
         self._pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 self._scene_layout, self._empty_layout, self._path_layout]),
             compute={"module": self._module, "entry_point": "pt_step"})
+        # pt_guide reads the scene and the parameters and writes one buffer.
+        self._guide_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 9, "visibility": vis, "buffer": storage},
+        ])
+        # pt_pack moves lanes from one buffer to another and counts them.
+        self._pack_layout = d.create_bind_group_layout(entries=[
+            {"binding": 2, "visibility": vis, "buffer": storage},
+            {"binding": 7, "visibility": vis, "buffer": storage},
+            {"binding": 10, "visibility": vis, "buffer": storage},
+        ])
+        self._pack_pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                self._scene_layout, self._empty_layout, self._pack_layout]),
+            compute={"module": self._module, "entry_point": "pt_pack"})
+        self._guide_pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                self._scene_layout, self._empty_layout, self._guide_layout]),
+            compute={"module": self._module, "entry_point": "pt_guide"})
 
         self._uniform_buf = d.create_buffer(
             size=UNIFORM_NBYTES,
@@ -250,6 +308,7 @@ class PathTracer:
         self._phase_tables = {}
         self._peak_share = 0.0
         self._sky_tex = None
+        self._guide = None
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
         tex = self.device.create_texture(
@@ -307,6 +366,7 @@ class PathTracer:
         self._brick = int(brick)
         self._shape = (nx, ny, nz)
         self._brick_dims = (bx, by, bz)
+        self._guide = None
         self._ice_tex = None
         if ice_fraction is not None:
             ice = np.asarray(ice_fraction)
@@ -389,12 +449,63 @@ class PathTracer:
 
     # -- rendering ----------------------------------------------------------
 
+    def _sun_tau(self, state, view, scene_group):
+        """The sun's roulette's guide for this scene and sun, as a texture:
+        per brick, the least optical depth toward the sun over its corners.
+
+        The uniform block and the parameters must be on the device. Kept
+        until the volume, the box or the sun changes.
+        """
+        key = (tuple(state.bmin), tuple(state.bmax), view.sun_azimuth,
+               view.sun_elevation)
+        if self._guide is not None and self._guide[0] == key:
+            return self._guide[1]
+        wgpu, d = self.wgpu, self.device
+        bx, by, bz = self._brick_dims
+        corners = (bx + 1) * (by + 1) * (bz + 1)
+        out = d.create_buffer(size=corners * 4, usage=(
+            wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC))
+        group = d.create_bind_group(layout=self._guide_layout, entries=[
+            {"binding": 0, "resource": {"buffer": self._params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 9, "resource": {"buffer": out, "offset": 0,
+                                        "size": out.size}},
+        ])
+        enc = d.create_command_encoder()
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(self._guide_pipeline)
+        cp.set_bind_group(0, scene_group)
+        cp.set_bind_group(1, self._empty_group)
+        cp.set_bind_group(2, group)
+        cp.dispatch_workgroups(min(math.ceil(corners / WORKGROUP),
+                                   GUIDE_ROW // WORKGROUP),
+                               math.ceil(corners / GUIDE_ROW), 1)
+        cp.end()
+        d.queue.submit([enc.finish()])
+        # Corner (i, j, k) at i + nx (j + ny k): axes (k, j, i) = (z, y, x),
+        # the order the brick textures are stored in.
+        tau = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
+            bz + 1, by + 1, bx + 1)
+        out.destroy()
+        least = np.minimum.reduce([tau[k:k + bz, j:j + by, i:i + bx]
+                                   for k in (0, 1) for j in (0, 1)
+                                   for i in (0, 1)])
+        # (x, y, z), as the majorants are held: z runs fastest in memory,
+        # which is the texture's width.
+        least = np.ascontiguousarray(least.transpose(2, 1, 0))
+        self.sun_tau = least
+        tex = self._texture((bz, by, bx), "3d", "r32float",
+                            np.ascontiguousarray(least), bz * 4)
+        self._guide = (key, tex)
+        return tex
+
     def render(self, state: SceneState, view: ViewState, *, spp: int,
                sun_irradiance, albedo: float = 0.9999,
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
-               aim: float = 0.0,
-               seed: int = 0, steps: int = 64, lanes: int = DEFAULT_LANES,
+               aim: float = 0.0, sun_roulette: float = 0.3,
+               seed: int = 0, steps: int = 64, walk: int = 4,
+               lanes: int = DEFAULT_LANES,
                sea_range_m: Optional[float] = None,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
@@ -406,9 +517,13 @@ class PathTracer:
         (0 turns one off); neither changes the mean. `aim` is the share of
         scattered directions drawn about the sun and weighted to match
         (the scattering in pt_step says why); it changes the noise and not
-        the mean. `lanes` is the paths
-        in flight at once and `steps` the tracker steps each takes in one
-        dispatch; neither changes a sample. `sea_range_m` is how far along
+        the mean. `sun_roulette` > 0 is the threshold of the sun's roulette
+        (the top of pathtrace.wgsl): a scattering's shadow ray is walked
+        with probability min(1, T / sun_roulette), T the guide's guess at
+        its transmittance; it changes the noise and not the mean. `lanes`
+        is the paths in flight at once, `steps` the rounds each takes in
+        one dispatch and `walk` the tracker steps of a round; none changes
+        a sample. `sea_range_m` is how far along
         a ray the sea reaches before it gives way to the sky's horizon
         (DEFAULT_SEA_RANGE_M). With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
@@ -440,9 +555,14 @@ class PathTracer:
             names += ["liquid_rest"] + (["ice_rest"] if mixed else [])
         nodes = {k: self._phase_tables[k].shape[0] for k in names}
         if self._phase_buf is None or self._phase_buf[0] != tuple(names):
+            # The tables, then an index for each of the shader's four (rows
+            # of zeros for one this field does not read).
+            indexes = [phase_index(self._phase_tables[k]) if k in names
+                       else np.zeros((PHASE_BINS, 4), np.float32)
+                       for k in ("liquid", "ice", "liquid_rest", "ice_rest")]
             self._phase_buf = (tuple(names), d.create_buffer_with_data(
                 data=np.concatenate([self._phase_tables[k] for k in names]
-                                    ).tobytes(),
+                                    + indexes).tobytes(),
                 usage=wgpu.BufferUsage.STORAGE))
         phase_buf = self._phase_buf[1]
         w, h = (int(v) for v in view.render_size)
@@ -483,12 +603,22 @@ class PathTracer:
         if not 0.0 <= aim < 1.0:
             raise ValueError(f"aim is in [0, 1); got {aim}")
         params[23] = aim
+        if walk < 1:
+            raise ValueError(f"walk must be at least 1 step; got {walk}")
+        if sun_roulette < 0:
+            raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
+        ints[28] = walk
+        params[29] = sun_roulette
+        params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
         # New buffers are zero, which is every lane at PT_NEW, an empty
         # film and the ticket counter at its start.
-        lane_buf = d.create_buffer(size=lanes * LANE_NBYTES, usage=rw)
+        # Two lane buffers: the one being stepped, and the one the lanes
+        # in flight are packed into for the tail.
+        lane_bufs = [d.create_buffer(size=lanes * LANE_NBYTES, usage=rw)
+                     for _ in range(2)]
         film = d.create_buffer(size=pixels * PIXEL_WORDS * 4, usage=rw)
         status = d.create_buffer(size=STATUS_NBYTES, usage=rw)
         scene_group = d.create_bind_group(layout=self._scene_layout, entries=[
@@ -507,20 +637,34 @@ class PathTracer:
 
         def whole(buf, size):
             return {"buffer": buf, "offset": 0, "size": size}
-        path_group = d.create_bind_group(layout=self._path_layout, entries=[
+        sun_tau = self._dummy_3d
+        if sun_roulette > 0:
+            d.queue.write_buffer(self._params_buf, 0, params.tobytes())
+            sun_tau = self._sun_tau(state, view, scene_group)
+        sun_tau_view = sun_tau.create_view()
+        path_groups = [d.create_bind_group(layout=self._path_layout, entries=[
             {"binding": 0, "resource": whole(self._params_buf, PARAMS_NBYTES)},
             {"binding": 1, "resource": self._majorant_tex.create_view()},
-            {"binding": 2, "resource": whole(lane_buf, lane_buf.size)},
+            {"binding": 2, "resource": whole(buf, buf.size)},
             {"binding": 3, "resource": whole(film, film.size)},
             {"binding": 4, "resource": whole(phase_buf, phase_buf.size)},
             {"binding": 5, "resource": self._sky_tex.create_view()},
             {"binding": 6, "resource": self._sky_sampler},
             {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
-        ])
+            {"binding": 8, "resource": sun_tau_view},
+        ]) for buf in lane_bufs]
+        # pack_groups[k] packs buffer k into the other one.
+        pack_groups = [d.create_bind_group(layout=self._pack_layout, entries=[
+            {"binding": 2, "resource": whole(lane_bufs[k], lane_bufs[k].size)},
+            {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
+            {"binding": 10, "resource": whole(lane_bufs[1 - k],
+                                              lane_bufs[1 - k].size)},
+        ]) for k in range(2)]
 
-        groups = math.ceil(lanes / WORKGROUP)
+        zero = np.zeros(1, np.uint32).tobytes()
         per_submit, dispatches, finished, total_steps = 1, 0, 0, 0
         stopped = False
+        cur = 0                 # the lane buffer being stepped
         t_start = time.perf_counter()
         # Rounds: each gives every pixel the same number of samples, as
         # many as fit one ticket counter.
@@ -535,9 +679,11 @@ class PathTracer:
                 # Every lane is at rest (PT_DONE) and the counter is past
                 # its end: both start again from zero. The film goes on.
                 enc = d.create_command_encoder()
-                enc.clear_buffer(lane_buf)
+                enc.clear_buffer(lane_bufs[cur])
                 enc.clear_buffer(status)
                 d.queue.submit([enc.finish()])
+            stepped = lanes         # the lanes being dispatched
+            spare_lanes = 0         # see the packing below
             got = 0
             while got < tickets:
                 t0 = time.perf_counter()
@@ -546,9 +692,10 @@ class PathTracer:
                 cp.set_pipeline(self._pipeline)
                 cp.set_bind_group(0, scene_group)
                 cp.set_bind_group(1, self._empty_group)
-                cp.set_bind_group(2, path_group)
+                cp.set_bind_group(2, path_groups[cur])
                 for _ in range(per_submit):
-                    cp.dispatch_workgroups(groups, 1, 1)
+                    cp.dispatch_workgroups(math.ceil(stepped / WORKGROUP),
+                                           1, 1)
                 cp.end()
                 d.queue.submit([enc.finish()])
                 # Reading the status waits for the batch.
@@ -567,6 +714,35 @@ class PathTracer:
                     break
                 per_submit = int(min(max(per_submit * SUBMIT_BUDGET_S
                                          / max(took, 1e-4), 1), 4096))
+                # The tail: pack the lanes in flight into the other buffer
+                # and step only those.
+                flying = lanes + spare_lanes - int(resting)
+                if (got < tickets and stepped > PACK_FLOOR
+                        and flying <= PACK_SHARE * stepped):
+                    d.queue.write_buffer(status, 12, zero)
+                    enc = d.create_command_encoder()
+                    enc.clear_buffer(lane_bufs[1 - cur])
+                    cp = enc.begin_compute_pass()
+                    cp.set_pipeline(self._pack_pipeline)
+                    cp.set_bind_group(0, scene_group)
+                    cp.set_bind_group(1, self._empty_group)
+                    cp.set_bind_group(2, pack_groups[cur])
+                    cp.dispatch_workgroups(math.ceil(stepped / WORKGROUP),
+                                           1, 1)
+                    cp.end()
+                    d.queue.submit([enc.finish()])
+                    packed = int(np.frombuffer(
+                        d.queue.read_buffer(status), np.uint32)[3])
+                    if packed != flying:
+                        raise RuntimeError(
+                            f"packed {packed} lanes where {flying} were in "
+                            f"flight")
+                    cur = 1 - cur
+                    # The last workgroup's lanes past the packed ones are
+                    # zero, PT_NEW: each finds the tickets gone and is
+                    # counted as one more lane at rest.
+                    stepped = math.ceil(packed / WORKGROUP) * WORKGROUP
+                    spare_lanes += stepped - packed
             finished += got
             total_steps += round_steps
             base += round_spp
@@ -579,8 +755,9 @@ class PathTracer:
         self.unfinished_lanes = None
         if stopped:
             self.unfinished_lanes = np.frombuffer(
-                d.queue.read_buffer(lane_buf), np.uint32).reshape(-1, 32).copy()
-        for buf in (lane_buf, film, status):
+                d.queue.read_buffer(lane_bufs[cur]),
+                np.uint32).reshape(-1, 32).copy()
+        for buf in (*lane_bufs, film, status):
             buf.destroy()
 
         def wide(k):

@@ -139,6 +139,30 @@ def main():
         ok &= (abs(z[inside].mean()) < 4 / math.sqrt(inside.sum())
                and np.sqrt((z[inside] ** 2).mean()) < 1.15
                and r.violations == 0)
+    # The sun's roulette leaves the mean alone: a sunlit render with it
+    # against one without, at thresholds from mild to far too eager, each
+    # with its own seed.
+    pt.upload_volume(sigma, brick=4)
+    runs = {}
+    for k, roulette in enumerate((0.0, 0.3, 10.0)):
+        runs[roulette] = pt.render(state, view, spp=16384,
+                                   sun_irradiance=(1, 1, 1), albedo=0.95,
+                                   seed=20 + k, sun_roulette=roulette)
+    plain = runs[0.0]
+    lit = plain.scatterings > 0.5 * plain.samples
+    for roulette in (0.3, 10.0):
+        r = runs[roulette]
+        diff = (r.mean - plain.mean)[..., 1]
+        se = np.sqrt(r.luminance_se ** 2 + plain.luminance_se ** 2)
+        z = diff[lit] / se[lit]
+        total = diff[lit].sum() / np.sqrt((se[lit] ** 2).sum())
+        print(f"sun roulette {roulette:g}: shadow collisions "
+              f"{r.shadow_tentatives.sum() / plain.shadow_tentatives.sum():.3f} "
+              f"of the plain run's, sum over cloud "
+              f"{r.mean[..., 1][lit].sum() / plain.mean[..., 1][lit].sum():.5f}"
+              f" (z {total:+.2f}), per pixel z mean {z.mean():+.3f} "
+              f"rms {np.sqrt((z ** 2).mean()):.3f}")
+        ok &= abs(total) < 4 and np.sqrt((z ** 2).mean()) < 1.15
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

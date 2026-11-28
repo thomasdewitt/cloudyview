@@ -53,18 +53,38 @@
 // give it. Energy is not changed. With pp.peak_share = 0 nothing is
 // approximated, and a picture needs many thousand times the samples.
 //
+// The sun's roulette. Most scatterings of a path through thick cloud are deep
+// inside it, where next to none of the sun's light arrives, and their shadow
+// rays are most of the walking. With pp.sun_roulette > 0 a shadow ray from a
+// scattering is walked only with probability min(1, T / pp.sun_roulette),
+// T = exp(-tau) a guess at its transmittance from a grid of optical depths
+// toward the sun (binding 8), and carries the reciprocal as its weight when
+// it is. The mean is the same for any guess; a good one keeps the noise.
+//
 // Lanes and tickets. A lane is one path in flight; its state lives in a
 // buffer between dispatches, and one dispatch advances every lane by
-// pp.steps tracker steps, whatever the lane is doing: walking its path,
-// walking a shadow ray, or starting a new sample. So no lane waits for
-// another's long path, and a dispatch has a bounded length whatever the
-// cloud. A lane does not belong to a pixel. When its sample ends it takes
+// pp.steps rounds, whatever the lane is doing: walking its path, walking a
+// shadow ray, or starting a new sample. So no lane waits for another's long
+// path, and a dispatch has a bounded length whatever the cloud. A round is
+// one event, if the lane is at one (a scattering, a ray leaving the box, a
+// sample's end and the next one's start), and then up to pp.walk tracker
+// steps along the ray it is on, stopping at the next event. The two are kept
+// apart because a GPU runs lanes 32 abreast and all of them wait while any
+// one runs code the others do not: with one loop for everything, some lane
+// of the 32 is at a scattering in nearly every iteration, and every tracker
+// step is paid for at a scattering's price. A lane does not belong to a pixel. When its sample ends it takes
 // the next ticket from one counter, and the ticket says which pixel and
 // which of that pixel's samples it is: the image's pixels in turn for the
 // first sample, then again for the second. So the lanes stay busy until
 // the last ticket, however unevenly the work falls across the picture; with
 // a lane to a pixel, the few pixels with the longest paths would set the
 // pace of the whole render at one lane each.
+//
+// The tail. When the tickets are gone the lanes come to rest one by one, and
+// the last paths in flight are the longest. A resting lane still costs what
+// its 31 neighbours cost while any of them runs, so the host packs the
+// lanes still in flight to the front of a second buffer (pt_pack) each time
+// half have come to rest, and dispatches only those.
 //
 // A sample does not depend on that schedule: it has its own random stream,
 // seeded from its pixel, its number and pp.seed. Nor does the picture: the
@@ -129,6 +149,13 @@ struct PathParams {
     ice_rest_nodes: u32,
     peak_share: f32,
     shadow_scale: f32,
+    // The tracker steps of one round (see Lanes, top of the file). The
+    // threshold of the sun's roulette, 0 for none. Then the length of
+    // pt_guide's marching step (m), and a spare.
+    walk: u32,
+    sun_roulette: f32,
+    guide_step: f32,
+    spare: u32,
 };
 
 // What a lane is doing.
@@ -137,6 +164,7 @@ const PT_PATH: u32 = 1u;     // walking the path's current ray
 const PT_SHADOW: u32 = 2u;   // walking a shadow ray toward the sun
 const PT_DONE: u32 = 3u;     // the round's tickets are gone; the lane rests
 const PT_END: u32 = 4u;      // the sample is finished and not yet counted
+const PT_SCATTER: u32 = 5u;  // the path's ray is at a real collision, at t
 
 struct Lane {
     // The current ray: origin (m) and the distance travelled along it.
@@ -198,9 +226,10 @@ struct PathStatus {
     next: atomic<u32>,
     done: atomic<u32>,
     samples: atomic<u32>,
-    spare: atomic<u32>,
-    // Loop iterations taken by all lanes, 64 bits in two words, low then
-    // high: what a render cost, in the unit a dispatch is made of.
+    // pt_pack's count of the lanes it has moved.
+    packed: atomic<u32>,
+    // Tracker steps taken by all lanes, 64 bits in two words, low then
+    // high: what a render cost, in the unit the walking is made of.
     steps_low: atomic<u32>,
     steps_high: atomic<u32>,
 };
@@ -223,7 +252,18 @@ struct PathStatus {
 // first node to this one (1 at the last); w is spare. The node is kept as
 // 1 - mu because the forward peak is a fraction of a degree wide, and that
 // is the variable that resolves it in float32.
+//
+// After the tables come their indexes, which say where in a table to look:
+// PT_PHASE_BINS rows for each of the four tables in turn (rows of zeros for
+// one that is absent). Row j of a table's index holds two brackets of
+// nodes, counted from the table's first. x and y bracket every angle with
+// j <= PT_PHASE_BINS sqrt((1 - mu) / 2) < j + 1, which is sin of half the
+// angle, so that bins are about even in angle. z and w bracket every value
+// c of the cumulative column with j <= PT_PHASE_BINS c < j + 1. The search
+// that follows is then a step or two, where from the table's two ends it
+// was ten to sixteen.
 @group(2) @binding(4) var<storage, read> pt_phase: array<vec4<f32>>;
+const PT_PHASE_BINS: u32 = 1024u;
 // The sky's radiance over the upper hemisphere: u is azimuth / 2 pi, the
 // azimuth measured from +y toward +x, texel centres at (j + 0.5) / width; v
 // runs from the horizon (the first row's centre) to the zenith (the last's).
@@ -231,6 +271,20 @@ struct PathStatus {
 // Bilinear; repeat in u, clamp in v.
 @group(2) @binding(6) var pt_sky_samp: sampler;
 @group(2) @binding(7) var<storage, read_write> pt_status: PathStatus;
+// The sun's roulette's guide: per brick, stored like the majorants, an
+// optical depth (unscaled) from the brick toward the sun's centre to the
+// edge of the box: the least over the brick's eight corners, so that a
+// scattering anywhere in the brick is rarely much better lit than the guide
+// says. Read only where pp.sun_roulette > 0.
+@group(2) @binding(8) var pt_sun_tau: texture_3d<f32>;
+// pt_guide's output: the optical depth toward the sun from each corner of
+// the brick grid, corner (i, j, k) at i + nx (j + ny k), nx and ny the
+// corners along x and y (one more than the bricks).
+@group(2) @binding(9) var<storage, read_write> pt_guide_out: array<f32>;
+// Where pt_pack moves the lanes still in flight.
+@group(2) @binding(10) var<storage, read_write> pt_lanes_to: array<Lane>;
+// pt_guide is dispatched in rows of this many corners.
+const PT_GUIDE_ROW: u32 = 262144u;
 
 const PT_PI: f32 = 3.141592653589793;
 const PT_TWO_PI: f32 = 6.283185307179586;
@@ -336,11 +390,42 @@ fn pt_sun_solid_angle() -> f32 {
 
 // --- the phase functions -------------------------------------------------------
 
-// The phase function (sr^-1) of the table of `count` nodes starting at
-// `first`, at the scattering angle whose cosine is 1 - x.
-fn pt_phase_eval(first: u32, count: u32, x: f32) -> f32 {
-    var lo = first;
-    var hi = first + count - 1u;
+// Table `which` (0 liquid, 1 ice, 2 liquid's rest, 3 ice's rest): its first
+// node and its number of nodes.
+fn pt_table(which: u32) -> vec2<u32> {
+    var first = 0u;
+    var count = pp.liquid_nodes;
+    if (which >= 1u) {
+        first = first + count;
+        count = pp.ice_nodes;
+    }
+    if (which >= 2u) {
+        first = first + count;
+        count = pp.liquid_rest_nodes;
+    }
+    if (which >= 3u) {
+        first = first + count;
+        count = pp.ice_rest_nodes;
+    }
+    return vec2<u32>(first, count);
+}
+
+// Row `bin` of table `which`'s index.
+fn pt_index(which: u32, bin: u32) -> vec4<f32> {
+    let tables = pp.liquid_nodes + pp.ice_nodes + pp.liquid_rest_nodes
+               + pp.ice_rest_nodes;
+    return pt_phase[tables + which * PT_PHASE_BINS
+                    + min(bin, PT_PHASE_BINS - 1u)];
+}
+
+// Table `which`'s phase function (sr^-1) at the scattering angle whose
+// cosine is 1 - x.
+fn pt_phase_eval(which: u32, x: f32) -> f32 {
+    let first = pt_table(which).x;
+    let bracket = pt_index(which, u32(sqrt(max(0.5 * x, 0.0))
+                                      * f32(PT_PHASE_BINS))).xy;
+    var lo = first + u32(bracket.x);
+    var hi = first + u32(bracket.y);
     for (var i = 0u; i < 24u; i = i + 1u) {
         if (hi - lo <= 1u) {
             break;
@@ -357,15 +442,16 @@ fn pt_phase_eval(first: u32, count: u32, x: f32) -> f32 {
     return mix(a.y, b.y, clamp((x - a.x) / max(b.x - a.x, 1e-30), 0.0, 1.0));
 }
 
-// A scattering angle drawn from that table's phase function, exactly,
+// A scattering angle drawn from table `which`'s phase function, exactly,
 // returned as one minus its cosine (see pt_about): the interval by
 // bisection on the cumulative column, then the place in it by inverting the
 // integral of a density that is linear across the interval.
-fn pt_phase_sample(first: u32, count: u32,
-                   s: ptr<function, vec4<u32>>) -> f32 {
-    var lo = first;
-    var hi = first + count - 1u;
-    let wanted = pt_rand(s) * pt_phase[hi].z;
+fn pt_phase_sample(which: u32, s: ptr<function, vec4<u32>>) -> f32 {
+    let table = pt_table(which);
+    let wanted = pt_rand(s) * pt_phase[table.x + table.y - 1u].z;
+    let bracket = pt_index(which, u32(wanted * f32(PT_PHASE_BINS))).zw;
+    var lo = table.x + u32(bracket.x);
+    var hi = table.x + u32(bracket.y);
     for (var i = 0u; i < 24u; i = i + 1u) {
         if (hi - lo <= 1u) {
             break;
@@ -394,23 +480,20 @@ fn pt_phase_sample(first: u32, count: u32,
 // The whole phase function at a point whose extinction is `ice` parts ice,
 // at the scattering angle whose cosine is 1 - x.
 fn pt_phase_mix(x: f32, ice: f32) -> f32 {
-    let liquid = pt_phase_eval(0u, pp.liquid_nodes, x);
+    let liquid = pt_phase_eval(0u, x);
     if (pp.ice_nodes == 0u) {
         return liquid;
     }
-    return mix(liquid, pt_phase_eval(pp.liquid_nodes, pp.ice_nodes, x), ice);
+    return mix(liquid, pt_phase_eval(1u, x), ice);
 }
 
-// The same for the functions' rests (each integrating to 1; the tables that
-// follow the whole functions').
+// The same for the functions' rests (each integrating to 1).
 fn pt_phase_rest_mix(x: f32, ice: f32) -> f32 {
-    let first = pp.liquid_nodes + pp.ice_nodes;
-    let liquid = pt_phase_eval(first, pp.liquid_rest_nodes, x);
+    let liquid = pt_phase_eval(2u, x);
     if (pp.ice_nodes == 0u) {
         return liquid;
     }
-    return mix(liquid, pt_phase_eval(first + pp.liquid_rest_nodes,
-                                     pp.ice_rest_nodes, x), ice);
+    return mix(liquid, pt_phase_eval(3u, x), ice);
 }
 
 // 1 - cos of the angle between two unit vectors, as |a - b|^2 / 2: no
@@ -456,6 +539,39 @@ fn pt_shadow(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
     (*ln).pending = gain;
     (*ln).shadow_t = 1.0;
     (*ln).d_next = d_next;
+}
+
+// The shadow ray of a scattering at `here`, in the cloud: sent as pt_shadow
+// sends it, or, under the sun's roulette (top of the file), sent with the
+// chance the guide gives it and the reciprocal as its weight. When it is not
+// sent the path goes straight on.
+fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
+            here: vec3<f32>, sun: vec3<f32>, gain: vec3<f32>,
+            d_next: vec3<f32>) {
+    var weight = 1.0;
+    if (pp.sun_roulette > 0.0) {
+        let cell = clamp(vec3<i32>(floor((here - u.bmin) / pp.brick_size)),
+                         vec3<i32>(0),
+                         vec3<i32>(pp.brick_dims) - vec3<i32>(1));
+        let tau = textureLoad(pt_sun_tau,
+                              vec3<i32>(cell.z, cell.y, cell.x), 0).r;
+        // The shadow ray's own optical depth is scaled; so is the guide's.
+        let chance = exp(-pp.shadow_scale * tau) / pp.sun_roulette;
+        if (chance < 1.0) {
+            if (pt_rand(rng) >= chance) {
+                if (dot(d_next, d_next) > 0.0) {
+                    pt_aim(ln, rng, here, d_next);
+                    (*ln).mode = PT_PATH;
+                } else {
+                    (*ln).mode = PT_END;
+                }
+                return;
+            }
+            weight = 1.0 / chance;
+        }
+    }
+    pt_shadow(ln, rng, here, sun, gain, d_next);
+    (*ln).shadow_t = weight;
 }
 
 // Add a 64-bit amount, as two words, to the film's sum at word `at`.
@@ -531,7 +647,133 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var taken = 0u;
     for (var n = 0u; n < pp.steps; n = n + 1u) {
-        taken = n + 1u;
+        // --- the event the lane is at, if it is at one ----------------------
+        if (ln.mode == PT_SCATTER) {
+            let here = ln.o + ln.d * ln.t;
+            let first_event = ln.depth == 0u;
+            ln.depth = ln.depth + 1u;
+            ln.thr = ln.thr * pp.albedo;
+            // The phase function here is liquid's and ice's in the proportion
+            // of their extinction.
+            var ice = 0.0;
+            if (pp.ice_nodes > 0u) {
+                ice = clamp(ice_fraction_at(here), 0.0, 1.0);
+            }
+            // Toward the sun it is the whole function at a camera ray's first
+            // scattering and the rest alone anywhere else, where the peak's
+            // light comes by the shadow rays (top of the file).
+            let sun = pt_sun_direction(&rng);
+            let turn = pt_one_minus_dot(ln.d, sun);
+            var phase: f32;
+            if (first_event || pp.peak_share <= 0.0) {
+                phase = pt_phase_mix(turn, ice);
+            } else {
+                phase = (1.0 - pp.peak_share) * pt_phase_rest_mix(turn, ice);
+            }
+            let gain = ln.thr * phase * pp.sun_irradiance;
+
+            // Throughput roulette, on whether the path goes on from here (its
+            // shadow ray is sent either way). A path whose largest weight has
+            // fallen under the threshold (one that came off the sea, one aimed
+            // at the sun, or one tens of thousands of scatterings deep) goes on
+            // with the matching probability at the threshold's weight, or ends:
+            // the same mean for a fraction of the walking.
+            let weight = max(max(ln.thr.x, ln.thr.y), ln.thr.z);
+            var goes_on = true;
+            if (weight < pp.weight_roulette) {
+                goes_on = pt_rand(&rng) * pp.weight_roulette < weight;
+                ln.thr = ln.thr * (pp.weight_roulette / weight);
+            }
+
+            var d_next = vec3<f32>(0.0);
+            if (goes_on) {
+                // The new direction: from liquid's function or ice's, chosen by
+                // the same proportion. It is drawn about the direction the path
+                // came by, or, a share pp.aim of the time, about the direction of
+                // the sun: sunlight that the forward peak has turned by a degree
+                // lies in a narrow glow about the sun's direction everywhere in
+                // the cloud, and only a path heading into that glow collects it at
+                // its next scattering. Left to the phase function, a path heads
+                // there once in ten thousand scatterings and that one sample
+                // carries the light of ten thousand. The weight is the function's
+                // value over the density the direction was really drawn from, so
+                // the mean is unchanged, and a path sent at the sun carries a
+                // small weight into the large value it meets there.
+                var scatter_table = 0u;
+                if (pt_rand(&rng) < ice) {
+                    scatter_table = 1u;
+                }
+                var about = ln.d;
+                if (pp.aim > 0.0 && pt_rand(&rng) < pp.aim) {
+                    about = u.sun_dir;
+                }
+                d_next = pt_about(about,
+                                  pt_phase_sample(scatter_table, &rng),
+                                  PT_TWO_PI * pt_rand(&rng));
+                if (pp.aim > 0.0) {
+                    let by_path = pt_phase_mix(pt_one_minus_dot(d_next, ln.d), ice);
+                    let by_sun = pt_phase_mix(pt_one_minus_dot(d_next, u.sun_dir),
+                                              ice);
+                    ln.thr = ln.thr * (by_path / max(mix(by_path, by_sun, pp.aim),
+                                                     1e-30));
+                }
+            }
+            pt_light(&ln, &rng, here, sun, gain, d_next);
+        } else if ((ln.mode == PT_PATH || ln.mode == PT_SHADOW)
+                   && ln.t >= ln.t_end) {
+            // The ray has left the box.
+            if (ln.mode == PT_SHADOW) {
+                // It reached the sun with weight shadow_t. The path goes on
+                // from the same point, or ends there.
+                ln.radiance = ln.radiance + ln.pending * ln.shadow_t;
+                if (dot(ln.d_next, ln.d_next) > 0.0) {
+                    pt_aim(&ln, &rng, ln.o, ln.d_next);
+                    ln.mode = PT_PATH;
+                } else {
+                    ln.mode = PT_END;
+                }
+            } else {
+                // The path's ray. The sea, if it is there and the ray goes
+                // down to it.
+                var down = u.surface_enabled > 0.5 && ln.d.z < 0.0
+                        && ln.o.z > u.surface_z;
+                var t_sea = 0.0;
+                if (down) {
+                    t_sea = (u.surface_z - ln.o.z) / ln.d.z;
+                    down = t_sea <= pp.sea_range;
+                }
+                if (down) {
+                    let at_sea = ln.o + ln.d * t_sea;
+                    let sun = pt_sun_direction(&rng);
+                    // A matte surface: reflectance / pi toward every
+                    // direction, lit by the sun's irradiance on its plane.
+                    let gain = ln.thr * u.water_reflectance / PT_PI
+                             * max(sun.z, 0.0) * pp.sun_irradiance;
+                    // The path goes on in a cosine-weighted direction,
+                    // which leaves the reflectance as its weight. It is
+                    // what brings the sea its skylight, so it is not
+                    // rouletted here; a path this faint that goes on to
+                    // scatter in cloud meets the throughput roulette there.
+                    ln.thr = ln.thr * u.water_reflectance;
+                    let d_next = pt_about(
+                        vec3<f32>(0.0, 0.0, 1.0),
+                        1.0 - sqrt(max(pt_rand(&rng), 0.0)),
+                        PT_TWO_PI * pt_rand(&rng));
+                    ln.depth = ln.depth + 1u;
+                    pt_shadow(&ln, &rng, at_sea, sun, gain, d_next);
+                } else {
+                    // The sky; and the sun's disc, for a path that has not
+                    // scattered (a scattered one has had its shadow rays).
+                    ln.radiance = ln.radiance
+                                + ln.thr * pt_sky_radiance(ln.d);
+                    if (ln.depth == 0u && pt_in_sun(ln.d)) {
+                        ln.radiance = ln.radiance + ln.thr * pp.sun_irradiance
+                                    / pt_sun_solid_angle();
+                    }
+                    ln.mode = PT_END;
+                }
+            }
+        }
         if (ln.mode == PT_END) {
             // The sample is finished: it and its counts go to its pixel.
             pt_deposit(ln.pixel, ln.radiance);
@@ -571,206 +813,90 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             ln.thr = vec3<f32>(1.0);
             ln.radiance = vec3<f32>(0.0);
             ln.depth = 0u;
-            continue;
         }
 
-        if (ln.t >= ln.t_end) {
-            // The ray has left the box.
-            if (ln.mode == PT_SHADOW) {
-                // It reached the sun with weight shadow_t. The path goes on
-                // from the same point, or ends there.
-                ln.radiance = ln.radiance + ln.pending * ln.shadow_t;
-                if (dot(ln.d_next, ln.d_next) > 0.0) {
-                    pt_aim(&ln, &rng, ln.o, ln.d_next);
-                    ln.mode = PT_PATH;
-                    continue;
-                }
-            } else {
-                // The path's ray. The sea, if it is there and the ray goes
-                // down to it.
-                var down = u.surface_enabled > 0.5 && ln.d.z < 0.0
-                        && ln.o.z > u.surface_z;
-                var t_sea = 0.0;
-                if (down) {
-                    t_sea = (u.surface_z - ln.o.z) / ln.d.z;
-                    down = t_sea <= pp.sea_range;
-                }
-                if (down) {
-                    let at_sea = ln.o + ln.d * t_sea;
-                    let sun = pt_sun_direction(&rng);
-                    // A matte surface: reflectance / pi toward every
-                    // direction, lit by the sun's irradiance on its plane.
-                    let gain = ln.thr * u.water_reflectance / PT_PI
-                             * max(sun.z, 0.0) * pp.sun_irradiance;
-                    // The path goes on in a cosine-weighted direction,
-                    // which leaves the reflectance as its weight. It is
-                    // what brings the sea its skylight, so it is not
-                    // rouletted here; a path this faint that goes on to
-                    // scatter in cloud meets the throughput roulette there.
-                    ln.thr = ln.thr * u.water_reflectance;
-                    let d_next = pt_about(
-                        vec3<f32>(0.0, 0.0, 1.0),
-                        1.0 - sqrt(max(pt_rand(&rng), 0.0)),
-                        PT_TWO_PI * pt_rand(&rng));
-                    ln.depth = ln.depth + 1u;
-                    pt_shadow(&ln, &rng, at_sea, sun, gain, d_next);
-                    continue;
-                }
-                // The sky; and the sun's disc, for a path that has not
-                // scattered (a scattered one has had its shadow rays).
-                ln.radiance = ln.radiance + ln.thr * pt_sky_radiance(ln.d);
-                if (ln.depth == 0u && pt_in_sun(ln.d)) {
-                    ln.radiance = ln.radiance + ln.thr * pp.sun_irradiance
-                                / pt_sun_solid_angle();
-                }
+        // --- the walk: tracker steps to the lane's next event ---------------
+        for (var k = 0u; k < pp.walk; k = k + 1u) {
+            if (ln.t >= ln.t_end
+                || (ln.mode != PT_PATH && ln.mode != PT_SHADOW)) {
+                break;
             }
-            ln.mode = PT_END;
-            continue;
-        }
-
-        // One tracker step: to the next tentative collision, or to the face
-        // of the brick the ray is in, whichever comes first.
-        let inv = safe_inv_dir(ln.d);
-        let ahead = ln.t + max(pp.nudge, ln.t * PT_ADVANCE);
-        let probe = ln.o + ln.d * ahead;
-        let cell = clamp(vec3<i32>(floor((probe - u.bmin) / pp.brick_size)),
-                         vec3<i32>(0), dims - vec3<i32>(1));
-        let lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
-        let ta = (lo - ln.o) * inv;
-        let tb = (lo + pp.brick_size - ln.o) * inv;
-        let leave = max(ta, tb);
-        // Never behind the probe: a ray grazing a face still moves on.
-        let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
-                         ln.t_end);
-        let majorant = textureLoad(pt_majorant,
-                                   vec3<i32>(cell.z, cell.y, cell.x), 0).r;
-        if (majorant <= 0.0) {
-            // Empty, and so is everything within -majorant bricks of it:
-            // the ray goes to where it leaves that cube. Nothing is sampled
-            // on the way, so no sample changes.
-            let margin = -majorant * pp.brick_size;
-            let ca = (lo - margin - ln.o) * inv;
-            let cb = (lo + pp.brick_size + margin - ln.o) * inv;
-            let out = max(ca, cb);
-            ln.t = min(max(min(min(out.x, out.y), out.z), ahead),
-                       ln.t_end);
-            continue;
-        }
-        // A shadow ray's optical depth is scaled (the forward peak, top of
-        // the file). The field and its majorant scale together, so the
-        // collisions are spaced further apart and a collision's chance of
-        // being real is unchanged.
-        let rate = majorant * select(1.0, pp.shadow_scale,
-                                     ln.mode == PT_SHADOW);
-        let room = (t_exit - ln.t) * rate;
-        if (room < ln.tau) {
-            ln.tau = ln.tau - room;
-            ln.t = t_exit;
-            continue;
-        }
-        ln.t = ln.t + ln.tau / rate;
-        let here = ln.o + ln.d * ln.t;
-        let sigma = sample_sigma(here);
-        if (sigma > majorant) {
-            violations = violations + 1u;
-        }
-        ln.tau = pt_exponential(&rng);
-
-        if (ln.mode == PT_SHADOW) {
-            // Ratio tracking: each tentative collision multiplies the
-            // weight by the chance it was not a real one. Below the
-            // roulette threshold the ray is ended, or kept at the threshold
-            // with the matching probability, so the weight's mean is kept.
-            shadow_tentatives = shadow_tentatives + 1u;
-            ln.shadow_t = ln.shadow_t * max(1.0 - sigma / majorant, 0.0);
-            if (ln.shadow_t < pp.shadow_roulette) {
-                if (pt_rand(&rng) * pp.shadow_roulette < ln.shadow_t) {
-                    ln.shadow_t = pp.shadow_roulette;
-                } else {
-                    ln.shadow_t = 0.0;
-                    ln.t = ln.t_end;
-                }
-            }
-            continue;
-        }
-
-        path_tentatives = path_tentatives + 1u;
-        if (pt_rand(&rng) * majorant >= sigma) {
-            continue;
-        }
-        // A real collision: the path scatters here.
-        scatterings = scatterings + 1u;
-        let first_event = ln.depth == 0u;
-        ln.depth = ln.depth + 1u;
-        ln.thr = ln.thr * pp.albedo;
-        // The phase function here is liquid's and ice's in the proportion
-        // of their extinction.
-        var ice = 0.0;
-        if (pp.ice_nodes > 0u) {
-            ice = clamp(ice_fraction_at(here), 0.0, 1.0);
-        }
-        // Toward the sun it is the whole function at a camera ray's first
-        // scattering and the rest alone anywhere else, where the peak's
-        // light comes by the shadow rays (top of the file).
-        let sun = pt_sun_direction(&rng);
-        let turn = pt_one_minus_dot(ln.d, sun);
-        var phase: f32;
-        if (first_event || pp.peak_share <= 0.0) {
-            phase = pt_phase_mix(turn, ice);
-        } else {
-            phase = (1.0 - pp.peak_share) * pt_phase_rest_mix(turn, ice);
-        }
-        let gain = ln.thr * phase * pp.sun_irradiance;
-
-        // Throughput roulette, on whether the path goes on from here (its
-        // shadow ray is sent either way). A path whose largest weight has
-        // fallen under the threshold (one that came off the sea, one aimed
-        // at the sun, or one tens of thousands of scatterings deep) goes on
-        // with the matching probability at the threshold's weight, or ends:
-        // the same mean for a fraction of the walking.
-        let weight = max(max(ln.thr.x, ln.thr.y), ln.thr.z);
-        if (weight < pp.weight_roulette) {
-            if (pt_rand(&rng) * pp.weight_roulette >= weight) {
-                pt_shadow(&ln, &rng, here, sun, gain, vec3<f32>(0.0));
+            taken = taken + 1u;
+            // One tracker step: to the next tentative collision, or to the face
+            // of the brick the ray is in, whichever comes first.
+            let inv = safe_inv_dir(ln.d);
+            let ahead = ln.t + max(pp.nudge, ln.t * PT_ADVANCE);
+            let probe = ln.o + ln.d * ahead;
+            let cell = clamp(vec3<i32>(floor((probe - u.bmin) / pp.brick_size)),
+                             vec3<i32>(0), dims - vec3<i32>(1));
+            let lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
+            let ta = (lo - ln.o) * inv;
+            let tb = (lo + pp.brick_size - ln.o) * inv;
+            let leave = max(ta, tb);
+            // Never behind the probe: a ray grazing a face still moves on.
+            let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
+                             ln.t_end);
+            let majorant = textureLoad(pt_majorant,
+                                       vec3<i32>(cell.z, cell.y, cell.x), 0).r;
+            if (majorant <= 0.0) {
+                // Empty, and so is everything within -majorant bricks of it:
+                // the ray goes to where it leaves that cube. Nothing is sampled
+                // on the way, so no sample changes.
+                let margin = -majorant * pp.brick_size;
+                let ca = (lo - margin - ln.o) * inv;
+                let cb = (lo + pp.brick_size + margin - ln.o) * inv;
+                let out = max(ca, cb);
+                ln.t = min(max(min(min(out.x, out.y), out.z), ahead),
+                           ln.t_end);
                 continue;
             }
-            ln.thr = ln.thr * (pp.weight_roulette / weight);
-        }
+            // A shadow ray's optical depth is scaled (the forward peak, top of
+            // the file). The field and its majorant scale together, so the
+            // collisions are spaced further apart and a collision's chance of
+            // being real is unchanged.
+            let rate = majorant * select(1.0, pp.shadow_scale,
+                                         ln.mode == PT_SHADOW);
+            let room = (t_exit - ln.t) * rate;
+            if (room < ln.tau) {
+                ln.tau = ln.tau - room;
+                ln.t = t_exit;
+                continue;
+            }
+            ln.t = ln.t + ln.tau / rate;
+            let here = ln.o + ln.d * ln.t;
+            let sigma = sample_sigma(here);
+            if (sigma > majorant) {
+                violations = violations + 1u;
+            }
+            ln.tau = pt_exponential(&rng);
 
-        // The new direction: from liquid's function or ice's, chosen by
-        // the same proportion. It is drawn about the direction the path
-        // came by, or, a share pp.aim of the time, about the direction of
-        // the sun: sunlight that the forward peak has turned by a degree
-        // lies in a narrow glow about the sun's direction everywhere in
-        // the cloud, and only a path heading into that glow collects it at
-        // its next scattering. Left to the phase function, a path heads
-        // there once in ten thousand scatterings and that one sample
-        // carries the light of ten thousand. The weight is the function's
-        // value over the density the direction was really drawn from, so
-        // the mean is unchanged, and a path sent at the sun carries a
-        // small weight into the large value it meets there.
-        var scatter_first = 0u;
-        var scatter_count = pp.liquid_nodes;
-        if (pt_rand(&rng) < ice) {
-            scatter_first = pp.liquid_nodes;
-            scatter_count = pp.ice_nodes;
+            if (ln.mode == PT_SHADOW) {
+                // Ratio tracking: each tentative collision multiplies the
+                // weight by the chance it was not a real one. Below the
+                // roulette threshold the ray is ended, or kept at the threshold
+                // with the matching probability, so the weight's mean is kept.
+                shadow_tentatives = shadow_tentatives + 1u;
+                ln.shadow_t = ln.shadow_t * max(1.0 - sigma / majorant, 0.0);
+                if (ln.shadow_t < pp.shadow_roulette) {
+                    if (pt_rand(&rng) * pp.shadow_roulette < ln.shadow_t) {
+                        ln.shadow_t = pp.shadow_roulette;
+                    } else {
+                        ln.shadow_t = 0.0;
+                        ln.t = ln.t_end;
+                    }
+                }
+                continue;
+            }
+
+            path_tentatives = path_tentatives + 1u;
+            if (pt_rand(&rng) * majorant >= sigma) {
+                continue;
+            }
+            // A real collision: the path scatters here, at its next event.
+            scatterings = scatterings + 1u;
+            ln.mode = PT_SCATTER;
+            break;
         }
-        var about = ln.d;
-        if (pp.aim > 0.0 && pt_rand(&rng) < pp.aim) {
-            about = u.sun_dir;
-        }
-        let d_next = pt_about(about,
-                              pt_phase_sample(scatter_first, scatter_count,
-                                              &rng),
-                              PT_TWO_PI * pt_rand(&rng));
-        if (pp.aim > 0.0) {
-            let by_path = pt_phase_mix(pt_one_minus_dot(d_next, ln.d), ice);
-            let by_sun = pt_phase_mix(pt_one_minus_dot(d_next, u.sun_dir),
-                                      ice);
-            ln.thr = ln.thr * (by_path / max(mix(by_path, by_sun, pp.aim),
-                                             1e-30));
-        }
-        pt_shadow(&ln, &rng, here, sun, gain, d_next);
     }
 
     ln.rng = rng;
@@ -783,4 +909,49 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     // found the tickets gone has none: its last sample reported its own.)
     pt_count(ln.pixel, scatterings, path_tentatives, shadow_tentatives,
              violations);
+}
+
+// --- the sun's roulette's guide ----------------------------------------------
+
+// The optical depth from each corner of the brick grid toward the sun's
+// centre, to the edge of the box: the field summed at the midpoints of
+// equal steps of about pp.guide_step. The host takes each brick's least
+// corner (binding 8). It is a guide and no more: an error in it costs noise
+// and never the mean.
+@compute @workgroup_size(64)
+fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let index = gid.x + gid.y * PT_GUIDE_ROW;
+    if (gid.x >= PT_GUIDE_ROW || index >= arrayLength(&pt_guide_out)) {
+        return;
+    }
+    let nx = pp.brick_dims.x + 1u;
+    let ny = pp.brick_dims.y + 1u;
+    let corner = vec3<u32>(index % nx, (index / nx) % ny, index / (nx * ny));
+    // The last bricks of an axis may overhang the box.
+    let origin = min(u.bmin + vec3<f32>(corner) * pp.brick_size, u.bmax);
+    let far = max(ray_box(origin, safe_inv_dir(u.sun_dir)).y, 0.0);
+    let count = u32(ceil(far / pp.guide_step));
+    let h = far / f32(max(count, 1u));
+    var sum = 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        sum = sum + sample_sigma(origin + u.sun_dir * ((f32(i) + 0.5) * h));
+    }
+    pt_guide_out[index] = sum * h;
+}
+
+// --- the tail ------------------------------------------------------------------
+
+// Move a lane that is still in flight to the next free place of the second
+// buffer. The host zeroes the count first, and afterwards steps the second
+// buffer's first `packed` lanes in place of the first buffer's. The order
+// the lanes land in does not matter: nothing depends on which lane carries
+// a sample.
+@compute @workgroup_size(64)
+fn pt_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let lane = gid.x;
+    if (lane >= arrayLength(&pt_lanes) || pt_lanes[lane].mode == PT_DONE) {
+        return;
+    }
+    let place = atomicAdd(&pt_status.packed, 1u);
+    pt_lanes_to[place] = pt_lanes[lane];
 }

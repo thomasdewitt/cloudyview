@@ -74,6 +74,8 @@ def main():
     ap.add_argument("--spp", type=int, default=1024)
     ap.add_argument("--brick", type=int, default=4)
     ap.add_argument("--steps", type=int, default=64)
+    ap.add_argument("--walk", type=int, default=4)
+    ap.add_argument("--sun-roulette", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--weight-roulette", type=float, default=0.0)
     ap.add_argument("--lanes", type=int, default=1 << 20)
@@ -111,13 +113,14 @@ def main():
                   weight_roulette=args.weight_roulette, seed=args.seed,
                   lanes=args.lanes,
                   sea_range_m=args.sea_range,
-                  steps=args.steps)
+                  steps=args.steps, walk=args.walk,
+                  sun_roulette=args.sun_roulette)
     n = float(r.samples.sum(dtype=np.int64))
     print(f"{args.case.name}: {args.spp} spp, brick {args.brick}, "
           f"{r.seconds:.2f} s, {n / r.seconds:.3g} paths/s, "
           f"{r.dispatches} dispatches of {r.lanes} lanes, complete {r.complete}, "
           f"violations {r.violations}")
-    print(f"  {r.steps / n:.1f} loop iterations a path, "
+    print(f"  {r.steps / n:.1f} tracker steps a path, "
           f"{r.seconds / r.steps * 1e9:.3f} ns each")
     print(f"  per path: scatterings {r.scatterings.sum() / n:.2f}, "
           f"path tentatives {r.path_tentatives.sum() / n:.2f}, "
