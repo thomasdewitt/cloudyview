@@ -30,29 +30,37 @@
 // shadow ray to lose. Nothing is counted twice, because the sun's disc is
 // added on leaving only to a path that has not scattered.
 //
-// One lane per pixel. A lane's state lives in a buffer between dispatches,
-// and one dispatch advances every lane by pp.steps tracker steps, whatever
-// the lane is doing: walking its path, walking a shadow ray, or starting the
-// pixel's next sample. So no lane waits for another's long path, and a
-// dispatch has a bounded length whatever the cloud. A pixel's samples are
-// independent of that schedule: each has its own random stream, seeded from
-// the pixel, the sample's number and pp.seed.
+// Lanes and tickets. A lane is one path in flight; its state lives in a
+// buffer between dispatches, and one dispatch advances every lane by
+// pp.steps tracker steps, whatever the lane is doing: walking its path,
+// walking a shadow ray, or starting a new sample. So no lane waits for
+// another's long path, and a dispatch has a bounded length whatever the
+// cloud. A lane does not belong to a pixel. When its sample ends it takes
+// the next ticket from one counter, and the ticket says which pixel and
+// which of that pixel's samples it is: the image's pixels in turn for the
+// first sample, then again for the second. So the lanes stay busy until
+// the last ticket, however unevenly the work falls across the picture; with
+// a lane to a pixel, the few pixels with the longest paths would set the
+// pace of the whole render at one lane each.
 //
-// The picture is each pixel's mean over its finished samples. With a target
-// (pp.target_spp > 0) every pixel takes exactly that many and stops, and the
-// mean is unbiased. Without one the lanes run on, and a mean read at some
-// moment leaves out the paths in flight, which are the long ones: a bias of
-// order 1 / samples, gone in the limit.
+// A sample does not depend on that schedule: it has its own random stream,
+// seeded from its pixel, its number and pp.seed. Nor does the picture: the
+// film sums in integers (fixed point, 64 bits a channel, added atomically),
+// so a pixel's sum is the same whatever the order its samples arrive in. A
+// round of pp.tickets tickets gives every pixel the same number of samples,
+// and the mean over them is unbiased. A mean read while a round is running
+// leaves out the paths in flight, which are the long ones: a bias of order
+// 1 / samples, gone when the round is.
 
 struct PathParams {
     // The majorant grid: bricks per field axis (x, y, z). Then the tracker
     // steps a lane takes in one dispatch.
     brick_dims: vec3<u32>,
     steps: u32,
-    // One brick's size (m) per field axis. Then the samples each pixel
-    // takes; 0 for no limit.
+    // One brick's size (m) per field axis. Then the tickets of this round:
+    // the image's pixels times the samples each takes in it.
     brick_size: vec3<f32>,
-    target_spp: u32,
+    tickets: u32,
     // The sun's irradiance on a plane facing it (linear RGB), and one minus
     // the cosine of the disc's angular radius. The disc is small (1 - cos
     // is about 1e-5), and float32 holds this form to seven digits where it
@@ -68,7 +76,7 @@ struct PathParams {
     shadow_roulette: f32,
     seed: u32,
     liquid_nodes: u32,
-    // The image size (px): lane = y * width + x. Then the distance (m) a
+    // The image size (px): pixel = y * width + x. Then the distance (m) a
     // brick lookup is taken ahead of the ray's position, so that a point on
     // a brick's face reads the brick being entered. Then the throughput
     // roulette's threshold (see the scattering event in pt_step); 0 for
@@ -77,18 +85,21 @@ struct PathParams {
     nudge: f32,
     weight_roulette: f32,
     // The nodes of the ice phase table, which follow the liquid's in
-    // binding 4; 0 for a field with no ice. Then three spares.
+    // binding 4; 0 for a field with no ice. Then the number of the round's
+    // first sample in every pixel (the samples earlier rounds took), and
+    // two spares.
     ice_nodes: u32,
-    spare0: u32,
+    sample_base: u32,
     spare1: u32,
     spare2: u32,
 };
 
 // What a lane is doing.
-const PT_NEW: u32 = 0u;      // nothing: the next step starts a sample
+const PT_NEW: u32 = 0u;      // nothing: the next step takes a ticket
 const PT_PATH: u32 = 1u;     // walking the path's current ray
 const PT_SHADOW: u32 = 2u;   // walking a shadow ray toward the sun
-const PT_DONE: u32 = 3u;     // the pixel has its target; the lane rests
+const PT_DONE: u32 = 3u;     // the round's tickets are gone; the lane rests
+const PT_END: u32 = 4u;      // the sample is finished and not yet counted
 
 struct Lane {
     // The current ray: origin (m) and the distance travelled along it.
@@ -114,43 +125,43 @@ struct Lane {
     depth: u32,
     // The sample's random stream (xoshiro128++).
     rng: vec4<u32>,
-    // The pixel's finished samples, and three spares.
-    samples: u32,
-    spare0: u32,
+    // The sample in flight: its pixel and its number in that pixel. Then
+    // two spares.
+    pixel: u32,
+    sample_index: u32,
     spare1: u32,
     spare2: u32,
 };
 
-// A pixel's sums over its finished samples. Radiance is summed in two
-// levels, a block of PT_BLOCK samples at a time, because a float32 running
-// sum of many thousand terms loses the small ones.
-struct Pixel {
-    total: vec3<f32>,        // the finished blocks
-    samples: u32,
-    block: vec3<f32>,        // the block being filled
-    block_samples: u32,
-    // The sum of squared sample luminance, for the noise map. Then counters
-    // over the pixel's whole run: scattering events, tentative collisions
-    // on path rays, tentative collisions on shadow rays.
-    sum_sq: f32,
-    scatterings: u32,
-    path_tentatives: u32,
-    shadow_tentatives: u32,
-    // Tentative collisions where the field exceeded its brick's majorant.
-    // It must stay zero: one means the majorant grid does not bound the
-    // field the texture holds.
-    violations: u32,
-    spare0: u32,
-    spare1: u32,
-    spare2: u32,
-};
-
-const PT_BLOCK: u32 = 64u;
+// The film: PT_PIXEL_WORDS words per pixel, sums over its finished samples.
+// A sum is 64 bits in two words, low then high.
+//   0-1, 2-3, 4-5   red, green, blue radiance, in units of 2^-28
+//   6-7             squared luminance, in units of 2^-30 (for the noise
+//                   map; a sample brighter than 100 counts as 100, which
+//                   only a pixel showing the sun's disc reaches)
+//   8               samples
+//   9-10            scattering events
+//   11-12           tentative collisions on path rays
+//   13-14           tentative collisions on shadow rays
+//   15              tentative collisions where the field exceeded its
+//                   brick's majorant. It must stay zero: one means the
+//                   majorant grid does not bound the field the texture
+//                   holds.
+// Integers because a sum of many thousand float32 terms loses the small
+// ones, and because integer addition is the same in any order.
+const PT_PIXEL_WORDS: u32 = 16u;
+const PT_RADIANCE_UNITS: f32 = 268435456.0;     // 2^28
+const PT_SQUARE_UNITS: f32 = 1073741824.0;      // 2^30
+const PT_2P32: f32 = 4294967296.0;
+const PT_SQUARE_CAP: f32 = 1e4;
 
 struct PathStatus {
-    // Lanes that have reached PT_DONE, and samples finished, over the run.
+    // The round's next ticket. Lanes that have found the tickets gone. And
+    // samples finished.
+    next: atomic<u32>,
     done: atomic<u32>,
     samples: atomic<u32>,
+    spare: atomic<u32>,
 };
 
 @group(2) @binding(0) var<uniform> pp: PathParams;
@@ -161,7 +172,7 @@ struct PathStatus {
 // in it can cross that whole cube of bricks in one step.
 @group(2) @binding(1) var pt_majorant: texture_3d<f32>;
 @group(2) @binding(2) var<storage, read_write> pt_lanes: array<Lane>;
-@group(2) @binding(3) var<storage, read_write> pt_film: array<Pixel>;
+@group(2) @binding(3) var<storage, read_write> pt_film: array<atomic<u32>>;
 // The phase tables, liquid's then ice's. A table's nodes run from forward
 // scattering to backward at any spacing. Per node: x = 1 - mu, mu the
 // cosine of the scattering angle (0 at the first node, 2 at the last);
@@ -379,32 +390,67 @@ fn pt_shadow(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
     (*ln).d_next = d_next;
 }
 
+// Add a 64-bit amount, as two words, to the film's sum at word `at`.
+fn pt_add(at: u32, low: u32, high: u32) {
+    let before = atomicAdd(&pt_film[at], low);
+    // The low word wrapped if it ended below where it started.
+    let carry = select(0u, 1u, before + low < before);
+    if (high + carry > 0u) {
+        atomicAdd(&pt_film[at + 1u], high + carry);
+    }
+}
+
+// Add a non-negative value to the sum at word `at`, in fixed point with
+// `units` (a power of two, at most 2^32) to the unit. The value is split at
+// 2^32 / units: both halves are exact in float32.
+fn pt_add_value(at: u32, value: f32, units: f32) {
+    // A value that is not a number adds nothing (the comparison is false).
+    let v = min(select(0.0, value, value >= 0.0), 1e9);
+    let split = PT_2P32 / units;
+    let high = floor(v / split);
+    let low = min((v - high * split) * units, 4294967040.0);
+    pt_add(at, u32(low), u32(high));
+}
+
 // Add a finished sample to its pixel.
 fn pt_deposit(pixel: u32, radiance: vec3<f32>) {
-    var px = pt_film[pixel];
-    px.block = px.block + radiance;
-    px.block_samples = px.block_samples + 1u;
-    if (px.block_samples >= PT_BLOCK) {
-        px.total = px.total + px.block;
-        px.block = vec3<f32>(0.0);
-        px.block_samples = 0u;
-    }
+    let at = pixel * PT_PIXEL_WORDS;
+    pt_add_value(at, radiance.x, PT_RADIANCE_UNITS);
+    pt_add_value(at + 2u, radiance.y, PT_RADIANCE_UNITS);
+    pt_add_value(at + 4u, radiance.z, PT_RADIANCE_UNITS);
     let lum = dot(radiance, PT_LUM);
-    px.sum_sq = px.sum_sq + lum * lum;
-    px.samples = px.samples + 1u;
-    pt_film[pixel] = px;
+    pt_add_value(at + 6u, min(lum * lum, PT_SQUARE_CAP), PT_SQUARE_UNITS);
+    atomicAdd(&pt_film[at + 8u], 1u);
     atomicAdd(&pt_status.samples, 1u);
+}
+
+// Add a lane's counts since its last report to its pixel.
+fn pt_count(pixel: u32, scatterings: u32, path_tentatives: u32,
+            shadow_tentatives: u32, violations: u32) {
+    let at = pixel * PT_PIXEL_WORDS;
+    if (scatterings > 0u) {
+        pt_add(at + 9u, scatterings, 0u);
+    }
+    if (path_tentatives > 0u) {
+        pt_add(at + 11u, path_tentatives, 0u);
+    }
+    if (shadow_tentatives > 0u) {
+        pt_add(at + 13u, shadow_tentatives, 0u);
+    }
+    if (violations > 0u) {
+        atomicAdd(&pt_film[at + 15u], violations);
+    }
 }
 
 // --- the step -------------------------------------------------------------------
 
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(64)
 fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= pp.image_size.x || gid.y >= pp.image_size.y) {
+    let lane = gid.x;
+    if (lane >= arrayLength(&pt_lanes)) {
         return;
     }
-    let pixel = gid.y * pp.image_size.x + gid.x;
-    var ln = pt_lanes[pixel];
+    var ln = pt_lanes[lane];
     if (ln.mode == PT_DONE) {
         return;
     }
@@ -416,18 +462,33 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = vec3<i32>(pp.brick_dims);
 
     for (var n = 0u; n < pp.steps; n = n + 1u) {
+        if (ln.mode == PT_END) {
+            // The sample is finished: it and its counts go to its pixel.
+            pt_deposit(ln.pixel, ln.radiance);
+            pt_count(ln.pixel, scatterings, path_tentatives,
+                     shadow_tentatives, violations);
+            scatterings = 0u;
+            path_tentatives = 0u;
+            shadow_tentatives = 0u;
+            violations = 0u;
+            ln.mode = PT_NEW;
+        }
         if (ln.mode == PT_NEW) {
-            // The pixel's next sample, or none if it has its target.
-            if (pp.target_spp > 0u && ln.samples >= pp.target_spp) {
+            // The next ticket, or none if the round's are gone.
+            let ticket = atomicAdd(&pt_status.next, 1u);
+            if (ticket >= pp.tickets) {
                 ln.mode = PT_DONE;
                 atomicAdd(&pt_status.done, 1u);
                 break;
             }
-            rng = pt_stream(pixel, ln.samples);
-            // A uniform point of the pixel: (gid + [0, 1)^2), y = 0 at the
-            // top of the image.
-            let at = vec2<f32>(gid.xy)
-                   + vec2<f32>(pt_rand(&rng), pt_rand(&rng));
+            let pixels = pp.image_size.x * pp.image_size.y;
+            ln.pixel = ticket % pixels;
+            ln.sample_index = pp.sample_base + ticket / pixels;
+            rng = pt_stream(ln.pixel, ln.sample_index);
+            // A uniform point of the pixel, y = 0 at the top of the image.
+            let corner = vec2<f32>(f32(ln.pixel % pp.image_size.x),
+                                   f32(ln.pixel / pp.image_size.x));
+            let at = corner + vec2<f32>(pt_rand(&rng), pt_rand(&rng));
             let ndc_x = (2.0 * at.x / f32(pp.image_size.x) - 1.0)
                       * u.tan_half_fov;
             let ndc_y = (1.0 - 2.0 * at.y / f32(pp.image_size.y))
@@ -489,9 +550,7 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 / pt_sun_solid_angle();
                 }
             }
-            pt_deposit(pixel, ln.radiance);
-            ln.samples = ln.samples + 1u;
-            ln.mode = PT_NEW;
+            ln.mode = PT_END;
             continue;
         }
 
@@ -570,9 +629,7 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         let weight = max(max(ln.thr.x, ln.thr.y), ln.thr.z);
         if (weight < pp.weight_roulette) {
             if (pt_rand(&rng) * pp.weight_roulette >= weight) {
-                pt_deposit(pixel, ln.radiance);
-                ln.samples = ln.samples + 1u;
-                ln.mode = PT_NEW;
+                ln.mode = PT_END;
                 continue;
             }
             ln.thr = ln.thr * (pp.weight_roulette / weight);
@@ -603,13 +660,9 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     ln.rng = rng;
-    pt_lanes[pixel] = ln;
-    if (scatterings + path_tentatives + shadow_tentatives + violations > 0u) {
-        var px = pt_film[pixel];
-        px.scatterings = px.scatterings + scatterings;
-        px.path_tentatives = px.path_tentatives + path_tentatives;
-        px.shadow_tentatives = px.shadow_tentatives + shadow_tentatives;
-        px.violations = px.violations + violations;
-        pt_film[pixel] = px;
-    }
+    pt_lanes[lane] = ln;
+    // The counts of the sample in flight, so far. (A lane that has just
+    // found the tickets gone has none: its last sample reported its own.)
+    pt_count(ln.pixel, scatterings, path_tentatives, shadow_tentatives,
+             violations);
 }

@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--brick", type=int, default=4)
     ap.add_argument("--weight-roulette", type=float, default=0.1)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--lanes", type=int, default=1 << 20)
     ap.add_argument("--time-limit", type=float, default=None)
     ap.add_argument("--liquid-only", action="store_true",
                     help="scatter the ice with the liquid phase function")
@@ -127,12 +128,12 @@ def main():
         if seconds - last[0] >= 30.0:
             last[0] = seconds
             print(f"  {seconds:6.0f} s: {samples / (size[0] * size[1]):8.1f} "
-                  f"spp on average, {lanes / (size[0] * size[1]) * 100:5.1f}% "
-                  "of pixels done", flush=True)
+                  "spp on average", flush=True)
 
     r = pt.render(state, view, spp=args.spp,
                   sun_irradiance=sun["sun_irradiance"],
                   weight_roulette=args.weight_roulette, seed=args.seed,
+                  lanes=args.lanes,
                   time_limit_s=args.time_limit, progress=progress)
     n = int(r.samples.sum(dtype=np.int64))
     lum = r.mean @ LUM
@@ -143,9 +144,9 @@ def main():
         "demo": args.demo, "size": list(size), "spp": args.spp,
         "complete": r.complete, "seconds": r.seconds,
         "paths": n, "paths_per_second": n / r.seconds,
-        "scatterings_per_path": float(r.scatterings.sum(dtype=np.int64)) / n,
-        "path_tentatives_per_path": float(r.path_tentatives.sum(dtype=np.int64)) / n,
-        "shadow_tentatives_per_path": float(r.shadow_tentatives.sum(dtype=np.int64)) / n,
+        "scatterings_per_path": float(r.scatterings.sum()) / n,
+        "path_tentatives_per_path": float(r.path_tentatives.sum()) / n,
+        "shadow_tentatives_per_path": float(r.shadow_tentatives.sum()) / n,
         "violations": r.violations, "cloud_pixels": float(cloud.mean()),
         "cloud_rse_median": float(np.median(rse[cloud])) if cloud.any() else None,
         "cloud_rse_p90": float(np.percentile(rse[cloud], 90)) if cloud.any() else None,

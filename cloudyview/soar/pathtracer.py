@@ -18,21 +18,24 @@ from . import shader
 from .renderer import write_r16_volume
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
-# Bytes of the shader's Lane, Pixel and PathParams structs.
+# Bytes of the shader's Lane and PathParams structs, and the film's words
+# per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PIXEL_NBYTES = 64
 PARAMS_NBYTES = 96
-# The film as numpy reads it: the Pixel struct, field for field.
-PIXEL_DTYPE = np.dtype([
-    ("total", "<f4", 3), ("samples", "<u4"),
-    ("block", "<f4", 3), ("block_samples", "<u4"),
-    ("sum_sq", "<f4"), ("scatterings", "<u4"),
-    ("path_tentatives", "<u4"), ("shadow_tentatives", "<u4"),
-    ("violations", "<u4"), ("spare", "<u4", 3)])
-assert PIXEL_DTYPE.itemsize == PIXEL_NBYTES
+PIXEL_WORDS = 16
+RADIANCE_UNITS = 2.0 ** 28
+SQUARE_UNITS = 2.0 ** 30
+STATUS_NBYTES = 16
 
-# The shader's workgroup is 8 x 8 pixels.
-WORKGROUP = 8
+# The shader's workgroup, in lanes.
+WORKGROUP = 64
+# Lanes when the caller does not say: paths in flight at once. More than
+# the GPU has threads to run, so that it is never short of work, and few
+# enough that their state (128 bytes each) is small.
+DEFAULT_LANES = 1 << 20
+# The most tickets in one round. The ticket counter is 32 bits and every
+# lane runs it one past the end.
+MAX_ROUND_TICKETS = 1 << 31
 # How long one submitted batch of dispatches should take (s). macOS's GPU
 # watchdog kills a command buffer that runs too long, and the status is read
 # between batches.
@@ -152,7 +155,8 @@ class PathTraceResult:
     violations: int             # reads above their majorant; must be 0
     seconds: float              # wall time of the stepping
     dispatches: int
-    complete: bool              # every pixel reached its target
+    lanes: int
+    complete: bool              # every pixel has all its samples
 
 
 class PathTracer:
@@ -362,7 +366,7 @@ class PathTracer:
                sun_irradiance, albedo: float = 0.9999,
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
-               seed: int = 0, steps: int = 64,
+               seed: int = 0, steps: int = 64, lanes: int = DEFAULT_LANES,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
         """Trace `spp` samples in every pixel of `view`.
@@ -370,11 +374,12 @@ class PathTracer:
         `sun_irradiance` is the sun's linear-RGB irradiance on a plane
         facing it, in the units of the sky table. `shadow_roulette` and
         `weight_roulette` are the thresholds of the shader's two roulettes
-        (0 turns one off); neither changes the mean. `steps` is the tracker
-        steps per lane in one dispatch. With `time_limit_s` the stepping
-        stops there, and the result's `complete` says whether every pixel
-        had reached `spp`; `progress(samples_done, lanes_done, seconds)` is
-        called after each batch.
+        (0 turns one off); neither changes the mean. `lanes` is the paths
+        in flight at once and `steps` the tracker steps each takes in one
+        dispatch; neither changes a sample. With `time_limit_s` the
+        stepping stops there, and the result's `complete` says whether
+        every pixel had its `spp`; `progress(samples_done, lanes_resting,
+        seconds)` is called after each batch.
         """
         wgpu, d = self.wgpu, self.device
         for name, have in (("upload_volume", self._vol_tex),
@@ -399,12 +404,16 @@ class PathTracer:
 
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(state, view).tobytes())
+        pixels = w * h
+        if pixels > MAX_ROUND_TICKETS:
+            raise ValueError(f"an image of {pixels} pixels is more than one "
+                             f"round's {MAX_ROUND_TICKETS} tickets")
+        lanes = int(min(max(lanes, WORKGROUP), 65535 * WORKGROUP))
         params = np.zeros(PARAMS_NBYTES // 4, np.float32)
         ints = params.view(np.uint32)
         ints[0:3] = self._brick_dims
         ints[3] = steps
         params[4:7] = brick_size
-        ints[7] = spp
         params[8:11] = np.asarray(sun_irradiance, np.float64)
         # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the
         # form the shader wants (PathParams.sun_one_minus_cos).
@@ -419,15 +428,14 @@ class PathTracer:
         # The ice table is read only where there is an ice fraction to mix
         # by.
         ints[20] = self._ice_nodes if self._ice_tex is not None else 0
-        d.queue.write_buffer(self._params_buf, 0, params.tobytes())
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
-        # New buffers are zero, which is every lane at PT_NEW with no
-        # samples and an empty film.
-        lanes = d.create_buffer(size=w * h * LANE_NBYTES, usage=rw)
-        film = d.create_buffer(size=w * h * PIXEL_NBYTES, usage=rw)
-        status = d.create_buffer(size=8, usage=rw)
+        # New buffers are zero, which is every lane at PT_NEW, an empty
+        # film and the ticket counter at its start.
+        lane_buf = d.create_buffer(size=lanes * LANE_NBYTES, usage=rw)
+        film = d.create_buffer(size=pixels * PIXEL_WORDS * 4, usage=rw)
+        status = d.create_buffer(size=STATUS_NBYTES, usage=rw)
         scene_group = d.create_bind_group(layout=self._scene_layout, entries=[
             {"binding": 0, "resource": {"buffer": self._uniform_buf,
                                         "offset": 0, "size": UNIFORM_NBYTES}},
@@ -447,61 +455,88 @@ class PathTracer:
         path_group = d.create_bind_group(layout=self._path_layout, entries=[
             {"binding": 0, "resource": whole(self._params_buf, PARAMS_NBYTES)},
             {"binding": 1, "resource": self._majorant_tex.create_view()},
-            {"binding": 2, "resource": whole(lanes, lanes.size)},
+            {"binding": 2, "resource": whole(lane_buf, lane_buf.size)},
             {"binding": 3, "resource": whole(film, film.size)},
             {"binding": 4, "resource": whole(self._phase_buf,
                                              self._phase_buf.size)},
             {"binding": 5, "resource": self._sky_tex.create_view()},
             {"binding": 6, "resource": self._sky_sampler},
-            {"binding": 7, "resource": whole(status, 8)},
+            {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
         ])
 
-        groups = (math.ceil(w / WORKGROUP), math.ceil(h / WORKGROUP))
-        per_submit, dispatches, done = 1, 0, 0
+        groups = math.ceil(lanes / WORKGROUP)
+        per_submit, dispatches, finished = 1, 0, 0
+        stopped = False
         t_start = time.perf_counter()
-        while done < w * h:
-            t0 = time.perf_counter()
-            enc = d.create_command_encoder()
-            cp = enc.begin_compute_pass()
-            cp.set_pipeline(self._pipeline)
-            cp.set_bind_group(0, scene_group)
-            cp.set_bind_group(1, self._empty_group)
-            cp.set_bind_group(2, path_group)
-            for _ in range(per_submit):
-                cp.dispatch_workgroups(groups[0], groups[1], 1)
-            cp.end()
-            d.queue.submit([enc.finish()])
-            # Reading the status waits for the batch.
-            done, samples = np.frombuffer(d.queue.read_buffer(status),
-                                          np.uint32)[:2]
-            dispatches += per_submit
-            took = time.perf_counter() - t0
-            elapsed = time.perf_counter() - t_start
-            if progress is not None:
-                progress(int(samples), int(done), elapsed)
-            if time_limit_s is not None and elapsed >= time_limit_s:
-                break
-            per_submit = int(min(max(per_submit * SUBMIT_BUDGET_S
-                                     / max(took, 1e-4), 1), 4096))
+        # Rounds: each gives every pixel the same number of samples, as
+        # many as fit one ticket counter.
+        base = 0
+        while base < spp and not stopped:
+            round_spp = min(spp - base, MAX_ROUND_TICKETS // pixels)
+            tickets = pixels * round_spp
+            ints[7] = tickets
+            ints[21] = base
+            d.queue.write_buffer(self._params_buf, 0, params.tobytes())
+            if base:
+                # Every lane is at rest (PT_DONE) and the counter is past
+                # its end: both start again from zero. The film goes on.
+                enc = d.create_command_encoder()
+                enc.clear_buffer(lane_buf)
+                enc.clear_buffer(status)
+                d.queue.submit([enc.finish()])
+            got = 0
+            while got < tickets:
+                t0 = time.perf_counter()
+                enc = d.create_command_encoder()
+                cp = enc.begin_compute_pass()
+                cp.set_pipeline(self._pipeline)
+                cp.set_bind_group(0, scene_group)
+                cp.set_bind_group(1, self._empty_group)
+                cp.set_bind_group(2, path_group)
+                for _ in range(per_submit):
+                    cp.dispatch_workgroups(groups, 1, 1)
+                cp.end()
+                d.queue.submit([enc.finish()])
+                # Reading the status waits for the batch.
+                _next, resting, got, _ = np.frombuffer(
+                    d.queue.read_buffer(status), np.uint32)
+                got = int(got)
+                dispatches += per_submit
+                took = time.perf_counter() - t0
+                elapsed = time.perf_counter() - t_start
+                if progress is not None:
+                    progress(finished + got, int(resting), elapsed)
+                if time_limit_s is not None and elapsed >= time_limit_s:
+                    stopped = got < tickets
+                    break
+                per_submit = int(min(max(per_submit * SUBMIT_BUDGET_S
+                                         / max(took, 1e-4), 1), 4096))
+            finished += got
+            base += round_spp
         seconds = time.perf_counter() - t_start
 
-        px = np.frombuffer(d.queue.read_buffer(film), PIXEL_DTYPE)
-        px = px.reshape(h, w)
-        for buf in (lanes, film, status):
+        words = np.frombuffer(d.queue.read_buffer(film), np.uint32)
+        words = words.reshape(h, w, PIXEL_WORDS).astype(np.uint64)
+        for buf in (lane_buf, film, status):
             buf.destroy()
-        n = px["samples"].astype(np.float64)
-        total = px["total"].astype(np.float64) + px["block"].astype(np.float64)
+
+        def wide(k):
+            """The 64-bit sum whose low word is word k."""
+            return (words[..., k] + (words[..., k + 1] << np.uint64(32))
+                    ).astype(np.float64)
+        samples = words[..., 8].astype(np.uint32)
+        n = samples.astype(np.float64)
+        total = np.stack([wide(0), wide(2), wide(4)], axis=-1) / RADIANCE_UNITS
         with np.errstate(invalid="ignore", divide="ignore"):
             mean = total / n[..., None]
             lum = mean @ LUM
-            var = np.maximum(px["sum_sq"].astype(np.float64) / n - lum * lum,
+            var = np.maximum(wide(6) / SQUARE_UNITS / n - lum * lum,
                              0.0) * n / np.maximum(n - 1.0, 1.0)
             se = np.sqrt(var / n)
         return PathTraceResult(
-            mean=mean, samples=px["samples"].copy(), luminance_se=se,
-            scatterings=px["scatterings"].copy(),
-            path_tentatives=px["path_tentatives"].copy(),
-            shadow_tentatives=px["shadow_tentatives"].copy(),
-            violations=int(px["violations"].sum(dtype=np.int64)),
-            seconds=seconds, dispatches=dispatches,
-            complete=bool(done >= w * h))
+            mean=mean, samples=samples, luminance_se=se,
+            scatterings=wide(9), path_tentatives=wide(11),
+            shadow_tentatives=wide(13),
+            violations=int(words[..., 15].sum()),
+            seconds=seconds, dispatches=dispatches, lanes=lanes,
+            complete=bool(not stopped and finished == pixels * spp))

@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--steps", type=int, default=64)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--weight-roulette", type=float, default=0.0)
+    ap.add_argument("--lanes", type=int, default=1 << 20)
     ap.add_argument("--save", action="store_true")
     args = ap.parse_args()
 
@@ -96,11 +97,12 @@ def main():
                   sun_irradiance=sc["sun_irradiance"], albedo=sc["albedo"],
                   shadow_roulette=sc["transmittance_rr"],
                   weight_roulette=args.weight_roulette, seed=args.seed,
+                  lanes=args.lanes,
                   steps=args.steps)
-    n = r.samples.sum()
+    n = float(r.samples.sum(dtype=np.int64))
     print(f"{args.case.name}: {args.spp} spp, brick {args.brick}, "
           f"{r.seconds:.2f} s, {n / r.seconds:.3g} paths/s, "
-          f"{r.dispatches} dispatches, complete {r.complete}, "
+          f"{r.dispatches} dispatches of {r.lanes} lanes, complete {r.complete}, "
           f"violations {r.violations}")
     print(f"  per path: scatterings {r.scatterings.sum() / n:.2f}, "
           f"path tentatives {r.path_tentatives.sum() / n:.2f}, "
