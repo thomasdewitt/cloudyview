@@ -20,7 +20,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from cloudyview.soar.pathtracer import PathTracer            # noqa: E402
+from cloudyview.soar.pathtracer import (PathTracer,          # noqa: E402
+                                        phase_table_from_cosines)
 from cloudyview.soar.uniforms import (SceneState, ViewState,  # noqa: E402
                                       pack_uniforms)
 
@@ -105,7 +106,7 @@ def main():
                      output_size=(96, 64), render_size=(96, 64),
                      sun_azimuth=120.0, sun_elevation=40.0)
     pt = PathTracer()
-    pt.set_phase(np.ones(3))
+    pt.set_phase(phase_table_from_cosines(np.ones(3)))
     pt.set_sky(np.ones((4, 8, 3)))
     ok = True
     for brick in (1, 4, 8):

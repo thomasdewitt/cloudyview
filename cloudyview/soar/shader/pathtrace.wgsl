@@ -10,7 +10,9 @@
 //
 // The scene:
 //   - the field's extinction (sample_sigma), single-scattering albedo
-//     pp.albedo, and one tabulated phase function (binding 4);
+//     pp.albedo, and two tabulated phase functions (binding 4), liquid's
+//     and ice's, mixed at each point by the ice fraction of the extinction
+//     there (ice_fraction_at; all liquid where pp.ice_nodes is 0);
 //   - the sun, a uniform disc about u.sun_dir, of angular radius theta with
 //     1 - cos(theta) = pp.sun_one_minus_cos, that delivers irradiance
 //     pp.sun_irradiance on a plane facing it;
@@ -60,11 +62,12 @@ struct PathParams {
     sun_one_minus_cos: f32,
     // The cloud's single-scattering albedo. The shadow-ray roulette's
     // threshold (see the ratio tracking in pt_step). The seed of every
-    // random stream. The nodes of the phase table.
+    // random stream. The nodes of the liquid phase table, which are the
+    // first entries of binding 4.
     albedo: f32,
     shadow_roulette: f32,
     seed: u32,
-    phase_nodes: u32,
+    liquid_nodes: u32,
     // The image size (px): lane = y * width + x. Then the distance (m) a
     // brick lookup is taken ahead of the ray's position, so that a point on
     // a brick's face reads the brick being entered. Then the throughput
@@ -73,6 +76,12 @@ struct PathParams {
     image_size: vec2<u32>,
     nudge: f32,
     weight_roulette: f32,
+    // The nodes of the ice phase table, which follow the liquid's in
+    // binding 4; 0 for a field with no ice. Then three spares.
+    ice_nodes: u32,
+    spare0: u32,
+    spare1: u32,
+    spare2: u32,
 };
 
 // What a lane is doing.
@@ -153,11 +162,15 @@ struct PathStatus {
 @group(2) @binding(1) var pt_majorant: texture_3d<f32>;
 @group(2) @binding(2) var<storage, read_write> pt_lanes: array<Lane>;
 @group(2) @binding(3) var<storage, read_write> pt_film: array<Pixel>;
-// The phase function at pp.phase_nodes nodes evenly spaced in mu, the cosine
-// of the scattering angle, from -1 (back) to 1 (forward). x is the phase
-// function at the node (sr^-1, integrating to 1 over the sphere, linear
-// between nodes) and y its cumulative integral from mu = -1.
-@group(2) @binding(4) var<storage, read> pt_phase: array<vec2<f32>>;
+// The phase tables, liquid's then ice's. A table's nodes run from forward
+// scattering to backward at any spacing. Per node: x = 1 - mu, mu the
+// cosine of the scattering angle (0 at the first node, 2 at the last);
+// y = the phase function there (sr^-1, integrating to 1 over the sphere,
+// linear in mu between nodes); z = its integral over the sphere from the
+// first node to this one (1 at the last); w is spare. The node is kept as
+// 1 - mu because the forward peak is a fraction of a degree wide, and that
+// is the variable that resolves it in float32.
+@group(2) @binding(4) var<storage, read> pt_phase: array<vec4<f32>>;
 // The sky's radiance over the upper hemisphere: u is azimuth / 2 pi, the
 // azimuth measured from +y toward +x, texel centres at (j + 0.5) / width; v
 // runs from the horizon (the first row's centre) to the zenith (the last's).
@@ -256,8 +269,7 @@ fn pt_sun_direction(s: ptr<function, vec4<u32>>) -> vec3<f32> {
 // Whether unit direction d points into the sun's disc. For unit vectors
 // |d - s|^2 = 2 (1 - cos), so the test needs no cosine near 1.
 fn pt_in_sun(d: vec3<f32>) -> bool {
-    let off = d - u.sun_dir;
-    return dot(off, off) <= 2.0 * pp.sun_one_minus_cos;
+    return pt_one_minus_dot(d, u.sun_dir) <= pp.sun_one_minus_cos;
 }
 
 // The solid angle of the sun's disc (sr).
@@ -265,48 +277,68 @@ fn pt_sun_solid_angle() -> f32 {
     return PT_TWO_PI * pp.sun_one_minus_cos;
 }
 
-// --- the phase function -------------------------------------------------------
+// --- the phase functions -------------------------------------------------------
 
-// The phase function (sr^-1) at scattering cosine mu.
-fn pt_phase_eval(mu: f32) -> f32 {
-    let last = pp.phase_nodes - 1u;
-    let x = clamp(0.5 * (mu + 1.0), 0.0, 1.0) * f32(last);
-    let i = min(u32(x), last - 1u);
-    return mix(pt_phase[i].x, pt_phase[i + 1u].x, x - f32(i));
-}
-
-// A scattering angle drawn from the phase function, exactly, returned as one
-// minus its cosine (see pt_about): the interval by bisection on the
-// cumulative table, then the place in it by inverting the integral of a
-// density that is linear across the interval.
-fn pt_phase_sample(s: ptr<function, vec4<u32>>) -> f32 {
-    let last = pp.phase_nodes - 1u;
-    let wanted = pt_rand(s) * pt_phase[last].y;
-    var lo = 0u;
-    var hi = last;
+// The phase function (sr^-1) of the table of `count` nodes starting at
+// `first`, at the scattering angle whose cosine is 1 - x.
+fn pt_phase_eval(first: u32, count: u32, x: f32) -> f32 {
+    var lo = first;
+    var hi = first + count - 1u;
     for (var i = 0u; i < 24u; i = i + 1u) {
         if (hi - lo <= 1u) {
             break;
         }
         let mid = (lo + hi) / 2u;
-        if (pt_phase[mid].y <= wanted) {
+        if (pt_phase[mid].x <= x) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    let h = 2.0 / f32(last);
-    // Densities in mu: the phase function times the 2 pi of azimuth.
-    let p0 = PT_TWO_PI * pt_phase[lo].x;
-    let p1 = PT_TWO_PI * pt_phase[hi].x;
-    let need = max(wanted - pt_phase[lo].y, 0.0);
-    // need = p0 x + (p1 - p0) x^2 / (2 h), solved in the form that does not
+    let a = pt_phase[lo];
+    let b = pt_phase[hi];
+    return mix(a.y, b.y, clamp((x - a.x) / max(b.x - a.x, 1e-30), 0.0, 1.0));
+}
+
+// A scattering angle drawn from that table's phase function, exactly,
+// returned as one minus its cosine (see pt_about): the interval by
+// bisection on the cumulative column, then the place in it by inverting the
+// integral of a density that is linear across the interval.
+fn pt_phase_sample(first: u32, count: u32,
+                   s: ptr<function, vec4<u32>>) -> f32 {
+    var lo = first;
+    var hi = first + count - 1u;
+    let wanted = pt_rand(s) * pt_phase[hi].z;
+    for (var i = 0u; i < 24u; i = i + 1u) {
+        if (hi - lo <= 1u) {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if (pt_phase[mid].z <= wanted) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let a = pt_phase[lo];
+    let b = pt_phase[hi];
+    let h = b.x - a.x;
+    // Densities in 1 - mu: the phase function times the 2 pi of azimuth.
+    let p0 = PT_TWO_PI * a.y;
+    let p1 = PT_TWO_PI * b.y;
+    let need = max(wanted - a.z, 0.0);
+    // need = p0 d + (p1 - p0) d^2 / (2 h), solved in the form that does not
     // cancel when the density is flat.
-    let slope = (p1 - p0) / h;
+    let slope = (p1 - p0) / max(h, 1e-30);
     let root = sqrt(max(p0 * p0 + 2.0 * slope * need, 0.0));
-    let x = clamp(2.0 * need / max(p0 + root, 1e-30), 0.0, h);
-    // mu = -1 + h lo + x, and h (nodes - 1) = 2.
-    return clamp(h * f32(last - lo) - x, 0.0, 2.0);
+    return a.x + clamp(2.0 * need / max(p0 + root, 1e-30), 0.0, h);
+}
+
+// 1 - cos of the angle between two unit vectors, as |a - b|^2 / 2: no
+// cosine near 1 is formed.
+fn pt_one_minus_dot(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let off = a - b;
+    return 0.5 * dot(off, off);
 }
 
 // --- the surroundings -----------------------------------------------------------
@@ -545,10 +577,27 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             ln.thr = ln.thr * (pp.weight_roulette / weight);
         }
+        // The phase function here is liquid's and ice's in the proportion
+        // of their extinction: evaluated as that mix toward the sun, and
+        // sampled by choosing one of the two with the same odds.
         let sun = pt_sun_direction(&rng);
-        let gain = ln.thr * pt_phase_eval(dot(ln.d, sun))
-                 * pp.sun_irradiance;
-        let d_next = pt_about(ln.d, pt_phase_sample(&rng),
+        let turn = pt_one_minus_dot(ln.d, sun);
+        var phase = pt_phase_eval(0u, pp.liquid_nodes, turn);
+        var scatter_first = 0u;
+        var scatter_count = pp.liquid_nodes;
+        if (pp.ice_nodes > 0u) {
+            let ice = clamp(ice_fraction_at(here), 0.0, 1.0);
+            phase = mix(phase, pt_phase_eval(pp.liquid_nodes, pp.ice_nodes,
+                                             turn), ice);
+            if (pt_rand(&rng) < ice) {
+                scatter_first = pp.liquid_nodes;
+                scatter_count = pp.ice_nodes;
+            }
+        }
+        let gain = ln.thr * phase * pp.sun_irradiance;
+        let d_next = pt_about(ln.d,
+                              pt_phase_sample(scatter_first, scatter_count,
+                                              &rng),
                               PT_TWO_PI * pt_rand(&rng));
         pt_shadow(&ln, &rng, here, sun, gain, d_next);
     }

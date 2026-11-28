@@ -19,7 +19,11 @@ problem:
   with empty outer cells both read zero;
 - the film's reconstruction filter is a box, one pixel wide, which is the
   WGSL tracer's uniform draw over the pixel;
-- the field is liquid only (the WGSL tracer has one phase function so far).
+- with --ice-as-liquid, the ice's extinction is kept and scattered with the
+  liquid phase function. Without it a field with ice is rendered as behold
+  renders it, the two phase functions mixed by the ice fraction, and the
+  ice function is written out as behold reads it (which is backward: see
+  the 2026-11-28 notes), so that the tracer can be given the same one.
 
 It writes scene.json (the box, camera, sun and sea in metres and degrees),
 sigma.npy (m^-1), phase.npy (behold's phase function at its table's nodes),
@@ -96,11 +100,10 @@ def main():
         field, window = bf.column_crop(field, args.crop)
         print("cropped to columns", window)
     has_ice = field.iwc is not None and float(np.max(field.iwc)) > 0
-    if has_ice and not args.ice_as_liquid:
-        raise SystemExit("this reference is liquid only; the field has ice "
-                         "(--ice-as-liquid scatters it as liquid)")
+    mixed = has_ice and not args.ice_as_liquid
     sigma, ice, geom, dx, dy, dz = B._prepare_extinction(field)
     sigma = np.array(sigma, np.float32)
+    ice = np.array(ice, np.float32) if (mixed and ice is not None) else None
     for axis in range(3):
         face = [slice(None)] * 3
         for end in (0, -1):
@@ -113,7 +116,7 @@ def main():
                               "custom", args.spp_per_pass, tuple(args.size),
                               MAX_DEPTH, -1)
     sd = rt.mitsuba_scene_dict(sigma, dx, dy, dz, vc, spp=vc["spp"],
-                               ice_fraction=None, ar_x=vc["ar_x"],
+                               ice_fraction=ice, ar_x=vc["ar_x"],
                                ar_y=vc["ar_y"], height_z=vc["height_z"],
                                verbose=False)
     sd["sensor"]["film"]["rfilter"] = {"type": "box"}
@@ -161,8 +164,16 @@ def main():
         h = 2.0 / (v.size - 1)
         return v / (2 * math.pi * 0.5 * (v[1:] + v[:-1]).sum() * h)
     blend = sd["cloud"]["interior"]["phase"]
+    if ice is not None:
+        blend = blend["phase_0"]             # the liquid half of the mix
     w = float(blend["weight"])
     phase = (1.0 - w) * unit(v_rest) + w * unit(v_peak)
+    if ice is not None:
+        i0, i3 = rt.load_ice_phase_tables(channel="gray")
+        phase_ice = ((1.0 - w) * unit(np.array([float(x) for x in i3.split(",")]))
+                     + w * unit(np.array([float(x) for x in i0.split(",")])))
+        np.save(args.out / "phase_ice.npy", phase_ice)
+        np.save(args.out / "ice_fraction.npy", ice)
 
     ocean = sd["ocean"]["to_world"].matrix if "ocean" in sd else None
     scene = {
@@ -180,7 +191,8 @@ def main():
         "sea_z": None if ocean is None else float(np.array(ocean)[2, 3]) * scale + z0,
         "sea_half_width_m": None if ocean is None else float(np.array(ocean)[0, 0]) * scale,
         "sea_reflectance": vc["ocean_reflectance"],
-        "crop": args.crop, "ice_as_liquid": bool(has_ice),
+        "crop": args.crop, "ice_as_liquid": bool(has_ice and not mixed),
+        "mixed_phase": bool(ice is not None),
         "albedo": 0.9999, "transmittance_rr": args.transmittance_rr,
         "turbidity": vc["turbidity"], "phase_blend_weight": w,
     }

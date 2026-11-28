@@ -21,7 +21,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane, Pixel and PathParams structs.
 LANE_NBYTES = 128
 PIXEL_NBYTES = 64
-PARAMS_NBYTES = 80
+PARAMS_NBYTES = 96
 # The film as numpy reads it: the Pixel struct, field for field.
 PIXEL_DTYPE = np.dtype([
     ("total", "<f4", 3), ("samples", "<u4"),
@@ -96,23 +96,48 @@ def empty_reach(occupied: np.ndarray, cap: int = 32) -> np.ndarray:
     return reach
 
 
-def phase_table(values) -> np.ndarray:
-    """The shader's phase table from samples of a phase function.
+def phase_table(one_minus_mu, values) -> np.ndarray:
+    """One of the shader's phase tables, from samples of a phase function.
 
-    `values` are the function at nodes evenly spaced in the scattering
-    cosine from -1 (back) to 1 (forward), in any units; it is linear between
-    nodes. Returns (nodes, 2) float32: the function normalised to integrate
-    to 1 over the sphere, and its cumulative integral from -1.
+    `one_minus_mu` are the nodes, 1 - cos(scattering angle), rising from 0
+    (forward) to 2 (backward) at any spacing; `values` are the function
+    there, in any units. It is linear in the cosine between nodes. Returns
+    (nodes, 4) float32: the node, the function normalised to integrate to 1
+    over the sphere, its integral from the first node, and a spare.
     """
+    x = np.asarray(one_minus_mu, np.float64)
     v = np.asarray(values, np.float64)
-    if v.ndim != 1 or v.size < 2 or np.any(v < 0) or not np.any(v > 0):
-        raise ValueError("a phase table is at least two non-negative values, "
-                         "not all zero")
-    h = 2.0 / (v.size - 1)
-    cells = 2.0 * math.pi * 0.5 * (v[1:] + v[:-1]) * h
-    v = v / cells.sum()
-    cdf = np.concatenate(([0.0], np.cumsum(cells) / cells.sum()))
-    return np.stack([v, cdf], axis=1).astype(np.float32)
+    if x.ndim != 1 or x.shape != v.shape or x.size < 2:
+        raise ValueError("a phase table is two or more nodes and as many "
+                         "values")
+    if abs(x[0]) > 1e-12 or abs(x[-1] - 2.0) > 1e-9 or np.any(np.diff(x) <= 0):
+        raise ValueError("a phase table's nodes rise from 1 - cos = 0 "
+                         "(forward) to 2 (backward)")
+    if np.any(v < 0) or not np.any(v > 0) or not np.all(np.isfinite(v)):
+        raise ValueError("phase function values are finite, non-negative "
+                         "and not all zero")
+    cells = 2.0 * math.pi * 0.5 * (v[1:] + v[:-1]) * np.diff(x)
+    total = cells.sum()
+    cdf = np.concatenate(([0.0], np.cumsum(cells) / total))
+    cdf[-1] = 1.0
+    out = np.zeros((x.size, 4), np.float32)
+    out[:, 0], out[:, 1], out[:, 2] = x, v / total, cdf
+    return out
+
+
+def phase_table_from_angles(angles_deg, values) -> np.ndarray:
+    """phase_table() for a function tabulated by scattering angle, rising
+    from 0 degrees (forward) to 180."""
+    a = np.radians(np.asarray(angles_deg, np.float64))
+    # 1 - cos(a) as 2 sin^2(a / 2): exact where the forward peak is.
+    return phase_table(2.0 * np.sin(0.5 * a) ** 2, values)
+
+
+def phase_table_from_cosines(values) -> np.ndarray:
+    """phase_table() for values evenly spaced in the scattering cosine from
+    -1 (backward) to 1 (forward): Mitsuba's `tabphase` reading."""
+    v = np.asarray(values, np.float64)[::-1]
+    return phase_table(np.linspace(0.0, 2.0, v.size), v)
 
 
 @dataclass
@@ -209,8 +234,10 @@ class PathTracer:
         self._majorant_tex = None
         self._brick = None
         self._shape = None
+        self._ice_tex = None
         self._phase_buf = None
-        self._phase_nodes = 0
+        self._liquid_nodes = 0
+        self._ice_nodes = 0
         self._sky_tex = None
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
@@ -225,12 +252,17 @@ class PathTracer:
 
     # -- the scene ----------------------------------------------------------
 
-    def upload_volume(self, sigma: np.ndarray, *, brick: int = 4) -> None:
+    def upload_volume(self, sigma: np.ndarray, *,
+                      ice_fraction: Optional[np.ndarray] = None,
+                      brick: int = 4) -> None:
         """Upload the (nx, ny, nz) extinction field (m^-1) and the majorant
         of every brick of `brick` cells a side.
 
         The majorants are taken from the field as the texture holds it, in
-        half precision, so they bound what the shader reads.
+        half precision, so they bound what the shader reads. `ice_fraction`
+        is the ice's share of each cell's extinction, in [0, 1]; without it
+        the field scatters as liquid. It is stored in eight bits, the form
+        the browser holds it in.
         """
         wgpu = self.wgpu
         nx, ny, nz = sigma.shape
@@ -264,13 +296,45 @@ class PathTracer:
         self._brick = int(brick)
         self._shape = (nx, ny, nz)
         self._brick_dims = (bx, by, bz)
+        self._ice_tex = None
+        if ice_fraction is not None:
+            ice = np.asarray(ice_fraction)
+            if ice.shape != sigma.shape:
+                raise ValueError("the ice fraction has the field's shape")
+            if not (np.nanmin(ice) >= 0 and np.nanmax(ice) <= 1
+                    and np.all(np.isfinite(ice[::8, ::8]))):
+                raise ValueError("an ice fraction lies in [0, 1]")
+            self._ice_tex = self.device.create_texture(
+                size=(nz, ny, nx), dimension="3d", format="r8unorm",
+                usage=(wgpu.TextureUsage.TEXTURE_BINDING
+                       | wgpu.TextureUsage.COPY_DST))
+            step = max(1, (1 << 24) // max(1, ny * nz))
+            for i0 in range(0, nx, step):
+                slab = np.rint(ice[i0:i0 + step].astype(np.float32)
+                               * np.float32(255.0)).astype(np.uint8)
+                self.device.queue.write_texture(
+                    {"texture": self._ice_tex, "origin": (0, 0, i0)},
+                    np.ascontiguousarray(slab),
+                    {"bytes_per_row": nz, "rows_per_image": ny},
+                    (nz, ny, slab.shape[0]))
 
-    def set_phase(self, values) -> None:
-        """The phase function, as phase_table() takes it."""
-        table = phase_table(values)
-        self._phase_nodes = table.shape[0]
+    def set_phase(self, liquid: np.ndarray,
+                  ice: Optional[np.ndarray] = None) -> None:
+        """The phase functions: tables as phase_table() and its two
+        relatives return them. `ice` is needed by a field uploaded with an
+        ice fraction, and unused by any other."""
+        tables = [np.asarray(liquid, np.float32)]
+        if ice is not None:
+            tables.append(np.asarray(ice, np.float32))
+        for t in tables:
+            if t.ndim != 2 or t.shape[1] != 4 or t.shape[0] < 2:
+                raise ValueError("a phase table is (nodes, 4); build it "
+                                 "with phase_table()")
+        self._liquid_nodes = tables[0].shape[0]
+        self._ice_nodes = 0 if ice is None else tables[1].shape[0]
         self._phase_buf = self.device.create_buffer_with_data(
-            data=table.tobytes(), usage=self.wgpu.BufferUsage.STORAGE)
+            data=np.concatenate(tables).tobytes(),
+            usage=self.wgpu.BufferUsage.STORAGE)
 
     def set_sky(self, radiance: np.ndarray) -> None:
         """The sky's radiance over the upper hemisphere, (rows, columns, 3).
@@ -324,6 +388,10 @@ class PathTracer:
                 "scene is not built yet")
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
+        if self._ice_tex is not None and not self._ice_nodes:
+            raise RuntimeError(
+                "the field was uploaded with an ice fraction: set_phase() "
+                "needs the ice table too")
         w, h = (int(v) for v in view.render_size)
         box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
                                                               np.float64)
@@ -344,10 +412,13 @@ class PathTracer:
         params[12] = albedo
         params[13] = shadow_roulette
         ints[14] = seed
-        ints[15] = self._phase_nodes
+        ints[15] = self._liquid_nodes
         ints[16:18] = (w, h)
         params[18] = 1e-3 * brick_size.min()
         params[19] = weight_roulette
+        # The ice table is read only where there is an ice fraction to mix
+        # by.
+        ints[20] = self._ice_nodes if self._ice_tex is not None else 0
         d.queue.write_buffer(self._params_buf, 0, params.tobytes())
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
@@ -367,7 +438,8 @@ class PathTracer:
             {"binding": 5, "resource": self._dummy_3d.create_view()},
             {"binding": 6, "resource": self._clamp_sampler},
             {"binding": 7, "resource": self._dummy_3d.create_view()},
-            {"binding": 8, "resource": self._dummy_3d.create_view()},
+            {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
+                                        ).create_view()},
         ])
 
         def whole(buf, size):

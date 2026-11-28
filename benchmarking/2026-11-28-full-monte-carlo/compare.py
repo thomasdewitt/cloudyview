@@ -19,7 +19,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from cloudyview.soar.pathtracer import PathTracer            # noqa: E402
+from cloudyview.soar.pathtracer import (PathTracer,          # noqa: E402
+                                        phase_table_from_cosines)
 from cloudyview.soar.uniforms import SceneState, ViewState    # noqa: E402
 
 LUM = np.array((0.2126, 0.7152, 0.0722))
@@ -82,8 +83,14 @@ def main():
     ref = np.load(args.case / "reference_mean.npy")
     ref_se = np.load(args.case / "reference_se.npy")
     pt = PathTracer()
-    pt.upload_volume(sigma, brick=args.brick)
-    pt.set_phase(np.load(args.case / "phase.npy"))
+    mixed = sc.get("mixed_phase", False)
+    pt.upload_volume(sigma, brick=args.brick,
+                     ice_fraction=(np.load(args.case / "ice_fraction.npy")
+                                   if mixed else None))
+    # behold's functions as behold reads them: evenly spaced in the cosine.
+    pt.set_phase(phase_table_from_cosines(np.load(args.case / "phase.npy")),
+                 phase_table_from_cosines(np.load(args.case / "phase_ice.npy"))
+                 if mixed else None)
     pt.set_sky(np.load(args.case / "sky.npy"))
     r = pt.render(state, view, spp=args.spp,
                   sun_irradiance=sc["sun_irradiance"], albedo=sc["albedo"],

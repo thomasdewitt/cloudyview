@@ -65,6 +65,7 @@ include = ["cloudyview*"]
 [tool.setuptools.package-data]
 cloudyview = [
     "Mie_tables/*_normalized.txt",
+    "Mie_tables/IceP11.txt",
     "soar/shader/manifest.json",
     "soar/shader/*.wgsl",
     "soar/shader/city/*.wgsl",
