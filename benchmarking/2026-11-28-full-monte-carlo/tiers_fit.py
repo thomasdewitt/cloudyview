@@ -213,6 +213,23 @@ def explained(y, fit, w):
     return 1.0 - np.sum(w * (y - fit) ** 2) / np.sum(w * (y - mean) ** 2)
 
 
+def scored(y, fit, w):
+    """The share of the variance accounted for; the fit's mean over the
+    truth's; and their correlation. All weighted."""
+    my, mf = np.average(y, weights=w), np.average(fit, weights=w)
+    cov = np.average((y - my) * (fit - mf), weights=w)
+    corr = cov / np.sqrt(np.average((y - my) ** 2, weights=w)
+                         * np.average((fit - mf) ** 2, weights=w))
+    return f"{explained(y, fit, w):6.3f} (mean x{mf / my:.2f}, r {corr:.2f})"
+
+
+def sun_height(demo):
+    """The sine of the demo's sun elevation."""
+    import prebake_demos as pb
+    spec = next(s for s in pb.DEMOS if s["id"] == demo)
+    return float(np.sin(np.radians(spec["sun"]["elevation"])))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fluence", type=Path, required=True)
@@ -220,6 +237,9 @@ def main():
     ap.add_argument("--cache", type=Path, default=HERE / "cases" / "fit")
     ap.add_argument("--per-demo", type=int, default=1_500_000,
                     help="cells taken from each demo")
+    ap.add_argument("--by-sun-height", action="store_true",
+                    help="fit the sun's flux divided by the sine of the "
+                         "sun's elevation: the light a level area takes in")
     ap.add_argument("--holdout", default=None,
                     help="a demo to leave out of the fit and score it on; "
                          "nothing is written")
@@ -233,6 +253,11 @@ def main():
         take = rng.permutation(len(s["tau"]))[:args.per_demo]
         scenes[demo] = {k: (v[take] if getattr(v, "ndim", 0) else v)
                         for k, v in s.items()}
+        # What the sun's target is divided by for the fit.
+        scenes[demo]["unit"] = (sun_height(demo) if args.by_sun_height
+                                else 1.0)
+        scenes[demo]["target"] = scenes[demo]["target"] / np.array(
+            [scenes[demo]["unit"], 1.0], np.float32)
         print(f"{demo}: {len(s['tau'])} cells counted, "
               f"{int(s['cloudy'].sum())} cloudy; open sky's flux "
               f"{float(s['open_sky']):.3f}", flush=True)
@@ -247,6 +272,7 @@ def main():
            "view_scale": 1.0 - 0.9999 * phase.asymmetry(*phase.liquid_phase()),
            "open_sky": float(np.mean([float(s["open_sky"])
                                       for s in scenes.values()])),
+           "by_sun_height": bool(args.by_sun_height),
            "tiers": {}}
     for tier, rays in TIERS.items():
         net = train(features(tau, rays), y, w, seed=tier)
@@ -258,9 +284,10 @@ def main():
             c = s["cloudy"]
             fit, _ = forward(net, features(s["tau"][c], rays))
             yc, wc = s["target"][c].astype(float), s["weight"][c].astype(float)
+            # Scored in the flux's own units, whatever the fit's were.
             print(f"tier {tier} ({len(rays):2d} rays) on {demo}: sun "
-                  f"{explained(yc[:, 0], fit[:, 0], wc):.3f}, sky "
-                  f"{explained(yc[:, 1], fit[:, 1], wc):.3f}", flush=True)
+                  f"{scored(yc[:, 0] * s['unit'], fit[:, 0] * s['unit'], wc)}"
+                  f", sky {scored(yc[:, 1], fit[:, 1], wc)}", flush=True)
     if args.holdout:
         return 0
     path = REPO / "cloudyview/soar/shader/fit_tiers.json"
