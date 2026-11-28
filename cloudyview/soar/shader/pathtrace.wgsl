@@ -18,7 +18,8 @@
 //     pp.sun_irradiance on a plane facing it;
 //   - the sky, a radiance table over the upper hemisphere (binding 5);
 //   - the sea, where u.surface_enabled: a matte plane at u.surface_z of
-//     reflectance u.water_reflectance.
+//     reflectance u.water_reflectance, out to pp.sea_range along a ray;
+//     a ray that would meet it farther off sees the sky's horizon instead.
 //
 // The estimator. A path starts at the camera and is followed until it leaves
 // the scene. Free paths are sampled by delta tracking against a majorant per
@@ -86,11 +87,13 @@ struct PathParams {
     weight_roulette: f32,
     // The nodes of the ice phase table, which follow the liquid's in
     // binding 4; 0 for a field with no ice. Then the number of the round's
-    // first sample in every pixel (the samples earlier rounds took), and
-    // two spares.
+    // first sample in every pixel (the samples earlier rounds took). Then
+    // how far along a ray the sea is still the sea (m): a ray a hair below
+    // level would otherwise meet the plane millions of kilometres off,
+    // where float32 positions mean nothing. And a spare.
     ice_nodes: u32,
     sample_base: u32,
-    spare1: u32,
+    sea_range: f32,
     spare2: u32,
 };
 
@@ -194,6 +197,10 @@ const PT_PI: f32 = 3.141592653589793;
 const PT_TWO_PI: f32 = 6.283185307179586;
 const PT_INV_2P24: f32 = 5.9604644775390625e-08;   // 2^-24
 const PT_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+// The least a ray's distance is advanced by, as a fraction of the distance:
+// four float32 steps at any size, so that an advance is never rounded away
+// (pp.nudge alone is, on a ray that has travelled a thousand kilometres).
+const PT_ADVANCE: f32 = 4.76837158203125e-07;      // 2^-21
 
 // --- random numbers -----------------------------------------------------------
 
@@ -518,11 +525,15 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 // The path's ray. The sea, if it is there and the ray goes
                 // down to it.
-                let down = u.surface_enabled > 0.5 && ln.d.z < 0.0
+                var down = u.surface_enabled > 0.5 && ln.d.z < 0.0
                         && ln.o.z > u.surface_z;
+                var t_sea = 0.0;
                 if (down) {
-                    let at_sea = ln.o
-                               + ln.d * ((u.surface_z - ln.o.z) / ln.d.z);
+                    t_sea = (u.surface_z - ln.o.z) / ln.d.z;
+                    down = t_sea <= pp.sea_range;
+                }
+                if (down) {
+                    let at_sea = ln.o + ln.d * t_sea;
                     let sun = pt_sun_direction(&rng);
                     // A matte surface: reflectance / pi toward every
                     // direction, lit by the sun's irradiance on its plane.
@@ -557,7 +568,8 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         // One tracker step: to the next tentative collision, or to the face
         // of the brick the ray is in, whichever comes first.
         let inv = safe_inv_dir(ln.d);
-        let probe = ln.o + ln.d * (ln.t + pp.nudge);
+        let ahead = ln.t + max(pp.nudge, ln.t * PT_ADVANCE);
+        let probe = ln.o + ln.d * ahead;
         let cell = clamp(vec3<i32>(floor((probe - u.bmin) / pp.brick_size)),
                          vec3<i32>(0), dims - vec3<i32>(1));
         let lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
@@ -565,8 +577,8 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tb = (lo + pp.brick_size - ln.o) * inv;
         let leave = max(ta, tb);
         // Never behind the probe: a ray grazing a face still moves on.
-        let t_exit = min(max(min(min(leave.x, leave.y), leave.z),
-                             ln.t + pp.nudge), ln.t_end);
+        let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
+                         ln.t_end);
         let majorant = textureLoad(pt_majorant,
                                    vec3<i32>(cell.z, cell.y, cell.x), 0).r;
         if (majorant <= 0.0) {
@@ -577,8 +589,8 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ca = (lo - margin - ln.o) * inv;
             let cb = (lo + pp.brick_size + margin - ln.o) * inv;
             let out = max(ca, cb);
-            ln.t = min(max(min(min(out.x, out.y), out.z),
-                           ln.t + pp.nudge), ln.t_end);
+            ln.t = min(max(min(min(out.x, out.y), out.z), ahead),
+                       ln.t_end);
             continue;
         }
         let room = (t_exit - ln.t) * majorant;

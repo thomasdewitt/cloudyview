@@ -367,6 +367,7 @@ class PathTracer:
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
                seed: int = 0, steps: int = 64, lanes: int = DEFAULT_LANES,
+               sea_range_m: Optional[float] = None,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
         """Trace `spp` samples in every pixel of `view`.
@@ -376,7 +377,10 @@ class PathTracer:
         `weight_roulette` are the thresholds of the shader's two roulettes
         (0 turns one off); neither changes the mean. `lanes` is the paths
         in flight at once and `steps` the tracker steps each takes in one
-        dispatch; neither changes a sample. With `time_limit_s` the
+        dispatch; neither changes a sample. `sea_range_m` is how far along
+        a ray the sea reaches before it gives way to the sky's horizon; the
+        default is a hundred times the box's larger half-width, the size of
+        the sea behold lays out. With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
         every pixel had its `spp`; `progress(samples_done, lanes_resting,
         seconds)` is called after each batch.
@@ -428,6 +432,8 @@ class PathTracer:
         # The ice table is read only where there is an ice fraction to mix
         # by.
         ints[20] = self._ice_nodes if self._ice_tex is not None else 0
+        params[22] = (100.0 * 0.5 * float(box[:2].max())
+                      if sea_range_m is None else sea_range_m)
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
@@ -517,6 +523,12 @@ class PathTracer:
 
         words = np.frombuffer(d.queue.read_buffer(film), np.uint32)
         words = words.reshape(h, w, PIXEL_WORDS).astype(np.uint64)
+        # A run that stopped short leaves its lanes for whoever asks why:
+        # (lanes, 32) words, the shader's Lane struct.
+        self.unfinished_lanes = None
+        if stopped:
+            self.unfinished_lanes = np.frombuffer(
+                d.queue.read_buffer(lane_buf), np.uint32).reshape(-1, 32).copy()
         for buf in (lane_buf, film, status):
             buf.destroy()
 
