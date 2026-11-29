@@ -942,9 +942,19 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
         } else if (ice_on) {
             sky = alien_sky(dir, sun, u.sky_disc);
         } else {
+            // THE A/B BRANCH: under the illumination lightings the cloud
+            // along the ray was thinned to view_scale of itself, which is
+            // right for light that has been scattered about and wrong for
+            // the sun's own disc: that is dimmed by the whole optical
+            // depth, the thinned transmittance to the power 1 / view_scale.
+            var disc = u.sky_disc;
+            if (fit.flags.x > 0.5) {
+                // @domain: a transmittance above TRANSMITTANCE_CUTOFF, positive
+                disc = disc * pow(transmittance, 1.0 / fit.params.y - 1.0);
+            }
             sky = sky_radiance(
                 dir, sun,
-                u.sky_horizon, u.sky_bloom, u.sky_disc
+                u.sky_horizon, u.sky_bloom, disc
             );
         }
         col = col + transmittance * sky;
