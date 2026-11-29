@@ -21,7 +21,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 128
+PARAMS_NBYTES = 144
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -468,10 +468,12 @@ class PathTracer:
                                             ).create_view()},
             ])
 
-    def ray_tau(self, state: SceneState, direction) -> np.ndarray:
+    def ray_tau(self, state: SceneState, direction,
+                reach_m: Optional[float] = None) -> np.ndarray:
         """The optical depth from the centre of every brick along the unit
-        vector `direction` to the edge of the box: (z, y, x) over the
-        bricks. pt_guide's march, pointed anywhere."""
+        vector `direction` to the edge of the box, or over the first
+        `reach_m` metres of that: (z, y, x) over the bricks. pt_guide's
+        march, pointed anywhere."""
         if self._vol_tex is None:
             raise RuntimeError("call upload_volume() before ray_tau()")
         wgpu, d = self.wgpu, self.device
@@ -491,6 +493,7 @@ class PathTracer:
         params[4:7] = box / np.asarray(self._shape) * self._brick
         params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
         ints[31] = 1
+        params[32] = 0.0 if reach_m is None else reach_m
         d.queue.write_buffer(self._params_buf, 0, params.tobytes())
         bx, by, bz = self._brick_dims
         count = bx * by * bz

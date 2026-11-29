@@ -83,6 +83,16 @@ def direction(ray, frame):
     return d / np.linalg.norm(d)
 
 
+def counted_cells(cloudy):
+    """The cells a fit counts: the cloudy ones and the clear ones within a
+    cell of cloud."""
+    near = cloudy.copy()
+    for axis in range(3):
+        for shift in (1, -1):
+            near |= np.roll(cloudy, shift, axis=axis)
+    return near
+
+
 def scene_samples(demo, fluence, cache):
     """Every counted cell of a demo: the ten rays' optical depths, the two
     targets, the weight, and whether the cell is cloudy."""
@@ -106,11 +116,7 @@ def scene_samples(demo, fluence, cache):
         raise SystemExit(f"{demo}: the tally's cells {total.shape} are not "
                          f"the field's bricks {taus.shape[:3]}")
     cloudy = sig > 0
-    # Clear cells within a cell of cloud are counted too.
-    near = cloudy.copy()
-    for axis in range(3):
-        for shift in (1, -1):
-            near |= np.roll(cloudy, shift, axis=axis)
+    near = counted_cells(cloudy)
     # The open sky's flux: the level in clear air at the top of the box.
     open_sky = float(np.median(sky[-1][~cloudy[-1]]))
     weight = np.where(cloudy, sig, 0.1 * np.median(sig[cloudy]))[near]

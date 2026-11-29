@@ -6,6 +6,14 @@
 // step then emits is the light there, as a scalar flux (a texture of two,
 // the sun's and the sky's), over 4 pi. Not a renderer: a test of what a
 // lighting that knows only a scalar flux at each point can show.
+//
+// With mf.direct on, the sun's light that has not yet been turned out of its
+// beam is taken out of that even scattering and scattered as it really is:
+// the beam (the texture's blue: exp(-c tau_sun), c = 1 - albedo x the peak's
+// share, so that scattering through the forward peak counts as none) times
+// the rest of the phase function at the angle from the sun to the camera's
+// ray, seen through the cloud thinned by c and not by (1 - albedo g). The
+// texture's red is then the sun's flux without that beam.
 
 struct MarchFit {
     // A position's fraction of the box, times the scale plus the offset, is
@@ -21,10 +29,11 @@ struct MarchFit {
     // The sky's colour at the sun's luminance, and the ice function's g.
     sky_rgb: vec3<f32>,
     g_ice: f32,
-    // The first pixel of this dispatch, and spares.
+    // The first pixel of this dispatch; whether the beam is scattered by
+    // the phase function's rest (see the top); the peak's share; a spare.
     first: u32,
-    spare0: u32,
-    spare1: u32,
+    direct: u32,
+    peak_share: f32,
     spare2: u32,
 };
 
@@ -61,7 +70,22 @@ fn mf_march(@builtin(global_invocation_id) gid: vec3<u32>) {
         let t0 = max(span.x, 0.0);
         var radiance = vec3<f32>(0.0);
         var trans = 1.0;
+        // The transmittance the beam's first scattering is seen through.
+        var trans_beam = 1.0;
         if (span.y > t0) {
+            // The rest of each phase function at the angle from the sun's
+            // beam to this ray, the same all along it.
+            var rest_liquid = 0.0;
+            var rest_ice = 0.0;
+            if (mf.direct > 0u) {
+                let turn = pt_one_minus_dot(dir, u.sun_dir);
+                rest_liquid = pt_phase_eval(2u, turn);
+                rest_ice = rest_liquid;
+                if (pp.ice_nodes > 0u) {
+                    rest_ice = pt_phase_eval(3u, turn);
+                }
+            }
+            let thin = 1.0 - mf.albedo * mf.peak_share;
             let count = min(u32(ceil((span.y - t0) / mf.step)), MF_MAX_STEPS);
             let ds = (span.y - t0) / f32(count);
             for (var i = 0u; i < count; i = i + 1u) {
@@ -71,19 +95,28 @@ fn mf_march(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 var g = mf.g_liquid;
+                var rest = rest_liquid;
                 if (pp.ice_nodes > 0u) {
-                    g = mix(mf.g_liquid, mf.g_ice,
-                            clamp(ice_fraction_at(p), 0.0, 1.0));
+                    let ice = clamp(ice_fraction_at(p), 0.0, 1.0);
+                    g = mix(mf.g_liquid, mf.g_ice, ice);
+                    rest = mix(rest_liquid, rest_ice, ice);
                 }
                 let scaled = 1.0 - mf.albedo * g;
                 let stopped = 1.0 - exp(-scaled * sigma * ds);
                 let c = (p - u.bmin) / box * mf.light_scale + mf.light_offset;
                 let light = textureSampleLevel(
-                    mf_light, mf_samp, vec3<f32>(c.z, c.y, c.x), 0.0).rg;
+                    mf_light, mf_samp, vec3<f32>(c.z, c.y, c.x), 0.0).rgb;
                 let source = mf.albedo * (1.0 - g) / scaled * MF_EVEN
                            * (mf.sun_rgb * light.r + mf.sky_rgb * light.g);
                 radiance = radiance + trans * stopped * source;
                 trans = trans * (1.0 - stopped);
+                if (mf.direct > 0u) {
+                    let turned = 1.0 - exp(-thin * sigma * ds);
+                    radiance = radiance + trans_beam * turned
+                             * (mf.albedo * (1.0 - mf.peak_share) / thin)
+                             * rest * light.b * mf.sun_rgb;
+                    trans_beam = trans_beam * (1.0 - turned);
+                }
                 if (trans < 1e-4) {
                     break;
                 }

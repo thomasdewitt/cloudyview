@@ -109,6 +109,8 @@ class Marcher:
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
         self.layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 4, "visibility": vis,
+             "buffer": {"type": "read-only-storage"}},
             {"binding": 5, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
@@ -146,7 +148,7 @@ class Marcher:
         z, y, x, c = a.shape
         half = np.ascontiguousarray(
             a.transpose(2, 1, 0, 3).astype(np.float16))
-        fmt = {1: "r16float", 2: "rg16float"}[c]
+        fmt = {1: "r16float", 2: "rg16float", 4: "rgba16float"}[c]
         tex = self.pt.device.create_texture(
             size=(z, y, x), dimension="3d", format=fmt,
             usage=(self.pt.wgpu.TextureUsage.TEXTURE_BINDING
@@ -161,10 +163,14 @@ class Marcher:
         return tex
 
     def march(self, size, light, light_map, *, step_m, sun_rgb, sky_rgb,
-              g_liquid, g_ice):
-        """One picture. `light` is a two-channel texture from grid();
-        `light_map` is (scale, offset) per axis taking a position's
-        fraction of the box to the texture's coordinate."""
+              g_liquid, g_ice, direct=False):
+        """One picture. `light` is a texture from grid(): the sun's flux
+        and the sky's, and with `direct` a third channel, the sun's beam,
+        which is then scattered by the phase functions' rests (the top of
+        march_fit.wgsl; the sun's flux is then without that beam, and the
+        texture has four channels). `light_map` is (scale, offset) per axis
+        taking a position's fraction of the box to the texture's
+        coordinate."""
         d, wgpu = self.pt.device, self.pt.wgpu
         w, h = size
         p = np.zeros(24, np.float32)
@@ -172,6 +178,8 @@ class Marcher:
         p[4:7], p[7] = light_map[1], ALBEDO
         p[8:11], p[11] = sun_rgb, g_liquid
         p[12:15], p[15] = sky_rgb, g_ice
+        p.view(np.uint32)[17] = 1 if direct else 0
+        p[18] = phase.PEAK_SHARE
         d.queue.write_buffer(self.params, 0, p.tobytes())
         out = d.create_buffer(size=w * h * 16, usage=(
             wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC))
@@ -179,6 +187,9 @@ class Marcher:
         group = d.create_bind_group(layout=self.layout, entries=[
             {"binding": 0, "resource": {"buffer": pt._params_buf, "offset": 0,
                                         "size": PARAMS_NBYTES}},
+            {"binding": 4, "resource": {"buffer": pt._phase_buf[1],
+                                        "offset": 0,
+                                        "size": pt._phase_buf[1].size}},
             {"binding": 5, "resource": pt._sky_tex.create_view()},
             {"binding": 6, "resource": pt._sky_sampler},
             {"binding": 11, "resource": {"buffer": self.params, "offset": 0,

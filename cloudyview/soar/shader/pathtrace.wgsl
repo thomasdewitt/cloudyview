@@ -157,6 +157,12 @@ struct PathParams {
     sun_roulette: f32,
     guide_step: f32,
     guide_centres: u32,
+    // How far along its ray pt_guide sums (m); 0 or less for the whole way
+    // to the edge of the box. Then three spares.
+    guide_reach: f32,
+    spare0: f32,
+    spare1: f32,
+    spare2: f32,
 };
 
 // What a lane is doing.
@@ -938,7 +944,10 @@ fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
     let origin = min(u.bmin + (vec3<f32>(corner)
                                + 0.5 * f32(pp.guide_centres)) * pp.brick_size,
                      u.bmax);
-    let far = max(ray_box(origin, safe_inv_dir(u.sun_dir)).y, 0.0);
+    var far = max(ray_box(origin, safe_inv_dir(u.sun_dir)).y, 0.0);
+    if (pp.guide_reach > 0.0) {
+        far = min(far, pp.guide_reach);
+    }
     let count = u32(ceil(far / pp.guide_step));
     let h = far / f32(max(count, 1u));
     var sum = 0.0;
