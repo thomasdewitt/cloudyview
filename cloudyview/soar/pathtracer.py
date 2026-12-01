@@ -16,6 +16,9 @@ import numpy as np
 
 from . import shader
 from .renderer import write_r16_volume
+from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
+                       SURFACE_TILE_SCHEMAS, decode_surface_level,
+                       surface_level_files)
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # Bytes of the shader's Lane and PathParams structs, and the film's words
@@ -62,7 +65,8 @@ SUN_HALF_ANGLE_DEG = 0.2665
 LUM = np.array((0.2126, 0.7152, 0.0722))
 
 
-def brick_majorant(sigma: np.ndarray, brick: int) -> np.ndarray:
+def brick_majorant(sigma: np.ndarray, brick: int,
+                   periodic: bool = False) -> np.ndarray:
     """An upper bound of the trilinearly read field over each brick.
 
     `sigma` is (nx, ny, nz); the result is (ceil(nx / brick), ...). Brick k
@@ -72,6 +76,9 @@ def brick_majorant(sigma: np.ndarray, brick: int) -> np.ndarray:
     so the bound is the maximum over the brick dilated by one cell. The
     shader's taper at the box edge only lowers a read. A maximum over a box
     is the maxima along each axis in turn.
+
+    `periodic`: the field repeats along x and y, so a brick at a side also
+    reads the cells across the seam.
     """
     out = sigma
     for axis in np.argsort(sigma.shape)[::-1]:
@@ -79,14 +86,19 @@ def brick_majorant(sigma: np.ndarray, brick: int) -> np.ndarray:
         n = a.shape[0]
         starts = np.arange(-(-n // brick)) * brick
         core = np.maximum.reduceat(a, starts, axis=0)
-        before = a[np.maximum(starts - 1, 0)]
-        after = a[np.minimum(starts + brick, n - 1)]
+        if periodic and axis < 2:
+            before = a[(starts - 1) % n]
+            after = a[(starts + brick) % n]
+        else:
+            before = a[np.maximum(starts - 1, 0)]
+            after = a[np.minimum(starts + brick, n - 1)]
         out = np.moveaxis(np.maximum(core, np.maximum(before, after)),
                           0, axis)
     return out
 
 
-def empty_reach(occupied: np.ndarray, cap: int = 32) -> np.ndarray:
+def empty_reach(occupied: np.ndarray, cap: int = 32,
+                periodic: bool = False) -> np.ndarray:
     """For each empty brick, how many bricks beyond it are empty too.
 
     The result at an empty brick is the largest r <= cap such that every
@@ -95,6 +107,10 @@ def empty_reach(occupied: np.ndarray, cap: int = 32) -> np.ndarray:
     the brick's chessboard distance to the nearest occupied brick, found by
     growing the occupied set one brick at a time; the growth of a cube is
     the growth along each axis in turn. Occupied bricks get 0.
+
+    `periodic`: the grid repeats along x and y, so the bricks beyond a side
+    are those of the opposite side, and only those above and below the
+    grid count as empty.
     """
     reach = np.zeros(occupied.shape, np.uint8)
     grown = occupied.copy()
@@ -107,6 +123,12 @@ def empty_reach(occupied: np.ndarray, cap: int = 32) -> np.ndarray:
             step = grown.copy()
             step[tuple(lo)] |= grown[tuple(hi)]
             step[tuple(hi)] |= grown[tuple(lo)]
+            if periodic and axis < 2:
+                first = [slice(None)] * 3
+                last = [slice(None)] * 3
+                first[axis], last[axis] = 0, -1
+                step[tuple(first)] |= grown[tuple(last)]
+                step[tuple(last)] |= grown[tuple(first)]
             grown = step
         reach[grown & undecided] = k - 1
         undecided &= ~grown
@@ -205,7 +227,10 @@ class PathTraceResult:
 class PathTracer:
     """A device, the path tracer's module, and one uploaded scene."""
 
-    def __init__(self, *, device=None):
+    def __init__(self, *, device=None, periodic: bool = False):
+        """`periodic`: the field repeats without end along x and y (the top
+        of pathtrace.wgsl); a scene rendered must say the same."""
+        self.periodic = bool(periodic)
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -219,7 +244,8 @@ class PathTracer:
                 "max-buffer-size": adapter.limits["max-buffer-size"]})
         self.device = d = device
         self._module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_pathtrace(), periodic=False, nested=False))
+            shader.assemble_pathtrace(), periodic=self.periodic,
+            nested=False))
 
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
@@ -288,6 +314,17 @@ class PathTracer:
             size=PARAMS_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         linear = {"mag_filter": "linear", "min_filter": "linear"}
+        # The field's sampler in a tiled domain (binding 6): the texture's
+        # u is the field's z, which does not repeat.
+        self._wrap_sampler = d.create_sampler(
+            address_mode_u="clamp-to-edge", address_mode_v="repeat",
+            address_mode_w="repeat", mag_filter="linear", min_filter="linear")
+        # The sea's wave tile and its sampler (bindings 3 and 4), read when
+        # a render asks for the sea's waves.
+        self._ocean_sampler = d.create_sampler(
+            address_mode_u="repeat", address_mode_v="repeat",
+            mag_filter="linear", min_filter="linear", mipmap_filter="linear")
+        self._ocean_tex = None
         self._clamp_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
             address_mode_w="clamp-to-edge", **linear)
@@ -355,10 +392,15 @@ class PathTracer:
         # arithmetic cannot land above it.
         # An empty brick holds minus its reach instead (see the shader's
         # binding 1): zero or less, never a majorant.
-        m = brick_majorant(half, brick).astype(np.float32)
+        if self.periodic and (nx % brick or ny % brick):
+            raise ValueError(
+                f"a tiled field's bricks must tile its sides: {nx} x {ny} "
+                f"cells are not whole bricks of {brick}")
+        m = brick_majorant(half, brick, self.periodic).astype(np.float32)
         empty = m == 0
         m = np.nextafter(m * np.float32(1.0 + 1e-5), np.float32(np.inf))
-        m[empty] = -empty_reach(~empty)[empty].astype(np.float32)
+        m[empty] = -empty_reach(~empty, periodic=self.periodic)[empty].astype(
+            np.float32)
         self.empty_fraction = float(empty.mean())
         bx, by, bz = m.shape
         self._majorant_tex = self._texture(
@@ -449,6 +491,39 @@ class PathTracer:
 
     # -- rendering ----------------------------------------------------------
 
+    def _ocean_tile(self):
+        """The ocean's wave normals, mips and all, as SoarRenderer loads
+        them (its _load_surface_tile)."""
+        if self._ocean_tex is not None:
+            return self._ocean_tex
+        import gzip
+        import json
+        wgpu = self.wgpu
+        tile_dir = SURFACE_DIRS["ocean"]
+        meta = json.loads((tile_dir / "meta.json").read_text())
+        if meta.get("schema") != SURFACE_TILE_SCHEMAS["ocean"]:
+            raise RuntimeError(
+                f"{tile_dir}/meta.json is schema {meta.get('schema')!r}, not "
+                f"{SURFACE_TILE_SCHEMAS['ocean']!r}")
+        n, mips = int(meta["n"]), int(meta["mips"])
+        fmt = meta.get("format", "rgba16float")
+        texel_bytes = SURFACE_FORMAT_CHANNELS[fmt] * 2
+        tex = self.device.create_texture(
+            size=(n, n, 1), dimension="2d", format=fmt, mip_level_count=mips,
+            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        for level, name in enumerate(surface_level_files(meta)):
+            side = max(1, n >> level)
+            raw = (tile_dir / name).read_bytes()
+            if meta.get("compression") == "gzip":
+                raw = gzip.decompress(raw)
+            self.device.queue.write_texture(
+                {"texture": tex, "mip_level": level},
+                decode_surface_level(raw, side, meta),
+                {"bytes_per_row": side * texel_bytes, "rows_per_image": side},
+                (side, side, 1))
+        self._ocean_tex = tex
+        return tex
+
     def _scene_group(self):
         """Group 0 as the tracer binds it: the uniform block, the field
         and the ice fraction, stand-ins for the rest."""
@@ -462,7 +537,7 @@ class PathTracer:
                 {"binding": 3, "resource": self._dummy_2d.create_view()},
                 {"binding": 4, "resource": self._clamp_sampler},
                 {"binding": 5, "resource": self._dummy_3d.create_view()},
-                {"binding": 6, "resource": self._clamp_sampler},
+                {"binding": 6, "resource": self._wrap_sampler},
                 {"binding": 7, "resource": self._dummy_3d.create_view()},
                 {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
                                             ).create_view()},
@@ -580,6 +655,7 @@ class PathTracer:
                seed: int = 0, steps: int = 64, walk: int = 4,
                lanes: int = DEFAULT_LANES,
                sea_range_m: Optional[float] = None,
+               sea_slope_variance: Optional[float] = None,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
         """Trace `spp` samples in every pixel of `view`.
@@ -598,7 +674,10 @@ class PathTracer:
         one dispatch and `walk` the tracker steps of a round; none changes
         a sample. `sea_range_m` is how far along
         a ray the sea reaches before it gives way to the sky's horizon
-        (DEFAULT_SEA_RANGE_M). With `time_limit_s` the
+        (DEFAULT_SEA_RANGE_M). `sea_slope_variance` makes the sea water with
+        waves (the top of pathtrace.wgsl): the total mean square slope of
+        its surface, 0.029 for a wind of 5 m/s by Cox and Munk; without it
+        the sea is matte. With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
         every pixel had its `spp`; `progress(samples_done, lanes_resting,
         seconds)` is called after each batch.
@@ -609,10 +688,15 @@ class PathTracer:
                            ("set_sky", self._sky_tex)):
             if have is None:
                 raise RuntimeError(f"call {name}() before render()")
-        if state.periodic or state.nested:
+        if state.nested:
             raise NotImplementedError(
-                "the path tracer renders one box: a periodic or a nested "
-                "scene is not built yet")
+                "the path tracer renders one level: a nested scene is not "
+                "built yet")
+        if bool(state.periodic) != self.periodic:
+            raise ValueError(
+                f"the scene is {'' if state.periodic else 'not '}periodic "
+                f"and this PathTracer was made with periodic="
+                f"{self.periodic}")
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
         mixed = self._ice_tex is not None
@@ -680,6 +764,13 @@ class PathTracer:
             raise ValueError(f"walk must be at least 1 step; got {walk}")
         if sun_roulette < 0:
             raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
+        waves = sea_slope_variance is not None
+        if waves and not 1e-4 <= sea_slope_variance <= 0.2:
+            raise ValueError("sea_slope_variance is a mean square slope, "
+                             f"0.0001 to 0.2; got {sea_slope_variance}")
+        params[33] = sea_slope_variance if waves else 0.0
+        # A pixel's angle at the picture's middle.
+        params[34] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
         ints[28] = walk
         params[29] = sun_roulette
         params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
@@ -699,10 +790,11 @@ class PathTracer:
                                         "offset": 0, "size": UNIFORM_NBYTES}},
             {"binding": 1, "resource": self._vol_tex.create_view()},
             {"binding": 2, "resource": self._clamp_sampler},
-            {"binding": 3, "resource": self._dummy_2d.create_view()},
-            {"binding": 4, "resource": self._clamp_sampler},
+            {"binding": 3, "resource": (self._ocean_tile() if waves
+                                        else self._dummy_2d).create_view()},
+            {"binding": 4, "resource": self._ocean_sampler},
             {"binding": 5, "resource": self._dummy_3d.create_view()},
-            {"binding": 6, "resource": self._clamp_sampler},
+            {"binding": 6, "resource": self._wrap_sampler},
             {"binding": 7, "resource": self._dummy_3d.create_view()},
             {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
                                         ).create_view()},

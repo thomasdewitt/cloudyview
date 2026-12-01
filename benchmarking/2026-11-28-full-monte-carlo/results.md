@@ -288,6 +288,39 @@ could do here and say nothing yet of another cloud or another sun
 (tallies of DYCOMS and the stratified cirrus exist; `--fit-from`). The
 marcher is this script's, not witness's.
 
+## 10. The tiled field and the sea's waves (2026-12-01; `periodic_check.py`, `hero.py`)
+
+**Tiled.** `PathTracer(periodic=True)` repeats the field without end along
+x and y (the top of `pathtrace.wgsl`). Against an open tracer given 7 x 7
+copies of a 48 x 40 x 32 field in one box, viewed steeply from above, with
+bricks of 1, 4 and 8 cells: the furnace is exactly 1; absorption and a
+sunlit cloud of albedo 0.99 (with the sun's roulette and without) agree in
+sum to 0.9999 to 1.0007, per-pixel z rms 0.985 to 1.023; no read above its
+majorant. A first version wrapped a brick's place with the integer
+remainder, which is wrong for negative places on this backend: every ray
+crossing x = 0 downward read the wrong brick's bound. The check found it
+(millions of reads above their majorant, and a 0.05% excess); the wrap is
+now a floor in floats.
+
+**The sea's waves.** `render(sea_slope_variance=...)`: the march's wave
+tile for the mean normal of a ray's footprint, a Beckmann distribution of
+facets for the slopes below it, Fresnel reflection off each, and the matte
+term for what comes back out of the water. Under a uniform sky of radiance
+1 with no sun and no cloud, at a total mean square slope of 0.0289 (Cox and
+Munk at 5 m/s), the sea's radiance looking down at 80, 45, 20, 10, 5 and 2
+degrees below level: 0.0244, 0.0297, 0.121, 0.277, 0.361, 0.426. A flat
+sea's Fresnel reflectance plus the water's own (0.0044) is 0.0244, 0.0265,
+0.145, 0.402, 0.646, 0.845: the same looking down, and less toward the
+horizon, where facets hide one another.
+
+**The STEAM paper's opening view** (`hero.py`): the parent grid of
+`small_c002_s0100.nc` (2048 x 1024 x 386 cells of 10 m), tiled, the camera
+12.5 m over the sea, the sun at azimuth 126.9, elevation 53.1 (measured off
+the paper's picture: the script that made it has the camera and another
+sun). 16,384 spp: 960 x 720 in 269 s, 1280 x 720 in 396 s; 42 and 48
+scatterings a path; cloud relative error (median) 0.018 and 0.019. No haze
+between the camera and the cloud, and no nest.
+
 ## Regenerating
 
     uv run python benchmarking/2026-11-28-full-monte-carlo/analytic_checks.py

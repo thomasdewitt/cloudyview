@@ -17,9 +17,18 @@
 //     1 - cos(theta) = pp.sun_one_minus_cos, that delivers irradiance
 //     pp.sun_irradiance on a plane facing it;
 //   - the sky, a radiance table over the upper hemisphere (binding 5);
-//   - the sea, where u.surface_enabled: a matte plane at u.surface_z of
-//     reflectance u.water_reflectance, out to pp.sea_range along a ray;
-//     a ray that would meet it farther off sees the sky's horizon instead.
+//   - the sea, where u.surface_enabled: a plane at u.surface_z, out to
+//     pp.sea_range along a ray; a ray that would meet it farther off sees
+//     the sky's horizon instead. It is matte, of reflectance
+//     u.water_reflectance; or, with pp.sea_alpha2 > 0, water with waves:
+//     the march's wave tile gives the mean normal of what a ray's
+//     footprint covers, the slopes it does not resolve are a Beckmann
+//     distribution of facets (total mean square slope pp.sea_alpha2, less
+//     what the tile's normal already shows), each facet reflects by
+//     Fresnel's law for water, and what goes into the water comes back as
+//     the matte term. The sun lights it through a shadow ray as it lights
+//     a scattering in cloud; the sky and the clouds reach it by the path's
+//     reflection.
 //
 // The estimator. A path starts at the camera and is followed until it leaves
 // the scene. Free paths are sampled by delta tracking against a majorant per
@@ -85,6 +94,13 @@
 // its 31 neighbours cost while any of them runs, so the host packs the
 // lanes still in flight to the front of a second buffer (pt_pack) each time
 // half have come to rest, and dispatches only those.
+//
+// The tiled field. Under PERIODIC_DOMAIN the field repeats without end
+// along x and y, as the march's does: a ray leaves the cloud by the top or
+// the floor of the box only (or after PERIODIC_MAX_RANGE_M, where the tiles
+// are taken to stop), a brick is found by its place in the endless grid and
+// read by that place wrapped into the one that is stored, and the host
+// makes the majorants and the empty reaches across the seams.
 //
 // A sample does not depend on that schedule: it has its own random stream,
 // seeded from its pixel, its number and pp.seed. Nor does the picture: the
@@ -160,8 +176,11 @@ struct PathParams {
     // How far along its ray pt_guide sums (m); 0 or less for the whole way
     // to the edge of the box. Then three spares.
     guide_reach: f32,
-    spare0: f32,
-    spare1: f32,
+    // The sea's waves: the facets' total mean square slope (0 for the matte
+    // sea), and the angle a pixel spans (radians), which sets how much of
+    // the wave tile a camera ray's footprint averages. Then a spare.
+    sea_alpha2: f32,
+    pixel_angle: f32,
     spare2: f32,
 };
 
@@ -524,9 +543,50 @@ fn pt_sky_radiance(d: vec3<f32>) -> vec3<f32> {
 // Point a lane's ray from `origin` along `dir`: the stretch of it inside the
 // box, and a fresh optical depth to the first tentative collision. A ray
 // that misses the box gets an empty stretch and leaves at its first step.
+// The stretch of a ray inside the cloud's box: its near and far distances.
+// The box is the field's; tiled, it is the slab between the field's floor
+// and top, to PERIODIC_MAX_RANGE_M from where the ray enters it.
+fn pt_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    let inv = safe_inv_dir(dir);
+    if (PERIODIC_DOMAIN) {
+        let a = (u.bmin.z - origin.z) * inv.z;
+        let b = (u.bmax.z - origin.z) * inv.z;
+        let near = min(a, b);
+        return vec2<f32>(near, min(max(a, b),
+                                   max(near, 0.0) + PERIODIC_MAX_RANGE_M));
+    }
+    return ray_box(origin, inv);
+}
+
+// The brick a point is in, by its place in the grid: the stored bricks,
+// or tiled, the endless grid along x and y.
+fn pt_brick(p: vec3<f32>) -> vec3<i32> {
+    let dims = vec3<i32>(pp.brick_dims);
+    let cell = vec3<i32>(floor((p - u.bmin) / pp.brick_size));
+    let inside = clamp(cell, vec3<i32>(0), dims - vec3<i32>(1));
+    if (PERIODIC_DOMAIN) {
+        return vec3<i32>(cell.xy, inside.z);
+    }
+    return inside;
+}
+
+// A brick's place in the stored grid, as the brick textures take it
+// (z, y, x): its own, or tiled, wrapped along x and y.
+fn pt_stored(cell: vec3<i32>) -> vec3<i32> {
+    if (PERIODIC_DOMAIN) {
+        // Floored, in floats (exact at these sizes): the integer remainder
+        // of a negative place is not the same on every backend.
+        let n = vec2<f32>(pp.brick_dims.xy);
+        let c = vec2<f32>(cell.xy);
+        let w = vec2<i32>(c - n * floor(c / n));
+        return vec3<i32>(cell.z, w.y, w.x);
+    }
+    return vec3<i32>(cell.z, cell.y, cell.x);
+}
+
 fn pt_aim(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
           origin: vec3<f32>, dir: vec3<f32>) {
-    let span = ray_box(origin, safe_inv_dir(dir));
+    let span = pt_span(origin, dir);
     let t0 = max(span.x, 0.0);
     (*ln).o = origin;
     (*ln).d = dir;
@@ -557,11 +617,7 @@ fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
             d_next: vec3<f32>) {
     var weight = 1.0;
     if (pp.sun_roulette > 0.0) {
-        let cell = clamp(vec3<i32>(floor((here - u.bmin) / pp.brick_size)),
-                         vec3<i32>(0),
-                         vec3<i32>(pp.brick_dims) - vec3<i32>(1));
-        let tau = textureLoad(pt_sun_tau,
-                              vec3<i32>(cell.z, cell.y, cell.x), 0).r;
+        let tau = textureLoad(pt_sun_tau, pt_stored(pt_brick(here)), 0).r;
         // The shadow ray's own optical depth is scaled; so is the guide's.
         let wanted = exp(-pp.shadow_scale * tau) / pp.sun_roulette;
         if (wanted < 1.0) {
@@ -584,6 +640,40 @@ fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
     }
     pt_shadow(ln, rng, here, sun, gain, d_next);
     (*ln).shadow_t = weight;
+}
+
+// --- the sea's waves ------------------------------------------------------------
+
+// Water's reflectance at normal incidence, and the slope variance of the
+// whole wave tile (ocean.wgsl's fif_slope_variance at its last level).
+const PT_SEA_F0: f32 = 0.02;
+const PT_SEA_TILE_VARIANCE: f32 = 0.009703;
+// The share of paths that go on from the sea by reflection off a facet; the
+// rest go on from the water below it.
+const PT_SEA_REFLECT_SHARE: f32 = 0.9;
+
+// Fresnel's reflectance of water for light meeting a facet at the angle
+// whose cosine is c (Schlick's form).
+fn pt_sea_fresnel(c: f32) -> f32 {
+    let k = 1.0 - clamp(c, 0.0, 1.0);
+    let k2 = k * k;
+    return PT_SEA_F0 + (1.0 - PT_SEA_F0) * k2 * k2 * k;
+}
+
+// The share of a Beckmann surface of mean square slope alpha2 that a
+// direction at cosine c from the mean normal sees unshadowed (Smith's, in
+// Walter et al.'s rational form).
+fn pt_sea_visible(c: f32, alpha2: f32) -> f32 {
+    let cc = clamp(c, 1e-4, 1.0);
+    let tangent = sqrt(max(1.0 - cc * cc, 0.0)) / cc;
+    if (tangent <= 1e-6) {
+        return 1.0;
+    }
+    let a = 1.0 / (sqrt(max(alpha2, 1e-8)) * tangent);
+    if (a >= 1.6) {
+        return 1.0;
+    }
+    return (3.535 * a + 2.181 * a * a) / (1.0 + 2.276 * a + 2.577 * a * a);
 }
 
 // Add a 64-bit amount, as two words, to the film's sum at word `at`.
@@ -757,20 +847,98 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (down) {
                     let at_sea = ln.o + ln.d * t_sea;
                     let sun = pt_sun_direction(&rng);
-                    // A matte surface: reflectance / pi toward every
-                    // direction, lit by the sun's irradiance on its plane.
-                    let gain = ln.thr * u.water_reflectance / PT_PI
+                    var gain = vec3<f32>(0.0);
+                    var d_next = vec3<f32>(0.0);
+                    if (pp.sea_alpha2 <= 0.0) {
+                        // A matte surface: reflectance / pi toward every
+                        // direction, lit by the sun's irradiance on its
+                        // plane.
+                        gain = ln.thr * u.water_reflectance / PT_PI
                              * max(sun.z, 0.0) * pp.sun_irradiance;
-                    // The path goes on in a cosine-weighted direction,
-                    // which leaves the reflectance as its weight. It is
-                    // what brings the sea its skylight, so it is not
-                    // rouletted here; a path this faint that goes on to
-                    // scatter in cloud meets the throughput roulette there.
-                    ln.thr = ln.thr * u.water_reflectance;
-                    let d_next = pt_about(
-                        vec3<f32>(0.0, 0.0, 1.0),
-                        1.0 - sqrt(max(pt_rand(&rng), 0.0)),
-                        PT_TWO_PI * pt_rand(&rng));
+                        // The path goes on in a cosine-weighted direction,
+                        // which leaves the reflectance as its weight. It is
+                        // what brings the sea its skylight, so it is not
+                        // rouletted here; a path this faint that goes on to
+                        // scatter in cloud meets the throughput roulette
+                        // there.
+                        ln.thr = ln.thr * u.water_reflectance;
+                        d_next = pt_about(
+                            vec3<f32>(0.0, 0.0, 1.0),
+                            1.0 - sqrt(max(pt_rand(&rng), 0.0)),
+                            PT_TWO_PI * pt_rand(&rng));
+                    } else {
+                        // Water with waves (the top of the file). The mean
+                        // normal of the ray's footprint: a camera ray's is
+                        // its pixel's; any later ray's is taken wide.
+                        var lod = u.tile_max_lod;
+                        if (ln.depth == 0u) {
+                            lod = clamp(
+                                log2(max(t_sea * pp.pixel_angle / u.tile_cell,
+                                         1.0)),
+                                0.0, u.tile_max_lod);
+                        }
+                        let toward = -ln.d;
+                        var normal = ocean_wave_normal_mipped(at_sea.xy, lod);
+                        if (dot(normal, toward) <= 1e-3) {
+                            normal = vec3<f32>(0.0, 0.0, 1.0);
+                        }
+                        let alpha2 = max(
+                            pp.sea_alpha2 - (PT_SEA_TILE_VARIANCE
+                                - fif_slope_variance_removed(lod)), 1e-4);
+                        let n_out = max(dot(normal, toward), 1e-3);
+                        let seen = pt_sea_visible(n_out, alpha2);
+                        let below = (1.0 - PT_SEA_F0) * u.water_reflectance;
+                        // The sun, by the shadow ray: off the facets that
+                        // face halfway between it and the viewer, and out
+                        // of the water.
+                        let n_sun = dot(normal, sun);
+                        if (n_sun > 0.0) {
+                            // @domain: the sum of two unit vectors less than 180 degrees apart (both above the surface)
+                            let half = normalize(toward + sun);
+                            let n_half = max(dot(normal, half), 1e-4);
+                            let c2 = n_half * n_half;
+                            let facets = exp(-(1.0 - c2) / (c2 * alpha2))
+                                       / (PT_PI * alpha2 * c2 * c2);
+                            let mirror = pt_sea_fresnel(dot(toward, half))
+                                       * facets * seen
+                                       * pt_sea_visible(n_sun, alpha2)
+                                       / (4.0 * n_out);
+                            gain = ln.thr * pp.sun_irradiance
+                                 * (vec3<f32>(mirror) + below / PT_PI * n_sun);
+                        }
+                        // The path goes on off a facet drawn from the
+                        // slopes' distribution, or out of the water.
+                        if (pt_rand(&rng) < PT_SEA_REFLECT_SHARE) {
+                            let tan2 = -alpha2 * log(max(1.0 - pt_rand(&rng),
+                                                         1e-30));
+                            // @domain: 1 + a squared tangent, at least 1
+                            let root = sqrt(1.0 + tan2);
+                            let facet = pt_about(
+                                normal, tan2 / (root * (root + 1.0)),
+                                PT_TWO_PI * pt_rand(&rng));
+                            let out_facet = dot(toward, facet);
+                            let onward = 2.0 * out_facet * facet - toward;
+                            let n_on = dot(normal, onward);
+                            if (out_facet > 0.0 && n_on > 0.0
+                                && onward.z > 1e-4) {
+                                ln.thr = ln.thr
+                                    * (pt_sea_fresnel(out_facet) * seen
+                                       * pt_sea_visible(n_on, alpha2)
+                                       * out_facet
+                                       / (n_out * max(dot(normal, facet), 1e-4)
+                                          * PT_SEA_REFLECT_SHARE));
+                                // @domain: the reflection of a unit vector in a unit facet normal
+                                d_next = normalize(onward);
+                            }
+                        } else {
+                            ln.thr = ln.thr * below
+                                   / (1.0 - PT_SEA_REFLECT_SHARE);
+                            d_next = pt_about(
+                                vec3<f32>(0.0, 0.0, 1.0),
+                                1.0 - sqrt(max(pt_rand(&rng), 0.0)),
+                                PT_TWO_PI * pt_rand(&rng));
+                        }
+                    }
                     ln.depth = ln.depth + 1u;
                     pt_shadow(&ln, &rng, at_sea, sun, gain, d_next);
                 } else {
@@ -839,8 +1007,7 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             let inv = safe_inv_dir(ln.d);
             let ahead = ln.t + max(pp.nudge, ln.t * PT_ADVANCE);
             let probe = ln.o + ln.d * ahead;
-            let cell = clamp(vec3<i32>(floor((probe - u.bmin) / pp.brick_size)),
-                             vec3<i32>(0), dims - vec3<i32>(1));
+            let cell = pt_brick(probe);
             let lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
             let ta = (lo - ln.o) * inv;
             let tb = (lo + pp.brick_size - ln.o) * inv;
@@ -848,8 +1015,7 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Never behind the probe: a ray grazing a face still moves on.
             let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
                              ln.t_end);
-            let majorant = textureLoad(pt_majorant,
-                                       vec3<i32>(cell.z, cell.y, cell.x), 0).r;
+            let majorant = textureLoad(pt_majorant, pt_stored(cell), 0).r;
             if (majorant <= 0.0) {
                 // Empty, and so is everything within -majorant bricks of it:
                 // the ray goes to where it leaves that cube. Nothing is sampled
@@ -944,7 +1110,7 @@ fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
     let origin = min(u.bmin + (vec3<f32>(corner)
                                + 0.5 * f32(pp.guide_centres)) * pp.brick_size,
                      u.bmax);
-    var far = max(ray_box(origin, safe_inv_dir(u.sun_dir)).y, 0.0);
+    var far = max(pt_span(origin, u.sun_dir).y, 0.0);
     if (pp.guide_reach > 0.0) {
         far = min(far, pp.guide_reach);
     }
