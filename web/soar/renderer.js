@@ -771,8 +771,14 @@ export class Renderer {
     const tiers = this._fitTiers;
     if (tiers) {
       block.set([tiers.view_scale, tiers.open_sky], 5);
-      block.set(tiers.tiers[f.tier].rays.flat(), 12);
-      block.set(tiers.tiers[f.tier].net, 60);
+      // Tier 0 is no tier: the bake leaves the illumination out, which is
+      // the bake the tuned lighting had (for timing one against the other).
+      const chosen = tiers.tiers[f.tier];
+      block.fill(0, 12);
+      if (chosen) {
+        block.set(chosen.rays.flat(), 12);
+        block.set(chosen.net, 60);
+      }
     }
     this.device.queue.writeBuffer(this.fitBuf, 0, block);
     if (f.tier !== tierBefore) this.invalidateLightCache();
