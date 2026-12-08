@@ -48,6 +48,19 @@ SUN = dict(azimuth=126.9, elevation=53.1)
 LOOK = dict(exposure=3.86376735762, gamma=1.66, white_point=15.0,
             contrast=1.0)
 LUM = np.array((0.2126, 0.7152, 0.0722))
+# The air, for --air (the top of pathtrace.wgsl): the molecules' extinction
+# at sea level in red, green and blue (m^-1; Hillaire 2020's values, at 680,
+# 550 and 440 nm) and the two scale heights (m). The haze scatters forward
+# (g) and absorbs a little.
+RAYLEIGH = (5.802e-6, 13.558e-6, 33.1e-6)
+RAYLEIGH_HEIGHT = 8000.0
+HAZE_HEIGHT = 1500.0
+HAZE_ALBEDO = 0.95
+HAZE_G = 0.76
+# The haze's vertical optical depth at which the sun's beam at sea level is
+# taken to be the baked sky's own: its irradiance above the atmosphere is
+# the baked one divided by the transmittance of this much air.
+HAZE_DEPTH_OF_SKY = 0.1
 
 
 def scene(size, *, periodic):
@@ -81,6 +94,11 @@ def main():
                     help="the sea's total mean square slope (0.0289: Cox "
                          "and Munk at 5 m/s, the march's glint); 0 for the "
                          "matte sea")
+    ap.add_argument("--air", action="store_true",
+                    help="put the air in the scene, molecules and haze, in "
+                         "place of the baked sky")
+    ap.add_argument("--haze-depth", type=float, default=HAZE_DEPTH_OF_SKY,
+                    help="with --air: the haze's vertical optical depth")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--name", default="hero")
     args = ap.parse_args()
@@ -99,8 +117,23 @@ def main():
                  peak_share=phase.PEAK_SHARE)
     pt.set_sky(np.load(sky_dir / "sky.npy"))
     pt.upload_volume(sigma, ice_fraction=ice, brick=4)
-    r = pt.render(state, view, spp=args.spp,
-                  sun_irradiance=sun["sun_irradiance"], seed=args.seed,
+    irradiance = np.asarray(sun["sun_irradiance"], np.float64)
+    air = None
+    if args.air:
+        air = dict(rayleigh=RAYLEIGH, rayleigh_height=RAYLEIGH_HEIGHT,
+                   haze=args.haze_depth / HAZE_HEIGHT,
+                   haze_height=HAZE_HEIGHT, haze_albedo=HAZE_ALBEDO,
+                   haze_g=HAZE_G)
+        depth = (np.asarray(RAYLEIGH) * RAYLEIGH_HEIGHT + HAZE_DEPTH_OF_SKY)
+        irradiance = irradiance * np.exp(
+            depth / np.sin(np.radians(SUN["elevation"])))
+        print(f"box z {state.bmin[2]:.0f} to {state.bmax[2]:.0f} m, "
+              f"{state.bmax[0] - state.bmin[0]:.0f} m wide; camera at "
+              f"{np.round(view.camera_position)}; sun above the air "
+              f"{np.round(irradiance, 3)} (baked, at the sea: "
+              f"{np.round(sun['sun_irradiance'], 3)})")
+    r = pt.render(state, view, spp=args.spp, sun_irradiance=irradiance,
+                  seed=args.seed, air=air,
                   sea_slope_variance=args.sea_slope_variance or None)
     if not r.complete or r.violations:
         raise SystemExit(f"complete {r.complete}, violations {r.violations}")

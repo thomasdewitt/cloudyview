@@ -24,7 +24,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 144
+PARAMS_NBYTES = 176
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -656,6 +656,7 @@ class PathTracer:
                lanes: int = DEFAULT_LANES,
                sea_range_m: Optional[float] = None,
                sea_slope_variance: Optional[float] = None,
+               air: Optional[dict] = None,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
         """Trace `spp` samples in every pixel of `view`.
@@ -677,7 +678,12 @@ class PathTracer:
         (DEFAULT_SEA_RANGE_M). `sea_slope_variance` makes the sea water with
         waves (the top of pathtrace.wgsl): the total mean square slope of
         its surface, 0.029 for a wind of 5 m/s by Cox and Munk; without it
-        the sea is matte. With `time_limit_s` the
+        the sea is matte. `air` puts the air in the scene and takes the
+        sky table out (the top of pathtrace.wgsl); `sun_irradiance` is then
+        the sun's above the atmosphere. Its keys: `rayleigh`, the molecules'
+        extinction at z = 0 per colour channel (m^-1); `rayleigh_height`,
+        its scale height (m); `haze`, the haze's extinction at z = 0
+        (m^-1); `haze_height`; `haze_albedo`; `haze_g`. With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
         every pixel had its `spp`; `progress(samples_done, lanes_resting,
         seconds)` is called after each batch.
@@ -771,6 +777,18 @@ class PathTracer:
         params[33] = sea_slope_variance if waves else 0.0
         # A pixel's angle at the picture's middle.
         params[34] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
+        if air is not None:
+            if not state.ocean_enabled:
+                raise ValueError("air needs the sea under it: without a "
+                                 "surface a downward ray has no end")
+            if air["rayleigh_height"] <= 0 or air["haze_height"] <= 0:
+                raise ValueError("the air's scale heights are positive")
+            params[36:39] = air["rayleigh"]
+            params[39] = air["rayleigh_height"]
+            params[40] = air["haze"]
+            params[41] = air["haze_height"]
+            params[42] = air["haze_albedo"]
+            params[43] = air["haze_g"]
         ints[28] = walk
         params[29] = sun_roulette
         params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()

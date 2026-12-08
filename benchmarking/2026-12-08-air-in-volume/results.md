@@ -1,0 +1,77 @@
+# Air in the volume: a trial (2026-12-08)
+
+Branch `air-in-volume-trial` (local), off `ab-fitted-lighting`. The question:
+what does it cost the path tracer to scatter in air and haze inside the
+scene, with the molecules' extinction different in red, green and blue, in
+place of a baked sky table.
+
+## What was built
+
+`pathtrace.wgsl`, with `render(air=...)` in `pathtracer.py`:
+
+- Two scatterers above the sea, everywhere and not only in the cloud's box,
+  each with extinction falling exponentially with height: molecules
+  (Rayleigh's phase function, no absorption, extinction per channel
+  5.8, 13.6, 33.1 x 10^-6 m^-1 at sea level, scale height 8 km) and haze
+  (Henyey-Greenstein g = 0.76, albedo 0.95, one extinction for all
+  channels, scale height 1.5 km).
+- The sky table is not read. The sun's irradiance is the one above the
+  atmosphere, and the sky is whatever the paths find by scattering in air.
+- A path's distance to its next scattering in air is drawn from the closed
+  form of the air's optical depth along a straight ray, when the ray starts.
+  The walk through the bricks, and the skipping of empty ones, is as it was.
+- One path carries all three channels. The distance to a scattering by the
+  molecules is drawn for one channel chosen at random, and the throughput
+  takes, per channel, the stretch's true transmittance (times the channel's
+  extinction at a scattering) over the mean of the same over the three
+  choices. That weight is never more than 3.
+- Shadow rays do not scatter in air; what one collects is multiplied by the
+  air's transmittance toward the sun.
+
+Not built: ozone, a curved Earth, haze whose extinction depends on
+wavelength, per-channel cloud phase functions, forced scattering in air
+along camera rays, air under a field with no sea.
+
+## Checks
+
+- `air_check.py`: no cloud, molecules and haze (optical depth 0.15) over a
+  black sea. The tracer's radiance in six directions, from 20 m and from
+  3 km, against a numpy Monte Carlo that shares none of the shader's
+  sampling (one channel at a time, delta tracking). At 4096 samples all 18
+  channel values agree within noise (|z| < 3.4); at 32768 samples and three
+  million reference paths the ratios are 0.995 to 1.002 (|z| < 2.8). The
+  sun's disc through the air matches the exact transmittance to four
+  digits.
+- With air off the picture is the same but not bit for bit: at 256 samples
+  the total differs by 8 parts in 10^8 and the pixels that differ do so by
+  0.06 of their standard error (rms). The recompiled shader rounds a few
+  paths' arithmetic differently.
+
+## Cost
+
+The STEAM opening view (hero.py: 960 x 720, tiled field, sea with waves),
+2048 samples a pixel, RTX 5080. "Noise" is the median over pixels of
+standard error over mean.
+
+| | seconds | noise in cloud | noise in clear sky | cost at equal noise in cloud |
+|---|---|---|---|---|
+| no air, baked sky | 36.1 | 0.052 | 0 | 1 |
+| air, haze depth 0.02 | 40.6 | 0.064 | 0.067 | 1.75 |
+| air, haze depth 0.1 | 40.9 | 0.061 | 0.054 | 1.56 |
+| air, haze depth 0.4 | 41.8 | 0.055 | 0.039 | 1.30 |
+
+- A sample costs 12 to 16% more.
+- Cloud pixels are noisier at equal samples, most in the clearest air. The
+  skylight on the cloud used to be read from a table when a path left; now a
+  path has to scatter in thin air to find it.
+- Clear sky had no noise and now has the most in the picture: 4 to 7% at
+  2048 samples. Forcing each camera ray to scatter once in air is the known
+  remedy and is not built.
+
+## Pictures
+
+`temp/air-trial-2026-12-08/` (not in git): `cost_*.png` at 2048 samples, and
+`hero_air_haze0.4_960x720_16384spp.png`, `hero_air_haze0.1_960x720_16384spp.png`.
+The sun's irradiance above the air is the baked sky's sun divided by the
+transmittance of air with haze depth 0.1, so that at that haze the beam at
+the sea is the one the airless pictures used.
