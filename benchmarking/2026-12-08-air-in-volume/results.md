@@ -68,6 +68,9 @@ standard error over mean.
   2048 samples. Forcing each camera ray to scatter once in air is the known
   remedy and is not built.
 
+At 16384 samples the same view took 269 s without air (2026-12-01), 317 s
+with air at haze depth 0.1 (noise in cloud 0.020) and 368 s at 0.4 (0.017).
+
 ## Pictures
 
 `temp/air-trial-2026-12-08/` (not in git): `cost_*.png` at 2048 samples, and
