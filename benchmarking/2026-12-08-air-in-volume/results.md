@@ -78,3 +78,20 @@ with air at haze depth 0.1 (noise in cloud 0.020) and 368 s at 0.4 (0.017).
 The sun's irradiance above the air is the baked sky's sun divided by the
 transmittance of air with haze depth 0.1, so that at that haze the beam at
 the sea is the one the airless pictures used.
+
+## Why the light shafts are faint (2026-12-09)
+
+`air_views.py`, pictures in `temp/air-trial-2026-12-08/views/`.
+
+- The opening view's two hazy renders shown at 0.35 of the exposure
+  (`hero_haze*_exposure-x0.35.png`): the lit column under the sun and its
+  shadowed edge are plain. At the dissertation's exposure they sit on the
+  tone curve's shoulder.
+- Toward the sun with the sun above the frame, sun at 53 and at 30 degrees
+  (`sun53_toward-sun_*`, `sun30_toward-sun_*`): no distinct shafts at
+  either haze depth. The camera is under the large cloud, and the lines of
+  sight cross the beams instead of running along them.
+- Haze of depth 0.3 with a scale height of 5 km in place of 0.4 at 1.5 km
+  (`hero_haze0.3_height5km*`): the extinction at the sea is 6e-5 m^-1 in
+  place of 2.7e-4, the clouds stay visible to the horizon and the shaft is
+  as plain as in any of the pictures.
