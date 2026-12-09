@@ -120,7 +120,7 @@ fan out from the sun. But the shadowed air lies in front of the clouds that
 cast it and over the horizon's cloud field, where the picture's own texture
 is the clouds'; across clear sky the shadows take 1 to 4%.
 
-## Haze that follows the relative humidity (2026-12-09/10)
+## Haze that follows the relative humidity (2026-12-09)
 
 The field's file (`small_c002_s0100.nc`) kept qc and qi only. `steam_humidity.py`
 runs the same STEAM case (profile, seed, amplitude, spheroscale) at 40 m
