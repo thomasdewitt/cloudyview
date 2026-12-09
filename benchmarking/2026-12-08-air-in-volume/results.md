@@ -158,3 +158,46 @@ under the large cloud near the sun the streaks reach 7 to 10%, with the
 cloud behind them. Over 48 views (4 x 2 camera places, 2 sun azimuths, sun
 at 15, 30 and 45 degrees) the most streaks over clear sky were 2.4%, at 512
 samples, noise included.
+
+### Lower sun, less haze, 1920 x 1440 (2026-12-09)
+
+The same camera and humid haze with the sun at 25 and 15 degrees and mean
+haze depth 0.1 and 0.05, 4096 samples, 232 to 247 s each
+(`temp/air-trial-2026-12-08/humid/B_*`). At 25 degrees the sun is behind
+the large cloud, at 15 behind the small clouds near the horizon. From
+960 x 720 pairs with and without cloud shadows in the air, over the 35% of
+the sky with the fewest scatterings per sample (a rough mask of clear sky):
+
+| sun | haze depth | shadow ratio, mean | streaks in the ratio (rms about a 61 px mean) |
+|---|---|---|---|
+| 25 | 0.1 | 0.901 | 2.2% |
+| 25 | 0.05 | 0.918 | 2.2% |
+| 15 | 0.1 | 0.968 | 0.9% |
+| 15 | 0.05 | 0.976 | 0.8% |
+
+One render failed its own check. Sun 15 degrees, haze 0.1, 1920 x 1440,
+seed 1: one read of the field above its brick's majorant, in 1.1e10
+samples. `air_views.py` raises on that and saved nothing; the picture kept
+is seed 2, which had none. The cause is not found. Not known: whether the
+haze-field code is involved, or whether the tracer could always do this
+(`brick_majorant` is the exact maximum over the cells a read can mix, with
+no slack for rounding at a brick's face). No earlier render of the trial or
+of the 2026-11-28 benchmarks reported one.
+
+### What it costs in this view (`humid_cost.py`)
+
+Sun 45 degrees, 960 x 720, 2048 samples, one render each, the airless one
+twice:
+
+| | time | noise in cloud | noise in clear sky |
+|---|---|---|---|
+| no air | 26.9 s, 24.6 s | 0.040 | |
+| uniform haze 0.2 | 28.3 s | 0.033 | 0.036 |
+| humid haze 0.2 | 29.4 s | 0.033 | 0.038 |
+
+Noise is the median relative standard error of luminance. The airless
+render has a black sky here, so its clouds are lit by the sun alone and its
+relative noise is not comparable with the other two. Humid against uniform:
+4% more time, the same noise in cloud, 5% more in clear sky, so about 1.14
+times the cost at equal noise in clear sky. The two airless times differ by
+9%, which is the size of everything else in the time column.

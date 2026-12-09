@@ -77,6 +77,7 @@ def main():
     ap.add_argument("--name", required=True)
     ap.add_argument("--size", type=int, nargs=2, default=(960, 720))
     ap.add_argument("--spp", type=int, default=4096)
+    ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--sun-azimuth", type=float, default=hero.SUN["azimuth"])
     ap.add_argument("--sun-elevation", type=float,
                     default=hero.SUN["elevation"])
@@ -125,8 +126,8 @@ def main():
     if args.humid:
         air["haze"], air["haze_field"] = humid_haze(
             args.humid, state, args.haze_depth, args.haze_height)
-    r = pt.render(state, view, spp=args.spp, sun_irradiance=outer, seed=1,
-                  air=air, sea_slope_variance=0.0289)
+    r = pt.render(state, view, spp=args.spp, sun_irradiance=outer,
+                  seed=args.seed, air=air, sea_slope_variance=0.0289)
     if not r.complete or r.violations:
         raise SystemExit(f"complete {r.complete}, violations {r.violations}")
     print(f"{args.name}: {r.seconds:.0f} s")
