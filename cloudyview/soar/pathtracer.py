@@ -24,7 +24,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 176
+PARAMS_NBYTES = 192
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -282,6 +282,7 @@ class PathTracer:
             {"binding": 8, "visibility": vis,
              "texture": {"sample_type": "unfilterable-float",
                          "view_dimension": "3d"}},
+            {"binding": 15, "visibility": vis, "texture": tex3d},
         ])
         self._pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -683,7 +684,10 @@ class PathTracer:
         the sun's above the atmosphere. Its keys: `rayleigh`, the molecules'
         extinction at z = 0 per colour channel (m^-1); `rayleigh_height`,
         its scale height (m); `haze`, the haze's extinction at z = 0
-        (m^-1); `haze_height`; `haze_albedo`; `haze_g`. With `time_limit_s` the
+        (m^-1); `haze_height`; `haze_albedo`; `haze_g`; and, optionally,
+        `haze_field`, an (nx, ny, nz) array over the box of the haze's
+        extinction as a share, 0 to 1, of haze exp(-z / haze_height), which
+        is then the most the haze can be. With `time_limit_s` the
         stepping stops there, and the result's `complete` says whether
         every pixel had its `spp`; `progress(samples_done, lanes_resting,
         seconds)` is called after each batch.
@@ -742,6 +746,7 @@ class PathTracer:
         lanes = int(min(max(lanes, WORKGROUP), 65535 * WORKGROUP))
         params = np.zeros(PARAMS_NBYTES // 4, np.float32)
         ints = params.view(np.uint32)
+        haze_tex = self._dummy_3d
         ints[0:3] = self._brick_dims
         ints[3] = steps
         params[4:7] = brick_size
@@ -791,6 +796,17 @@ class PathTracer:
             params[43] = air["haze_g"]
             # A test: the air lit as if no cloud shadowed it.
             params[35] = 1.0 if air.get("unshadowed") else 0.0
+            share = air.get("haze_field")
+            if share is not None:
+                share = np.asarray(share, np.float32)
+                if share.ndim != 3 or not (share.min() >= 0
+                                           and share.max() <= 1):
+                    raise ValueError("haze_field is (nx, ny, nz), 0 to 1")
+                hx, hy, hz = share.shape
+                haze_tex = self._texture(
+                    (hz, hy, hx), "3d", "r16float",
+                    np.ascontiguousarray(share.astype(np.float16)), hz * 2)
+                params[44] = 1.0
         ints[28] = walk
         params[29] = sun_roulette
         params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
@@ -837,6 +853,7 @@ class PathTracer:
             {"binding": 6, "resource": self._sky_sampler},
             {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
             {"binding": 8, "resource": sun_tau_view},
+            {"binding": 15, "resource": haze_tex.create_view()},
         ]) for buf in lane_bufs]
         # pack_groups[k] packs buffer k into the other one.
         pack_groups = [d.create_bind_group(layout=self._pack_layout, entries=[

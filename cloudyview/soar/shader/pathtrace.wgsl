@@ -121,6 +121,15 @@
 // at most 3. A shadow ray does not scatter in air; what it would collect is
 // multiplied by the air's transmittance toward the sun, per channel.
 //
+// The haze by a field. With pp.haze_field on, the haze is not the same at
+// every height's every point: binding 15 holds, over the box, its extinction
+// as a share (0 to 1) of pp.haze exp(-z / pp.haze_height), which is then the
+// most it can be. A scattering by the haze drawn from that most is real with
+// the share as its chance, and otherwise the path goes on as it was going. A
+// shadow ray meets the haze the same way, by ratio tracking: at each
+// collision drawn from the most, its weight is multiplied by one minus the
+// share.
+//
 // A sample does not depend on that schedule: it has its own random stream,
 // seeded from its pixel, its number and pp.seed. Nor does the picture: the
 // film sums in integers (fixed point, 64 bits a channel, added atomically),
@@ -213,6 +222,12 @@ struct PathParams {
     haze_height: f32,
     haze_albedo: f32,
     haze_g: f32,
+    // Above 0.5: the haze follows the field at binding 15 (top of the
+    // file). Then three spares.
+    haze_field: f32,
+    spare3: f32,
+    spare4: f32,
+    spare5: f32,
 };
 
 // What a lane is doing.
@@ -250,7 +265,10 @@ struct Lane {
     // The sample in flight: its pixel and its number in that pixel. Then,
     // with air: the distance along the path's ray to its next scattering in
     // air (the bits of a float; PT_FAR or more for none), and which
-    // scatterer it is (1 the molecules, 2 the haze).
+    // scatterer it is (1 the molecules, 2 the haze). On a shadow ray under
+    // pp.haze_field the distance is to its next collision with the haze,
+    // and the second word is 3 for a ray the cloud does not dim (the test
+    // of pp.air_unshadowed).
     pixel: u32,
     sample_index: u32,
     air_t: u32,
@@ -342,6 +360,9 @@ const PT_PHASE_BINS: u32 = 1024u;
 @group(2) @binding(9) var<storage, read_write> pt_guide_out: array<f32>;
 // Where pt_pack moves the lanes still in flight.
 @group(2) @binding(10) var<storage, read_write> pt_lanes_to: array<Lane>;
+// The haze's share of its most, over the box, stored like the field
+// (width = z, height = y, depth = x). Read only where pp.haze_field is on.
+@group(2) @binding(15) var pt_haze: texture_3d<f32>;
 // pt_guide is dispatched in rows of this many corners.
 const PT_GUIDE_ROW: u32 = 262144u;
 
@@ -639,6 +660,18 @@ fn pt_shadow(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
     (*ln).pending = gain;
     (*ln).shadow_t = 1.0;
     (*ln).d_next = d_next;
+    (*ln).air_kind = 0u;
+    if (pp.haze_field > 0.5) {
+        // The ray's first collision with the haze at its most.
+        let t_haze = pt_air_distance(origin.z, sun.z, pp.haze,
+                                     pp.haze_height, pt_exponential(rng));
+        (*ln).air_t = bitcast<u32>(t_haze);
+        if (t_haze <= (*ln).t) {
+            (*ln).t_end = (*ln).t;
+        } else {
+            (*ln).t_end = min((*ln).t_end, t_haze);
+        }
+    }
 }
 
 // The shadow ray of a scattering at `here`, in the cloud: sent as pt_shadow
@@ -735,11 +768,29 @@ fn pt_air_weight(mass: f32, scattered: bool) -> vec3<f32> {
     return through / max(dot(through, vec3<f32>(1.0 / 3.0)), 1e-30);
 }
 
-// The air's transmittance from p toward the sun, in direction `sun`.
+// The haze's extinction at p as a share of pp.haze exp(-z / height).
+fn pt_haze_share(p: vec3<f32>) -> f32 {
+    if (pp.haze_field < 0.5) {
+        return 1.0;
+    }
+    let f = (wrap_to_domain(p) - u.bmin) / (u.bmax - u.bmin);
+    let at = vec3<f32>(f.z, f.y, f.x);
+    if (PERIODIC_DOMAIN) {
+        return textureSampleLevel(pt_haze, vol_wrap_samp, at, 0.0).r;
+    }
+    return textureSampleLevel(pt_haze, vol_samp, at, 0.0).r;
+}
+
+// The air's transmittance from p toward the sun, in direction `sun`: the
+// molecules', and the haze's where it has a closed form (under
+// pp.haze_field the shadow ray tracks the haze itself).
 fn pt_air_to_sun(p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let molecules = pt_air_mass(p.z, sun.z, pp.rayleigh_height, PT_FAR);
-    let haze = pt_air_mass(p.z, sun.z, pp.haze_height, PT_FAR);
-    return exp(-(pp.rayleigh * molecules + vec3<f32>(pp.haze * haze)));
+    var haze = 0.0;
+    if (pp.haze_field < 0.5) {
+        haze = pp.haze * pt_air_mass(p.z, sun.z, pp.haze_height, PT_FAR);
+    }
+    return exp(-(pp.rayleigh * molecules + vec3<f32>(haze)));
 }
 
 // Start the path's ray from `origin` along `dir`. With air, the distance to
@@ -958,7 +1009,23 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if ((ln.mode == PT_PATH || ln.mode == PT_SHADOW)
                    && ln.t >= ln.t_end) {
             // The ray has left the box.
-            if (ln.mode == PT_SHADOW) {
+            if (ln.mode == PT_SHADOW && pp.haze_field > 0.5
+                && ln.shadow_t > 0.0 && bitcast<f32>(ln.air_t) < PT_FAR) {
+                // A collision with the haze at its most: the weight takes
+                // the chance it was no collision, and the ray goes on from
+                // where it has walked to, as far as the next one.
+                let t_haze = bitcast<f32>(ln.air_t);
+                let at = ln.o + ln.d * t_haze;
+                ln.shadow_t = ln.shadow_t * (1.0 - pt_haze_share(at));
+                let next = min(t_haze + pt_air_distance(
+                    at.z, ln.d.z, pp.haze, pp.haze_height,
+                    pt_exponential(&rng)), PT_FAR);
+                ln.air_t = bitcast<u32>(next);
+                let span = pt_span(ln.o, ln.d);
+                let t0 = max(span.x, 0.0);
+                let whole = select(t0, span.y, span.y > t0);
+                ln.t_end = max(ln.t, min(whole, next));
+            } else if (ln.mode == PT_SHADOW) {
                 // It reached the sun with weight shadow_t. The path goes on
                 // from the same point, or ends there.
                 ln.radiance = ln.radiance + ln.pending * ln.shadow_t;
@@ -992,7 +1059,17 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                                     select(t_stop, t_air, in_air)),
                         in_air && ln.air_kind == 1u);
                 }
-                if (in_air) {
+                var no_haze = false;
+                if (in_air && ln.air_kind == 2u && pp.haze_field > 0.5) {
+                    no_haze = pt_rand(&rng) >= pt_haze_share(
+                        ln.o + ln.d * bitcast<f32>(ln.air_t));
+                }
+                if (no_haze) {
+                    // Less haze here than the most it was drawn from, and
+                    // this time none: the path goes on as it was going.
+                    pt_path(&ln, &rng, ln.o + ln.d * bitcast<f32>(ln.air_t),
+                            ln.d);
+                } else if (in_air) {
                     // A scattering in air: by the molecules or by the haze.
                     // As in cloud, one shadow ray to the sun, then a new
                     // direction from the scatterer's phase function.
@@ -1039,15 +1116,9 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                         d_next = pt_about(ln.d, clamp(turn, 0.0, 2.0),
                                           PT_TWO_PI * pt_rand(&rng));
                     }
+                    pt_shadow(&ln, &rng, here, sun, gain, d_next);
                     if (pp.air_unshadowed > 0.5) {
-                        ln.radiance = ln.radiance + gain;
-                        if (dot(d_next, d_next) > 0.0) {
-                            pt_path(&ln, &rng, here, d_next);
-                        } else {
-                            ln.mode = PT_END;
-                        }
-                    } else {
-                        pt_shadow(&ln, &rng, here, sun, gain, d_next);
+                        ln.air_kind = 3u;
                     }
                 } else if (down) {
                     let at_sea = ln.o + ln.d * t_sea;
@@ -1264,7 +1335,10 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // roulette threshold the ray is ended, or kept at the threshold
                 // with the matching probability, so the weight's mean is kept.
                 shadow_tentatives = shadow_tentatives + 1u;
-                ln.shadow_t = ln.shadow_t * max(1.0 - sigma / majorant, 0.0);
+                if (ln.air_kind != 3u) {
+                    ln.shadow_t = ln.shadow_t
+                                * max(1.0 - sigma / majorant, 0.0);
+                }
                 if (ln.shadow_t < pp.shadow_roulette) {
                     if (pt_rand(&rng) * pp.shadow_roulette < ln.shadow_t) {
                         ln.shadow_t = pp.shadow_roulette;

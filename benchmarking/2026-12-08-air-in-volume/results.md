@@ -119,3 +119,42 @@ So the clouds do shadow the haze, by up to half and more, in streaks that
 fan out from the sun. But the shadowed air lies in front of the clouds that
 cast it and over the horizon's cloud field, where the picture's own texture
 is the clouds'; across clear sky the shadows take 1 to 4%.
+
+## Haze that follows the relative humidity (2026-12-09/10)
+
+The field's file (`small_c002_s0100.nc`) kept qc and qi only. `steam_humidity.py`
+runs the same STEAM case (profile, seed, amplitude, spheroscale) at 40 m
+into `temp/air-trial-2026-12-08/steam/c002_s0100_dx40.nc`, 17 s, and leaves
+T, qv and p in it. Its clouds are the 10 m field's: the two liquid-path maps
+at 40 m correlate at 1.000, cloud cover is 0.468 against 0.487, and the
+cloud fraction by height agrees to 0.005.
+
+The haze (`air_views.py --humid`, `render(air={"haze_field": ...})`): dry
+aerosol falling off as exp(-z / 1.5 km), its extinction times
+(1 - RH)^-0.6 with RH taken as no more than 0.98, scaled to a mean vertical
+optical depth. The growth averages 2.1 at the sea, 3.7 to 3.9 between 800
+and 1600 m, 1.7 at 3200 m. In the tracer the closed-form haze is the most
+the haze can be, a drawn scattering is real with the field's share as its
+chance, and shadow rays meet the haze by ratio tracking. `air_check.py`: a
+field of 0.25 everywhere of four times the haze gives the closed-form
+haze's radiances (ratios 0.997 to 1.002, |z| <= 1) and the disc's
+transmittance to 2 parts in 10^4.
+
+`ray_search.py` looks for views where shadows cross clear sky. The view
+rendered: camera at (1000, 0, 12 m) looking along +y at 12 degrees, sun 45
+degrees high and 20 to the right, haze depth 0.2, 4096 samples
+(`temp/air-trial-2026-12-08/humid/`). In a box of clear sky:
+
+| haze | shadow ratio, mean | streaks in the ratio (rms about a 61 px mean) |
+|---|---|---|
+| humid, depth 0.2 | 0.895 | 0.7% |
+| uniform, depth 0.2 | 0.890 | 0.6% |
+| humid, depth 0.5 | 0.891 | 0.4% |
+
+The ratio's picture shows a fan of rays from the sun across the clear sky,
+but they are streaks of under 1% on a sky evenly dimmed by a tenth, and
+they are not visible in the render. Humidity does not change that. Just
+under the large cloud near the sun the streaks reach 7 to 10%, with the
+cloud behind them. Over 48 views (4 x 2 camera places, 2 sun azimuths, sun
+at 15, 30 and 45 degrees) the most streaks over clear sky were 2.4%, at 512
+samples, noise included.

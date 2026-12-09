@@ -127,7 +127,7 @@ def main():
         ok &= r.complete and r.violations == 0
 
     # The disc itself, from sea level.
-    view = ViewState(camera_position=[0.0, 0.0, 20.0], azimuth=SUN[0],
+    view = view_disc = ViewState(camera_position=[0.0, 0.0, 20.0], azimuth=SUN[0],
                      elevation=SUN[1], fov=0.2, output_size=size,
                      render_size=size, sun_azimuth=SUN[0],
                      sun_elevation=SUN[1])
@@ -143,6 +143,32 @@ def main():
     got = r.mean.reshape(-1, 3).mean(0)
     print("the sun's disc: tracer / exact =", np.round(got / want, 4))
     ok &= bool(np.all(np.abs(got / want - 1) < 3e-3))
+
+    # The haze by a field: a field that is 0.25 everywhere, of four times
+    # the haze, is the same haze. Two directions and the disc again.
+    field = dict(AIR, haze=4 * AIR["haze"],
+                 haze_field=np.full((4, 4, 4), 0.25, np.float32))
+    for height, off, elevation in (VIEWS[2], VIEWS[5]):
+        view = ViewState(camera_position=[0.0, 0.0, height],
+                         azimuth=SUN[0] + off, elevation=elevation, fov=1.0,
+                         output_size=size, render_size=size,
+                         sun_azimuth=SUN[0], sun_elevation=SUN[1])
+        a = pt.render(state, view, spp=16384, sun_irradiance=(1, 1, 1),
+                      seed=3, air=AIR).mean.reshape(-1, 3)
+        b = pt.render(state, view, spp=16384, sun_irradiance=(1, 1, 1),
+                      seed=5, air=field).mean.reshape(-1, 3)
+        z = (b.mean(0) - a.mean(0)) / np.sqrt(
+            (a.var(0) + b.var(0)) / len(a))
+        print(f"haze by a field, z {height:.0f} m elevation {elevation:.0f}: "
+              f"field / closed form = {np.round(b.mean(0) / a.mean(0), 4)}, "
+              f"z {np.round(z, 1)}")
+        ok &= bool(np.all(np.abs(z) < 4))
+    r = pt.render(state, view_disc, spp=4096, sun_irradiance=(1, 1, 1),
+                  seed=3, air=field)
+    got = r.mean.reshape(-1, 3).mean(0)
+    print("the sun's disc through the field: tracer / exact =",
+          np.round(got / want, 4))
+    ok &= bool(np.all(np.abs(got / want - 1) < 1e-2))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
