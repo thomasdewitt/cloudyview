@@ -95,3 +95,27 @@ the sea is the one the airless pictures used.
   (`hero_haze0.3_height5km*`): the extinction at the sea is 6e-5 m^-1 in
   place of 2.7e-4, the clouds stay visible to the horizon and the shaft is
   as plain as in any of the pictures.
+
+## The shadows measured, and a correction (2026-12-09, later)
+
+The "lit column with a shadowed edge" of the section above is not a shaft.
+Along the sky's rows the luminance falls smoothly away from the sun (about
+1% a pixel); it is the haze's glow about the sun. Thomas could not see
+shafts in any of the pictures, and there are none to see there.
+
+The test: `air_views.py --unshadowed` lights every scattering in air as if
+no cloud stood between it and the sun (a switch in the shader, for this
+only). The opening view at 4096 samples, with shadows over without,
+`temp/air-trial-2026-12-08/shadow/shadow_ratio.png`:
+
+| part of the frame | haze 0.1 | haze 0.4 |
+|---|---|---|
+| clear sky right of the sun | 0.99 | 0.98 |
+| in front of the large cloud | 0.65 | 0.49 |
+| the band above the horizon | 0.72 (0.53 to 0.92) | 0.56 (0.46 to 0.84) |
+| the sea | 0.79 | 0.65 |
+
+So the clouds do shadow the haze, by up to half and more, in streaks that
+fan out from the sun. But the shadowed air lies in front of the clouds that
+cast it and over the horizon's cloud field, where the picture's own texture
+is the clouds'; across clear sky the shadows take 1 to 4%.

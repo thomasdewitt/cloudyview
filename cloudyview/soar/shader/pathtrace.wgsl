@@ -197,10 +197,12 @@ struct PathParams {
     guide_reach: f32,
     // The sea's waves: the facets' total mean square slope (0 for the matte
     // sea), and the angle a pixel spans (radians), which sets how much of
-    // the wave tile a camera ray's footprint averages. Then a spare.
+    // the wave tile a camera ray's footprint averages. Then, for a test:
+    // above 0.5, the sun lights a scattering in air as if no cloud stood
+    // in its way.
     sea_alpha2: f32,
     pixel_angle: f32,
-    spare2: f32,
+    air_unshadowed: f32,
     // The air (top of the file): the molecules' extinction at z = 0 per
     // colour channel (m^-1) and its scale height (m; 0 for no air at all).
     // Then the haze's extinction at z = 0 (m^-1), its scale height (m), its
@@ -1037,7 +1039,16 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                         d_next = pt_about(ln.d, clamp(turn, 0.0, 2.0),
                                           PT_TWO_PI * pt_rand(&rng));
                     }
-                    pt_shadow(&ln, &rng, here, sun, gain, d_next);
+                    if (pp.air_unshadowed > 0.5) {
+                        ln.radiance = ln.radiance + gain;
+                        if (dot(d_next, d_next) > 0.0) {
+                            pt_path(&ln, &rng, here, d_next);
+                        } else {
+                            ln.mode = PT_END;
+                        }
+                    } else {
+                        pt_shadow(&ln, &rng, here, sun, gain, d_next);
+                    }
                 } else if (down) {
                     let at_sea = ln.o + ln.d * t_sea;
                     let sun = pt_sun_direction(&rng);

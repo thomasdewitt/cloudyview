@@ -789,6 +789,8 @@ class PathTracer:
             params[41] = air["haze_height"]
             params[42] = air["haze_albedo"]
             params[43] = air["haze_g"]
+            # A test: the air lit as if no cloud shadowed it.
+            params[35] = 1.0 if air.get("unshadowed") else 0.0
         ints[28] = walk
         params[29] = sun_roulette
         params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()

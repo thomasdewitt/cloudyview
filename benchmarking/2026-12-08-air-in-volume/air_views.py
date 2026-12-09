@@ -46,6 +46,8 @@ def main():
     ap.add_argument("--haze-height", type=float, default=hero.HAZE_HEIGHT)
     ap.add_argument("--haze-g", type=float, default=hero.HAZE_G)
     ap.add_argument("--exposure", type=float, default=hero.LOOK["exposure"])
+    ap.add_argument("--unshadowed", action="store_true",
+                    help="light the air as if no cloud shadowed it")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     baked = json.loads((Path(hero.HERE) / "cases" / "sky_hero" / "sun.json"
@@ -72,7 +74,7 @@ def main():
     air = dict(rayleigh=hero.RAYLEIGH, rayleigh_height=hero.RAYLEIGH_HEIGHT,
                haze=args.haze_depth / args.haze_height,
                haze_height=args.haze_height, haze_albedo=hero.HAZE_ALBEDO,
-               haze_g=args.haze_g)
+               haze_g=args.haze_g, unshadowed=args.unshadowed)
     r = pt.render(state, view, spp=args.spp, sun_irradiance=outer, seed=1,
                   air=air, sea_slope_variance=0.0289)
     if not r.complete or r.violations:
