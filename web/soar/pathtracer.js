@@ -23,7 +23,8 @@
 //
 // The field's levels must be evenly spaced: the tracer reads the texture as
 // a regular grid, and a file's uneven levels would put cloud at the wrong
-// height. setField takes the levels' heights and refuses uneven ones.
+// height. setField takes the levels' heights, and trace refuses them where
+// cloudyview.levels would not take them as even in the scene's box.
 
 "use strict";
 
@@ -68,40 +69,59 @@ export const PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1";
 // browser or an OS lets one command buffer take before it gives up on the
 // device.
 export const BUDGET_S = 0.1;
-// How far a field's level spacing may stray from its mean and still count
-// as even, as a share of the mean.
-export const EVEN_LEVELS_TOLERANCE = 1e-3;
+// levels.EVEN_TOLERANCE: layers whose thicknesses agree this closely are
+// taken as even.
+export const EVEN_TOLERANCE = 1e-3;
 
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
 
+/** levels.layer_edges: the edges of the layers around ascending level
+ *  heights `z`, inside a box from `bottom` to `top`. */
+export function layerEdges(z, bottom, top) {
+  const edges = [bottom];
+  for (let k = 1; k < z.length; k++) edges.push(0.5 * (z[k] + z[k - 1]));
+  edges.push(top);
+  for (let k = 1; k < edges.length; k++) {
+    if (!(edges[k] - edges[k - 1] > 0)) {
+      throw new Error("the levels must ascend, inside the box they are in");
+    }
+  }
+  return edges;
+}
+
 /**
- * Throw unless `zLevels`, the heights of the field's `nz` levels (m), are
- * evenly spaced.
+ * Throw unless the levels at heights `zLevels` (m), each the layer between
+ * the midpoints to its neighbours in a box from `bottom` to `top`, are
+ * evenly spaced: the field is read as a regular grid, and an uneven layer
+ * would put cloud at the wrong height. The rule is cloudyview.levels' (the
+ * layers' thicknesses within EVEN_TOLERANCE of their mean), so a field
+ * behold renders as it is, this renders as it is.
  */
-export function requireEvenLevels(zLevels, nz) {
+export function requireEvenLevels(zLevels, bottom, top) {
   if (!zLevels || typeof zLevels.length !== "number") {
     throw new Error(
       "the path tracer needs the heights of the field's levels (zLevels) to " +
       "check that they are evenly spaced: it reads the field as a regular " +
       "grid, and uneven levels would put cloud at the wrong height.");
   }
-  if (zLevels.length !== nz) {
-    throw new Error(`the field has ${nz} levels and ${zLevels.length} heights ` +
-                    "were given");
+  const edges = layerEdges(zLevels, bottom, top);
+  let lo = Infinity;
+  let hi = -Infinity;
+  let sum = 0;
+  for (let k = 1; k < edges.length; k++) {
+    const t = edges[k] - edges[k - 1];
+    lo = Math.min(lo, t);
+    hi = Math.max(hi, t);
+    sum += t;
   }
-  if (nz < 2) return;
-  const mean = (zLevels[nz - 1] - zLevels[0]) / (nz - 1);
-  let worst = 0;
-  for (let k = 1; k < nz; k++) {
-    worst = Math.max(worst, Math.abs(zLevels[k] - zLevels[k - 1] - mean));
-  }
-  if (!(mean > 0) || worst > EVEN_LEVELS_TOLERANCE * mean) {
+  const mean = sum / (edges.length - 1);
+  if (hi - lo > EVEN_TOLERANCE * mean) {
     throw new Error(
-      "the field's levels are not evenly spaced (spacing strays by " +
-      `${worst.toPrecision(3)} m from its mean of ${mean.toPrecision(4)} m), ` +
-      "and the path tracer reads the field as a regular grid. Average the " +
-      "layers onto even cells first (cloudyview.levels).");
+      "the field's levels are not evenly spaced in its box (layers from " +
+      `${lo.toPrecision(4)} to ${hi.toPrecision(4)} m thick), and the path ` +
+      "tracer reads the field as a regular grid. Average the layers onto " +
+      "even cells first (cloudyview.levels).");
   }
 }
 
@@ -368,12 +388,16 @@ export class PathTracer {
    * The majorants are built here, on the GPU.
    */
   setField({ volumeView, shape, zLevels, iceView = null, brick = 4 }) {
-    requireEvenLevels(zLevels, shape[2]);
+    if (!zLevels || zLevels.length !== shape[2]) {
+      throw new Error(`the field has ${shape[2]} levels and ` +
+                      `${zLevels?.length ?? "no"} heights (zLevels) were given`);
+    }
     const maj = this.bricks.build(volumeView, shape, brick);
     if (this.field) retireAfterSubmittedWork(this.device, this.field.majorants);
     if (this.guide) retireAfterSubmittedWork(this.device, this.guide.buffer);
     this.guide = null;
-    this.field = { volumeView, shape: [...shape], iceView, brick,
+    this.field = { volumeView, shape: [...shape], zLevels: [...zLevels],
+                   iceView, brick,
                    brickDims: brickDims(shape, brick), majorants: maj };
   }
 
@@ -548,6 +572,7 @@ export class PathTracer {
       throw new Error(`spp is a whole number, 1 or more; got ${spp}`);
     }
     const f = this.field;
+    requireEvenLevels(f.zLevels, state.bmin[2], state.bmax[2]);
     const hasIce = f.iceView !== null;
     const meta = this.phase.pkg.meta;
     const [w, h] = view.renderSize;

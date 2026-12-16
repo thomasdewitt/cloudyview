@@ -181,20 +181,62 @@ def test_the_phase_buffer_is_pythons(ice, rests):
     assert base64.b64decode(got) == want.tobytes()
 
 
-def test_uneven_levels_are_refused():
+def level_sets():
+    """Level heights and boxes on both sides of levels.EVEN_TOLERANCE, and
+    a few that are no levels at all."""
+    rng = np.random.default_rng(5)
+    out = []
+    for k in range(300):
+        n = int(rng.integers(2, 40))
+        dz = float(rng.uniform(5.0, 200.0))
+        bottom = float(rng.uniform(-100.0, 3000.0))
+        z = bottom + (np.arange(n) + 0.5) * dz
+        z += rng.normal(0.0, dz * 10 ** rng.uniform(-6, -2), n)
+        top = bottom + n * dz
+        if k % 7 == 0:
+            bottom = float(z[0] - rng.uniform(0.0, dz))   # off its cell
+        out.append((z.tolist(), bottom, top))
+    out.append(([525.0, 575.0, 625.0, 675.0], 500.0, 700.0))
+    out.append(([float(np.float32(v)) for v in (525.1, 575.1, 625.1, 675.1)],
+                500.1, 700.1))
+    out.append(([500.0, 550.0, 600.0, 650.0], 500.0, 700.0))  # half a cell off
+    out.append(([575.0, 525.0, 625.0, 675.0], 500.0, 700.0))  # not ascending
+    out.append(([525.0, 575.0, 625.0, 675.0], 600.0, 700.0))  # outside its box
+    return out
+
+
+def test_uneven_levels_are_refused_as_levels_refuses_them():
+    from cloudyview import levels
+    cases = level_sets()
     got = run_node("""
-        const out = {};
-        for (const [label, levels] of Object.entries(INPUT)) {
-          try { PT.requireEvenLevels(levels, 4); out[label] = "ok"; }
-          catch (e) { out[label] = e.message; }
-        }
+        const out = INPUT.map(([z, bottom, top]) => {
+          try { PT.requireEvenLevels(z, bottom, top); return "even"; }
+          catch (e) { return e.message; }
+        });
         console.log(JSON.stringify(out));
-    """, {"even": [25.0, 75.0, 125.0, 175.0],
-          "float32_even": [float(np.float32(v)) for v in
-                           (25.1, 75.1, 125.1, 175.1)],
-          "uneven": [25.0, 75.0, 140.0, 175.0],
-          "missing": None, "short": [25.0, 75.0, 125.0]})
-    assert got["even"] == "ok" and got["float32_even"] == "ok"
-    assert "not evenly spaced" in got["uneven"]
-    assert "zLevels" in got["missing"]
-    assert "4 levels and 3 heights" in got["short"]
+    """, cases)
+    verdicts = []
+    for (z, bottom, top), theirs in zip(cases, got):
+        try:
+            even = levels.even_weights(
+                levels.layer_edges(z, bottom, top)) is None
+            want = "even" if even else "not evenly spaced"
+        except ValueError:
+            want = "must ascend"
+        assert want in theirs, (z, bottom, top, theirs)
+        verdicts.append(want)
+    # Both verdicts are tried, many times each.
+    assert verdicts.count("even") > 50
+    assert verdicts.count("not evenly spaced") > 50
+
+
+def test_levels_are_required():
+    from cloudyview import levels
+    got = run_node("""
+        let message = "ok";
+        try { PT.requireEvenLevels(null, 0, 1); }
+        catch (e) { message = e.message; }
+        console.log(JSON.stringify([message, PT.EVEN_TOLERANCE]));
+    """, None)
+    assert "zLevels" in got[0]
+    assert got[1] == levels.EVEN_TOLERANCE
