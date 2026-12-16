@@ -16,7 +16,7 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 
 ## What is here
 
-- `glimpse <file.nc>`: quick 2D visual-albedo top view (matplotlib).
+- `peek <file.nc>`: quick 2D visual-albedo top view (matplotlib).
 - `witness <file.nc>`: volumetric ray-marched render on the GPU, through wgpu.
 - `behold <file.nc> --cpu|--gpu [quality]`: path-traced render (Mitsuba 3).
 - `soar <track.json>`: re-render a flight recorded in the browser app into an
@@ -31,7 +31,7 @@ witness and soar are one renderer: the WGSL under `cloudyview/soar/shader/`
 a change to both.
 
 Library API: `cv.load()` gives a `CloudField`; `cv.Camera`;
-`cv.glimpse/witness/behold` return arrays. Examples in the README.
+`cv.peek/witness/behold` return arrays. Examples in the README.
 
 ## Geometry is exact; lighting is tuned
 

@@ -1,4 +1,4 @@
-"""Sanity checks for glimpse labeling and camera overlay behavior."""
+"""Sanity checks for peek labeling and camera overlay behavior."""
 
 import os
 import subprocess
@@ -9,11 +9,11 @@ import imageio.v3 as iio
 import numpy as np
 import pytest
 
-# The package attribute `cloudyview.glimpse` is the public render function
+# The package attribute `cloudyview.peek` is the public render function
 # (it shadows the submodule); import the module itself explicitly.
 import importlib
 
-glimpse = importlib.import_module("cloudyview.glimpse")
+peek = importlib.import_module("cloudyview.peek")
 
 from tests.conftest import TEST_DATA_FILES
 
@@ -26,7 +26,7 @@ def _twpice_dataset() -> Path:
 
 
 def _output_png_path(output_dir: Path, data_file: Path) -> Path:
-    return output_dir / f"cloudyview_glimpse_top_view_{data_file.stem}.png"
+    return output_dir / f"cloudyview_peek_top_view_{data_file.stem}.png"
 
 
 def _read_rgb(image_path: Path) -> np.ndarray:
@@ -46,9 +46,9 @@ def _count_red_pixels(image: np.ndarray) -> int:
     return int(np.count_nonzero(red_mask))
 
 
-def test_glimpse_no_label_writes_png(tmp_path: Path):
+def test_peek_no_label_writes_png(tmp_path: Path):
     data_file = _twpice_dataset()
-    glimpse.main(str(data_file), output=str(tmp_path), label_dirs=False, label=False)
+    peek.main(str(data_file), output=str(tmp_path), label_dirs=False, label=False)
 
     output_path = _output_png_path(tmp_path, data_file)
     assert output_path.exists()
@@ -57,7 +57,7 @@ def test_glimpse_no_label_writes_png(tmp_path: Path):
     assert img.shape[0] == img.shape[1]
 
 
-def test_glimpse_label_writes_png_and_changes_pixels(tmp_path: Path):
+def test_peek_label_writes_png_and_changes_pixels(tmp_path: Path):
     data_file = _twpice_dataset()
 
     plain_dir = tmp_path / "plain"
@@ -65,8 +65,8 @@ def test_glimpse_label_writes_png_and_changes_pixels(tmp_path: Path):
     plain_dir.mkdir()
     labeled_dir.mkdir()
 
-    glimpse.main(str(data_file), output=str(plain_dir), label=False)
-    glimpse.main(str(data_file), output=str(labeled_dir), label=True)
+    peek.main(str(data_file), output=str(plain_dir), label=False)
+    peek.main(str(data_file), output=str(labeled_dir), label=True)
 
     plain_img = _read_rgb(_output_png_path(plain_dir, data_file))
     labeled_img = _read_rgb(_output_png_path(labeled_dir, data_file))
@@ -80,7 +80,7 @@ def test_glimpse_label_writes_png_and_changes_pixels(tmp_path: Path):
 
 
 def test_overlay_default_camera_centerish():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.999],
         camera_azimuth=0.0,
@@ -94,7 +94,7 @@ def test_overlay_default_camera_centerish():
 
 
 def test_overlay_camera_position_mapping():
-    lower_left = glimpse._build_camera_overlay(
+    lower_left = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[-1.0, -1.0, -0.5],
         camera_azimuth=0.0,
@@ -102,7 +102,7 @@ def test_overlay_camera_position_mapping():
         camera_fov=60.0,
         render_aspect=600 / 400,
     )
-    upper_right = glimpse._build_camera_overlay(
+    upper_right = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[1.0, 1.0, -0.5],
         camera_azimuth=0.0,
@@ -117,7 +117,7 @@ def test_overlay_camera_position_mapping():
 
 
 def test_fov_rays_direction_north():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.5],
         camera_azimuth=0.0,
@@ -134,7 +134,7 @@ def test_fov_rays_direction_north():
 
 
 def test_fov_rays_direction_east():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.5],
         camera_azimuth=90.0,
@@ -150,7 +150,7 @@ def test_fov_rays_direction_east():
 
 
 def test_zenith_switches_to_circle():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.5],
         camera_azimuth=0.0,
@@ -164,7 +164,7 @@ def test_zenith_switches_to_circle():
 
 
 def test_nadir_switches_to_circle():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.5],
         camera_azimuth=0.0,
@@ -178,7 +178,7 @@ def test_nadir_switches_to_circle():
 
 
 def test_non_zenith_uses_rays_not_circle():
-    overlay = glimpse._build_camera_overlay(
+    overlay = peek._build_camera_overlay(
         image_shape=(400, 600),
         camera_position=[0.0, 0.0, -0.5],
         camera_azimuth=0.0,
@@ -201,7 +201,7 @@ def test_cli_accepts_camera_args(tmp_path: Path):
     cmd = [
         sys.executable,
         "-m",
-        "cloudyview.glimpse",
+        "cloudyview.peek",
         str(data_file),
         "--output",
         str(tmp_path),
@@ -261,13 +261,13 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
         output_path.write_bytes(b"fake")
         return None, None
 
-    monkeypatch.setattr(glimpse.io, "load_and_validate", fake_load_and_validate)
+    monkeypatch.setattr(peek.io, "load_and_validate", fake_load_and_validate)
     monkeypatch.setattr(
-        glimpse.optical_depth, "vertically_integrated_optical_depth", fake_vertically_integrated_optical_depth
+        peek.optical_depth, "vertically_integrated_optical_depth", fake_vertically_integrated_optical_depth
     )
     monkeypatch.setattr("cloudyview.image.plot_optical_depth", fake_plot_optical_depth)
 
-    glimpse.main(
+    peek.main(
         "dummy.nc",
         output=str(tmp_path),
         label=True,
@@ -278,12 +278,12 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
     )
 
     raw_tau = np.array([[0.1, 0.2], [0.3, 0.4]], dtype=np.float32)
-    # Two-stream visual albedo, g=0.85 (matches glimpse.main)
+    # Two-stream visual albedo, g=0.85 (matches peek.main)
     raw_albedo = raw_tau / (raw_tau + np.float32(2.0 / (1.0 - 0.85)))
     expected = raw_albedo.T
     np.testing.assert_allclose(captured["albedo"], expected, atol=1e-6)
 
-    legacy_oriented = glimpse._orient_east_right_north_up(
+    legacy_oriented = peek._orient_east_right_north_up(
         raw_albedo,
         np.array([1000.0, 0.0]),
         np.array([1000.0, 0.0]),
@@ -297,7 +297,7 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
 
 def test_label_dirs_and_label_together(tmp_path: Path):
     data_file = _twpice_dataset()
-    glimpse.main(str(data_file), output=str(tmp_path), label_dirs=True, label=True)
+    peek.main(str(data_file), output=str(tmp_path), label_dirs=True, label=True)
 
     out_path = _output_png_path(tmp_path, data_file)
     assert out_path.exists()

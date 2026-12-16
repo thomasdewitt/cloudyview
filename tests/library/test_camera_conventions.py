@@ -61,8 +61,8 @@ def test_elevated_domain_keeps_the_camera_at_its_real_altitude():
 
 
 def _wedge_half_angle_deg(fov: float, render_aspect: float) -> float:
-    """Half-angle of glimpse's top-down camera wedge, in degrees."""
-    from cloudyview.glimpse import _build_camera_overlay
+    """Half-angle of peek's top-down camera wedge, in degrees."""
+    from cloudyview.peek import _build_camera_overlay
 
     overlay = _build_camera_overlay(
         image_shape=(128, 128),

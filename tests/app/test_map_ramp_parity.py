@@ -1,7 +1,7 @@
 """The albedo map is one picture, drawn by three different pieces of code.
 
 A field's column albedo shows up in three places, and they are meant to be
-indistinguishable: `glimpse` writes a PNG with matplotlib, soar's minimap
+indistinguishable: `peek` writes a PNG with matplotlib, soar's minimap
 colours the same array into a texture in JavaScript, and turbulon-analysis
 plots it for the paper. Before 2026-08-14 they were two different blues, and
 the only thing holding the first two together was a comment in constants.js
@@ -96,7 +96,7 @@ def test_browser_ramp_matches_matplotlib(browser):
     worst = np.abs(actual - expected).max()
     where = np.unravel_index(np.abs(actual - expected).argmax(), actual.shape)
     assert worst <= 1.0, (
-        f"minimap and glimpse disagree by {worst:.0f}/255 at albedo "
+        f"minimap and peek disagree by {worst:.0f}/255 at albedo "
         f"{t[where[0]]:.3f}, channel {'rgb'[where[1]]}: "
         f"browser {actual[where[0]].tolist()} vs "
         f"matplotlib {expected[where[0]].tolist()}")

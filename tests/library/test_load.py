@@ -34,7 +34,7 @@ from tests.conftest import REPO
 # Fill values (_FillValue/missing_value) decode to NaN and mean cloud-free
 # air, so they load as zero condensate with a stated assumption. Any other
 # non-finite value refuses the load — it would otherwise propagate into
-# glimpse's tau and the witness/behold textures and render as silent holes.
+# peek's tau and the witness/behold textures and render as silent holes.
 # Small negative condensate is normal LES numerics and clamps to zero,
 # stated. Coordinates must end up strictly ascending or the voxels have no
 # defined place in space.

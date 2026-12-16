@@ -1,5 +1,5 @@
 // The minimap: a top-down map with the camera drawn on it — the cloud field's
-// glimpse albedo, or, over a night city, the city itself (see "the city map"
+// peek albedo, or, over a night city, the city itself (see "the city map"
 // below).
 //
 // The drawing is the shader's (hud.wgsl); everything here is host-side:
@@ -15,7 +15,7 @@
 //     map.destroy();
 //
 // `albedo` is a Float32Array in [0, 1) laid out (ny, nx) with east to the
-// right and north up — glimpse's own orientation — because that is what the
+// right and north up — peek's own orientation — because that is what the
 // worker already produces on its way through the file.
 
 "use strict";
@@ -39,7 +39,7 @@ export function azimuthMetToInternalDeg(azimuthDeg) {
 }
 
 /**
- * RGBA8 over MAP_CLOUD_RAMP — the ramp glimpse uses for its output.
+ * RGBA8 over MAP_CLOUD_RAMP — the ramp peek uses for its output.
  *
  * Piecewise-linear between the ramp's stops, which is what matplotlib's
  * LinearSegmentedColormap does with the same list, so the two agree to a

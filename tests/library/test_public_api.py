@@ -1,5 +1,5 @@
 """Tests for the library-first public API: cv.load / CloudField, cv.Camera,
-and the render functions cv.glimpse / cv.witness / cv.behold."""
+and the render functions cv.peek / cv.witness / cv.behold."""
 
 import importlib
 from pathlib import Path
@@ -10,9 +10,9 @@ import xarray as xr
 
 import cloudyview as cv
 
-# The package attributes glimpse/witness/behold are the render functions;
+# The package attributes peek/witness/behold are the render functions;
 # the CLI modules are imported explicitly where needed.
-glimpse_mod = importlib.import_module("cloudyview.glimpse")
+peek_mod = importlib.import_module("cloudyview.peek")
 witness_mod = importlib.import_module("cloudyview.witness")
 
 from tests.conftest import TEST_DATA_FILES
@@ -212,20 +212,20 @@ def test_camera_basis_continuous_through_vertical():
 
 
 # =============================================================================
-# cv.glimpse
+# cv.peek
 # =============================================================================
 
-def test_glimpse_shape_and_range(sam_split_pair):
+def test_peek_shape_and_range(sam_split_pair):
     qc_path, qi_path, _, _ = sam_split_pair
     field = cv.load(qc_path, ice=qi_path)
-    albedo = cv.glimpse(field)
+    albedo = cv.peek(field)
     assert albedo.shape == (3, 4)  # (ny, nx)
     assert albedo.dtype == np.float32
     assert np.all(albedo >= 0) and np.all(albedo < 1)
 
 
-def test_glimpse_matches_cli_albedo(monkeypatch, tmp_path):
-    """The CLI's plotted albedo must be exactly cv.glimpse(field)."""
+def test_peek_matches_cli_albedo(monkeypatch, tmp_path):
+    """The CLI's plotted albedo must be exactly cv.peek(field)."""
     data_file = _twpice_path()
     captured = {}
 
@@ -237,9 +237,9 @@ def test_glimpse_matches_cli_albedo(monkeypatch, tmp_path):
     monkeypatch.setattr("cloudyview.image.plot_optical_depth",
                         fake_plot_optical_depth)
 
-    glimpse_mod.main(str(data_file), output=str(tmp_path))
+    peek_mod.main(str(data_file), output=str(tmp_path))
 
-    library_albedo = cv.glimpse(cv.load(str(data_file)))
+    library_albedo = cv.peek(cv.load(str(data_file)))
     np.testing.assert_array_equal(captured["albedo"], library_albedo)
 
 

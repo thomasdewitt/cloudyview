@@ -6,27 +6,27 @@ import sys
 
 import pytest
 
-# The package attributes `cloudyview.glimpse` / `.witness` / `.behold` are
+# The package attributes `cloudyview.peek` / `.witness` / `.behold` are
 # the public render functions (they shadow the submodules); import the CLI
 # modules themselves explicitly.
 behold = importlib.import_module("cloudyview.behold")
-glimpse = importlib.import_module("cloudyview.glimpse")
+peek = importlib.import_module("cloudyview.peek")
 witness = importlib.import_module("cloudyview.witness")
 
 
-def test_glimpse_cli_passes_dataset_override_args(monkeypatch):
+def test_peek_cli_passes_dataset_override_args(monkeypatch):
     captured = {}
 
     def fake_main(*args, **kwargs):
         captured["args"] = args
         captured["kwargs"] = kwargs
 
-    monkeypatch.setattr(glimpse, "main", fake_main)
+    monkeypatch.setattr(peek, "main", fake_main)
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "glimpse",
+            "peek",
             "input.nc",
             "--group",
             "physics/clouds",
@@ -51,7 +51,7 @@ def test_glimpse_cli_passes_dataset_override_args(monkeypatch):
         ],
     )
 
-    glimpse.cli()
+    peek.cli()
 
     assert captured["args"] == ("input.nc", ".", False)
     assert captured["kwargs"]["dataset_group"] == "physics/clouds"
@@ -112,7 +112,7 @@ def test_witness_cli_passes_dataset_override_args(monkeypatch):
     assert captured["kwargs"]["z_dim"] == "nk"
 
 
-@pytest.mark.parametrize("module", [glimpse, witness, behold])
+@pytest.mark.parametrize("module", [peek, witness, behold])
 def test_cli_passes_units_fallback_flags(monkeypatch, module):
     """--units / --ice-units / --coord-units reach main() by these names.
 
@@ -346,10 +346,10 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
 @pytest.mark.parametrize(
     ("module_name", "required_text"),
     [
-        ("cloudyview.glimpse", "--liquid-water-group"),
+        ("cloudyview.peek", "--liquid-water-group"),
         ("cloudyview.witness", "--coords-group"),
         ("cloudyview.behold", "--x-dim"),
-        ("cloudyview.glimpse", "--coord-units"),
+        ("cloudyview.peek", "--coord-units"),
         ("cloudyview.witness", "--ice-units"),
         ("cloudyview.behold", "--coord-units"),
     ],

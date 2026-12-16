@@ -12,7 +12,7 @@ Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF
 
 For rendering with more fine-grained control, `cloudyview` may be installed to give three terminal commands for renders in three increasing levels of cost:
 
-- **Glimpse** (`glimpse`): Quick optical depth calculation + 2D visualization from above, like a satellite image
+- **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
 - **Witness** (`witness`): Fast volumetric ray marching with visually tuned heuristics, on GPU
 - **Behold** (`behold`): Physically accurate Monte Carlo path tracing with Mitsuba 3. Very, very expensive for clouds.
 
@@ -24,10 +24,10 @@ For `witness` and `behold`, it is recommended to first choose your view in [Soar
 
 All scripts require a NetCDF file with cloud ice/water mixing ratio variables.
 
-### Glimpse: Quick 2D View
+### Peek: Quick 2D View
 
 ```bash
-glimpse example_cloud.nc
+peek example_cloud.nc
 ```
 
 Generates a matplotlib visualization of column optical depth.
@@ -157,7 +157,7 @@ Options:
 ## Installation for programmatic rendering
 
 ```bash
-pip install cloudyview            # glimpse and witness
+pip install cloudyview            # peek and witness
 pip install 'cloudyview[behold]'  # + Mitsuba 3 for path-traced renders
 ```
 
@@ -200,7 +200,7 @@ cam = cv.Camera(position=(0, -0.8, -0.95),  # relative coords, ±1 = domain edge
                 elevation=35,               # degrees above horizon
                 fov=100)                    # horizontal field of view
 
-albedo = cv.glimpse(field)                        # (ny, nx) two-stream visual albedo
+albedo = cv.peek(field)                           # (ny, nx) two-stream visual albedo
 img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
 img = cv.behold(field, camera=cam, quality="high")     # (H, W, 3), Mitsuba 3
 
@@ -215,7 +215,7 @@ Notes:
   `cv.behold(..., gpu=True)` selects Mitsuba's CUDA variant.
 - Library code raises exceptions and is quiet by default
   (`verbose=True` restores the CLI-style diagnostics).
-- The functions `cv.glimpse` / `cv.witness` / `cv.behold` shadow the
+- The functions `cv.peek` / `cv.witness` / `cv.behold` shadow the
   same-named submodules on the package namespace; the modules remain
   importable directly (e.g. `from cloudyview.witness import NestedLevel`).
 - A finer field nested inside a coarser one renders as
@@ -264,7 +264,7 @@ Elevation angles are measured from the horizon:
 
 ```bash
 # 1. Quick 2D overview
-glimpse my_cloud_data.nc
+peek my_cloud_data.nc
 
 # 2. Fast volumetric render
 witness my_cloud_data.nc
@@ -308,7 +308,7 @@ behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth
 ## Where things are
 
 - `cloudyview/` is the Python package: loading (`field.py`, `io.py`), the
-  three renderers (`glimpse.py`, `witness.py`, `behold.py`) and `track.py`,
+  three renderers (`peek.py`, `witness.py`, `behold.py`) and `track.py`,
   which renders a recorded flight (`soar TRACK.json`).
 - `cloudyview/soar/` is the renderer that `witness` and the browser share:
   the WGSL shader (`shader/`), its surface tiles, and the Python host that
@@ -320,7 +320,7 @@ behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth
 
 ### Visualizations
 
-- **Glimpse**: 2D column optical depth visualization
+- **Peek**: 2D column optical depth visualization
 - **Witness**: Fast volumetric ray marching with multi-scattering
 - **Behold**: Photorealistic Monte Carlo path tracing with Mitsuba 3
 

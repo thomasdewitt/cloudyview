@@ -483,7 +483,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
 
   // The minimap's column integrals, accumulated on the way past.
   //
-  // glimpse does not integrate sigma — it integrates water paths and applies
+  // peek does not integrate sigma — it integrates water paths and applies
   // empirical path-to-tau relations, which weight ice nearly twice as heavily
   // as the extinction volume does. So the map cannot be derived from the
   // texture; it has to come from lwc and iwc directly, which is free here and
@@ -825,9 +825,9 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // which is the same fetch without four extra hyperslabs, extra texels, or
   // two hosts that have to agree on where the faces go.
 
-  // The minimap image, in glimpse's orientation: (ny, nx) with east to the
+  // The minimap image, in peek's orientation: (ny, nx) with east to the
   // right and north up. The read already delivered ascending coordinates, so
-  // glimpse's conditional flips are behind us and only the transpose is left.
+  // peek's conditional flips are behind us and only the transpose is left.
   // An ice-only pass is a second read of a field already on screen, minimap
   // and all; rebuilding the same image to throw it away is the one piece of
   // work it can honestly skip.

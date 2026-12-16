@@ -3,7 +3,7 @@
 cloudyview turns a 3D field of cloud water into pictures. There are three
 renderers and one app:
 
-- **glimpse**: a 2D view from above, the two-stream albedo of each column.
+- **peek**: a 2D view from above, the two-stream albedo of each column.
   matplotlib, no GPU.
 - **witness**: a volumetric ray marcher on the GPU. Fast enough to fly
   through, with lighting tuned by eye against photographs.
@@ -13,7 +13,7 @@ renderers and one app:
   witness renderer, and takes stills and videos.
 
 witness and soar are one renderer. The rest of this page is about that
-renderer; glimpse and behold are each one file (`glimpse.py`; `behold.py`
+renderer; peek and behold are each one file (`peek.py`; `behold.py`
 with `radiative_transfer.py`).
 
 ## Where things are
@@ -23,7 +23,7 @@ cloudyview/               the Python package
   field.py, io.py         load a NetCDF file into a CloudField
   optical_depth.py        cloud water -> extinction
   camera.py               the Camera and its angle conventions
-  glimpse.py witness.py behold.py     the three renderers, each with its CLI
+  peek.py witness.py behold.py        the three renderers, each with its CLI
   track.py                `soar TRACK.json`: a recorded flight, to video
   image.py                saving images; reading a soar still's metadata
   soar/                   the renderer witness and the browser share

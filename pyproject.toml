@@ -48,7 +48,7 @@ dev = [
 ]
 
 [project.scripts]
-glimpse = "cloudyview.glimpse:cli"
+peek = "cloudyview.peek:cli"
 witness = "cloudyview.witness:cli"
 behold = "cloudyview.behold:cli"
 soar = "cloudyview.track:cli"

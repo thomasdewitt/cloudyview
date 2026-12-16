@@ -1213,7 +1213,7 @@ export const MAP_HEIGHT_FRAC = 0.22;
 export const MAP_MAX_WIDTH_FRAC = 0.34;
 export const MAP_MARGIN_FRAC = 0.025;
 export const MAP_OPACITY = 0.74;
-// The same ramp glimpse uses, so a glimpse PNG and the corner of the
+// The same ramp peek uses, so a peek PNG and the corner of the
 // flight view read as the same picture — and the same one turbulon-analysis
 // plots albedo fields with, so a paper figure does too. Deep ocean blue at
 // clear sky through to white at albedo 1, monotone in lightness: the stops

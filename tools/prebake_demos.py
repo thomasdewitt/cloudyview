@@ -54,7 +54,7 @@ from cloudyview.field import CloudField
 from cloudyview.coarsen import (axis_mean, band_of_peaks, block_mean,
                                 extinction_peaks, grow_band,
                                 occupied_band)
-from cloudyview.glimpse import glimpse
+from cloudyview.peek import peek
 from cloudyview.soar.uniforms import (DEFAULT_CONTRAST, DEFAULT_EXPOSURE,
                                       DEFAULT_HAZE_HEIGHT_DEPENDENT,
                                       DEFAULT_LOD_STRENGTH,
@@ -807,7 +807,7 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
         stale.unlink()
         print("    removed faces.bin (the wrap is a sampler mode now)")
 
-    albedo = np.ascontiguousarray(glimpse(field), dtype=np.float32)
+    albedo = np.ascontiguousarray(peek(field), dtype=np.float32)
     (out / "map.bin").write_bytes(albedo.tobytes())
 
     bmin, bmax = _volume_aabb(field)

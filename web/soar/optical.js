@@ -60,7 +60,7 @@ export function iceExtinctionFraction(lwcGkg, iwcGkg) {
  * boundary cells get their sole neighbour's whole gap, which is the same
  * thing under the assumption that the grid does not change spacing right at
  * the edge. Verbatim from optical_depth.py, because a column integral that
- * disagreed with glimpse by a cell would show as a brightness offset.
+ * disagreed with peek by a cell would show as a brightness offset.
  */
 export function cellThickness(zCoords) {
   const n = zCoords.length;

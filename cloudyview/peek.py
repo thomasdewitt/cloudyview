@@ -1,14 +1,14 @@
 #!/usr/bin/env python
 """
-glimpse.py: Quick two-stream visual albedo overview of a cloud field.
+peek.py: Quick two-stream visual albedo overview of a cloud field.
 
 Library usage:
     import cloudyview as cv
     field = cv.load("cloud.nc")
-    albedo = cv.glimpse(field)     # (ny, nx) array, east-right / north-up
+    albedo = cv.peek(field)     # (ny, nx) array, east-right / north-up
 
 CLI usage:
-    glimpse <filename.nc> [--output <path>]
+    peek <filename.nc> [--output <path>]
 """
 
 import argparse
@@ -65,7 +65,7 @@ def _orient_east_right_north_up(field_2d: np.ndarray,
     return oriented.T  # (ny, nx), for image conventions
 
 
-def glimpse(field: CloudField) -> np.ndarray:
+def peek(field: CloudField) -> np.ndarray:
     """Compute the top-down two-stream visual albedo of a cloud field.
 
     Parameters
@@ -190,7 +190,7 @@ def main(
     coarsen: int = None,
 ) -> None:
     """
-    Main function for glimpse.py
+    Main function for peek.py
 
     Parameters
     ----------
@@ -219,7 +219,7 @@ def main(
     x_dim, y_dim, z_dim : str, optional
         Explicit dimension names for x/y/z
     """
-    print(f"CloudyView Glimpse: Loading {filename}")
+    print(f"CloudyView Peek: Loading {filename}")
 
     try:
         # The overlay draws witness's view: its default camera and the
@@ -304,7 +304,7 @@ def main(
 
         # Two-stream visual albedo, then witness/behold-compatible map
         # orientation: east-right (+x), north-up (+y). Same code path as
-        # the library glimpse() function.
+        # the library peek() function.
         albedo = _two_stream_albedo(od_col)
         print(f"✓ Visual albedo range: {albedo.min():.4f} - {albedo.max():.4f}")
 
@@ -322,8 +322,8 @@ def main(
             )
 
         # Plot visual albedo
-        od_path = output_dir / f"cloudyview_glimpse_top_view_{base_filename}.png"
-        # Imported here so that cv.glimpse(), which only returns the array,
+        od_path = output_dir / f"cloudyview_peek_top_view_{base_filename}.png"
+        # Imported here so that cv.peek(), which only returns the array,
         # does not import matplotlib.
         from . import image
         image.plot_optical_depth(
@@ -352,14 +352,14 @@ def main(
 
 
 def cli():
-    """Command-line interface for glimpse.py"""
+    """Command-line interface for peek.py"""
     parser = argparse.ArgumentParser(
-        prog="glimpse",
+        prog="peek",
         description="Quick top-down cloud overview from column optical depth.",
         formatter_class=CloudyViewHelpFormatter,
         epilog=dedent(
             f"""
-            What `glimpse` does:
+            What `peek` does:
               1. Loads one 3D single-timestep cloud field from a NetCDF file.
               2. Finds a liquid water mixing ratio/content array and, if present, an
                  ice water array.
@@ -373,7 +373,7 @@ def cli():
               - Physical x/y/z coordinate arrays are required so vertical spacing is known.
 
             Output:
-              A PNG named `cloudyview_glimpse_top_view_<input-stem>.png` written to the
+              A PNG named `cloudyview_peek_top_view_<input-stem>.png` written to the
               output directory.
 
             Camera overlay:
@@ -387,11 +387,11 @@ def cli():
             {DATA_SELECTION_HELP}
 
             Examples:
-              glimpse cloud.nc
-              glimpse cloud.nc --output renders --label-dirs
-              glimpse cloud.nc --label --camera-position 0 -0.8 -0.95 --camera-azimuth 0 --camera-elevation 35 --fov 100
-              glimpse cloud.nc --group /physics/clouds --liquid-water-var qc_cloud --ice-water-var qi_cloud
-              glimpse custom.nc --liquid-water-group /state/liquid --coords-group /grid --x-dim ni --y-dim nj --z-dim nk --x-coord xh --y-coord yh --z-coord zh
+              peek cloud.nc
+              peek cloud.nc --output renders --label-dirs
+              peek cloud.nc --label --camera-position 0 -0.8 -0.95 --camera-azimuth 0 --camera-elevation 35 --fov 100
+              peek cloud.nc --group /physics/clouds --liquid-water-var qc_cloud --ice-water-var qi_cloud
+              peek custom.nc --liquid-water-group /state/liquid --coords-group /grid --x-dim ni --y-dim nj --z-dim nk --x-coord xh --y-coord yh --z-coord zh
             """
         ),
     )

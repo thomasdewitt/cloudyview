@@ -7,12 +7,12 @@ Library usage:
     field = cv.load("cloud.nc")                        # -> CloudField
     cam = cv.Camera(position=(0, -0.8, -0.95), azimuth=0, elevation=35)
 
-    albedo = cv.glimpse(field)                         # (ny, nx) array
+    albedo = cv.peek(field)                            # (ny, nx) array
     img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) array
     img = cv.behold(field, camera=cam, quality="high")     # (H, W, 3) array
 
 Note: the public render functions shadow the same-named submodules on the
-package (``cv.glimpse`` is the function). The submodules stay importable
+package (``cv.peek`` is the function). The submodules stay importable
 directly, e.g. ``from cloudyview.witness import NestedLevel``.
 """
 
@@ -56,9 +56,9 @@ from .camera import Camera
 from .radiance import RadianceImage, load_radiance
 
 
-def glimpse(*args, **kwargs):
-    """Lazily call :func:`cloudyview.glimpse.glimpse`."""
-    return import_module(".glimpse", __name__).glimpse(*args, **kwargs)
+def peek(*args, **kwargs):
+    """Lazily call :func:`cloudyview.peek.peek`."""
+    return import_module(".peek", __name__).peek(*args, **kwargs)
 
 
 def witness(*args, **kwargs):
@@ -95,7 +95,7 @@ class _CloudyViewModule(ModuleType):
     the function.
     """
 
-    _public_renderers = frozenset(("glimpse", "witness", "behold"))
+    _public_renderers = frozenset(("peek", "witness", "behold"))
 
     def __setattr__(self, name, value):
         if name in self._public_renderers and isinstance(value, ModuleType):
@@ -111,4 +111,4 @@ __all__ = ["io", "optical_depth", "domain",
            "DomainGeometry", "compute_domain_geometry",
            "CloudField", "load", "Camera",
            "RadianceImage", "load_radiance", "to_image",
-           "glimpse", "witness", "behold", "save_image", "quantize_uint8"]
+           "peek", "witness", "behold", "save_image", "quantize_uint8"]

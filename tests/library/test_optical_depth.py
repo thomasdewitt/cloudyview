@@ -77,7 +77,7 @@ def test_optical_depth_zero_padding_invariance():
 
 
 def test_one_ice_coefficient_for_every_renderer():
-    """glimpse's column integral and the volume sigma must agree on ice.
+    """peek's column integral and the volume sigma must agree on ice.
 
     They used to differ 1.55x: the column used Ebert & Curry band 1 and the
     volume conversion a geometric-optics sphere at bulk ice density. One

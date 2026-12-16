@@ -29,7 +29,7 @@ struct HudUniforms {
 
 // The overlay colour: the app's warm accent, matching soar's --hot, the
 // landing page's --amber and cloudyview/image.py's ACCENT, so the camera marker
-// looks the same in a glimpse PNG and in the corner of the flight view.
+// looks the same in a peek PNG and in the corner of the flight view.
 // Not red, which reads as an error state and fights the cloud ramp at both
 // ends.
 //

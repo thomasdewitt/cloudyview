@@ -1,5 +1,5 @@
 """Pictures: from radiance to display values, the 8-bit encode and PNG save,
-glimpse's top-view plot, and the render metadata a PNG can carry.
+peek's top-view plot, and the render metadata a PNG can carry.
 
 Every renderer's radiance (radiance.py) becomes a picture here and nowhere
 else: to_image() applies an exposure and the tone curve. The curve is the one
@@ -190,7 +190,7 @@ def save_image(
 # Cloud color scheme for optical depth visualization.
 #
 # This is turbulon-analysis's albedo-field ramp
-# (fractal-analysis/scripts/plot_albedo_fields.py), adopted here so a glimpse
+# (fractal-analysis/scripts/plot_albedo_fields.py), adopted here so a peek
 # and a paper figure of the same field are the same picture. Not a two-stop
 # interpolation from a violet-leaning blue like #3A4AA6, which reads as a
 # colour scheme rather than as water.
