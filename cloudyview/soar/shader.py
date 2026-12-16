@@ -45,14 +45,23 @@ def assemble(surface: str) -> str:
 
 
 PATHTRACE_FILE = "pathtrace.wgsl"
+TRANSPORT_FILE = "transport.wgsl"
 
 
 @lru_cache(maxsize=None)
+def assemble_transport(program: str) -> str:
+    """A Monte Carlo program's module, without the switch header: the
+    ocean's module (whose uniform block, field reads and box test it uses),
+    transport.wgsl (what the Monte Carlo programs share), then `program`, a
+    file under shader/. Neither of the last two is in the march's module."""
+    return "\n".join((assemble("ocean"),
+                      (SHADER_DIR / TRANSPORT_FILE).read_text(),
+                      (SHADER_DIR / program).read_text()))
+
+
 def assemble_pathtrace() -> str:
-    """The path tracer's module, without the switch header: the ocean's
-    module (whose uniform block, field reads and box test it uses) and then
-    pathtrace.wgsl, which is in no other module."""
-    return assemble("ocean") + "\n" + (SHADER_DIR / PATHTRACE_FILE).read_text()
+    """The path tracer's module (assemble_transport of pathtrace.wgsl)."""
+    return assemble_transport(PATHTRACE_FILE)
 
 
 def switches(*, periodic: bool, nested: bool, tone_map: bool = True,

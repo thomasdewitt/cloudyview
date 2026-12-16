@@ -14,6 +14,7 @@ from typing import Optional
 
 import numpy as np
 
+from .. import scattering
 from . import shader
 from .renderer import write_r16_volume
 from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
@@ -138,73 +139,74 @@ def empty_reach(occupied: np.ndarray, cap: int = 32,
     return reach
 
 
-def phase_table(one_minus_mu, values) -> np.ndarray:
-    """One of the shader's phase tables, from samples of a phase function.
+def phase_rows(p) -> tuple:
+    """One phase function as transport.wgsl reads it: (nodes, index).
 
-    `one_minus_mu` are the nodes, 1 - cos(scattering angle), rising from 0
-    (forward) to 2 (backward) at any spacing; `values` are the function
-    there, in any units. It is linear in the cosine between nodes. Returns
-    (nodes, 4) float32: the node, the function normalised to integrate to 1
-    over the sphere, its integral from the first node, and a spare.
+    `p` is a scattering.PhaseFunction (three channels, linear in the cosine
+    between its angles). nodes is (2 n, 4) float32: per node, (1 - mu, P per
+    channel) then (its integral over the sphere from the first node per
+    channel, 0), the function normalised in this reading. index is
+    (2 PHASE_BINS, 4) float32: per bin, (angle bracket, red's bracket) then
+    (green's, blue's), node numbers counted from the table's first. A
+    bracket is a hair wider than its bin, so that the shader's float32
+    arithmetic cannot put a value outside it.
     """
-    x = np.asarray(one_minus_mu, np.float64)
-    v = np.asarray(values, np.float64)
-    if x.ndim != 1 or x.shape != v.shape or x.size < 2:
-        raise ValueError("a phase table is two or more nodes and as many "
-                         "values")
+    x = np.asarray(p.one_minus_mu, np.float64)
+    v = np.asarray(p.values, np.float64)
+    if x.ndim != 1 or v.shape != (x.size, 3) or x.size < 2:
+        raise ValueError("a phase function is two or more nodes, three "
+                         "channels at each")
     if abs(x[0]) > 1e-12 or abs(x[-1] - 2.0) > 1e-9 or np.any(np.diff(x) <= 0):
-        raise ValueError("a phase table's nodes rise from 1 - cos = 0 "
+        raise ValueError("a phase function's nodes rise from 1 - cos = 0 "
                          "(forward) to 2 (backward)")
-    if np.any(v < 0) or not np.any(v > 0) or not np.all(np.isfinite(v)):
+    if np.any(v < 0) or not np.all(v.max(axis=0) > 0) or \
+            not np.all(np.isfinite(v)):
         raise ValueError("phase function values are finite, non-negative "
-                         "and not all zero")
-    cells = 2.0 * math.pi * 0.5 * (v[1:] + v[:-1]) * np.diff(x)
-    total = cells.sum()
-    cdf = np.concatenate(([0.0], np.cumsum(cells) / total))
+                         "and not all zero in any channel")
+    cells = 2.0 * math.pi * 0.5 * (v[1:] + v[:-1]) * np.diff(x)[:, None]
+    total = cells.sum(axis=0)
+    cdf = np.concatenate((np.zeros((1, 3)), np.cumsum(cells, axis=0) / total))
     cdf[-1] = 1.0
-    out = np.zeros((x.size, 4), np.float32)
-    out[:, 0], out[:, 1], out[:, 2] = x, v / total, cdf
-    return out
+    nodes = np.zeros((2 * x.size, 4), np.float32)
+    nodes[0::2, 0] = x
+    nodes[0::2, 1:] = v / total
+    nodes[1::2, :3] = cdf
 
-
-def phase_index(table: np.ndarray, bins: Optional[int] = None) -> np.ndarray:
-    """A phase table's index (the shader's binding 4): (bins, 4) float32.
-
-    Row j brackets, by node number, every node position with
-    j <= bins sqrt((1 - mu) / 2) < j + 1 (columns 0 and 1) and every value
-    of the cumulative column with j <= bins c < j + 1 (columns 2 and 3).
-    The brackets are a hair wider than their bins, so that the shader's
-    float32 arithmetic cannot put a value outside its bin's bracket.
-    """
-    bins = PHASE_BINS if bins is None else bins
-    n = table.shape[0]
+    n, bins = x.size, PHASE_BINS
     edges = np.arange(bins + 1) / bins
     hair = 1e-6
-    out = np.zeros((bins, 4), np.float32)
-    columns = (np.sqrt(0.5 * table[:, 0].astype(np.float64)),
-               table[:, 2].astype(np.float64))
+    # The columns as the shader holds them, in float32.
+    columns = [np.sqrt(0.5 * nodes[0::2, 0].astype(np.float64))] + [
+        nodes[1::2, c].astype(np.float64) for c in range(3)]
+    brackets = np.zeros((bins, 8), np.float32)
     for k, column in enumerate(columns):
         lo = np.searchsorted(column, edges[:-1] - hair, side="right") - 1
         hi = np.searchsorted(column, edges[1:] + hair, side="left")
         lo = np.clip(lo, 0, n - 2)
-        out[:, 2 * k] = lo
-        out[:, 2 * k + 1] = np.clip(hi, lo + 1, n - 1)
-    return out
+        brackets[:, 2 * k] = lo
+        brackets[:, 2 * k + 1] = np.clip(hi, lo + 1, n - 1)
+    return nodes, brackets.reshape(2 * bins, 4)
 
 
-def phase_table_from_angles(angles_deg, values) -> np.ndarray:
-    """phase_table() for a function tabulated by scattering angle, rising
-    from 0 degrees (forward) to 180."""
-    a = np.radians(np.asarray(angles_deg, np.float64))
-    # 1 - cos(a) as 2 sin^2(a / 2): exact where the forward peak is.
-    return phase_table(2.0 * np.sin(0.5 * a) ** 2, values)
-
-
-def phase_table_from_cosines(values) -> np.ndarray:
-    """phase_table() for values evenly spaced in the scattering cosine from
-    -1 (backward) to 1 (forward): Mitsuba's `tabphase` reading."""
-    v = np.asarray(values, np.float64)[::-1]
-    return phase_table(np.linspace(0.0, 2.0, v.size), v)
+def phase_buffer(tables) -> np.ndarray:
+    """transport.wgsl's mc_phase: a directory, then each table's nodes and
+    index. `tables` is a list of scattering.PhaseFunction or None (absent),
+    table k at place k. Returns (rows, 4) float32."""
+    head = np.zeros((1 + len(tables), 4), np.uint32)
+    head[0, 0] = len(tables)
+    parts = []
+    row = head.shape[0]
+    for k, p in enumerate(tables):
+        if p is None:
+            continue
+        nodes, index = phase_rows(p)
+        head[1 + k, :3] = (row, nodes.shape[0] // 2, row + nodes.shape[0])
+        parts += [nodes, index]
+        row += nodes.shape[0] + index.shape[0]
+    if row >= 1 << 24:
+        raise ValueError("the phase tables are too long to number in "
+                         "float32")
+    return np.concatenate([head.view(np.float32)] + parts)
 
 
 @dataclass
@@ -343,7 +345,7 @@ class PathTracer:
         self._shape = None
         self._ice_tex = None
         self._phase_buf = None
-        self._phase_tables = {}
+        self._scatterers = {}
         self._peak_share = 0.0
         self._sky_tex = None
         self._guide = None
@@ -432,41 +434,28 @@ class PathTracer:
                     {"bytes_per_row": nz, "rows_per_image": ny},
                     (nz, ny, slab.shape[0]))
 
-    def set_phase(self, liquid: np.ndarray,
-                  ice: Optional[np.ndarray] = None, *,
-                  liquid_rest: Optional[np.ndarray] = None,
-                  ice_rest: Optional[np.ndarray] = None,
+    def set_phase(self, liquid: "scattering.PhaseFunction",
+                  ice: Optional["scattering.PhaseFunction"] = None, *,
                   peak_share: float = 0.0) -> None:
-        """The phase functions: tables as phase_table() and its two
-        relatives return them. `ice` is needed by a field uploaded with an
+        """What the cloud scatters with: the droplets' phase function and
+        albedo, and the ice crystals' (scattering.liquid() and
+        scattering.ice(...)). `ice` is needed by a field uploaded with an
         ice fraction, and unused by any other.
 
         `peak_share` > 0 turns on the shader's treatment of the forward
-        peak (the top of pathtrace.wgsl): the share of each function's
-        energy that is its peak, with `liquid_rest` (and `ice_rest`, if
-        there is `ice`) the functions without it. 0, the default, follows
-        the peak literally.
+        peak (the top of pathtrace.wgsl), with each function's peak holding
+        that share of its energy in every channel (PhaseFunction
+        .without_peak). 0, the default, follows the peak literally.
         """
         if not 0.0 <= peak_share < 1.0:
             raise ValueError(f"peak_share is in [0, 1); got {peak_share}")
-        rests = [liquid_rest] + ([ice_rest] if ice is not None else [])
-        if peak_share > 0 and any(t is None for t in rests):
-            raise ValueError("peak_share needs the rest of every phase "
-                             "function it is given")
-        if peak_share == 0 and (liquid_rest is not None
-                                or ice_rest is not None):
-            raise ValueError("the rests are only read with peak_share > 0")
-        tables = {"liquid": liquid, "ice": ice, "liquid_rest": liquid_rest,
-                  "ice_rest": ice_rest}
-        self._phase_tables = {}
-        for name, t in tables.items():
-            if t is None:
-                continue
-            t = np.asarray(t, np.float32)
-            if t.ndim != 2 or t.shape[1] != 4 or t.shape[0] < 2:
-                raise ValueError("a phase table is (nodes, 4); build it "
-                                 "with phase_table()")
-            self._phase_tables[name] = t
+        for name, p in (("liquid", liquid), ("ice", ice)):
+            if p is not None and not isinstance(p, scattering.PhaseFunction):
+                raise TypeError(f"{name} is a scattering.PhaseFunction; got "
+                                f"{type(p).__name__}")
+        if liquid is None:
+            raise ValueError("the droplets' phase function is needed")
+        self._scatterers = {"liquid": liquid, "ice": ice}
         self._peak_share = float(peak_share)
         self._phase_buf = None
 
@@ -567,9 +556,9 @@ class PathTracer:
         ints = params.view(np.uint32)
         ints[0:3] = self._brick_dims
         params[4:7] = box / np.asarray(self._shape) * self._brick
-        params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
-        ints[31] = 1
-        params[32] = 0.0 if reach_m is None else reach_m
+        params[31] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
+        ints[32] = 1
+        params[33] = 0.0 if reach_m is None else reach_m
         d.queue.write_buffer(self._params_buf, 0, params.tobytes())
         bx, by, bz = self._brick_dims
         count = bx * by * bz
@@ -649,7 +638,7 @@ class PathTracer:
         return tex
 
     def render(self, state: SceneState, view: ViewState, *, spp: int,
-               sun_irradiance, albedo: float = 0.9999,
+               sun_irradiance,
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
                aim: float = 0.0, sun_roulette: float = 0.3,
@@ -694,7 +683,7 @@ class PathTracer:
         """
         wgpu, d = self.wgpu, self.device
         for name, have in (("upload_volume", self._vol_tex),
-                           ("set_phase", self._phase_tables.get("liquid")),
+                           ("set_phase", self._scatterers.get("liquid")),
                            ("set_sky", self._sky_tex)):
             if have is None:
                 raise RuntimeError(f"call {name}() before render()")
@@ -710,28 +699,27 @@ class PathTracer:
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
         mixed = self._ice_tex is not None
-        if mixed and "ice" not in self._phase_tables:
+        liquid, ice = self._scatterers["liquid"], self._scatterers["ice"]
+        if mixed and ice is None:
             raise RuntimeError(
                 "the field was uploaded with an ice fraction: set_phase() "
-                "needs the ice table too")
+                "needs the ice crystals too")
+        if not mixed:
+            ice = None
         # The tables this field reads, in the shader's order: liquid, ice,
         # liquid's rest, ice's rest. Ice's are left out for a field with no
-        # ice fraction to mix by.
-        names = ["liquid"] + (["ice"] if mixed else [])
-        if self._peak_share > 0:
-            names += ["liquid_rest"] + (["ice_rest"] if mixed else [])
-        nodes = {k: self._phase_tables[k].shape[0] for k in names}
-        if self._phase_buf is None or self._phase_buf[0] != tuple(names):
-            # The tables, then an index for each of the shader's four (rows
-            # of zeros for one this field does not read).
-            indexes = [phase_index(self._phase_tables[k]) if k in names
-                       else np.zeros((PHASE_BINS, 4), np.float32)
-                       for k in ("liquid", "ice", "liquid_rest", "ice_rest")]
-            self._phase_buf = (tuple(names), d.create_buffer_with_data(
-                data=np.concatenate([self._phase_tables[k] for k in names]
-                                    + indexes).tobytes(),
+        # ice fraction to mix by, and the rests without the peak treatment.
+        share = self._peak_share
+        held = self._phase_buf
+        if held is None or not (held[0] is liquid and held[1] is ice
+                                and held[2] == share):
+            tables = [liquid, ice,
+                      liquid.without_peak(share) if share > 0 else None,
+                      ice.without_peak(share) if share > 0 and ice else None]
+            self._phase_buf = (liquid, ice, share, d.create_buffer_with_data(
+                data=phase_buffer(tables).tobytes(),
                 usage=wgpu.BufferUsage.STORAGE))
-        phase_buf = self._phase_buf[1]
+        phase_buf = self._phase_buf[3]
         w, h = (int(v) for v in view.render_size)
         box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
                                                               np.float64)
@@ -754,34 +742,38 @@ class PathTracer:
         # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the
         # form the shader wants (PathParams.sun_one_minus_cos).
         params[11] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
-        params[12] = albedo
-        params[13] = shadow_roulette
-        ints[14] = seed
-        ints[15] = nodes["liquid"]
-        ints[16:18] = (w, h)
-        params[18] = 1e-3 * brick_size.min()
-        params[19] = weight_roulette
-        ints[20] = nodes.get("ice", 0)
-        ints[24] = nodes.get("liquid_rest", 0)
-        ints[25] = nodes.get("ice_rest", 0)
-        params[26] = self._peak_share
-        params[27] = 1.0 - albedo * self._peak_share
-        params[22] = (DEFAULT_SEA_RANGE_M if sea_range_m is None
+        params[12:15] = 1.0 - np.asarray(liquid.coalbedo, np.float64)
+        params[15] = shadow_roulette
+        params[16:19] = 1.0 - np.asarray(
+            (ice if ice is not None else liquid).coalbedo, np.float64)
+        ints[19] = seed
+        ints[20:22] = (w, h)
+        params[22] = 1e-3 * brick_size.min()
+        params[23] = weight_roulette
+        params[25] = (DEFAULT_SEA_RANGE_M if sea_range_m is None
                       else sea_range_m)
         if not 0.0 <= aim < 1.0:
             raise ValueError(f"aim is in [0, 1); got {aim}")
-        params[23] = aim
+        params[26] = aim
+        params[27] = share
+        # A shadow ray's optical depth is scaled by 1 - albedo * share. The
+        # albedos differ from 1 and from each other by a few parts in a
+        # million, so one albedo stands for all: the droplets' mean.
+        params[28] = 1.0 - (1.0 - float(np.mean(liquid.coalbedo))) * share
         if walk < 1:
             raise ValueError(f"walk must be at least 1 step; got {walk}")
+        ints[29] = walk
         if sun_roulette < 0:
             raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
+        params[30] = sun_roulette
+        params[31] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
         waves = sea_slope_variance is not None
         if waves and not 1e-4 <= sea_slope_variance <= 0.2:
             raise ValueError("sea_slope_variance is a mean square slope, "
                              f"0.0001 to 0.2; got {sea_slope_variance}")
-        params[33] = sea_slope_variance if waves else 0.0
+        params[34] = sea_slope_variance if waves else 0.0
         # A pixel's angle at the picture's middle.
-        params[34] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
+        params[35] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
         if air is not None:
             if not state.ocean_enabled:
                 raise ValueError("air needs the sea under it: without a "
@@ -795,21 +787,19 @@ class PathTracer:
             params[42] = air["haze_albedo"]
             params[43] = air["haze_g"]
             # A test: the air lit as if no cloud shadowed it.
-            params[35] = 1.0 if air.get("unshadowed") else 0.0
-            share = air.get("haze_field")
-            if share is not None:
-                share = np.asarray(share, np.float32)
-                if share.ndim != 3 or not (share.min() >= 0
-                                           and share.max() <= 1):
+            params[45] = 1.0 if air.get("unshadowed") else 0.0
+            haze_share = air.get("haze_field")
+            if haze_share is not None:
+                haze_share = np.asarray(haze_share, np.float32)
+                if haze_share.ndim != 3 or not (haze_share.min() >= 0
+                                                and haze_share.max() <= 1):
                     raise ValueError("haze_field is (nx, ny, nz), 0 to 1")
-                hx, hy, hz = share.shape
+                hx, hy, hz = haze_share.shape
                 haze_tex = self._texture(
                     (hz, hy, hx), "3d", "r16float",
-                    np.ascontiguousarray(share.astype(np.float16)), hz * 2)
+                    np.ascontiguousarray(haze_share.astype(np.float16)),
+                    hz * 2)
                 params[44] = 1.0
-        ints[28] = walk
-        params[29] = sun_roulette
-        params[30] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
@@ -875,7 +865,7 @@ class PathTracer:
             round_spp = min(spp - base, MAX_ROUND_TICKETS // pixels)
             tickets = pixels * round_spp
             ints[7] = tickets
-            ints[21] = base
+            ints[24] = base
             d.queue.write_buffer(self._params_buf, 0, params.tobytes())
             if base:
                 # Every lane is at rest (PT_DONE) and the counter is past
