@@ -1,10 +1,13 @@
 """The path tracer's wgpu host: shader/pathtrace.wgsl on a device.
 
 The shader file says what is traced and how. This host uploads what it reads
-(the field and the majorant grid made from it, the phase table, the sky
-table), steps it until every pixel has its samples, and reads the sums back.
-It takes the same SceneState and ViewState as SoarRenderer, packed into the
+(the field and the majorant grid made from it, the phase tables, the air),
+steps it until every pixel has its samples, and reads the sums back. It
+takes the same SceneState and ViewState as SoarRenderer, packed into the
 same uniform block, so a view is the same view in both.
+
+The result is radiance in W m^-2 sr^-1 um^-1 when the sun is given in
+W m^-2 um^-1 (radiance.SUN_IRRADIANCE, the default).
 """
 
 import math
@@ -14,7 +17,7 @@ from typing import Optional
 
 import numpy as np
 
-from .. import scattering
+from .. import atmosphere, radiance, scattering
 from . import shader
 from .renderer import write_r16_volume
 from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
@@ -25,11 +28,19 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # Bytes of the shader's Lane and PathParams structs, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 192
+PARAMS_NBYTES = 208
 PIXEL_WORDS = 16
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
-STATUS_NBYTES = 24
+# The shader's PathStatus: six counters, then the count of violations and
+# the first one's PT_VIOLATION_WORDS words.
+STATUS_WORDS = 7
+VIOLATION_WORDS = 20
+STATUS_NBYTES = 4 * (STATUS_WORDS + VIOLATION_WORDS)
+# What those words are (pt_record_violation).
+VIOLATION_FIELDS = ("x", "y", "z", "sigma", "majorant", "ox", "oy", "oz",
+                    "dx", "dy", "dz", "t_before", "t", "t_exit",
+                    "brick_z", "brick_y", "brick_x", "mode", "pixel", "depth")
 
 # The shader's workgroup, in lanes.
 WORKGROUP = 64
@@ -38,10 +49,10 @@ WORKGROUP = 64
 # enough that their state (128 bytes each) is small.
 DEFAULT_LANES = 1 << 20
 # How far along a ray the sea reaches when the caller does not say (m). Far
-# enough that what lies beyond it, a sliver under the horizon where the
-# shader shows the horizon's sky, is under a thousandth of a radian from
-# any cloud, and near enough that a float32 position there still means
-# something.
+# enough that what lies beyond it, a sliver under the horizon that the
+# shader takes as leaving the scene, is under a thousandth of a radian from
+# any cloud and behind an optical depth of air of 30 or more; near enough
+# that a float32 position there still means something.
 DEFAULT_SEA_RANGE_M = 1e7
 # The most tickets in one round. The ticket counter is 32 bits and every
 # lane runs it one past the end.
@@ -64,6 +75,15 @@ PHASE_BINS = 1024
 # The sun's angular radius (degrees).
 SUN_HALF_ANGLE_DEG = 0.2665
 LUM = np.array((0.2126, 0.7152, 0.0722))
+# The sea's unresolved slopes, by Cox and Munk (1954)'s fit for a clean
+# surface: total mean square slope 0.003 + 0.00512 W, W the wind speed at
+# 12.5 m (m/s). The wave tile already has the slopes of the lightest wind
+# (SEA_TILE_SLOPE_VARIANCE, pathtrace.wgsl's PT_SEA_TILE_VARIANCE), so the
+# wind is at least the one whose slopes exceed it by the shader's least
+# facet variance, and at most the strongest Cox and Munk measured.
+COX_MUNK = (0.003, 0.00512)
+SEA_TILE_SLOPE_VARIANCE = 0.009703
+WIND_RANGE_M_S = ((SEA_TILE_SLOPE_VARIANCE + 1e-4 - 0.003) / 0.00512, 14.0)
 
 
 def brick_majorant(sigma: np.ndarray, brick: int,
@@ -224,6 +244,8 @@ class PathTraceResult:
     steps: int                  # tracker steps, all lanes
     lanes: int
     complete: bool              # every pixel has all its samples
+    # The first violation, by VIOLATION_FIELDS, if there was one.
+    violation: Optional[dict] = None
 
 
 class PathTracer:
@@ -277,14 +299,11 @@ class PathTracer:
             {"binding": 3, "visibility": vis, "buffer": storage},
             {"binding": 4, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
-            {"binding": 5, "visibility": vis,
-             "texture": {"sample_type": "float", "view_dimension": "2d"}},
-            {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 5, "visibility": vis, "texture": tex3d},
             {"binding": 7, "visibility": vis, "buffer": storage},
             {"binding": 8, "visibility": vis,
              "texture": {"sample_type": "unfilterable-float",
                          "view_dimension": "3d"}},
-            {"binding": 15, "visibility": vis, "texture": tex3d},
         ])
         self._pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -323,7 +342,7 @@ class PathTracer:
             address_mode_u="clamp-to-edge", address_mode_v="repeat",
             address_mode_w="repeat", mag_filter="linear", min_filter="linear")
         # The sea's wave tile and its sampler (bindings 3 and 4), read when
-        # a render asks for the sea's waves.
+        # the scene has the sea.
         self._ocean_sampler = d.create_sampler(
             address_mode_u="repeat", address_mode_v="repeat",
             mag_filter="linear", min_filter="linear", mipmap_filter="linear")
@@ -331,8 +350,6 @@ class PathTracer:
         self._clamp_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
             address_mode_w="clamp-to-edge", **linear)
-        self._sky_sampler = d.create_sampler(
-            address_mode_u="repeat", address_mode_v="clamp-to-edge", **linear)
         self._dummy_3d = self._texture((1, 1, 1), "3d", "r16float",
                                        np.zeros(1, np.float16), 2)
         self._dummy_2d = self._texture((1, 1, 1), "2d", "rgba16float",
@@ -347,7 +364,6 @@ class PathTracer:
         self._phase_buf = None
         self._scatterers = {}
         self._peak_share = 0.0
-        self._sky_tex = None
         self._guide = None
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
@@ -458,26 +474,6 @@ class PathTracer:
         self._scatterers = {"liquid": liquid, "ice": ice}
         self._peak_share = float(peak_share)
         self._phase_buf = None
-
-    def set_sky(self, radiance: np.ndarray) -> None:
-        """The sky's radiance over the upper hemisphere, (rows, columns, 3).
-
-        Row 0 is the horizon and the last row the zenith, evenly spaced in
-        elevation. Column j is the azimuth (j + 0.5) / columns of a turn,
-        measured from +y (north) toward +x (east).
-        """
-        sky = np.asarray(radiance, np.float64)
-        if sky.ndim != 3 or sky.shape[2] != 3 or sky.shape[0] < 2:
-            raise ValueError("the sky table is (rows >= 2, columns, 3)")
-        if not np.all(np.isfinite(sky)) or np.any(sky < 0):
-            raise ValueError("the sky table must be finite and non-negative")
-        rows, cols, _ = sky.shape
-        texels = np.zeros((rows, cols, 4), np.float16)
-        texels[..., :3] = sky
-        if not np.all(np.isfinite(texels)):
-            raise ValueError("the sky table overflows half precision")
-        self._sky_tex = self._texture((cols, rows, 1), "2d", "rgba16float",
-                                      texels, cols * 8)
 
     # -- rendering ----------------------------------------------------------
 
@@ -638,55 +634,61 @@ class PathTracer:
         return tex
 
     def render(self, state: SceneState, view: ViewState, *, spp: int,
-               sun_irradiance,
+               air: "atmosphere.Air",
+               wind_speed: Optional[float] = None,
+               sun_irradiance=radiance.SUN_IRRADIANCE,
                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
                shadow_roulette: float = 0.1, weight_roulette: float = 0.1,
                aim: float = 0.0, sun_roulette: float = 0.3,
                seed: int = 0, steps: int = 64, walk: int = 4,
                lanes: int = DEFAULT_LANES,
                sea_range_m: Optional[float] = None,
-               sea_slope_variance: Optional[float] = None,
-               air: Optional[dict] = None,
+               escape_radiance=(0.0, 0.0, 0.0),
+               air_unshadowed: bool = False,
                time_limit_s: Optional[float] = None,
                progress=None) -> PathTraceResult:
         """Trace `spp` samples in every pixel of `view`.
 
-        `sun_irradiance` is the sun's linear-RGB irradiance on a plane
-        facing it, in the units of the sky table. `shadow_roulette` and
-        `weight_roulette` are the thresholds of the shader's two roulettes
-        (0 turns one off); neither changes the mean. `aim` is the share of
-        scattered directions drawn about the sun and weighted to match
-        (the scattering in pt_step says why); it changes the noise and not
-        the mean. `sun_roulette` > 0 is the threshold of the sun's roulette
-        (the top of pathtrace.wgsl): a scattering's shadow ray is walked
-        with probability min(1, T / sun_roulette), T the guide's guess at
-        its transmittance; it changes the noise and not the mean. `lanes`
-        is the paths in flight at once, `steps` the rounds each takes in
-        one dispatch and `walk` the tracker steps of a round; none changes
-        a sample. `sea_range_m` is how far along
-        a ray the sea reaches before it gives way to the sky's horizon
-        (DEFAULT_SEA_RANGE_M). `sea_slope_variance` makes the sea water with
-        waves (the top of pathtrace.wgsl): the total mean square slope of
-        its surface, 0.029 for a wind of 5 m/s by Cox and Munk; without it
-        the sea is matte. `air` puts the air in the scene and takes the
-        sky table out (the top of pathtrace.wgsl); `sun_irradiance` is then
-        the sun's above the atmosphere. Its keys: `rayleigh`, the molecules'
-        extinction at z = 0 per colour channel (m^-1); `rayleigh_height`,
-        its scale height (m); `haze`, the haze's extinction at z = 0
-        (m^-1); `haze_height`; `haze_albedo`; `haze_g`; and, optionally,
-        `haze_field`, an (nx, ny, nz) array over the box of the haze's
-        extinction as a share, 0 to 1, of haze exp(-z / haze_height), which
-        is then the most the haze can be. With `time_limit_s` the
-        stepping stops there, and the result's `complete` says whether
-        every pixel had its `spp`; `progress(samples_done, lanes_resting,
-        seconds)` is called after each batch.
+        `air` is the atmosphere.Air around the cloud: always there, though
+        atmosphere.Air.none() takes it out for a test. `wind_speed` (m/s)
+        sets the slopes of the sea's unresolved waves (COX_MUNK), and is
+        needed where the scene has the sea (state.ocean_enabled), within
+        WIND_RANGE_M_S. `sun_irradiance` is the sun's above the atmosphere
+        on a plane facing it, per channel; the radiance returned is in its
+        units per steradian.
+
+        `shadow_roulette` and `weight_roulette` are the thresholds of the
+        shader's two roulettes (0 turns one off); neither changes the mean.
+        `aim` is the share of scattered directions drawn about the sun and
+        weighted to match (the scattering in pt_step says why); it changes
+        the noise and not the mean. `sun_roulette` > 0 is the threshold of
+        the sun's roulette (the top of pathtrace.wgsl): a scattering's
+        shadow ray is walked with probability min(1, T / sun_roulette), T
+        the guide's guess at its transmittance; it changes the noise and not
+        the mean. `lanes` is the paths in flight at once, `steps` the rounds
+        each takes in one dispatch and `walk` the tracker steps of a round;
+        none changes a sample. `sea_range_m` is how far along a ray the sea
+        reaches before the ray is taken to leave the scene
+        (DEFAULT_SEA_RANGE_M).
+
+        For tests: `escape_radiance` is what a ray finds where it leaves the
+        scene, per channel (0, the truth, by default; 1 with no sun makes a
+        furnace), and `air_unshadowed` lights the air as if no cloud stood
+        between it and the sun.
+
+        With `time_limit_s` the stepping stops there, and the result's
+        `complete` says whether every pixel had its `spp`;
+        `progress(samples_done, lanes_resting, seconds)` is called after
+        each batch.
         """
         wgpu, d = self.wgpu, self.device
         for name, have in (("upload_volume", self._vol_tex),
-                           ("set_phase", self._scatterers.get("liquid")),
-                           ("set_sky", self._sky_tex)):
+                           ("set_phase", self._scatterers.get("liquid"))):
             if have is None:
                 raise RuntimeError(f"call {name}() before render()")
+        if not isinstance(air, atmosphere.Air):
+            raise TypeError(f"air is an atmosphere.Air; got "
+                            f"{type(air).__name__}")
         if state.nested:
             raise NotImplementedError(
                 "the path tracer renders one level: a nested scene is not "
@@ -696,6 +698,11 @@ class PathTracer:
                 f"the scene is {'' if state.periodic else 'not '}periodic "
                 f"and this PathTracer was made with periodic="
                 f"{self.periodic}")
+        if state.bmin[2] < state.ocean_z:
+            raise ValueError(
+                f"the cloud's box starts below the floor (z = "
+                f"{state.ocean_z}): the shader takes everything under the "
+                f"floor to be outside the scene")
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
         mixed = self._ice_tex is not None
@@ -732,13 +739,25 @@ class PathTracer:
             raise ValueError(f"an image of {pixels} pixels is more than one "
                              f"round's {MAX_ROUND_TICKETS} tickets")
         lanes = int(min(max(lanes, WORKGROUP), 65535 * WORKGROUP))
+        # The film's sums are fixed point, with room for radiances of order
+        # one (PT_RADIANCE_UNITS): the sun and what leaves the scene go to
+        # the shader divided by the largest of them, and the sums come back
+        # multiplied by it.
+        sun = np.asarray(sun_irradiance, np.float64)
+        escape = np.asarray(escape_radiance, np.float64)
+        if sun.shape != (3,) or escape.shape != (3,) or np.any(sun < 0) \
+                or np.any(escape < 0):
+            raise ValueError("sun_irradiance and escape_radiance are three "
+                             "values each, 0 or more")
+        scale = float(max(sun.max(), escape.max()))
+        if scale == 0.0:
+            scale = 1.0
         params = np.zeros(PARAMS_NBYTES // 4, np.float32)
         ints = params.view(np.uint32)
-        haze_tex = self._dummy_3d
         ints[0:3] = self._brick_dims
         ints[3] = steps
         params[4:7] = brick_size
-        params[8:11] = np.asarray(sun_irradiance, np.float64)
+        params[8:11] = sun / scale
         # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the
         # form the shader wants (PathParams.sun_one_minus_cos).
         params[11] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
@@ -767,39 +786,32 @@ class PathTracer:
             raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
         params[30] = sun_roulette
         params[31] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
-        waves = sea_slope_variance is not None
-        if waves and not 1e-4 <= sea_slope_variance <= 0.2:
-            raise ValueError("sea_slope_variance is a mean square slope, "
-                             f"0.0001 to 0.2; got {sea_slope_variance}")
-        params[34] = sea_slope_variance if waves else 0.0
+        sea = bool(state.ocean_enabled)
+        if sea:
+            lo, hi = WIND_RANGE_M_S
+            if wind_speed is None or not lo <= wind_speed <= hi:
+                raise ValueError(
+                    f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
+                    f"(WIND_RANGE_M_S); got {wind_speed}")
+            params[34] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
         # A pixel's angle at the picture's middle.
         params[35] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
-        if air is not None:
-            if not state.ocean_enabled:
-                raise ValueError("air needs the sea under it: without a "
-                                 "surface a downward ray has no end")
-            if air["rayleigh_height"] <= 0 or air["haze_height"] <= 0:
-                raise ValueError("the air's scale heights are positive")
-            params[36:39] = air["rayleigh"]
-            params[39] = air["rayleigh_height"]
-            params[40] = air["haze"]
-            params[41] = air["haze_height"]
-            params[42] = air["haze_albedo"]
-            params[43] = air["haze_g"]
-            # A test: the air lit as if no cloud shadowed it.
-            params[45] = 1.0 if air.get("unshadowed") else 0.0
-            haze_share = air.get("haze_field")
-            if haze_share is not None:
-                haze_share = np.asarray(haze_share, np.float32)
-                if haze_share.ndim != 3 or not (haze_share.min() >= 0
-                                                and haze_share.max() <= 1):
-                    raise ValueError("haze_field is (nx, ny, nz), 0 to 1")
-                hx, hy, hz = haze_share.shape
-                haze_tex = self._texture(
-                    (hz, hy, hx), "3d", "r16float",
-                    np.ascontiguousarray(haze_share.astype(np.float16)),
-                    hz * 2)
-                params[44] = 1.0
+        params[36:39] = air.rayleigh
+        params[39] = air.rayleigh_height
+        params[40:43] = air.haze_albedo
+        params[43] = air.haze_most()
+        params[44:47] = escape / scale
+        params[47] = air.haze_height
+        params[48] = air.haze_g
+        params[50] = 1.0 if air_unshadowed else 0.0
+        haze_tex = self._dummy_3d
+        haze_share = air.haze_share()
+        if haze_share is not None and air.haze_most() > 0:
+            hx, hy, hz = haze_share.shape
+            haze_tex = self._texture(
+                (hz, hy, hx), "3d", "r16float",
+                np.ascontiguousarray(haze_share.astype(np.float16)), hz * 2)
+            params[49] = 1.0
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
@@ -816,7 +828,7 @@ class PathTracer:
                                         "offset": 0, "size": UNIFORM_NBYTES}},
             {"binding": 1, "resource": self._vol_tex.create_view()},
             {"binding": 2, "resource": self._clamp_sampler},
-            {"binding": 3, "resource": (self._ocean_tile() if waves
+            {"binding": 3, "resource": (self._ocean_tile() if sea
                                         else self._dummy_2d).create_view()},
             {"binding": 4, "resource": self._ocean_sampler},
             {"binding": 5, "resource": self._dummy_3d.create_view()},
@@ -839,11 +851,9 @@ class PathTracer:
             {"binding": 2, "resource": whole(buf, buf.size)},
             {"binding": 3, "resource": whole(film, film.size)},
             {"binding": 4, "resource": whole(phase_buf, phase_buf.size)},
-            {"binding": 5, "resource": self._sky_tex.create_view()},
-            {"binding": 6, "resource": self._sky_sampler},
+            {"binding": 5, "resource": haze_tex.create_view()},
             {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
             {"binding": 8, "resource": sun_tau_view},
-            {"binding": 15, "resource": haze_tex.create_view()},
         ]) for buf in lane_bufs]
         # pack_groups[k] packs buffer k into the other one.
         pack_groups = [d.create_bind_group(layout=self._pack_layout, entries=[
@@ -856,6 +866,7 @@ class PathTracer:
         zero = np.zeros(1, np.uint32).tobytes()
         per_submit, dispatches, finished, total_steps = 1, 0, 0, 0
         stopped = False
+        violation = None        # the first one's words, if any
         cur = 0                 # the lane buffer being stepped
         t_start = time.perf_counter()
         # Rounds: each gives every pixel the same number of samples, as
@@ -891,9 +902,13 @@ class PathTracer:
                 cp.end()
                 d.queue.submit([enc.finish()])
                 # Reading the status waits for the batch.
-                (_next, resting, got, _, steps_low,
-                 steps_high) = np.frombuffer(d.queue.read_buffer(status),
-                                             np.uint32)
+                words = np.frombuffer(d.queue.read_buffer(status), np.uint32)
+                (_next, resting, got, _, steps_low, steps_high,
+                 found) = words[:STATUS_WORDS]
+                if found and violation is None:
+                    violation = dict(zip(VIOLATION_FIELDS, (
+                        float(v) for v in words[STATUS_WORDS:].view(
+                            np.float32))))
                 got = int(got)
                 round_steps = int(steps_low) + (int(steps_high) << 32)
                 dispatches += per_submit
@@ -966,10 +981,11 @@ class PathTracer:
                              0.0) * n / np.maximum(n - 1.0, 1.0)
             se = np.sqrt(var / n)
         return PathTraceResult(
-            mean=mean, samples=samples, luminance_se=se,
+            mean=mean * scale, samples=samples, luminance_se=se * scale,
             scatterings=wide(9), path_tentatives=wide(11),
             shadow_tentatives=wide(13),
             violations=int(words[..., 15].sum()),
             seconds=seconds, dispatches=dispatches, steps=total_steps,
             lanes=lanes,
-            complete=bool(not stopped and finished == pixels * spp))
+            complete=bool(not stopped and finished == pixels * spp),
+            violation=violation)

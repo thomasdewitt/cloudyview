@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from cloudyview import scattering
+from cloudyview.atmosphere import Air
 from cloudyview.soar.uniforms import SceneState, ViewState
 from tests.conftest import soar_gpu_adapter
 from tests.renderer.slab import h_function, radiance
@@ -63,7 +64,6 @@ def test_the_path_tracer_finds_the_same_light(peak_share, looking):
     # (volume.wgsl, edge_taper), which takes a quarter of a cell from a column.
     sigma = tau / DEPTH / (1 - 0.25 / CELLS[2])
     pt.upload_volume(np.full(CELLS, sigma, np.float32))
-    pt.set_sky(np.zeros((4, 8, 3)))
     pt.set_phase(p, peak_share=peak_share)
     state = SceneState(bmin=[0.0, 0.0, 1000.0],
                        bmax=[800.0, 800.0, 1000.0 + DEPTH], dt_view=100.0,
@@ -74,7 +74,7 @@ def test_the_path_tracer_finds_the_same_light(peak_share, looking):
         output_size=(64, 64), render_size=(64, 64), sun_azimuth=150.0,
         sun_elevation=elevation)
     r = pt.render(state, view, spp=16384 if peak_share else 131072,
-                  sun_irradiance=(1, 1, 1), seed=5)
+                  air=Air.none(), sun_irradiance=(1, 1, 1), seed=5)
     assert r.complete and r.violations == 0
     v = r.mean.reshape(-1, 3)
     se = v.std(0, ddof=1) / np.sqrt(len(v))
