@@ -6,8 +6,9 @@
 // scattered only through the peak is still, to within that width, the sun's
 // beam, so it is counted as beam: the beam at a point is
 //     D = E exp(-c tau_sun),   c = 1 - omega f
-// per channel, tau_sun the optical depth toward the sun (lm_tau's grid, or
-// lm_tau_toward per point with lm.direct_tau). The bake's flux holds
+// per channel, tau_sun the optical depth toward the sun: marched for
+// lm.near_m, then read from lm_tau's grid beyond (lm_tau_sun), or marched
+// all the way with lm.direct_tau. The bake's flux holds
 // everything that has scattered at least once, so the part of D that has
 // scattered, E (exp(-c tau) - exp(-tau)), is taken out of it, averaged over
 // each cell as the bake averages (lm_even).
@@ -92,6 +93,12 @@ struct LmParams {
     beam_thinned: u32,
     peak_share: f32,
     tau_per_cell: u32,
+    // How far toward the sun (m) the optical depth is marched before the
+    // grid is read (lm_tau_sun). Three spares.
+    near_m: f32,
+    spare0: u32,
+    spare1: u32,
+    spare2: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -195,8 +202,13 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 // cross a centre's plane is exact, and one that does nearly so. No step limit but the cap on the depth itself; a far
 // cloud shades as a near one does.
 fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    return lm_tau_to(p, d, MC_FAR);
+}
+
+// lm_tau_toward, stopping after `limit` (m) along d.
+fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
     let span = lm_span(p, d);
-    let t1 = span.y;
+    let t1 = min(span.y, limit);
     var t = max(span.x, 0.0);
     var tau = 0.0;
     for (var n = 0u; n < 16000000u; n = n + 1u) {
@@ -215,6 +227,21 @@ fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
         t = t + h;
     }
     return tau;
+}
+
+// The optical depth toward the sun from p as the march reads it: marched
+// for the first lm.near_m, then the grid's value where that leaves off. The
+// grid interpolates across every shadow edge on the way, a cloud's own
+// sunlit face first: on Utah's opening view, against the march all the way
+// per point, the grid alone puts 1.5 % of the cloud's pixels off by more
+// than 5 %; marching the first 4, 16, 64 voxels, 0.7, 0.13, 0.005 %, at
+// 4, 13, 55 times the grid's cost (benchmarking/2026-12-16-witness).
+fn lm_tau_sun(p: vec3<f32>) -> f32 {
+    let near = lm_tau_to(p, u.sun_dir, lm.near_m);
+    if (lm.near_m >= lm_span(p, u.sun_dir).y) {
+        return near;
+    }
+    return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;
 }
 
 // The grid of the optical depth toward the sun: one texel per thread over
@@ -337,7 +364,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
             if (lm.direct_tau != 0u) {
                 tau_sun = lm_tau_toward(p, u.sun_dir);
             } else {
-                tau_sun = sample_light_cache(p).r;
+                tau_sun = lm_tau_sun(p);
             }
             let c = lm_thin(ice);
             var beam = vec3<f32>(exp(-tau_sun));

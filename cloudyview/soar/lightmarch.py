@@ -27,12 +27,15 @@ from .lightbake import (LUM, SUBMIT_BUDGET_S, BakedLight, LightBaker,
 from .pathtracer import phase_buffer
 from .uniforms import ViewState
 
-PARAMS_NBYTES = 160
+PARAMS_NBYTES = 176
 # The march's step, in voxels (the smallest side); the march toward the sun
 # takes the same.
 STEP_VOXELS = 0.5
-# Voxels per texel side of the grid of the optical depth toward the sun.
+# Voxels per texel side of the grid of the optical depth toward the sun, and
+# how far toward the sun (voxels, the smallest side) the march finds that
+# depth itself before reading the grid (shader: lm_tau_sun).
 TAU_DIVISOR = 2
+NEAR_VOXELS = 16.0
 # Rays per pixel side.
 SUB = 2
 # A ray stops when every transmittance is below this.
@@ -302,7 +305,8 @@ class LightMarcher:
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
-                first_gain=1.0, beam_thinned=True) -> np.ndarray:
+                first_gain=1.0, beam_thinned=True,
+                near_voxels=NEAR_VOXELS) -> np.ndarray:
         """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
         f, light = self.field, self.light
         p = np.zeros(PARAMS_NBYTES // 4, np.float32)
@@ -333,13 +337,14 @@ class LightMarcher:
         ints[37] = 1 if beam_thinned else 0
         p[38] = scattering.PEAK_SHARE
         ints[39] = self.baker.cell_voxels // self.tau_divisor
+        p[40] = near_voxels * min(f.voxel)
         return p
 
     def render(self, view: ViewState, *, sub: int = SUB,
                step_voxels: float = STEP_VOXELS, seed: int = 0,
                through: str = "thinned", beam_thinned: bool = True,
                sun_disc: bool = True, direct_tau: bool = False,
-               even_gain: float = 1.0,
+               near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
                first_gain: float = 1.0) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
@@ -347,7 +352,9 @@ class LightMarcher:
         choice costs: `through` is what the first scattering is seen
         through ("thinned", "scaled" or "exact"); `beam_thinned` False
         scatters the exact beam and reads the flux as baked; `direct_tau`
-        marches toward the sun from each point instead of reading the grid;
+        marches toward the sun from each point all the way, and
+        `near_voxels` is how far it marches before reading the grid
+        otherwise (0: the grid alone);
         the gains scale the even and the first terms.
         """
         modes = ("thinned", "scaled", "exact")
@@ -384,7 +391,8 @@ class LightMarcher:
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
             direct_tau=direct_tau, even_gain=even_gain,
-            first_gain=first_gain, beam_thinned=beam_thinned)
+            first_gain=first_gain, beam_thinned=beam_thinned,
+            near_voxels=near_voxels)
         t0 = time.perf_counter()
         rows, y0 = 8, 0
         while y0 < h:

@@ -176,6 +176,7 @@ def main():
                      ("witness_first-scaled", {"through": "scaled"}),
                      ("witness_exact-beam", {"beam_thinned": False,
                                              "through": "scaled"}),
+                     ("witness_grid-only", {"near_voxels": 0.0}),
                      ("witness_direct-tau", {"direct_tau": True})):
         r = march.render(view, sub=args.sub, **kw)
         images[name] = r
@@ -219,13 +220,15 @@ def main():
         out["scores"][name] = scores(r.radiance.astype(np.float64) @ LUM,
                                      lum_mc, cloud)
         print(line(name, out["scores"][name]), flush=True)
-    out["cache_vs_direct"] = cache_vs_direct(
-        images["witness"].radiance @ LUM,
-        images["witness_direct-tau"].radiance @ LUM, depth, cloud)
-    for k, v in out["cache_vs_direct"].items():
-        print(f"  grid / per-point tau, {k}: {v['pixels']} pixels, "
-              f"|ratio - 1| median {v['median']:.2e}, 99% {v['p99']:.2e}, "
-              f"max {v['max']:.2e}; sums {v['sum_ratio']:.5f}")
+    for name in ("witness", "witness_grid-only"):
+        out[f"cache_vs_direct_{name}"] = c = cache_vs_direct(
+            images[name].radiance @ LUM,
+            images["witness_direct-tau"].radiance @ LUM, depth, cloud)
+        for k, v in c.items():
+            print(f"  {name} / per-point tau, {k}: {v['pixels']} pixels, "
+                  f"|ratio - 1| median {v['median']:.2e}, 99% "
+                  f"{v['p99']:.2e}, max {v['max']:.2e}, over 5 % "
+                  f"{v['over_5pc']:.2e}; sums {v['sum_ratio']:.5f}")
     (args.out / "numbers.json").write_text(json.dumps(out, indent=1))
 
 
@@ -248,6 +251,7 @@ def cache_vs_direct(grid, direct, depth, cloud):
         r = np.abs(grid[m] / np.maximum(direct[m], 1e-30) - 1.0)
         out[k] = {"pixels": int(m.sum()), "median": float(np.median(r)),
                   "p99": float(np.quantile(r, 0.99)), "max": float(r.max()),
+                  "over_5pc": float((r > 0.05).mean()),
                   "sum_ratio": float(grid[m].sum() / direct[m].sum())}
     return out
 
