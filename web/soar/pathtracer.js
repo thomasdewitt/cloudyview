@@ -1,0 +1,847 @@
+// behold in the browser: the path tracer's host for the tab, the twin of
+// cloudyview/soar/pathtracer.py. The shader is the same file
+// (shader/pathtrace.wgsl, whose head says what it computes); this host feeds
+// it the same parameters, and for the same inputs and seed it fills the same
+// film. tests/renderer/test_pathtrace_browser.py holds the two to that.
+//
+// What differs from the Python host is how the work is cut, because a page
+// must stay alive while it runs:
+// - Nothing blocks. The status is copied into a buffer that is mapped with
+//   mapAsync after each batch of dispatches.
+// - A batch is a command buffer of dispatches sized to a time budget
+//   (budgetS). Where one dispatch alone is over it, the rounds a lane takes
+//   in a dispatch (pp.steps) come down. Neither changes a sample.
+// - Rounds may be smaller than the most one ticket counter holds (roundSpp).
+//   A round's end is a checkpoint: every pixel has the same samples, the
+//   sums are integers, and each sample's stream is seeded from its pixel,
+//   its number and the seed. So a film read there (onCheckpoint) can be
+//   carried on from (resume) with no sample changed.
+// - A signal stops it after the batch in flight. The result is then the
+//   film at the last round's end, with a checkpoint to carry on from; the
+//   round in flight is dropped, since the samples of it that had finished
+//   are the short paths.
+//
+// The field's levels must be evenly spaced: the tracer reads the texture as
+// a regular grid, and a file's uneven levels would put cloud at the wrong
+// height. setField takes the levels' heights and refuses uneven ones.
+
+"use strict";
+
+import { BrickBuilder, BRICKS_FILE, assembleBricks, brickDims } from "./bricks.js";
+import { retireAfterSubmittedWork } from "./gpu.js";
+import { loadShaders, specializeShader } from "./shader.js";
+import { packUniforms } from "./uniforms.js";
+import { UNIFORM_NBYTES } from "./constants.js";
+
+// pathtracer.py's constants, pinned to them by test.
+export const LANE_NBYTES = 128;
+export const PARAMS_NBYTES = 208;
+export const PIXEL_WORDS = 16;
+export const RADIANCE_UNITS = 2 ** 28;
+export const SQUARE_UNITS = 2 ** 30;
+export const STATUS_WORDS = 7;
+export const VIOLATION_WORDS = 20;
+export const STATUS_NBYTES = 4 * (STATUS_WORDS + VIOLATION_WORDS);
+export const VIOLATION_FIELDS = [
+  "x", "y", "z", "sigma", "majorant", "ox", "oy", "oz", "dx", "dy", "dz",
+  "t_before", "t", "t_exit", "brick_z", "brick_y", "brick_x", "mode", "pixel",
+  "depth"];
+export const WORKGROUP = 64;
+export const DEFAULT_LANES = 1 << 20;
+export const DEFAULT_SEA_RANGE_M = 1e7;
+export const MAX_ROUND_TICKETS = 2 ** 31;
+export const GUIDE_ROW = 262144;
+export const GUIDE_STEP_VOXELS = 0.5;
+export const PACK_SHARE = 0.5;
+export const PACK_FLOOR = 4096;
+export const PHASE_BINS = 1024;
+export const SUN_HALF_ANGLE_DEG = 0.2665;
+export const LUM = [0.2126, 0.7152, 0.0722];
+export const COX_MUNK = [0.003, 0.00512];
+export const SEA_TILE_SLOPE_VARIANCE = 0.009703;
+export const WIND_RANGE_M_S = [
+  (SEA_TILE_SLOPE_VARIANCE + 1e-4 - 0.003) / 0.00512, 14.0];
+// radiance.SUN_IRRADIANCE: the sun above the air, W m^-2 um^-1 per channel.
+export const SUN_IRRADIANCE = [1588.0, 1859.0, 1891.0];
+export const PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1";
+// A batch's time on the GPU, as the host aims for it (s): well under what a
+// browser or an OS lets one command buffer take before it gives up on the
+// device.
+export const BUDGET_S = 0.1;
+// How far a field's level spacing may stray from its mean and still count
+// as even, as a share of the mean.
+export const EVEN_LEVELS_TOLERANCE = 1e-3;
+
+/** CPython's math.radians: the degrees times one constant, rounded once. */
+const radians = (deg) => deg * (Math.PI / 180.0);
+
+/**
+ * Throw unless `zLevels`, the heights of the field's `nz` levels (m), are
+ * evenly spaced.
+ */
+export function requireEvenLevels(zLevels, nz) {
+  if (!zLevels || typeof zLevels.length !== "number") {
+    throw new Error(
+      "the path tracer needs the heights of the field's levels (zLevels) to " +
+      "check that they are evenly spaced: it reads the field as a regular " +
+      "grid, and uneven levels would put cloud at the wrong height.");
+  }
+  if (zLevels.length !== nz) {
+    throw new Error(`the field has ${nz} levels and ${zLevels.length} heights ` +
+                    "were given");
+  }
+  if (nz < 2) return;
+  const mean = (zLevels[nz - 1] - zLevels[0]) / (nz - 1);
+  let worst = 0;
+  for (let k = 1; k < nz; k++) {
+    worst = Math.max(worst, Math.abs(zLevels[k] - zLevels[k - 1] - mean));
+  }
+  if (!(mean > 0) || worst > EVEN_LEVELS_TOLERANCE * mean) {
+    throw new Error(
+      "the field's levels are not evenly spaced (spacing strays by " +
+      `${worst.toPrecision(3)} m from its mean of ${mean.toPrecision(4)} m), ` +
+      "and the path tracer reads the field as a regular grid. Average the " +
+      "layers onto even cells first (cloudyview.levels).");
+  }
+}
+
+/**
+ * The phase tables the field reads, under transport.wgsl's directory, from a
+ * phase package (tools/phase_package.py): pathtracer.phase_buffer's bytes
+ * for the same tables. `ice` says whether the field has an ice fraction;
+ * `rests` whether the forward peak is treated (peak share > 0). Returns a
+ * Float32Array of rows of four.
+ */
+export function phaseBuffer(pkg, { ice, rests }) {
+  const { meta, data } = pkg;
+  const wanted = ["liquid", ice ? "ice" : null, rests ? "liquid_rest" : null,
+                  ice && rests ? "ice_rest" : null];
+  const byName = Object.fromEntries(meta.tables.map((t) => [t.name, t]));
+  const headRows = 1 + wanted.length;
+  let rows = headRows;
+  for (const name of wanted) if (name) rows += byName[name].rows;
+  if (rows >= 1 << 24) {
+    throw new Error("the phase tables are too long to number in float32");
+  }
+  const out = new Float32Array(rows * 4);
+  const head = new Uint32Array(out.buffer, 0, headRows * 4);
+  head[0] = wanted.length;
+  let row = headRows;
+  wanted.forEach((name, k) => {
+    if (!name) return;
+    const t = byName[name];
+    head.set([row, t.nodes, row + 2 * t.nodes], 4 * (1 + k));
+    out.set(data.subarray(4 * t.row, 4 * (t.row + t.rows)), 4 * row);
+    row += t.rows;
+  });
+  return out;
+}
+
+/** Fetch and check a phase package: `url` is its .json. */
+export async function loadPhasePackage(url) {
+  const response = await fetch(url, { cache: "no-cache" });
+  if (!response.ok) {
+    throw new Error(`could not load the phase package ${url}: HTTP ${response.status}`);
+  }
+  const meta = await response.json();
+  if (meta.schema !== PHASE_PACKAGE_SCHEMA || meta.phase_bins !== PHASE_BINS) {
+    throw new Error(`${url} is a phase package of schema ${meta.schema} and ` +
+                    `${meta.phase_bins} bins; this host reads ` +
+                    `${PHASE_PACKAGE_SCHEMA} with ${PHASE_BINS}.`);
+  }
+  const bin = await fetch(new URL(meta.file, new URL(url, location.href)));
+  if (!bin.ok) {
+    throw new Error(`could not load ${meta.file}: HTTP ${bin.status}`);
+  }
+  const stream = meta.compression === "gzip"
+    ? bin.body.pipeThrough(new DecompressionStream("gzip")) : bin.body;
+  const bytes = await new Response(stream).arrayBuffer();
+  if (bytes.byteLength !== meta.rows * 16) {
+    throw new Error(`${meta.file} holds ${bytes.byteLength} bytes where its ` +
+                    `package says ${meta.rows} rows`);
+  }
+  return { meta, data: new Float32Array(bytes) };
+}
+
+/**
+ * The shader's PathParams for one render, but for the per-round tickets and
+ * sample_base: { params: Float32Array, scale }. The twin of
+ * pathtracer.path_params, argument for argument (camelCase); `air` is
+ * pathtracer.air_numbers' object, keys as there.
+ */
+export function pathParams({
+  shape, bmin, bmax, brick, renderSize, fov, liquidCoalbedo, iceCoalbedo,
+  peakShare, sea, windSpeed, air, sunIrradiance, escapeRadiance,
+  sunHalfAngleDeg, shadowRoulette, weightRoulette, aim, sunRoulette, seed,
+  steps, walk, seaRangeM, airUnshadowed,
+}) {
+  const sun = Array.from(sunIrradiance);
+  const escape = Array.from(escapeRadiance);
+  if (sun.length !== 3 || escape.length !== 3 ||
+      ![...sun, ...escape].every((v) => v >= 0)) {
+    throw new Error("sunIrradiance and escapeRadiance are three values each, " +
+                    "0 or more");
+  }
+  let scale = Math.max(...sun, ...escape);
+  if (scale === 0) scale = 1.0;
+  if (!(aim >= 0 && aim < 1)) throw new Error(`aim is in [0, 1); got ${aim}`);
+  if (!(walk >= 1)) throw new Error(`walk must be at least 1 step; got ${walk}`);
+  if (!(sunRoulette >= 0)) {
+    throw new Error(`sunRoulette is 0 or more; got ${sunRoulette}`);
+  }
+  const voxel = [0, 1, 2].map((k) => (bmax[k] - bmin[k]) / shape[k]);
+  const brickSize = voxel.map((v) => v * brick);
+  const [w, h] = renderSize;
+  const liquid = Array.from(liquidCoalbedo);
+  const ice = iceCoalbedo ? Array.from(iceCoalbedo) : liquid;
+  const params = new Float32Array(PARAMS_NBYTES / 4);
+  const ints = new Uint32Array(params.buffer);
+  ints.set(brickDims(shape, brick), 0);
+  ints[3] = steps;
+  params.set(brickSize, 4);
+  params.set(sun.map((v) => v / scale), 8);
+  params[11] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  params.set(liquid.map((c) => 1.0 - c), 12);
+  params[15] = shadowRoulette;
+  params.set(ice.map((c) => 1.0 - c), 16);
+  ints[19] = seed;
+  ints[20] = w;
+  ints[21] = h;
+  params[22] = 1e-3 * Math.min(...brickSize);
+  params[23] = weightRoulette;
+  params[25] = seaRangeM ?? DEFAULT_SEA_RANGE_M;
+  params[26] = aim;
+  params[27] = peakShare;
+  params[28] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) * peakShare;
+  ints[29] = walk;
+  params[30] = sunRoulette;
+  params[31] = GUIDE_STEP_VOXELS * Math.min(...voxel);
+  if (sea) {
+    const [lo, hi] = WIND_RANGE_M_S;
+    if (!(windSpeed >= lo && windSpeed <= hi)) {
+      throw new Error(`the sea needs a wind speed from ${lo.toFixed(2)} to ` +
+                      `${hi} m/s (WIND_RANGE_M_S); got ${windSpeed}`);
+    }
+    params[34] = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
+  }
+  params[35] = 2.0 * Math.tan(0.5 * radians(fov)) / w;
+  params.set(air.rayleigh, 36);
+  params[39] = air.rayleigh_height;
+  params.set(air.haze_albedo, 40);
+  params[43] = air.haze_most;
+  params.set(escape.map((v) => v / scale), 44);
+  params[47] = air.haze_height;
+  params[48] = air.haze_g;
+  params[49] = air.haze_field ? 1.0 : 0.0;
+  params[50] = airUnshadowed ? 1.0 : 0.0;
+  return { params, scale };
+}
+
+/** The texts the tracer's two programs are joined from, under `shaderBase`
+ *  (soar's shader/ folder, deployed or not). */
+export async function loadTracerSources(shaderBase) {
+  const shaders = await loadShaders(shaderBase);
+  const manifest = await (await fetch(new URL("manifest.json", shaderBase),
+                                      { cache: "no-cache" })).json();
+  const root = manifest.root ?? "";
+  const get = async (name) => {
+    const r = await fetch(new URL(root + name, shaderBase));
+    if (!r.ok) throw new Error(`could not load shader/${name}: HTTP ${r.status}`);
+    return r.text();
+  };
+  const [transport, pathtrace, bricks] = await Promise.all(
+    ["transport.wgsl", "pathtrace.wgsl", BRICKS_FILE].map(get));
+  return {
+    tracer: [shaders.modules.ocean, transport, pathtrace].join("\n"),
+    bricks: assembleBricks(shaders.modules.ocean, bricks),
+  };
+}
+
+export class PathTracer {
+  /**
+   * The tracer's pipelines on `device` (soar's, or any with the adapter's
+   * storage limits: a large film or lane buffer is over the default 128 MB
+   * binding). `sources` is loadTracerSources'. `periodic`: the field
+   * repeats along x and y, and every scene traced must say the same.
+   */
+  static async create(device, sources, { periodic }) {
+    const t = new PathTracer();
+    t.device = device;
+    t.periodic = Boolean(periodic);
+    const d = device;
+    t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic });
+    const module = d.createShaderModule({
+      label: "pathtrace",
+      code: specializeShader(sources.tracer, { periodic: t.periodic,
+                                               nested: false,
+                                               lightCache: false }),
+    });
+    const vis = GPUShaderStage.COMPUTE;
+    const tex3d = { sampleType: "float", viewDimension: "3d" };
+    // Group 0 as uniforms.wgsl declares it, seen from compute: soar's own
+    // is the fragment stage's. The tracer reads the uniform block, the
+    // field, the sea's tile and the ice fraction.
+    t.sceneLayout = d.createBindGroupLayout({
+      label: "pathtrace-scene",
+      entries: [
+        { binding: 0, visibility: vis, buffer: { type: "uniform" } },
+        { binding: 1, visibility: vis, texture: tex3d },
+        { binding: 2, visibility: vis, sampler: { type: "filtering" } },
+        { binding: 3, visibility: vis,
+          texture: { sampleType: "float", viewDimension: "2d" } },
+        { binding: 4, visibility: vis, sampler: { type: "filtering" } },
+        { binding: 5, visibility: vis, texture: tex3d },
+        { binding: 6, visibility: vis, sampler: { type: "filtering" } },
+        { binding: 7, visibility: vis, texture: tex3d },
+        { binding: 8, visibility: vis, texture: tex3d },
+      ],
+    });
+    const emptyLayout = d.createBindGroupLayout({ entries: [] });
+    t.emptyGroup = d.createBindGroup({ layout: emptyLayout, entries: [] });
+    const layout = (label, entries) => d.createBindGroupLayout({
+      label, entries: entries.map(([binding, kind]) =>
+        ({ binding, visibility: vis, ...kind })),
+    });
+    const uni = { buffer: { type: "uniform" } };
+    const rw = { buffer: { type: "storage" } };
+    const ro = { buffer: { type: "read-only-storage" } };
+    t.pathLayout = layout("pathtrace-path", [
+      [0, uni], [1, ro], [2, rw], [3, rw], [4, ro], [5, { texture: tex3d }],
+      [7, rw], [8, ro]]);
+    t.guideLayout = layout("pathtrace-guide", [[0, uni], [9, rw]]);
+    t.leastLayout = layout("pathtrace-least", [[0, uni], [9, rw], [11, rw]]);
+    t.packLayout = layout("pathtrace-pack", [[2, rw], [7, rw], [10, rw]]);
+    const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
+      label: entryPoint,
+      layout: d.createPipelineLayout({
+        bindGroupLayouts: [t.sceneLayout, emptyLayout, lay] }),
+      compute: { module, entryPoint },
+    });
+    [t.stepPipeline, t.guidePipeline, t.leastPipeline, t.packPipeline] =
+      await Promise.all([pipeline("pt_step", t.pathLayout),
+                         pipeline("pt_guide", t.guideLayout),
+                         pipeline("pt_guide_least", t.leastLayout),
+                         pipeline("pt_pack", t.packLayout)]);
+
+    t.uniformBuf = d.createBuffer({
+      label: "pathtrace-uniforms", size: UNIFORM_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    t.paramsBuf = d.createBuffer({
+      label: "pathtrace-params", size: PARAMS_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const linear = { magFilter: "linear", minFilter: "linear" };
+    // Texture axes: u is the field's z, v its y, w its x (renderer.js).
+    t.clampSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge", ...linear });
+    t.wrapSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "repeat",
+      addressModeW: "repeat", ...linear });
+    t.oceanSampler = d.createSampler({
+      addressModeU: "repeat", addressModeV: "repeat", ...linear,
+      mipmapFilter: "linear" });
+    t.dummy3d = d.createTexture({
+      label: "pathtrace-dummy-3d", size: [1, 1, 1], dimension: "3d",
+      format: "r16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    d.queue.writeTexture({ texture: t.dummy3d }, new Uint16Array([0]),
+                         { bytesPerRow: 2, rowsPerImage: 1 }, [1, 1, 1]);
+    t.dummy2d = d.createTexture({
+      label: "pathtrace-dummy-2d", size: [1, 1, 1], dimension: "2d",
+      format: "rgba16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    d.queue.writeTexture({ texture: t.dummy2d }, new Uint16Array(4),
+                         { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1]);
+    t.dummyBuf = d.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
+    t.field = null;
+    t.phase = null;
+    t.oceanView = null;
+    t.guide = null;
+    return t;
+  }
+
+  /**
+   * The field: `volumeView` its r16float texture (stored (nz, ny, nx), as
+   * soar holds it), `shape` [nx, ny, nz], `zLevels` the heights of its
+   * levels (requireEvenLevels), `iceView` its ice fraction (r8unorm) or
+   * null, and `brick` the voxels a side of the majorant grid's bricks.
+   * The majorants are built here, on the GPU.
+   */
+  setField({ volumeView, shape, zLevels, iceView = null, brick = 4 }) {
+    requireEvenLevels(zLevels, shape[2]);
+    const maj = this.bricks.build(volumeView, shape, brick);
+    if (this.field) retireAfterSubmittedWork(this.device, this.field.majorants);
+    if (this.guide) retireAfterSubmittedWork(this.device, this.guide.buffer);
+    this.guide = null;
+    this.field = { volumeView, shape: [...shape], iceView, brick,
+                   brickDims: brickDims(shape, brick), majorants: maj };
+  }
+
+  /** The sea's wave tile (soar's scene.oceanView), for scenes with the sea. */
+  setOcean(oceanView) {
+    this.oceanView = oceanView;
+  }
+
+  /**
+   * What the cloud scatters with: a phase package (loadPhasePackage), and
+   * the share of the forward peak treated apart, 0 to follow the peak
+   * literally or the package's own share.
+   */
+  setPhase(pkg, { peakShare }) {
+    if (peakShare !== 0 && peakShare !== pkg.meta.peak_share) {
+      throw new Error(`this package's rests are for a peak share of ` +
+                      `${pkg.meta.peak_share}; got ${peakShare}`);
+    }
+    this.phase = { pkg, peakShare, buffers: new Map() };
+  }
+
+  _phaseBuffer(ice) {
+    const key = ice ? "ice" : "liquid";
+    let buf = this.phase.buffers.get(key);
+    if (!buf) {
+      const rows = phaseBuffer(this.phase.pkg,
+                               { ice, rests: this.phase.peakShare > 0 });
+      buf = this.device.createBuffer({
+        label: `pathtrace-phase-${key}`, size: rows.byteLength,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      this.device.queue.writeBuffer(buf, 0, rows);
+      this.phase.buffers.set(key, buf);
+    }
+    return buf;
+  }
+
+  /** The majorant grid as the walk reads it, [bx, by, bz] float32 in
+   *  bricks.wgsl's order: a majorant (m^-1), or minus the empty reach. */
+  async majorants() {
+    return new Float32Array(await this._read(this.field.majorants));
+  }
+
+  async _read(buffer, size = buffer.size) {
+    const d = this.device;
+    const staging = d.createBuffer({
+      size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = d.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, 0, staging, 0, size);
+    d.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const copy = staging.getMappedRange().slice(0);
+    staging.unmap();
+    staging.destroy();
+    return copy;
+  }
+
+  _sceneGroup(sea) {
+    const f = this.field;
+    if (sea && !this.oceanView) {
+      throw new Error("the scene has the sea: call setOcean() first");
+    }
+    return this.device.createBindGroup({
+      label: "pathtrace-scene",
+      layout: this.sceneLayout,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuf } },
+        { binding: 1, resource: f.volumeView },
+        { binding: 2, resource: this.clampSampler },
+        { binding: 3, resource: sea ? this.oceanView : this.dummy2d.createView() },
+        { binding: 4, resource: this.oceanSampler },
+        { binding: 5, resource: this.dummy3d.createView() },
+        { binding: 6, resource: this.wrapSampler },
+        { binding: 7, resource: this.dummy3d.createView() },
+        { binding: 8, resource: f.iceView ?? this.dummy3d.createView() },
+      ],
+    });
+  }
+
+  /** The sun's guide for this box and sun: pt_guide, then pt_guide_least.
+   *  The uniforms and parameters must be written first. */
+  _sunGuide(state, view, sceneGroup) {
+    const key = JSON.stringify([state.bmin, state.bmax, view.sunAzimuth,
+                                view.sunElevation]);
+    if (this.guide && this.guide.key === key) return this.guide.buffer;
+    const d = this.device;
+    const [bx, by, bz] = this.field.brickDims;
+    const corners = (bx + 1) * (by + 1) * (bz + 1);
+    const bricks = bx * by * bz;
+    const out = d.createBuffer({ label: "pathtrace-guide-corners",
+                                 size: corners * 4, usage: GPUBufferUsage.STORAGE });
+    const least = d.createBuffer({ label: "pathtrace-guide", size: bricks * 4,
+                                   usage: GPUBufferUsage.STORAGE |
+                                          GPUBufferUsage.COPY_SRC });
+    const params = { buffer: this.paramsBuf, size: PARAMS_NBYTES };
+    const guideGroup = d.createBindGroup({ layout: this.guideLayout, entries: [
+      { binding: 0, resource: params }, { binding: 9, resource: { buffer: out } }] });
+    const leastGroup = d.createBindGroup({ layout: this.leastLayout, entries: [
+      { binding: 0, resource: params }, { binding: 9, resource: { buffer: out } },
+      { binding: 11, resource: { buffer: least } }] });
+    const enc = d.createCommandEncoder({ label: "pathtrace-guide" });
+    for (const [pipe, group, count] of [[this.guidePipeline, guideGroup, corners],
+                                        [this.leastPipeline, leastGroup, bricks]]) {
+      const cp = enc.beginComputePass();
+      cp.setPipeline(pipe);
+      cp.setBindGroup(0, sceneGroup);
+      cp.setBindGroup(1, this.emptyGroup);
+      cp.setBindGroup(2, group);
+      cp.dispatchWorkgroups(Math.min(Math.ceil(count / WORKGROUP),
+                                     GUIDE_ROW / WORKGROUP),
+                            Math.ceil(count / GUIDE_ROW), 1);
+      cp.end();
+    }
+    d.queue.submit([enc.finish()]);
+    retireAfterSubmittedWork(d, out);
+    if (this.guide) retireAfterSubmittedWork(d, this.guide.buffer);
+    this.guide = { key, buffer: least };
+    return least;
+  }
+
+  /**
+   * Trace `spp` samples in every pixel. `opts`:
+   *   state, view — the scene and the view, as packUniforms takes them;
+   *   air — pathtracer.air_numbers' object, and with haze_field on,
+   *     hazeShare: { data: Uint16Array of halves, shape: [hx, hy, hz] },
+   *     stored (hz, hy, hx) as Air.haze_share() is;
+   *   windSpeed — m/s, needed where the scene has the sea;
+   *   sunIrradiance (SUN_IRRADIANCE), sunHalfAngleDeg, shadowRoulette,
+   *   weightRoulette, aim, sunRoulette, seed, steps, walk, lanes,
+   *   seaRangeM, escapeRadiance, airUnshadowed — as pathtracer.py's render;
+   *   roundSpp — the most samples a pixel takes in one round;
+   *   budgetS — a batch's time on the GPU (BUDGET_S);
+   *   onProgress({ samples, total, seconds }) — after every batch;
+   *   signal — an AbortSignal: stops after the batch in flight;
+   *   onCheckpoint({ film, base, spp, key }) — at each round's end but the
+   *     last: the film's words, the samples each pixel has (base), and what
+   *     the trace must match to carry it on; resume — one of those, or a
+   *     stopped result's checkpoint, to carry on from.
+   * Returns what pathtracer.py's PathTraceResult holds, flat arrays in
+   * pixel order, and `film`, the film's words. `spp` is the samples each
+   * pixel has: all of them where `complete`, else those to the last round's
+   * end before the stop, with `checkpoint` to resume from (none, and no
+   * film, where no round had ended).
+   */
+  async trace(spp, opts) {
+    const {
+      state, view, air, hazeShare = null, windSpeed = null,
+      sunIrradiance = SUN_IRRADIANCE, sunHalfAngleDeg = SUN_HALF_ANGLE_DEG,
+      shadowRoulette = 0.1, weightRoulette = 0.1, aim = 0.0,
+      sunRoulette = 0.3, seed = 0, steps = 64, walk = 4,
+      lanes: lanesWanted = DEFAULT_LANES, seaRangeM = null,
+      escapeRadiance = [0.0, 0.0, 0.0], airUnshadowed = false,
+      roundSpp = null, budgetS = BUDGET_S, onProgress = null, signal = null,
+      onCheckpoint = null, resume = null,
+    } = opts;
+    const d = this.device;
+    if (!this.field) throw new Error("call setField() before trace()");
+    if (!this.phase) throw new Error("call setPhase() before trace()");
+    if (state.nested) {
+      throw new Error("the path tracer renders one level: a nested scene is " +
+                      "not built yet");
+    }
+    if (Boolean(state.periodic) !== this.periodic) {
+      throw new Error(`the scene is ${state.periodic ? "" : "not "}periodic and ` +
+                      `this PathTracer was made with periodic ${this.periodic}`);
+    }
+    if (state.bmin[2] < state.oceanZ) {
+      throw new Error(`the cloud's box starts below the floor (z = ` +
+                      `${state.oceanZ}): the shader takes everything under ` +
+                      "the floor to be outside the scene");
+    }
+    if (!(Number.isInteger(spp) && spp >= 1)) {
+      throw new Error(`spp is a whole number, 1 or more; got ${spp}`);
+    }
+    const f = this.field;
+    const hasIce = f.iceView !== null;
+    const meta = this.phase.pkg.meta;
+    const [w, h] = view.renderSize;
+    const pixels = w * h;
+    if (pixels > MAX_ROUND_TICKETS) {
+      throw new Error(`an image of ${pixels} pixels is more than one round's ` +
+                      `${MAX_ROUND_TICKETS} tickets`);
+    }
+    const sea = Boolean(state.oceanEnabled);
+    const { params, scale } = pathParams({
+      shape: f.shape, bmin: state.bmin, bmax: state.bmax, brick: f.brick,
+      renderSize: [w, h], fov: view.camera.fov,
+      liquidCoalbedo: meta.liquid_coalbedo,
+      iceCoalbedo: hasIce ? meta.ice_coalbedo : null,
+      peakShare: this.phase.peakShare, sea, windSpeed, air, sunIrradiance,
+      escapeRadiance, sunHalfAngleDeg, shadowRoulette, weightRoulette, aim,
+      sunRoulette, seed, steps, walk, seaRangeM, airUnshadowed,
+    });
+    const ints = new Uint32Array(params.buffer);
+    const lanes = Math.min(Math.max(lanesWanted, WORKGROUP), 65535 * WORKGROUP);
+    const uniforms = packUniforms(state, view);
+    d.queue.writeBuffer(this.uniformBuf, 0, uniforms);
+    const sceneGroup = this._sceneGroup(sea);
+
+    const temporary = [];
+    let hazeView = this.dummy3d.createView();
+    if (air.haze_field) {
+      if (!hazeShare) {
+        throw new Error("the air's haze follows a field: pass hazeShare");
+      }
+      const [hx, hy, hz] = hazeShare.shape;
+      const tex = d.createTexture({
+        label: "pathtrace-haze", size: [hz, hy, hx], dimension: "3d",
+        format: "r16float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      d.queue.writeTexture({ texture: tex }, hazeShare.data,
+                           { bytesPerRow: hz * 2, rowsPerImage: hy }, [hz, hy, hx]);
+      hazeView = tex.createView();
+      temporary.push(tex);
+    }
+    let sunTau = this.dummyBuf;
+    if (sunRoulette > 0) {
+      d.queue.writeBuffer(this.paramsBuf, 0, params);
+      sunTau = this._sunGuide(state, view, sceneGroup);
+    }
+
+    const rw = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
+               GPUBufferUsage.COPY_DST;
+    // New buffers are zero: every lane at PT_NEW, an empty film and the
+    // ticket counter at its start. Two lane buffers: the one being stepped,
+    // and the one the lanes in flight are packed into for the tail.
+    const laneBufs = [0, 1].map((k) => d.createBuffer({
+      label: `pathtrace-lanes-${k}`, size: lanes * LANE_NBYTES, usage: rw }));
+    const film = d.createBuffer({ label: "pathtrace-film",
+                                  size: pixels * PIXEL_WORDS * 4, usage: rw });
+    const status = d.createBuffer({ label: "pathtrace-status",
+                                    size: STATUS_NBYTES, usage: rw });
+    const statusRead = d.createBuffer({
+      label: "pathtrace-status-read", size: STATUS_NBYTES,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    temporary.push(...laneBufs, film, status, statusRead);
+    const phaseBuf = this._phaseBuffer(hasIce);
+    const pathGroups = laneBufs.map((buf) => d.createBindGroup({
+      label: "pathtrace-path", layout: this.pathLayout, entries: [
+        { binding: 0, resource: { buffer: this.paramsBuf, size: PARAMS_NBYTES } },
+        { binding: 1, resource: { buffer: f.majorants } },
+        { binding: 2, resource: { buffer: buf } },
+        { binding: 3, resource: { buffer: film } },
+        { binding: 4, resource: { buffer: phaseBuf } },
+        { binding: 5, resource: hazeView },
+        { binding: 7, resource: { buffer: status } },
+        { binding: 8, resource: { buffer: sunTau } },
+      ] }));
+    const packGroups = [0, 1].map((k) => d.createBindGroup({
+      label: "pathtrace-pack", layout: this.packLayout, entries: [
+        { binding: 2, resource: { buffer: laneBufs[k] } },
+        { binding: 7, resource: { buffer: status } },
+        { binding: 10, resource: { buffer: laneBufs[1 - k] } },
+      ] }));
+
+    // A checkpoint carries on only the trace it came from: everything the
+    // shader is handed must be the same but the round's tickets, its first
+    // sample and the rounds a dispatch takes.
+    const key = checkpointKey(uniforms, params);
+    let base = 0;
+    if (resume) {
+      if (resume.key !== key) {
+        throw new Error("the checkpoint is of another scene, view or set of " +
+                        "parameters than this trace");
+      }
+      if (resume.film.length !== pixels * PIXEL_WORDS ||
+          !(resume.base > 0 && resume.base < spp)) {
+        throw new Error(`a checkpoint at ${resume.base} samples cannot be ` +
+                        `carried on to ${spp}`);
+      }
+      d.queue.writeBuffer(film, 0, resume.film);
+      base = resume.base;
+    }
+    // Where a stop is possible, the film as it stood at the last round's
+    // end: what a stop returns. A round stopped part way through holds the
+    // samples that happened to finish first, the short paths, and a
+    // different number in each pixel, so it is not kept.
+    let saved = null;
+    const keep = () => {
+      if (!signal || base === 0 || base === spp) return;
+      if (!saved) {
+        saved = d.createBuffer({ label: "pathtrace-film-checkpoint",
+                                 size: film.size, usage: rw });
+        temporary.push(saved);
+      }
+      const enc = d.createCommandEncoder();
+      enc.copyBufferToBuffer(film, 0, saved, 0, film.size);
+      d.queue.submit([enc.finish()]);
+    };
+    keep();
+    const readStatus = async () => {
+      await statusRead.mapAsync(GPUMapMode.READ);
+      const words = new Uint32Array(statusRead.getMappedRange().slice(0));
+      statusRead.unmap();
+      return words;
+    };
+    const total = pixels * spp;
+    const perRound = Math.min(Math.floor(MAX_ROUND_TICKETS / pixels),
+                              roundSpp ?? Infinity);
+    if (!(perRound >= 1)) throw new Error(`roundSpp is 1 or more; got ${roundSpp}`);
+    let perSubmit = 1;
+    let dispatches = 0;
+    let totalSteps = 0;
+    let violation = null;
+    let cur = 0;
+    let stepsNow = steps;
+    const tStart = performance.now();
+    let first = true;
+    while (base < spp && !signal?.aborted) {
+      const thisRound = Math.min(spp - base, perRound);
+      const tickets = pixels * thisRound;
+      ints[7] = tickets;
+      ints[24] = base;
+      ints[3] = stepsNow;
+      d.queue.writeBuffer(this.paramsBuf, 0, params);
+      if (!first) {
+        // Every lane is at rest (PT_DONE) and the counter past its end:
+        // both start again from zero. The film goes on.
+        const enc = d.createCommandEncoder();
+        enc.clearBuffer(laneBufs[cur]);
+        enc.clearBuffer(status);
+        d.queue.submit([enc.finish()]);
+      }
+      first = false;
+      let stepped = lanes;
+      let spareLanes = 0;
+      let got = 0;
+      let roundSteps = 0;
+      while (got < tickets) {
+        const t0 = performance.now();
+        const enc = d.createCommandEncoder({ label: "pathtrace-batch" });
+        const cp = enc.beginComputePass();
+        cp.setPipeline(this.stepPipeline);
+        cp.setBindGroup(0, sceneGroup);
+        cp.setBindGroup(1, this.emptyGroup);
+        cp.setBindGroup(2, pathGroups[cur]);
+        for (let k = 0; k < perSubmit; k++) {
+          cp.dispatchWorkgroups(Math.ceil(stepped / WORKGROUP), 1, 1);
+        }
+        cp.end();
+        enc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
+        d.queue.submit([enc.finish()]);
+        const words = await readStatus();
+        const resting = words[1];
+        got = words[2];
+        roundSteps = words[4] + words[5] * 2 ** 32;
+        if (words[6] && violation === null) {
+          const v = new Float32Array(words.buffer, 4 * STATUS_WORDS, VIOLATION_WORDS);
+          violation = Object.fromEntries(VIOLATION_FIELDS.map((k, i) => [k, v[i]]));
+        }
+        dispatches += perSubmit;
+        const took = (performance.now() - t0) / 1000;
+        onProgress?.({ samples: pixels * base + got, total,
+                       seconds: (performance.now() - tStart) / 1000 });
+        if (signal?.aborted) break;
+        // The batch to the budget: more dispatches, or fewer rounds in each
+        // where one alone is over it. Neither changes a sample.
+        perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
+                                                 Math.max(took, 1e-4)), 1), 4096);
+        if (perSubmit === 1 && took > 2 * budgetS && stepsNow > 1) {
+          stepsNow = Math.max(1, Math.floor(stepsNow * budgetS / took));
+          ints[3] = stepsNow;
+          d.queue.writeBuffer(this.paramsBuf, 0, params);
+        }
+        // The tail: pack the lanes in flight into the other buffer and step
+        // only those.
+        const flying = lanes + spareLanes - resting;
+        if (got < tickets && stepped > PACK_FLOOR && flying <= PACK_SHARE * stepped) {
+          d.queue.writeBuffer(status, 12, new Uint32Array([0]));
+          const penc = d.createCommandEncoder({ label: "pathtrace-pack" });
+          penc.clearBuffer(laneBufs[1 - cur]);
+          const pp = penc.beginComputePass();
+          pp.setPipeline(this.packPipeline);
+          pp.setBindGroup(0, sceneGroup);
+          pp.setBindGroup(1, this.emptyGroup);
+          pp.setBindGroup(2, packGroups[cur]);
+          pp.dispatchWorkgroups(Math.ceil(stepped / WORKGROUP), 1, 1);
+          pp.end();
+          penc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
+          d.queue.submit([penc.finish()]);
+          const packed = (await readStatus())[3];
+          if (packed !== flying) {
+            throw new Error(`packed ${packed} lanes where ${flying} were in flight`);
+          }
+          cur = 1 - cur;
+          // The last workgroup's lanes past the packed ones are zero, PT_NEW:
+          // each finds the tickets gone and is one more lane at rest.
+          stepped = Math.ceil(packed / WORKGROUP) * WORKGROUP;
+          spareLanes += stepped - packed;
+        }
+      }
+      totalSteps += roundSteps;
+      if (got < tickets) break;           // stopped part way through
+      base += thisRound;
+      keep();
+      if (onCheckpoint && base < spp) {
+        onCheckpoint({ film: new Uint32Array(await this._read(film)), base,
+                       spp, key });
+      }
+    }
+    const seconds = (performance.now() - tStart) / 1000;
+    const complete = base === spp;
+    // What the result holds: every sample, or the last round's end before a
+    // stop, or nothing where no round ended.
+    const from = complete ? film : saved;
+    const words = base > 0 ? new Uint32Array(await this._read(from)) : null;
+    retireAfterSubmittedWork(d, ...temporary);
+    return {
+      ...(words ? resolveFilm(words, pixels, scale) : {}),
+      film: words, spp: base, complete, width: w, height: h, scale, violation,
+      seconds, dispatches, steps: totalSteps, lanes, uniforms, params,
+      checkpoint: !complete && words ? { film: words, base, spp, key } : null,
+    };
+  }
+
+  destroy() {
+    const live = [this.field?.majorants, this.guide?.buffer, this.uniformBuf,
+                  this.paramsBuf, this.dummy3d, this.dummy2d, this.dummyBuf,
+                  ...(this.phase ? this.phase.buffers.values() : [])];
+    retireAfterSubmittedWork(this.device, ...live);
+  }
+}
+
+/** What a checkpoint must match to be carried on: the uniform block, and
+ *  the parameters but for the round's tickets, its first sample and the
+ *  rounds a dispatch takes (words 7, 24 and 3), which change no sample. */
+export function checkpointKey(uniforms, params) {
+  const p = new Uint32Array(params.buffer.slice(params.byteOffset,
+                                                params.byteOffset + params.byteLength));
+  p[3] = 0;
+  p[7] = 0;
+  p[24] = 0;
+  const u = new Uint32Array(uniforms.buffer, uniforms.byteOffset,
+                            uniforms.byteLength / 4);
+  return `${Array.from(u).join(",")};${Array.from(p).join(",")}`;
+}
+
+/**
+ * The film's words as pathtracer.py reads them: per pixel the mean radiance
+ * (three channels, times `scale`), the samples, the standard error of the
+ * mean luminance, and the counts. Flat arrays in pixel order.
+ */
+export function resolveFilm(words, pixels, scale) {
+  const mean = new Float64Array(pixels * 3);
+  const samples = new Uint32Array(pixels);
+  const luminanceSe = new Float64Array(pixels);
+  const scatterings = new Float64Array(pixels);
+  const pathTentatives = new Float64Array(pixels);
+  const shadowTentatives = new Float64Array(pixels);
+  let violations = 0;
+  for (let p = 0; p < pixels; p++) {
+    const o = p * PIXEL_WORDS;
+    const wide = (k) => words[o + k] + words[o + k + 1] * 2 ** 32;
+    const n = words[o + 8];
+    samples[p] = n;
+    let lum = 0;
+    for (let c = 0; c < 3; c++) {
+      const m = wide(2 * c) / RADIANCE_UNITS / n;
+      mean[3 * p + c] = m * scale;
+      lum += m * LUM[c];
+    }
+    const variance = Math.max(wide(6) / SQUARE_UNITS / n - lum * lum, 0.0) *
+                     n / Math.max(n - 1, 1);
+    luminanceSe[p] = Math.sqrt(variance / n) * scale;
+    scatterings[p] = wide(9);
+    pathTentatives[p] = wide(11);
+    shadowTentatives[p] = wide(13);
+    violations += words[o + 15];
+  }
+  return { mean, samples, luminanceSe, scatterings, pathTentatives,
+           shadowTentatives, violations };
+}

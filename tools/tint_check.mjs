@@ -102,6 +102,18 @@ const setup = `(async () => {
   const P = await import(base + "reproject.js");
   jobs.push({ label: "resolve + shader/math.wgsl",
               code: () => P.resolveShader(loaded.math) });
+  // The path tracer's two compute programs, joined as pathtracer.js joins
+  // them, for a boxed and a tiled field.
+  const T = await import(base + "pathtracer.js");
+  const tracer = await T.loadTracerSources(new URL("shader/", base));
+  for (const periodic of onOff) {
+    const spec = { periodic, nested: false, lightCache: false };
+    const tag = periodic ? " periodic" : "";
+    jobs.push({ label: "pathtrace" + tag,
+                code: () => S.specializeShader(tracer.tracer, spec) });
+    jobs.push({ label: "bricks" + tag,
+                code: () => S.specializeShader(tracer.bricks, spec) });
+  }
   const run = async (i) => {
     const { label, code } = jobs[i];
     device.pushErrorScope("validation");
