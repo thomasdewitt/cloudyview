@@ -83,7 +83,7 @@ export class Viewer {
     // the user twice in the first second. A setting the user has touched is
     // theirs from then on and no tier change moves it again.
     this._byHand = new Set();
-    this.beholdQuality = K.DEFAULT_BEHOLD_QUALITY;
+    this.beholdSpp = K.DEFAULT_BEHOLD_SPP;
     this.beholdField = "outer";   // "outer" or "nest": behold renders one
     // witness is the default because it reproduces this exact view — nests,
     // wrap and image settings — where behold path-traces one bare field.

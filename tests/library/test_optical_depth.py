@@ -143,8 +143,9 @@ def test_behold_ice_fraction_is_extinction_weighted():
     with lwc = iwc, that is k_ice / (k_liq + k_ice) ~ 0.36 at the standard
     effective radii, not the 0.5 a mass weighting gives.
     """
-    from cloudyview.behold import _prepare_extinction
+    from cloudyview.behold import _even_cloud
     from cloudyview.field import CloudField
+    from cloudyview.witness import _field_level
 
     n = 4
     coords = np.arange(n, dtype=np.float64) * 100.0
@@ -153,7 +154,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
         iwc=np.full((n, n, n), 1.0, dtype=np.float32),
         x=coords, y=coords, z=coords + 1000.0)
 
-    _, ice_fraction, _, _, _, _ = _prepare_extinction(field)
+    _, ice_fraction, _ = _even_cloud(field, _field_level(field, "single"), 0.8)
     k_liq = float(liquid_mass_extinction(10.0))
     k_ice = float(ice_mass_extinction(30.0))
     expected = k_ice / (k_liq + k_ice)

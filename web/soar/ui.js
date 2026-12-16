@@ -992,11 +992,6 @@ export class UI {
       // witness drives the same WGSL as this view, so nothing is absent
       // from its frame and no outer/nest choice exists to offer; behold
       // needs its caveats and its outer/nest choice.
-      if (app.renderer.periodic && app.viewSpansDomainEdge()) {
-        m.append(el("div", "row",
-          "This view spans a domain edge. behold does not tile, so its " +
-          "frame will differ from what you see here."));
-      }
       if (app.scene?.nested) {
         // Two fields on screen and behold renders one, so which is wanted
         // cannot be read off the view — the camera sees both.
@@ -1010,9 +1005,9 @@ export class UI {
           (v) => { app.beholdField = v; this.open("terminal"); }));
       }
       m.append(segmented(
-        K.BEHOLD_QUALITY_ROWS.map(([label, value]) => [label, value]),
-        (v) => v === app.beholdQuality,
-        (v) => { app.beholdQuality = v; this.open("terminal"); }));
+        K.BEHOLD_SPP_CHOICES.map((n) => [`${n} samples`, n]),
+        (v) => v === app.beholdSpp,
+        (v) => { app.beholdSpp = v; this.open("terminal"); }));
     }
 
     const command = app.terminalRenderer === "witness"

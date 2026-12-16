@@ -1152,14 +1152,10 @@ export const CAPTURE_SIZE_PRESETS = [
 export const DEFAULT_VIDEO_FPS = 60.0;
 export const VIDEO_FPS_LIMITS = [12.0, 120.0];
 
-export const BEHOLD_QUALITY_ROWS = [
-  ["Min", "min", "fast preview"],
-  ["Low", "low", "draft"],
-  ["Medium", "medium", "balanced"],
-  ["High", "high", "~1 h"],
-  ["Max", "max", "overnight"],
-];
-export const DEFAULT_BEHOLD_QUALITY = "high";
+// Samples per pixel the behold command asks for. Noise falls as one over the
+// square root: each of these is half as noisy as the one before.
+export const BEHOLD_SPP_CHOICES = [64, 256, 1024, 4096];
+export const DEFAULT_BEHOLD_SPP = 1024;
 
 // --- extinction (optical_depth.py) ---------------------------------------
 //

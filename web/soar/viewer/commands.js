@@ -5,7 +5,6 @@
 
 import * as K from "../constants.js";
 import { cameraBasis, worldToRelative } from "../camera.js";
-import { viewSpansDomainEdge } from "../field.js";
 
 export const commands = {
   /**
@@ -134,16 +133,6 @@ export const commands = {
     };
   },
 
-  /** True when the view sees wrapped copies — behold's volume does not tile. */
-  viewSpansDomainEdge() {
-    return viewSpansDomainEdge(
-      this.camera.position,
-      cameraBasis(this.camera.azimuth, this.camera.elevation),
-      this.camera.fov,
-      this.canvas.width / this.canvas.height,
-      this.scene.bmin, this.scene.bmax);
-  },
-
   /** Group name of the nested level, for the menu and the behold command. */
   get nestName() {
     return this.scene?.nestGroup ?? null;
@@ -265,7 +254,7 @@ export const commands = {
     // path here is a name to be completed in the terminal, not a path.
     const source = this.scene.sourceName ?? "<your-file.nc>";
     return [
-      "behold", q(source), this.beholdQuality, "--gpu",
+      "behold", q(source), "--spp", String(this.beholdSpp),
       ...(group ? ["--group", q(group)] : []),
       ...this._selectionFlags(q),
       "--camera-position", n(rel[0]), n(rel[1]), n(rel[2]),
@@ -274,6 +263,7 @@ export const commands = {
       "--fov", n(this.camera.fov),
       "--sun-azimuth", n(this.sunAzimuth),
       "--sun-elevation", n(this.sunElevation),
+      ...(this.renderer.periodic ? ["--periodic"] : []),
     ].join(" ");
   },
 

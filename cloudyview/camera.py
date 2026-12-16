@@ -8,9 +8,8 @@
   180 south, 270 west (clockwise from north). Sun angles use the same
   convention.
 - `elevation` is degrees above the horizon (0 horizon, 90 zenith, -90 nadir).
-- `fov` is the HORIZONTAL field of view in degrees, in all three renderers
-  (behold's is Mitsuba's `fov_axis="x"`). The vertical half-angle is
-  atan(tan(fov/2) / aspect).
+- `fov` is the HORIZONTAL field of view in degrees, in every renderer.
+  The vertical half-angle is atan(tan(fov/2) / aspect).
 """
 
 from dataclasses import dataclass

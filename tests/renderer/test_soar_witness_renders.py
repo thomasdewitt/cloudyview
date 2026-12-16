@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 # wgpu drives the renderer; skip (don't fail) when it isn't installed, so a
-# Mitsuba-only checkout still runs the rest of the suite.
+# checkout without it still runs the rest of the suite.
 pytest.importorskip("wgpu")
 
 import cloudyview as cv

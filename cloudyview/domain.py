@@ -2,8 +2,7 @@
 Shared domain geometry for CloudyView renderers.
 
 Computes physical domain dimensions and aspect ratios from coordinate arrays,
-handling non-uniform vertical spacing correctly. behold (Mitsuba path tracing)
-builds its scene from it.
+handling non-uniform vertical spacing correctly.
 """
 
 from dataclasses import dataclass
