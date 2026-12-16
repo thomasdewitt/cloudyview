@@ -1,0 +1,789 @@
+"""witness's light bake: the scalar flux of scattered light in every cell of a
+cloud field, by a Monte Carlo walk of photons from the sun and the sky, on
+the GPU (shader/lightbake.wgsl, whose head says how).
+
+One bake serves every image of its field under its sun: the march
+(lightmarch.py) reads the flux, scattered evenly over 4 pi, and adds the
+first scattering of the sun's beam exactly. So the flux kept here leaves out
+the sun's unscattered beam.
+
+    field = FieldOnDevice(sigma, bmin=..., bmax=..., periodic=...)
+    light = LightBaker(field).bake(sun_azimuth=..., sun_elevation=...,
+                                   sun_irradiance=..., sky=..., liquid=...)
+    light.save("cloud.light.npz")
+    BakedLight.load("cloud.light.npz").require(field.fingerprint, ...)
+
+A BakedLight knows the field (a fingerprint of the field as the GPU holds
+it) and the sun it was made for, and require() raises when either differs.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import math
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Sequence
+
+import numpy as np
+
+from .. import scattering
+from . import shader
+from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
+from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
+
+# The tally's cell, in voxels a side (the majorant grid's brick).
+CELL_VOXELS = 4
+LANE_NBYTES = 96
+PARAMS_NBYTES = 128
+STATUS_NBYTES = 48
+WORKGROUP = 64
+# Threads of a per-cell pass per row of its dispatch (LB_ROW).
+ROW = 1 << 21
+DEFAULT_LANES = 1 << 20
+# Events a lane takes per dispatch.
+STEPS = 32
+# A round's tickets: the counter, past its end by up to a lane each, stays
+# in 32 bits.
+MAX_ROUND_PHOTONS = 1 << 31
+SUBMIT_BUDGET_S = 0.25
+PACK_SHARE = 0.5
+PACK_FLOOR = 4096
+REACH_CAP = 32
+# The counters' fixed point: lb.unit is set so that a cell whose scalar flux
+# is UNIT_HEADROOM times the source's reference irradiance (a deep, bright
+# cloud's is a few) reaches UNIT_TARGET in a round, a sixteenth of the
+# counters' range. A round whose largest counter passes UNIT_CEILING lowers
+# the unit for the next; a counter that wraps raises.
+UNIT_HEADROOM = 16.0
+UNIT_TARGET = 2.0 ** 28
+UNIT_CEILING = 2.0 ** 30
+# The optical depth toward the sun: one texel per this many voxels a side
+# (the light cache's divisor), marched at this many voxels a step.
+LUM = np.array((0.2126, 0.7152, 0.0722))
+SOURCES = ("sun", "sky")
+FORMAT = 1
+
+
+def field_fingerprint_start(shape, bmin, bmax, periodic: bool):
+    """The hash a field's fingerprint grows from: its shape, box and
+    tiling. FieldOnDevice adds the field's bytes as it uploads them."""
+    h = hashlib.sha256()
+    h.update(json.dumps({"shape": [int(v) for v in shape],
+                         "bmin": [float(v) for v in bmin],
+                         "bmax": [float(v) for v in bmax],
+                         "periodic": bool(periodic)},
+                        sort_keys=True).encode())
+    return h
+
+
+class FieldOnDevice:
+    """A field on the GPU as the bake and the march read it: the extinction
+    in half precision, the ice's share in eight bits, the box. Its
+    fingerprint is a hash of exactly those, taken as they are uploaded."""
+
+    def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
+                 bmax: Sequence[float], periodic: bool,
+                 ice_fraction: Optional[np.ndarray] = None, device=None):
+        import wgpu                                    # local: GPU only on use
+        self.wgpu = wgpu
+        if device is None:
+            adapter = wgpu.gpu.request_adapter_sync(
+                power_preference="high-performance")
+            device = adapter.request_device_sync(required_limits={
+                "max-storage-buffer-binding-size":
+                    adapter.limits["max-storage-buffer-binding-size"],
+                "max-buffer-size": adapter.limits["max-buffer-size"]})
+        self.device = d = device
+        self.periodic = bool(periodic)
+        sigma = np.asarray(sigma)
+        if sigma.ndim != 3:
+            raise ValueError("the extinction field is (nx, ny, nz)")
+        nx, ny, nz = self.shape = tuple(int(v) for v in sigma.shape)
+        self.bmin = tuple(float(v) for v in bmin)
+        self.bmax = tuple(float(v) for v in bmax)
+        if not all(b > a for a, b in zip(self.bmin, self.bmax)):
+            raise ValueError("bmax must exceed bmin on every axis")
+        limit = d.limits.get("max-texture-dimension-3d", 2048)
+        if max(self.shape) > limit:
+            raise ValueError(f"Volume {nx}x{ny}x{nz} exceeds this device's "
+                             f"3D texture limit of {limit} on one axis.")
+        digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
+                                         self.periodic)
+        self.vol_tex = d.create_texture(
+            size=(nz, ny, nx), dimension="3d", format="r16float",
+            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        step = max(1, (1 << 24) // max(1, ny * nz))
+        for i0 in range(0, nx, step):
+            slab = np.ascontiguousarray(sigma[i0:i0 + step], dtype=np.float16)
+            if not np.all(np.isfinite(slab)) or np.any(slab < 0):
+                raise ValueError("the extinction field must be finite and "
+                                 "non-negative in half precision")
+            digest.update(slab.tobytes())
+            d.queue.write_texture(
+                {"texture": self.vol_tex, "origin": (0, 0, i0)}, slab,
+                {"bytes_per_row": nz * 2, "rows_per_image": ny},
+                (nz, ny, slab.shape[0]))
+        self.ice_tex = None
+        digest.update(b"ice" if ice_fraction is not None else b"no ice")
+        if ice_fraction is not None:
+            ice = np.asarray(ice_fraction)
+            if ice.shape != sigma.shape:
+                raise ValueError("the ice fraction has the field's shape")
+            self.ice_tex = d.create_texture(
+                size=(nz, ny, nx), dimension="3d", format="r8unorm",
+                usage=(wgpu.TextureUsage.TEXTURE_BINDING
+                       | wgpu.TextureUsage.COPY_DST))
+            for i0 in range(0, nx, step):
+                part = ice[i0:i0 + step].astype(np.float32)
+                if not (np.all(np.isfinite(part)) and part.min() >= 0
+                        and part.max() <= 1):
+                    raise ValueError("an ice fraction lies in [0, 1]")
+                slab = np.ascontiguousarray(
+                    np.rint(part * np.float32(255.0)).astype(np.uint8))
+                digest.update(slab.tobytes())
+                d.queue.write_texture(
+                    {"texture": self.ice_tex, "origin": (0, 0, i0)}, slab,
+                    {"bytes_per_row": nz, "rows_per_image": ny},
+                    (nz, ny, slab.shape[0]))
+        self.fingerprint = digest.hexdigest()
+        self.voxel = tuple((b - a) / n for a, b, n in
+                           zip(self.bmin, self.bmax, self.shape))
+
+        linear = {"mag_filter": "linear", "min_filter": "linear"}
+        self.clamp_sampler = d.create_sampler(
+            address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
+            address_mode_w="clamp-to-edge", **linear)
+        # The field's sampler in a tiled domain: the texture's u is the
+        # field's z, which does not repeat.
+        self.wrap_sampler = d.create_sampler(
+            address_mode_u="clamp-to-edge", address_mode_v="repeat",
+            address_mode_w="repeat", **linear)
+        self.dummy_3d = self.texture((1, 1, 1), "3d", "r16float",
+                                     np.zeros(1, np.float16), 2)
+        self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
+                                     np.zeros(4, np.float16), 8)
+        vis = wgpu.ShaderStage.COMPUTE
+        tex3d = {"sample_type": "float", "view_dimension": "3d"}
+        # Group 0 as uniforms.wgsl declares it.
+        self.scene_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 1, "visibility": vis, "texture": tex3d},
+            {"binding": 2, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 3, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "2d"}},
+            {"binding": 4, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 5, "visibility": vis, "texture": tex3d},
+            {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 7, "visibility": vis, "texture": tex3d},
+            {"binding": 8, "visibility": vis, "texture": tex3d},
+        ])
+        self.empty_layout = d.create_bind_group_layout(entries=[])
+        self.empty_group = d.create_bind_group(layout=self.empty_layout,
+                                               entries=[])
+        self.uniform_buf = d.create_buffer(
+            size=UNIFORM_NBYTES,
+            usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+
+    def texture(self, size, dimension, fmt, data, bytes_per_row):
+        tex = self.device.create_texture(
+            size=size, dimension=dimension, format=fmt,
+            usage=(self.wgpu.TextureUsage.TEXTURE_BINDING
+                   | self.wgpu.TextureUsage.COPY_DST))
+        self.device.queue.write_texture(
+            {"texture": tex}, data,
+            {"bytes_per_row": bytes_per_row, "rows_per_image": size[1]}, size)
+        return tex
+
+    def scene_state(self) -> SceneState:
+        """The uniform block's field rows: the box (the steps are soar's,
+        which witness's programs do not read)."""
+        small = min(self.voxel)
+        return SceneState(bmin=list(self.bmin), bmax=list(self.bmax),
+                          dt_view=0.5 * small, dt_light=0.5 * small,
+                          periodic=self.periodic, ocean_enabled=False)
+
+    def write_uniforms(self, sun_azimuth: float, sun_elevation: float,
+                       view: Optional[ViewState] = None) -> None:
+        if view is None:
+            view = ViewState(
+                camera_position=list(self.bmin), azimuth=0.0, elevation=0.0,
+                fov=40.0, output_size=(64, 64), render_size=(64, 64),
+                sun_azimuth=float(sun_azimuth),
+                sun_elevation=float(sun_elevation))
+        self.device.queue.write_buffer(
+            self.uniform_buf, 0,
+            pack_uniforms(self.scene_state(), view).tobytes())
+
+    def scene_group(self, light_tau=None):
+        """Group 0: the uniform block, the field, the ice, and the optical
+        depth toward the sun at binding 7 when given."""
+        return self.device.create_bind_group(
+            layout=self.scene_layout, entries=[
+                {"binding": 0, "resource": {"buffer": self.uniform_buf,
+                                            "offset": 0,
+                                            "size": UNIFORM_NBYTES}},
+                {"binding": 1, "resource": self.vol_tex.create_view()},
+                {"binding": 2, "resource": self.clamp_sampler},
+                {"binding": 3, "resource": self.dummy_2d.create_view()},
+                {"binding": 4, "resource": self.clamp_sampler},
+                {"binding": 5, "resource": self.dummy_3d.create_view()},
+                {"binding": 6, "resource": self.wrap_sampler},
+                {"binding": 7, "resource": (light_tau or self.dummy_3d
+                                            ).create_view()},
+                {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
+                                            ).create_view()},
+            ])
+
+
+def sun_direction(azimuth_deg: float, elevation_deg: float) -> np.ndarray:
+    """The unit vector toward the sun: azimuth from +y (north) toward +x
+    (east), elevation above the horizon."""
+    az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+    return np.array((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el),
+                     math.sin(el)))
+
+
+def require_normalised(p, name: str) -> None:
+    """Raise unless each channel of `p` integrates to 1 over the sphere, in
+    the reading the GPU's tables use (linear in the cosine between nodes).
+    Sampling would not notice a table that integrates to 4 pi; evaluating
+    it, and its asymmetry, would."""
+    total = scattering.sphere_integral(p.one_minus_mu, p.values)
+    if np.any(np.abs(total - 1.0) > 1e-4):
+        raise ValueError(f"the {name} phase function integrates to {total} "
+                         f"over the sphere, not 1")
+
+
+def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
+    """A hash of what the cloud scatters with: the tables as the GPU reads
+    them and the albedos."""
+    h = hashlib.sha256(buffer.tobytes())
+    for p in (liquid, ice):
+        h.update(b"none" if p is None else
+                 np.asarray(p.coalbedo, np.float64).tobytes())
+    return h.hexdigest()
+
+
+@dataclass
+class BakedLight:
+    """The scalar flux of scattered light per cell and channel, from the sun
+    (without its unscattered beam) and from the sky, in the units of the
+    sun's irradiance (radiance.SUN_IRRADIANCE's W m^-2 um^-1 by default);
+    and what it was made for.
+
+    Arrays are (cx, cy, cz[, 3]) over cells of `cell_voxels` voxels a side,
+    cell k of an axis covering voxels [k c, (k + 1) c). `*_se` is the
+    standard error of each cell's luminance, from the spread between
+    rounds. `complete` is False for cells whose flux the walk left
+    incomplete (two or more cells from any cloud; shader/lightbake.wgsl);
+    the march reads none of them.
+    """
+    sun: np.ndarray
+    sun_se: np.ndarray
+    sky: Optional[np.ndarray]
+    sky_se: Optional[np.ndarray]
+    complete: np.ndarray
+    cell_voxels: int
+    shape: tuple
+    bmin: tuple
+    bmax: tuple
+    periodic: bool
+    fingerprint: str
+    sun_azimuth: float
+    sun_elevation: float
+    sun_half_angle_deg: float
+    sun_irradiance: tuple
+    sky_fingerprint: Optional[str]
+    phase: str
+    photons: dict
+    stats: dict
+
+    def require(self, fingerprint: str, sun_azimuth: float,
+                sun_elevation: float) -> None:
+        """Raise unless this light was baked for this field and this sun."""
+        if fingerprint != self.fingerprint:
+            raise ValueError(
+                "this light was baked for another field (or another box, "
+                "tiling or ice fraction): fingerprint "
+                f"{self.fingerprint[:12]}..., the field's {fingerprint[:12]}...")
+        if (abs(float(sun_azimuth) - self.sun_azimuth) > 1e-6
+                or abs(float(sun_elevation) - self.sun_elevation) > 1e-6):
+            raise ValueError(
+                f"this light was baked for the sun at azimuth "
+                f"{self.sun_azimuth} deg, elevation {self.sun_elevation} deg; "
+                f"asked for {sun_azimuth}, {sun_elevation}")
+
+    def save(self, path) -> None:
+        """An .npz of the arrays and a JSON header of everything else."""
+        head = {k: v for k, v in dataclasses.asdict(self).items()
+                if not isinstance(v, np.ndarray) and v is not None}
+        head["format"] = FORMAT
+        arrays = {"sun": self.sun, "sun_se": self.sun_se,
+                  "complete": self.complete,
+                  "header": np.frombuffer(json.dumps(head).encode(), np.uint8)}
+        if self.sky is not None:
+            arrays["sky"] = self.sky
+            arrays["sky_se"] = self.sky_se
+        with open(path, "wb") as f:
+            np.savez(f, **arrays)
+
+    @classmethod
+    def load(cls, path) -> "BakedLight":
+        with np.load(path) as z:
+            head = json.loads(z["header"].tobytes().decode())
+            if head.pop("format", None) != FORMAT:
+                raise ValueError(f"{path} is not a format-{FORMAT} light bake")
+            sky = z["sky"] if "sky" in z else None
+            sky_se = z["sky_se"] if "sky_se" in z else None
+            return cls(sun=z["sun"], sun_se=z["sun_se"], sky=sky,
+                       sky_se=sky_se, complete=z["complete"],
+                       shape=tuple(head.pop("shape")),
+                       bmin=tuple(head.pop("bmin")),
+                       bmax=tuple(head.pop("bmax")),
+                       sun_irradiance=tuple(head.pop("sun_irradiance")),
+                       sky_fingerprint=head.pop("sky_fingerprint", None),
+                       **head)
+
+    def total(self) -> np.ndarray:
+        """The sun's flux and the sky's, summed."""
+        return self.sun if self.sky is None else self.sun + self.sky
+
+
+class LightBaker:
+    """The bake's pipelines on a FieldOnDevice, and its majorant grid."""
+
+    def __init__(self, field: FieldOnDevice, *,
+                 cell_voxels: int = CELL_VOXELS):
+        self.field = f = field
+        wgpu, d = f.wgpu, f.device
+        self.wgpu, self.device = wgpu, d
+        nx, ny, nz = f.shape
+        c = int(cell_voxels)
+        if c < 1:
+            raise ValueError(f"cell_voxels is at least 1; got {cell_voxels}")
+        if f.periodic and (nx % c or ny % c):
+            raise ValueError(f"a tiled field's cells must tile its sides: "
+                             f"{nx} x {ny} voxels are not whole cells of {c}")
+        self.cell_voxels = c
+        self.cell_dims = (-(-nx // c), -(-ny // c), -(-nz // c))
+        self.cells = int(np.prod(self.cell_dims))
+        if self.cells * 4 > d.limits["max-storage-buffer-binding-size"]:
+            raise ValueError(f"{self.cells} cells need more than this "
+                             f"device's largest storage binding per channel")
+        self.cell_size = tuple(v * c for v in f.voxel)
+        self.module = d.create_shader_module(code=shader.specialize(
+            shader.assemble_transport("lightbake.wgsl"),
+            periodic=f.periodic, nested=False))
+
+        vis = wgpu.ShaderStage.COMPUTE
+        uni = {"type": "uniform"}
+        rw = {"type": "storage"}
+        ro = {"type": "read-only-storage"}
+
+        def layout(*entries):
+            return d.create_bind_group_layout(entries=[
+                {"binding": b, "visibility": vis, **kind}
+                for b, kind in entries])
+
+        self.layouts = {
+            "lb_step": layout(
+                (0, {"buffer": uni}), (1, {"buffer": rw}), (2, {"buffer": rw}),
+                (3, {"buffer": rw}), (4, {"buffer": rw}), (5, {"buffer": rw}),
+                (6, {"buffer": rw}), (7, {"buffer": ro}),
+                (8, {"texture": {"sample_type": "float",
+                                 "view_dimension": "2d"}}),
+                (9, {"sampler": {"type": "filtering"}})),
+            "lb_pack": layout((2, {"buffer": rw}), (3, {"buffer": rw}),
+                              (16, {"buffer": rw})),
+            "lb_fold": layout(
+                (0, {"buffer": uni}), (3, {"buffer": rw}), (4, {"buffer": rw}),
+                (5, {"buffer": rw}), (6, {"buffer": rw}), (10, {"buffer": rw}),
+                (11, {"buffer": rw}), (12, {"buffer": rw}),
+                (13, {"buffer": rw})),
+            "lb_brick_max": layout((0, {"buffer": uni}), (1, {"buffer": rw}),
+                                   (15, {"buffer": rw})),
+            "lb_reach": layout((0, {"buffer": uni}), (14, {"buffer": rw}),
+                               (15, {"buffer": rw})),
+            "lb_reach_finish": layout((0, {"buffer": uni}),
+                                      (1, {"buffer": rw}),
+                                      (14, {"buffer": rw})),
+        }
+        self.pipelines = {
+            name: d.create_compute_pipeline(
+                layout=d.create_pipeline_layout(bind_group_layouts=[
+                    f.scene_layout, f.empty_layout, lay]),
+                compute={"module": self.module, "entry_point": name})
+            for name, lay in self.layouts.items()}
+
+        self.params_buf = d.create_buffer(
+            size=PARAMS_NBYTES,
+            usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.sky_sampler = d.create_sampler(
+            address_mode_u="repeat", address_mode_v="clamp-to-edge",
+            mag_filter="linear", min_filter="linear")
+        storage = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
+                   | wgpu.BufferUsage.COPY_DST)
+        self.storage_usage = storage
+        self.majorant_buf = d.create_buffer(size=self.cells * 4, usage=storage)
+        # Reading it waits for the device (on_submitted_work_done_sync is
+        # broken in this wgpu-py).
+        self._fence = d.create_buffer(size=4, usage=storage)
+        self.empty_fraction = None
+        self._build_majorants()
+
+    # -- plumbing -----------------------------------------------------------
+
+    def _params(self) -> np.ndarray:
+        """A parameter block with the field's rows filled."""
+        p = np.zeros(PARAMS_NBYTES // 4, np.float32)
+        ints = p.view(np.uint32)
+        ints[0:3] = self.cell_dims
+        ints[3] = STEPS
+        p[4:7] = self.cell_size
+        ints[26] = self.cells
+        ints[28] = self.cell_voxels
+        return p
+
+    def _group(self, name, resources: dict):
+        entries = []
+        for b, res in resources.items():
+            if isinstance(res, self.wgpu.GPUBuffer):
+                res = {"buffer": res, "offset": 0, "size": res.size}
+            elif isinstance(res, self.wgpu.GPUTexture):
+                res = res.create_view()
+            entries.append({"binding": b, "resource": res})
+        return self.device.create_bind_group(layout=self.layouts[name],
+                                             entries=entries)
+
+    def _per_cell(self, enc, name, group, scene_group):
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(self.pipelines[name])
+        cp.set_bind_group(0, scene_group)
+        cp.set_bind_group(1, self.field.empty_group)
+        cp.set_bind_group(2, group)
+        cp.dispatch_workgroups(math.ceil(min(self.cells, ROW) / WORKGROUP),
+                               math.ceil(self.cells / ROW), 1)
+        cp.end()
+
+    def _write_params(self, p: np.ndarray) -> None:
+        self.device.queue.write_buffer(self.params_buf, 0, p.tobytes())
+
+    def _wait(self) -> None:
+        """Return when the device has finished what was submitted."""
+        self.device.queue.read_buffer(self._fence)
+
+    def _read(self, buf, dtype) -> np.ndarray:
+        return np.frombuffer(self.device.queue.read_buffer(buf), dtype)
+
+    # -- the majorant grid --------------------------------------------------
+
+    def _build_majorants(self) -> None:
+        """Each cell's majorant, or minus its empty reach (the head of
+        shader/lightbake.wgsl), from the field's texture."""
+        d, f = self.device, self.field
+        f.write_uniforms(0.0, 45.0)
+        scene = f.scene_group()
+        a = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
+        b = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
+        p = self._params()
+        self._write_params(p)
+        enc = d.create_command_encoder()
+        self._per_cell(enc, "lb_brick_max", self._group(
+            "lb_brick_max", {0: self.params_buf, 1: self.majorant_buf, 15: a}),
+            scene)
+        d.queue.submit([enc.finish()])
+        src, dst = a, b
+        for axis in range(3):
+            p.view(np.uint32)[29] = axis
+            self._write_params(p)
+            enc = d.create_command_encoder()
+            self._per_cell(enc, "lb_reach", self._group(
+                "lb_reach", {0: self.params_buf, 14: src, 15: dst}), scene)
+            d.queue.submit([enc.finish()])
+            src, dst = dst, src
+        enc = d.create_command_encoder()
+        self._per_cell(enc, "lb_reach_finish", self._group(
+            "lb_reach_finish", {0: self.params_buf, 1: self.majorant_buf,
+                                14: src}), scene)
+        d.queue.submit([enc.finish()])
+        self._wait()
+        a.destroy()
+        b.destroy()
+
+    def majorants(self) -> np.ndarray:
+        """The majorant grid as the walk reads it, (cx, cy, cz) float32: a
+        majorant (m^-1), or minus the empty reach."""
+        return self._read(self.majorant_buf, np.float32).reshape(
+            self.cell_dims).copy()
+
+    def cell_volumes(self) -> np.ndarray:
+        """Each cell's volume inside the box (m^3), (cx, cy, cz)."""
+        f = self.field
+        lengths = []
+        for k, n in enumerate(self.cell_dims):
+            lo = f.bmin[k] + np.arange(n) * self.cell_size[k]
+            hi = np.minimum(lo + self.cell_size[k], f.bmax[k])
+            lengths.append(hi - lo)
+        return (lengths[0][:, None, None] * lengths[1][None, :, None]
+                * lengths[2][None, None, :])
+
+    def _shadow_area(self, d: np.ndarray) -> float:
+        """The box's shadow on a plane normal to the beam direction d."""
+        ext = np.subtract(self.field.bmax, self.field.bmin)
+        faces = np.array((ext[1] * ext[2], ext[0] * ext[2], ext[0] * ext[1]))
+        if self.field.periodic:
+            return float(faces[2] * abs(d[2]))
+        return float(np.dot(faces, np.abs(d)))
+
+    def bake(self, *, sun_azimuth: float, sun_elevation: float,
+             sun_irradiance, liquid: "scattering.PhaseFunction",
+             ice: Optional["scattering.PhaseFunction"] = None,
+             sky: Optional[np.ndarray] = None,
+             photons: int = 1 << 26, sky_photons: Optional[int] = None,
+             rounds: int = 8, lanes: int = DEFAULT_LANES, seed: int = 0,
+             weight_roulette: float = 0.1,
+             sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
+             band0_only: bool = False, progress=None) -> BakedLight:
+        """Walk `photons` photons from the sun and `sky_photons` (default
+        the same) from the sky, in `rounds` rounds of equal size, and return
+        the flux they leave.
+
+        `sun_irradiance` is the sun's irradiance per channel on a plane
+        facing it; the flux comes out in its units. `sky` is the sky's
+        radiance over the upper hemisphere (PathTracer.set_sky's table), in
+        the same units per steradian; None bakes the sun alone. `liquid` and
+        `ice` are what the cloud scatters with; `ice` is needed by a field
+        with an ice fraction. `band0_only` (a test) tallies the sun's
+        unscattered beam instead, each photon ending at its first real
+        collision.
+        """
+        f, d, wgpu = self.field, self.device, self.wgpu
+        if rounds < 2:
+            raise ValueError("rounds is at least 2: the noise is their spread")
+        require_normalised(liquid, "liquid")
+        if ice is not None:
+            require_normalised(ice, "ice")
+        if f.periodic and sun_elevation <= 0:
+            raise ValueError("a tiled field needs the sun above the horizon")
+        if not isinstance(liquid, scattering.PhaseFunction):
+            raise TypeError("liquid is a scattering.PhaseFunction")
+        if f.ice_tex is not None and ice is None:
+            raise ValueError("the field has an ice fraction: give the ice's "
+                             "phase function")
+        e = np.asarray(sun_irradiance, np.float64)
+        if e.shape != (3,) or np.any(e < 0) or not np.all(np.isfinite(e)):
+            raise ValueError("sun_irradiance is three finite non-negative "
+                             "numbers")
+        sky_photons = photons if sky_photons is None else sky_photons
+        work = {"sun": int(photons)}
+        sky_tex, sky_fp = f.dummy_2d, None
+        if sky is not None and not band0_only:
+            table = np.asarray(sky, np.float64)
+            if table.ndim != 3 or table.shape[2] != 3 or table.shape[0] < 2:
+                raise ValueError("the sky table is (rows >= 2, columns, 3)")
+            if not np.all(np.isfinite(table)) or np.any(table < 0):
+                raise ValueError("the sky table must be finite and "
+                                 "non-negative")
+            texels = np.zeros(table.shape[:2] + (4,), np.float16)
+            texels[..., :3] = table
+            rows, cols = table.shape[:2]
+            sky_tex = f.texture((cols, rows, 1), "2d", "rgba16float", texels,
+                                cols * 8)
+            sky_fp = hashlib.sha256(texels.tobytes()).hexdigest()
+            work["sky"] = int(sky_photons)
+        for name, n in work.items():
+            if n < rounds or n % rounds:
+                raise ValueError(f"{name} photons ({n}) must be a positive "
+                                 f"multiple of rounds ({rounds})")
+            if n // rounds > MAX_ROUND_PHOTONS or n > 1 << 32:
+                raise ValueError(f"{name}: at most {MAX_ROUND_PHOTONS} "
+                                 f"photons a round and 2^32 in all")
+
+        tables = phase_buffer([liquid, ice])
+        phase_buf = d.create_buffer_with_data(
+            data=tables, usage=wgpu.BufferUsage.STORAGE)
+        f.write_uniforms(sun_azimuth, sun_elevation)
+        scene = f.scene_group()
+
+        toward = sun_direction(sun_azimuth, sun_elevation)
+        e_ref = float(e @ LUM)
+        if e_ref <= 0:
+            raise ValueError("the sun's irradiance has no luminance")
+        area = {"sun": self._shadow_area(-toward)}
+        ext = np.subtract(f.bmax, f.bmin)
+        area["sky"] = float(ext[0] * ext[1])
+        if area["sun"] <= 0:
+            raise ValueError("the sun casts no shadow of the box")
+        volumes = self.cell_volumes()
+        cell_volume = float(np.prod(self.cell_size))
+
+        p = self._params()
+        ints = p.view(np.uint32)
+        p[8:11] = e / e_ref
+        p[12:15] = 1.0 - np.asarray(liquid.coalbedo, np.float64)
+        ints[15] = seed
+        p[16:19] = (1.0 - np.asarray(ice.coalbedo, np.float64)
+                    if ice is not None else 0.0)
+        ints[20] = 1 if (f.ice_tex is not None) else 0
+        ints[21] = 1 if band0_only else 0
+        p[22] = weight_roulette
+        p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+        p[25] = 1.0 / (e_ref * area["sky"])
+        p[27] = area["sun"]
+
+        lanes = int(lanes)
+        lane_bufs = [d.create_buffer(size=lanes * LANE_NBYTES,
+                                     usage=self.storage_usage)
+                     for _ in range(2)]
+        status = d.create_buffer(size=STATUS_NBYTES, usage=self.storage_usage)
+        tally = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
+                 for _ in range(3)]
+        sums = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
+                for _ in range(4)]
+        step_groups = [self._group("lb_step", {
+            0: self.params_buf, 1: self.majorant_buf, 2: buf, 3: status,
+            4: tally[0], 5: tally[1], 6: tally[2], 7: phase_buf,
+            8: sky_tex, 9: self.sky_sampler}) for buf in lane_bufs]
+        pack_groups = [self._group("lb_pack", {
+            2: lane_bufs[k], 3: status, 16: lane_bufs[1 - k]})
+            for k in range(2)]
+        fold_group = self._group("lb_fold", {
+            0: self.params_buf, 3: status, 4: tally[0], 5: tally[1],
+            6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3]})
+
+        out, stats = {}, {"lanes": lanes, "cell_voxels": self.cell_voxels}
+        zero = np.zeros(1, np.uint32).tobytes()
+        try:
+            for source, total in work.items():
+                ints[19] = SOURCES.index(source)
+                per_round = total // rounds
+                # Integers per weight metre: a cell at UNIT_HEADROOM times
+                # the reference irradiance reaches UNIT_TARGET in a round.
+                # The sum a cell gets in a round is flux / E_ref x its volume
+                # x photons / the source's area, in weight metres.
+                unit = UNIT_TARGET / (UNIT_HEADROOM * cell_volume * per_round
+                                      / area[source])
+                units = []
+                enc = d.create_command_encoder()
+                for buf in sums:
+                    enc.clear_buffer(buf)
+                d.queue.submit([enc.finish()])
+                per_submit, dispatches, events = 1, 0, 0
+                violations, cut, largest = 0, 0, 0
+                t_start = time.perf_counter()
+                for r in range(rounds):
+                    ints[7] = per_round
+                    ints[11] = r * per_round
+                    p[23] = unit
+                    units.append(unit)
+                    self._write_params(p)
+                    cur = 0
+                    enc = d.create_command_encoder()
+                    enc.clear_buffer(lane_bufs[cur])
+                    enc.clear_buffer(status)
+                    d.queue.submit([enc.finish()])
+                    stepped, spare_lanes, got = lanes, 0, 0
+                    while got < per_round:
+                        t0 = time.perf_counter()
+                        enc = d.create_command_encoder()
+                        cp = enc.begin_compute_pass()
+                        cp.set_pipeline(self.pipelines["lb_step"])
+                        cp.set_bind_group(0, scene)
+                        cp.set_bind_group(1, f.empty_group)
+                        cp.set_bind_group(2, step_groups[cur])
+                        for _ in range(per_submit):
+                            cp.dispatch_workgroups(
+                                math.ceil(stepped / WORKGROUP), 1, 1)
+                        cp.end()
+                        d.queue.submit([enc.finish()])
+                        words = self._read(status, np.uint32)
+                        resting, got = int(words[1]), int(words[2])
+                        dispatches += per_submit
+                        took = time.perf_counter() - t0
+                        if progress is not None:
+                            progress(source, r * per_round + got, total,
+                                     time.perf_counter() - t_start)
+                        per_submit = int(min(max(
+                            per_submit * SUBMIT_BUDGET_S / max(took, 1e-4),
+                            1), 4096))
+                        flying = lanes + spare_lanes - resting
+                        if (got < per_round and stepped > PACK_FLOOR
+                                and flying <= PACK_SHARE * stepped):
+                            d.queue.write_buffer(status, 20, zero)
+                            enc = d.create_command_encoder()
+                            enc.clear_buffer(lane_bufs[1 - cur])
+                            cp = enc.begin_compute_pass()
+                            cp.set_pipeline(self.pipelines["lb_pack"])
+                            cp.set_bind_group(0, scene)
+                            cp.set_bind_group(1, f.empty_group)
+                            cp.set_bind_group(2, pack_groups[cur])
+                            cp.dispatch_workgroups(
+                                math.ceil(stepped / WORKGROUP), 1, 1)
+                            cp.end()
+                            d.queue.submit([enc.finish()])
+                            packed = int(self._read(status, np.uint32)[5])
+                            if packed != flying:
+                                raise RuntimeError(
+                                    f"packed {packed} lanes where {flying} "
+                                    f"were in flight")
+                            cur = 1 - cur
+                            # Lanes past the packed ones are zero, LB_NEW:
+                            # each finds the tickets gone and rests.
+                            stepped = math.ceil(packed / WORKGROUP) * WORKGROUP
+                            spare_lanes += stepped - packed
+                    enc = d.create_command_encoder()
+                    self._per_cell(enc, "lb_fold", fold_group, scene)
+                    d.queue.submit([enc.finish()])
+                    words = self._read(status, np.uint32)
+                    if words[3]:
+                        raise RuntimeError(
+                            f"{int(words[3])} tally counters wrapped in "
+                            f"round {r} of the {source}'s bake (unit "
+                            f"{unit:.4g}); the result is void")
+                    events += int(words[6]) + (int(words[7]) << 32)
+                    violations += int(words[4])
+                    cut += int(words[8])
+                    largest = max(largest, int(words[9]))
+                    if words[9] > UNIT_CEILING:
+                        unit *= UNIT_TARGET / float(words[9])
+                seconds = time.perf_counter() - t_start
+                s = [self._read(buf, np.float32).astype(np.float64).reshape(
+                    self.cell_dims) for buf in sums]
+                rgb = np.stack(s[:3], axis=-1)
+                # Weight metres to flux: E_ref x area / (photons x volume).
+                conv = e_ref * area[source] / (per_round * volumes)
+                flux = rgb / rounds * conv[..., None]
+                lum_mean = (rgb @ LUM) / rounds
+                var = np.maximum(s[3] / rounds - lum_mean ** 2, 0.0) \
+                    * rounds / (rounds - 1)
+                se = np.sqrt(var / rounds) * conv
+                out[source] = (flux.astype(np.float32), se.astype(np.float32))
+                stats[source] = {
+                    "photons": total, "rounds": rounds, "seconds": seconds,
+                    "events": events, "dispatches": dispatches,
+                    "violations": violations, "cut": cut,
+                    "largest_counter": largest,
+                    "units": [float(v) for v in units]}
+        finally:
+            for buf in (*lane_bufs, status, *tally, *sums, phase_buf):
+                buf.destroy()
+
+        majorant = self.majorants()
+        sky_flux, sky_se = out.get("sky", (None, None))
+        return BakedLight(
+            sun=out["sun"][0], sun_se=out["sun"][1], sky=sky_flux,
+            sky_se=sky_se, complete=majorant >= 0,
+            cell_voxels=self.cell_voxels, shape=f.shape, bmin=f.bmin,
+            bmax=f.bmax, periodic=f.periodic, fingerprint=f.fingerprint,
+            sun_azimuth=float(sun_azimuth), sun_elevation=float(sun_elevation),
+            sun_half_angle_deg=float(sun_half_angle_deg),
+            sun_irradiance=tuple(float(v) for v in e),
+            sky_fingerprint=sky_fp,
+            phase=describe_phase(liquid, ice, tables),
+            photons={k: int(v) for k, v in work.items()},
+            stats=dict(stats, band0_only=bool(band0_only),
+                       weight_roulette=float(weight_roulette), seed=int(seed)))
