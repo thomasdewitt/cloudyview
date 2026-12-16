@@ -287,9 +287,7 @@ def test_a_violated_majorant_is_counted_and_recorded(tracer):
     m = np.ascontiguousarray(
         np.maximum(np.asarray(np.max(sigma)) * 0.25, 1e-6)
         * np.ones(tracer._brick_dims, np.float32))
-    bx, by, bz = tracer._brick_dims
-    tracer._majorant_tex = tracer._texture((bz, by, bx), "3d", "r32float",
-                                           m, bz * 4)
+    tracer.device.queue.write_buffer(tracer._majorant_buf, 0, m.tobytes())
     r = tracer.render(state, view, spp=4, air=Air.none(), seed=1)
     assert r.violations > 0
     v = r.violation
@@ -481,3 +479,32 @@ def test_majorants_hold_far_from_the_field(case):
                   sun_irradiance=(1.0, 1.0, 1.0), seed=4)
     assert r.path_tentatives.sum() > 5e5, "the rays should walk the field"
     assert r.violations == 0, r.violation
+
+
+@gpu
+@pytest.mark.parametrize("periodic", [False, True])
+def test_the_majorants_are_numpys(periodic):
+    """bricks.wgsl's grid, built from the texture, is brick_majorant's and
+    empty_reach's, rounded up as the shader needs, to the bit: cloud in
+    two corners of a field whose sides are not whole bricks (whole along x
+    and y when tiled), so that bricks overhang, bricks are empty at every
+    reach, and tiled, the reach wraps."""
+    from cloudyview.soar.pathtracer import (PathTracer, brick_majorant,
+                                            empty_reach)
+    shape = (24, 20, 30) if periodic else (23, 19, 30)
+    rng = np.random.default_rng(3)
+    sigma = np.zeros(shape, np.float32)
+    sigma[:3, :4, :5] = rng.uniform(0.01, 3.0, (3, 4, 5))
+    sigma[-2:, 7:9, -4:] = rng.uniform(0.01, 3.0, (2, 2, 4))
+    pt = PathTracer(periodic=periodic)
+    pt.upload_volume(sigma, brick=2)
+    half = sigma.astype(np.float16)
+    m = brick_majorant(half, 2, periodic).astype(np.float32)
+    empty = m == 0
+    want = np.nextafter(m * np.float32(1.0 + 1e-5), np.float32(np.inf))
+    want[empty] = -empty_reach(~empty, periodic=periodic)[empty].astype(
+        np.float32)
+    got = pt.majorants()
+    assert got.shape == want.shape
+    np.testing.assert_array_equal(got, want)
+    assert len(np.unique(got[empty])) > 4, "empty bricks at several reaches"
