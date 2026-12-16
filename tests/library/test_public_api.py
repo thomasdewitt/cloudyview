@@ -260,13 +260,74 @@ def test_witness_returns_image():
 # cv.behold
 # =============================================================================
 
-@pytest.mark.slow
-def test_behold_returns_image():
-    pytest.importorskip("mitsuba")
-    field = cv.load(str(_twpice_path()))
-    img = cv.behold(field, camera=cv.Camera(), quality="min")
-    assert img.shape == (100, 150, 3)
-    assert np.all(np.isfinite(img))
+def _small_cloud():
+    n = 16
+    x = y = 100.0 * (np.arange(n) + 0.5)
+    z = 100.0 * (np.arange(40) + 0.5)
+    lwc = np.zeros((n, n, 40), np.float32)
+    lwc[4:12, 4:12, 10:20] = 0.5
+    iwc = np.zeros_like(lwc)
+    iwc[4:12, 4:12, 17:24] = 0.05
+    return cv.CloudField(lwc=lwc, iwc=iwc, x=x, y=y, z=z)
+
+
+@pytest.mark.gpu
+def test_behold_gives_radiance_that_makes_many_pictures():
+    seen = []
+    view = cv.behold(_small_cloud(), cv.Camera(elevation=20), spp=8,
+                     size=(32, 24), progress=lambda done, s: seen.append(done))
+    assert isinstance(view, cv.RadianceImage)
+    assert view.radiance.shape == (24, 32, 3)
+    assert np.all(np.isfinite(view.radiance)) and view.radiance.min() >= 0
+    assert view.metadata["ice"] is not None
+    assert seen and seen == sorted(seen) and seen[-1] <= 1.0
+    dark, light = cv.to_image(view, 0.5), cv.to_image(view, 4.0)
+    assert dark.shape == (24, 32, 3) and dark.mean() < light.mean()
+
+
+@pytest.mark.gpu
+def test_behold_same_seed_same_picture():
+    kw = dict(camera=cv.Camera(elevation=20), spp=4, size=(16, 12))
+    a, b = (cv.behold(_small_cloud(), seed=3, **kw) for _ in range(2))
+    assert np.array_equal(a.radiance, b.radiance)
+    c = cv.behold(_small_cloud(), seed=4, **kw)
+    assert not np.array_equal(a.radiance, c.radiance)
+
+
+def test_behold_puts_the_cloud_on_even_levels():
+    """Uneven levels: the cloud at its own height, every column's optical
+    depth kept, and the ice where it was."""
+    import importlib
+    behold = importlib.import_module("cloudyview.behold")
+    level_of = importlib.import_module("cloudyview.witness")._field_level
+    field = _small_cloud()
+    field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
+    level = level_of(field, "single")
+    sigma, share, _ = behold._even_cloud(field, level, 0.8)
+
+    z = field.z[10:24]
+    edges = np.concatenate([[level.bmin[2]], 0.5 * (z[1:] + z[:-1]),
+                            [level.bmax[2]]])
+    was = (level.sigma * np.diff(edges)).sum(2)
+    cell = (level.bmax[2] - level.bmin[2]) / sigma.shape[2]
+    np.testing.assert_allclose((sigma * cell).sum(2), was, rtol=1e-5)
+
+    centres = level.bmin[2] + (np.arange(sigma.shape[2]) + 0.5) * cell
+    column = share[6, 6]
+    assert np.all(column[centres < edges[7] - cell] == 0)
+    both = (centres > edges[7] + cell) & (centres < edges[10] - cell)
+    assert both.any() and np.all((column[both] > 0) & (column[both] < 1))
+    np.testing.assert_allclose(column[centres > edges[10] + cell], 1, rtol=1e-5)
+    assert np.all(share[0, 0] == 0)
+
+    field.iwc[:] = 0
+    assert behold._even_cloud(field, level_of(field, "single"), 0.8)[1] is None
+
+
+def test_even_levels_are_left_alone():
+    from cloudyview import levels
+    edges = levels.layer_edges(np.arange(50.0, 1000.0, 100.0), 0.0, 1000.0)
+    assert levels.even_weights(edges) is None
 
 
 # =============================================================================

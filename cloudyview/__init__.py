@@ -9,7 +9,8 @@ Library usage:
 
     albedo = cv.peek(field)                            # (ny, nx) array
     img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) array
-    img = cv.behold(field, camera=cam, quality="high")     # (H, W, 3) array
+    view = cv.behold(field, camera=cam, spp=1024)      # -> RadianceImage
+    img = cv.to_image(view, exposure=2.0)              # (H, W, 3) array
 
 Note: the public render functions shadow the same-named submodules on the
 package (``cv.peek`` is the function). The submodules stay importable
@@ -21,30 +22,6 @@ __version__ = "0.2.0"
 from importlib import import_module
 import sys
 from types import ModuleType
-
-
-def _ensure_drjit_llvm_path() -> None:
-    """Point Dr.Jit at the system libLLVM when only a versioned .so exists.
-
-    behold.py does the same. It is also done here because Dr.Jit reads
-    DRJIT_LIBLLVM_PATH at the FIRST mitsuba import anywhere in the process,
-    and importing cloudyview does not import behold, so behold's own call
-    can come too late. It only looks at the environment and the filesystem.
-    """
-    import glob
-    import os
-
-    if os.environ.get("DRJIT_LIBLLVM_PATH"):
-        return
-    candidates = sorted(
-        glob.glob("/usr/lib64/libLLVM.so*") + glob.glob("/usr/lib/libLLVM.so*")
-        + glob.glob("/usr/lib/x86_64-linux-gnu/libLLVM*.so*")
-    )
-    if candidates:
-        os.environ["DRJIT_LIBLLVM_PATH"] = candidates[-1]
-
-
-_ensure_drjit_llvm_path()
 
 from . import io
 from . import optical_depth

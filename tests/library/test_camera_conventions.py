@@ -1,21 +1,16 @@
 """The camera conventions the three renderers have to share.
 
 A camera handed from soar to witness to behold is the same camera or the
-hand-off is worthless. Two things had drifted (fixed 2026-08-05): `fov` was
-read as horizontal by behold and vertical by the other two, and relative
-height meant "above the surface" everywhere except behold, where it meant
-"up from the bottom of whatever slab was loaded".
+hand-off is worthless: `fov` is horizontal, and relative height is measured
+from the sea, not from the bottom of the data.
 """
-
-import importlib
 
 import numpy as np
 import pytest
 
 from cloudyview.camera import Camera
 from cloudyview.domain import compute_domain_geometry
-
-behold = importlib.import_module("cloudyview.behold")
+from cloudyview.soar.uniforms import camera_world_origin
 
 
 def _geometry(z_bottom: float, z_top: float, nz: int = 64):
@@ -34,30 +29,15 @@ def test_domain_geometry_reports_absolute_cell_edges():
     assert geom.height_z == pytest.approx(geom.z_top - geom.z_bottom)
 
 
-def test_ground_level_domain_leaves_relative_height_untouched():
-    """The old mapping, for the only case in which it was ever right."""
-    geom = _geometry(0.0, 5000.0)
-
-    for rel_z in (-0.999, -0.5, 0.0, 0.87):
-        assert behold._relative_z_to_cube(rel_z, geom) == pytest.approx(rel_z)
-
-
-def test_elevated_domain_keeps_the_camera_at_its_real_altitude():
-    """A nest based at 1 km must not slam the surface up to its floor.
-
-    rel_z = -0.99 is 25 m above the sea in witness and soar. Read against
-    the nest's own slab it used to come out at ~1 km — inside the volume,
-    a kilometre above where the view was framed.
-    """
-    geom = _geometry(1000.0, 5000.0)
-    rel_z = -0.99
-
-    cube_z = behold._relative_z_to_cube(rel_z, geom)
-
-    # Back to metres: the cube spans the data slab, [-1, 1] over 4000 m.
-    metres = geom.z_bottom + (cube_z + 1.0) * 0.5 * geom.height_z
-    assert metres == pytest.approx(0.005 * geom.z_top)   # 25 m
-    assert cube_z < -1.0                                 # below the volume
+def test_relative_height_is_measured_from_the_sea():
+    """A field based at 1 km does not bring the sea up to its floor:
+    rel_z = -0.99 is 25 m up under a field that reaches 5 km, wherever its
+    own lowest level is. behold, witness and the app all place the camera
+    with this one function."""
+    for bottom in (0.0, 1000.0):
+        position = camera_world_origin(
+            (0.0, 0.0, -0.99), (0.0, 0.0, bottom), (3200.0, 3200.0, 5000.0))
+        assert position[2] == pytest.approx(25.0)
 
 
 def _wedge_half_angle_deg(fov: float, render_aspect: float) -> float:
@@ -84,8 +64,7 @@ def _wedge_half_angle_deg(fov: float, render_aspect: float) -> float:
 def test_fov_spans_the_width_whatever_the_aspect(render_aspect):
     """fov is horizontal, so the wedge is fov wide at any image shape.
 
-    Under the old vertical reading this wedge widened with the aspect
-    ratio while behold's frame stayed put — the same camera, two views.
+    Under the old vertical reading this wedge widened with the aspect ratio.
     """
     assert _wedge_half_angle_deg(60.0, render_aspect) == pytest.approx(30.0,
                                                                       abs=1e-6)

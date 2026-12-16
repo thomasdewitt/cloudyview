@@ -123,11 +123,10 @@ def test_cli_passes_units_fallback_flags(monkeypatch, module):
     monkeypatch.setattr(module, "main", lambda *a, **k: captured.update(k))
     argv = [module.__name__.split(".")[-1], "input.nc",
             "--units", "kg/kg", "--ice-units", "g/kg", "--coord-units", "km"]
-    if module is behold:
-        argv.insert(2, "--cpu")
     monkeypatch.setattr(sys, "argv", argv)
 
     module.cli()
+    captured = captured.get("load", captured)
 
     assert captured["fallback_units"] == "kg/kg"
     assert captured["fallback_ice_units"] == "g/kg"
@@ -318,8 +317,8 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
         [
             "behold",
             "input.nc",
-            "medium",
-            "--cpu",
+            "--spp",
+            "64",
             "--group",
             "physics/clouds",
             "--liquid-water-var",
@@ -335,12 +334,14 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
 
     behold.cli()
 
-    assert captured["args"][:4] == ("input.nc", "llvm", "medium", None)
-    assert captured["kwargs"]["dataset_group"] == "physics/clouds"
-    assert captured["kwargs"]["liquid_water_var"] == "qc_cloud"
-    assert captured["kwargs"]["x_coord_name"] == "xh"
-    assert captured["kwargs"]["y_coord_name"] == "yh"
-    assert captured["kwargs"]["z_coord_name"] == "zh"
+    assert captured["args"] == ("input.nc", None)
+    assert captured["kwargs"]["spp"] == 64
+    load = captured["kwargs"]["load"]
+    assert load["dataset_group"] == "physics/clouds"
+    assert load["liquid_water_var"] == "qc_cloud"
+    assert load["x_coord_name"] == "xh"
+    assert load["y_coord_name"] == "yh"
+    assert load["z_coord_name"] == "zh"
 
 
 @pytest.mark.parametrize(
