@@ -9,7 +9,8 @@ import dataclasses
 import numpy as np
 import pytest
 
-from cloudyview import scattering
+from cloudyview import atmosphere, radiance, scattering
+from cloudyview.atmosphere import Air
 from cloudyview.soar.pathtracer import PHASE_BINS, phase_buffer, phase_rows
 from cloudyview.soar.uniforms import SceneState, ViewState
 from tests.conftest import soar_gpu_adapter
@@ -28,6 +29,18 @@ def grey(p, channel):
     return scattering.PhaseFunction(
         p.angles_deg, np.repeat(p.values[:, channel:channel + 1], 3, axis=1),
         np.full(3, p.coalbedo[channel]))
+
+
+def grey_air(air, channel):
+    """The air with one channel's extinction and albedo in all three."""
+    return dataclasses.replace(
+        air, rayleigh=(air.rayleigh[channel],) * 3,
+        haze_albedo=(air.haze_albedo[channel],) * 3)
+
+
+# Air with more haze than a clear day, so that a small render has many
+# scatterings in it.
+HAZY = Air(haze_dry=5e-5, relative_humidity=0.8)
 
 
 # --- the phase buffer ------------------------------------------------------------
@@ -114,14 +127,29 @@ def tracer():
     return PathTracer()
 
 
+def lossless_air(kind):
+    """No air, or air that absorbs nothing: the molecules, and the haze at
+    one humidity or following a field of it."""
+    if kind == "none":
+        return Air.none()
+    rh = 0.8
+    if kind == "field":
+        g = (np.arange(N) + 0.5) / N
+        rh = np.broadcast_to(0.5 + 0.45 * g[None, :, None],
+                             (N, N, N)).copy()
+    return dataclasses.replace(HAZY, relative_humidity=rh,
+                               haze_albedo=(1.0, 1.0, 1.0))
+
+
 @gpu
-@pytest.mark.parametrize("with_ice", [False, True])
-def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice):
-    """Albedo 1, a sky of radiance 1 in every direction, no sun: no light is
-    lost anywhere, so every pixel's mean is 1 in every channel. The phase
-    functions differ by channel, so a sample's three throughputs differ and
-    only their means are 1; a wrong weight in the choice of channel shows
-    here."""
+@pytest.mark.parametrize("with_ice,air", [(False, "none"), (True, "none"),
+                                          (True, "uniform"), (True, "field")])
+def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice, air):
+    """Albedo 1, radiance 1 from every direction where a ray leaves the
+    scene, no sun: no light is lost anywhere, so every pixel's mean is 1 in
+    every channel. The phase functions and the molecules' extinction differ
+    by channel, so a sample's three throughputs differ and only their means
+    are 1; a wrong weight in the choice of channel shows here."""
     state, view = blob_scene()
     sigma = blob()
     ice = None
@@ -132,9 +160,10 @@ def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice):
     tracer.set_phase(lossless(scattering.liquid()),
                      lossless(scattering.ice("plate", "smooth")),
                      peak_share=0.5)
-    tracer.set_sky(np.ones((4, 8, 3)))
-    r = tracer.render(state, view, spp=256, sun_irradiance=(0, 0, 0), seed=3)
-    assert r.complete and r.violations == 0
+    r = tracer.render(state, view, spp=256, air=lossless_air(air),
+                      sun_irradiance=(0, 0, 0), escape_radiance=(1, 1, 1),
+                      seed=3)
+    assert r.complete and r.violations == 0 and r.violation is None
     deep = r.scatterings > 50 * r.samples
     assert deep.sum() > 100, "the furnace should have deep paths to test"
     mean, se = channel_means(r, deep)
@@ -162,28 +191,293 @@ def slab_scene(tau):
 
 @gpu
 def test_three_channels_together_match_each_alone():
-    """Thick cloud from below, deep multiple scattering: the three-channel
-    render against three renders each carrying one channel's phase function
-    and albedo in all three. They must agree within noise, which tests the
-    channel choice and its weights over paths hundreds of scatterings long,
-    and everything that samples by channel."""
+    """Thick cloud from below through hazy air, deep multiple scattering:
+    the three-channel render against three renders each carrying one
+    channel's phase function, albedos, molecules and sun in all three. They
+    must agree within noise, which tests the channel choice and its weights
+    over paths hundreds of scatterings long, and everything that samples by
+    channel."""
     from cloudyview.soar.pathtracer import PathTracer
     pt = PathTracer(periodic=True)
     sigma, state, view = slab_scene(tau=30.0)
     pt.upload_volume(sigma, brick=4)
-    pt.set_sky(np.zeros((4, 8, 3)))
     liquid = scattering.liquid()
-    sun = (1.0, 1.0, 1.0)
+    sun = np.asarray(radiance.SUN_IRRADIANCE)
     pt.set_phase(liquid, peak_share=0.5)
-    together = pt.render(state, view, spp=4096, sun_irradiance=sun, seed=11)
+    together = pt.render(state, view, spp=4096, air=HAZY,
+                         sun_irradiance=sun, seed=11)
     assert together.violations == 0
     assert (together.scatterings.sum() / together.samples.sum()) > 50
     mean, se = channel_means(together)
     for c in range(3):
         pt.set_phase(grey(liquid, c), peak_share=0.5)
-        alone = pt.render(state, view, spp=4096, sun_irradiance=sun,
-                          seed=20 + c)
+        alone = pt.render(state, view, spp=4096, air=grey_air(HAZY, c),
+                          sun_irradiance=(sun[c],) * 3, seed=20 + c)
         m, s = channel_means(alone)
         assert np.allclose(m, m[c]), "a grey render is grey"
         z = (mean[c] - m[c]) / np.hypot(se[c], s[c])
         assert abs(z) < 4, (c, mean[c], m[c], z)
+
+
+def empty_scene():
+    """A box with no cloud in it, out of the way."""
+    sigma = np.zeros((8, 8, 8), np.float32)
+    state = SceneState(bmin=[-1e5, -1e5, 1000.0], bmax=[-9e4, -9e4, 2000.0],
+                       dt_view=100.0, dt_light=100.0, periodic=False,
+                       ocean_enabled=False)
+    return sigma, state
+
+
+@gpu
+def test_the_sun_through_the_air_is_the_transmitted_disc(tracer):
+    """Every pixel inside the sun's disc, seen from near the sea through
+    clear air: the radiance is the sun's above the atmosphere over the
+    disc's solid angle, times the air's transmittance along the way, in
+    W m^-2 sr^-1 um^-1. What the air scatters toward the camera from beside
+    the sun adds a part in a million. Tests the molecules' weights on rays
+    that leave unscattered, per channel, and the units."""
+    sigma, state = empty_scene()
+    tracer.upload_volume(sigma, brick=4)
+    tracer.set_phase(scattering.liquid())
+    elevation, height = 30.0, 50.0
+    view = ViewState(camera_position=[0.0, 0.0, height], azimuth=200.0,
+                     elevation=elevation, fov=0.15, output_size=(16, 16),
+                     render_size=(16, 16), sun_azimuth=200.0,
+                     sun_elevation=elevation)
+    r = tracer.render(state, view, spp=256, air=HAZY, seed=5)
+    assert r.complete and r.violations == 0
+    half = np.radians(0.2665)
+    disc = 2 * np.pi * (1 - np.cos(half))
+    mu = np.sin(np.radians(elevation))
+    depth = (np.asarray(HAZY.rayleigh) * HAZY.rayleigh_height
+             * np.exp(-height / HAZY.rayleigh_height)
+             + HAZY.haze_most() * HAZY.haze_height
+             * np.exp(-height / HAZY.haze_height)) / mu
+    want = np.asarray(radiance.SUN_IRRADIANCE) / disc * np.exp(-depth)
+    mean, se = channel_means(r)
+    assert np.all(np.abs(mean / want - 1) < 4 * se / want + 1e-4), (
+        mean / want, se / want)
+
+
+@gpu
+def test_radiance_is_in_the_suns_units(tracer):
+    """The same samples under a sun twice as bright give twice the
+    radiance, to rounding: the film holds the picture in the sun's units
+    whatever their size."""
+    state, view = blob_scene()
+    tracer.upload_volume(blob(), brick=4)
+    tracer.set_phase(scattering.liquid(), peak_share=0.5)
+    sun = np.asarray(radiance.SUN_IRRADIANCE)
+    one = tracer.render(state, view, spp=16, air=HAZY, sun_irradiance=sun,
+                        seed=9)
+    two = tracer.render(state, view, spp=16, air=HAZY,
+                        sun_irradiance=2 * sun, seed=9)
+    assert one.mean.max() > 1.0
+    np.testing.assert_allclose(two.mean, 2 * one.mean, rtol=1e-6, atol=1e-9)
+
+
+@gpu
+def test_a_violated_majorant_is_counted_and_recorded(tracer):
+    """Majorants set below the field must show: counted per pixel, and the
+    first recorded with the point read, which lies in the brick named."""
+    state, view = blob_scene()
+    sigma = blob()
+    tracer.upload_volume(sigma, brick=4)
+    tracer.set_phase(scattering.liquid(), peak_share=0.5)
+    m = np.ascontiguousarray(
+        np.maximum(np.asarray(np.max(sigma)) * 0.25, 1e-6)
+        * np.ones(tracer._brick_dims, np.float32))
+    bx, by, bz = tracer._brick_dims
+    tracer._majorant_tex = tracer._texture((bz, by, bx), "3d", "r32float",
+                                           m, bz * 4)
+    r = tracer.render(state, view, spp=4, air=Air.none(), seed=1)
+    assert r.violations > 0
+    v = r.violation
+    assert v is not None and v["sigma"] > v["majorant"]
+    brick = (BMAX - BMIN) / N * 4
+    at = (np.array([v["x"], v["y"], v["z"]]) - BMIN) / brick
+    stored = np.array([v["brick_x"], v["brick_y"], v["brick_z"]])
+    assert np.all(np.abs(at - (stored + 0.5)) <= 0.5 + 1e-3), (at, stored)
+
+
+@gpu
+def test_fresnel_matches_its_formula():
+    """transport.wgsl's mc_fresnel against the unpolarised Fresnel
+    reflectance of a plane of water, from normal incidence to grazing."""
+    import wgpu
+    from cloudyview.soar import shader
+    n = 1.34
+    c = np.linspace(0.0, 1.0, 257).astype(np.float32)
+    code = ((shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + """
+@group(0) @binding(0) var<storage, read> mc_phase: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < arrayLength(&out)) {
+        out[gid.x] = mc_fresnel(out[gid.x], 1.34);
+    }
+}
+""")
+    d = soar_gpu_adapter().request_device_sync()
+    module = d.create_shader_module(code=code)
+    buf = d.create_buffer_with_data(
+        data=c.tobytes(), usage=(wgpu.BufferUsage.STORAGE
+                                 | wgpu.BufferUsage.COPY_SRC))
+    pipe = d.create_compute_pipeline(layout="auto", compute={
+        "module": module, "entry_point": "main"})
+    # mc_phase is declared, since transport.wgsl reads it, and not used.
+    group = d.create_bind_group(layout=pipe.get_bind_group_layout(0), entries=[
+        {"binding": 1, "resource": {"buffer": buf, "offset": 0,
+                                    "size": buf.size}}])
+    enc = d.create_command_encoder()
+    cp = enc.begin_compute_pass()
+    cp.set_pipeline(pipe)
+    cp.set_bind_group(0, group)
+    cp.dispatch_workgroups(-(-c.size // 64))
+    cp.end()
+    d.queue.submit([enc.finish()])
+    got = np.frombuffer(d.queue.read_buffer(buf), np.float32)
+    ci = c.astype(np.float64)
+    ct = np.sqrt(1 - (1 - ci ** 2) / n ** 2)
+    rs = ((ci - n * ct) / (ci + n * ct)) ** 2
+    rp = ((n * ci - ct) / (n * ci + ct)) ** 2
+    np.testing.assert_allclose(got, 0.5 * (rs + rp), atol=2e-6)
+    assert abs(got[-1] - ((n - 1) / (n + 1)) ** 2) < 1e-6
+    assert got[0] == pytest.approx(1.0)
+
+
+def water_fresnel(c, n=1.34):
+    """Unpolarised Fresnel reflectance of water at incidence cosine c."""
+    c = np.clip(c, 0.0, 1.0)
+    ct = np.sqrt(np.maximum(1 - (1 - c * c) / n ** 2, 0.0))
+    rs = ((c - n * ct) / (c + n * ct)) ** 2
+    rp = ((n * c - ct) / (n * c + ct)) ** 2
+    return 0.5 * (rs + rp)
+
+
+def facets_visible(c, alpha2):
+    """transport.wgsl's mc_facets_visible: Smith's G1 for Beckmann facets,
+    in Walter et al. (2007)'s rational form."""
+    c = np.clip(c, 1e-4, 1.0)
+    tangent = np.sqrt(np.maximum(1 - c * c, 0.0)) / c
+    a = 1.0 / (np.sqrt(alpha2) * np.maximum(tangent, 1e-12))
+    g = (3.535 * a + 2.181 * a * a) / (1 + 2.276 * a + 2.577 * a * a)
+    return np.where((tangent <= 1e-6) | (a >= 1.6), 1.0, g)
+
+
+def sea_albedo(view_cos, alpha2, body):
+    """What a flat sea of Beckmann facets reflects, toward a viewer at
+    cosine view_cos to the vertical, of radiance 1 from every direction
+    above it: its BRDF times the cosine, over the upper hemisphere, by the
+    midpoint rule. `body` is the water's reflectance at normal incidence."""
+    f0 = water_fresnel(1.0)
+    o = np.array([np.sqrt(1 - view_cos ** 2), 0.0, view_cos])
+    k = 3000
+    theta = (np.arange(k) + 0.5) / k * 0.5 * np.pi
+    phi = (np.arange(2 * k) + 0.5) / (2 * k) * 2 * np.pi
+    cell = (0.5 * np.pi / k) * (np.pi / k)
+    total = 0.0
+    for chunk in np.array_split(np.arange(k), 30):
+        t = theta[chunk, None]
+        i = np.stack(np.broadcast_arrays(np.sin(t) * np.cos(phi),
+                                         np.sin(t) * np.sin(phi),
+                                         np.cos(t)), axis=-1)
+        h = i + o
+        h /= np.linalg.norm(h, axis=-1, keepdims=True)
+        nh = h[..., 2]
+        d = np.exp(-(1 - nh ** 2) / (nh ** 2 * alpha2)) / (
+            np.pi * alpha2 * nh ** 4)
+        f = (water_fresnel(h @ o) * d * facets_visible(view_cos, alpha2)
+             * facets_visible(i[..., 2], alpha2) / (4 * view_cos))
+        total += np.sum(f * np.sin(t)) * cell
+    mu = (np.arange(100000) + 0.5) / 100000
+    through = 2 * np.mean((1 - water_fresnel(mu)) * mu)
+    return total + np.asarray(body) * (1 - water_fresnel(view_cos)) / (
+        1 - f0) * through
+
+
+@gpu
+@pytest.mark.parametrize("wind", [3.0, 10.0])
+def test_the_sea_reflects_what_its_brdf_says(tracer, wind):
+    """A sea seen from far off, where the wave tile's footprint is the whole
+    tile and its normal is vertical, under radiance 1 from every direction
+    and no air: each pixel's mean is the sea's BRDF times the cosine over
+    the hemisphere, its facets' and its body's, which tests the weights of
+    both ways a path goes on from the sea."""
+    from cloudyview.soar.pathtracer import COX_MUNK
+    sigma, state = empty_scene()
+    state = dataclasses.replace(state, ocean_enabled=True)
+    tracer.upload_volume(sigma, brick=4)
+    tracer.set_phase(scattering.liquid())
+    elevation = -25.0
+    view = ViewState(camera_position=[0.0, 0.0, 30000.0], azimuth=90.0,
+                     elevation=elevation, fov=0.5, output_size=(4, 4),
+                     render_size=(4, 4), sun_azimuth=0.0, sun_elevation=40.0)
+    r = tracer.render(state, view, spp=65536, air=Air.none(), wind_speed=wind,
+                      sun_irradiance=(0, 0, 0), escape_radiance=(1, 1, 1),
+                      seed=2)
+    assert r.complete and r.violations == 0
+    alpha2 = COX_MUNK[0] + COX_MUNK[1] * wind
+    want = sea_albedo(np.sin(np.radians(-elevation)), alpha2,
+                      state.ocean_reflectance)
+    mean, se = channel_means(r)
+    assert np.all(np.abs(mean - want) < 4 * se + 2e-4 * want), (
+        mean, want, se)
+
+
+# Far from the field (the top of pathtrace.wgsl): cells of 1.3 m, which
+# float32 positions thousands of kilometres out cannot tell apart.
+FAR_CELL = 1.3
+FAR_MIN = np.array([0.7, 0.3, 1000.0])
+
+
+def hot_cells(n=32, seed=0):
+    """A faint field with one cell in a thousand a hundred times denser:
+    four bricks in five hold only the faint cells, so a read that strays
+    from its brick into a dense cell is above that brick's majorant."""
+    rng = np.random.default_rng(seed)
+    return np.where(rng.random((n, n, n)) < 1e-3, 2.0, 0.02).astype(np.float32)
+
+
+def far_state(periodic):
+    return SceneState(bmin=list(FAR_MIN), bmax=list(FAR_MIN + 32 * FAR_CELL),
+                      dt_view=FAR_CELL, dt_light=FAR_CELL,
+                      periodic=periodic, ocean_enabled=False)
+
+
+def far_view(position, azimuth, elevation, fov):
+    return ViewState(camera_position=list(position), azimuth=azimuth,
+                     elevation=elevation, fov=fov, output_size=(32, 32),
+                     render_size=(32, 32), sun_azimuth=30.0,
+                     sun_elevation=50.0)
+
+
+@gpu
+@pytest.mark.parametrize("case", ["tiled, camera far off",
+                                  "tiled, entered far along the ray",
+                                  "boxed, camera far off"])
+def test_majorants_hold_far_from_the_field(case):
+    """Rays that walk the field from far away, with no air to stop them,
+    read no cell above its brick's majorant. Without the shader's guards
+    (pt_aim's wrap, PT_FAR_ENTRY_M) each case gave from 150 to 550 such
+    reads on 2026-12-16."""
+    from cloudyview.soar.pathtracer import PathTracer
+    periodic = case.startswith("tiled")
+    top = FAR_MIN[2] + 32 * FAR_CELL
+    if case == "tiled, camera far off":
+        view = far_view((1e8 + 5.0, 7.0, top + 20.0), 70.0, -30.0, 40.0)
+    elif case == "tiled, entered far along the ray":
+        # 100 m above the field, looking down at 1e-5 radians: the ray
+        # meets the field's top 1e7 m away.
+        view = far_view((5.0, 7.0, top + 100.0), 70.0,
+                        -np.degrees(1e-5), 1e-5)
+    else:
+        view = far_view((-1e7, FAR_MIN[1] + 20.0, FAR_MIN[2] + 20.0),
+                        90.0, 0.0, np.degrees(2e-6))
+    pt = PathTracer(periodic=periodic)
+    pt.upload_volume(hot_cells(), brick=4)
+    pt.set_phase(scattering.liquid(), peak_share=0.5)
+    r = pt.render(far_state(periodic), view, spp=64, air=Air.none(),
+                  sun_irradiance=(1.0, 1.0, 1.0), seed=4)
+    assert r.path_tentatives.sum() > 5e5, "the rays should walk the field"
+    assert r.violations == 0, r.violation

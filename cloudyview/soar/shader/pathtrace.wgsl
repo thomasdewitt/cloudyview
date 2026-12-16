@@ -17,32 +17,33 @@
 //     the ice's share of the extinction there (ice_fraction_at; all droplets
 //     where there is no ice table), each with an albedo (pp.liquid_albedo,
 //     pp.ice_albedo) and a tabulated phase function (binding 4) per channel;
+//   - the air, everywhere above the floor (below);
 //   - the sun, a uniform disc about u.sun_dir, of angular radius theta with
 //     1 - cos(theta) = pp.sun_one_minus_cos, that delivers irradiance
-//     pp.sun_irradiance on a plane facing it;
-//   - the sky, a radiance table over the upper hemisphere (binding 5);
-//   - the sea, where u.surface_enabled: a plane at u.surface_z, out to
-//     pp.sea_range along a ray; a ray that would meet it farther off sees
-//     the sky's horizon instead. It is matte, of reflectance
-//     u.water_reflectance; or, with pp.sea_alpha2 > 0, water with waves:
-//     the march's wave tile gives the mean normal of what a ray's
-//     footprint covers, the slopes it does not resolve are a Beckmann
-//     distribution of facets (total mean square slope pp.sea_alpha2, less
-//     what the tile's normal already shows), each facet reflects by
-//     Fresnel's law for water, and what goes into the water comes back as
-//     the matte term. The sun lights it through a shadow ray as it lights
-//     a scattering in cloud; the sky and the clouds reach it by the path's
-//     reflection.
+//     pp.sun_irradiance on a plane facing it above the atmosphere;
+//   - the floor, the plane z = u.surface_z. Where u.surface_enabled it is
+//     the sea, out to pp.sea_range along a ray: water with waves. The
+//     march's wave tile gives the mean normal of what a ray's footprint
+//     covers; the slopes it does not resolve are a Beckmann distribution of
+//     facets, of total mean square slope pp.sea_alpha2 (Cox and Munk's for
+//     the wind, the host's) less what the tile's normal already shows. Each
+//     facet reflects by Fresnel's law for water (PT_WATER_N); what enters
+//     the water, 1 - R of it, comes back out of the body of the water
+//     diffusely, of reflectance u.water_reflectance at normal incidence and
+//     dimmed by 1 - R again on the way out. Without the sea, or past
+//     pp.sea_range, a ray that reaches the floor leaves the scene.
+// A ray that leaves the scene, upward or through the floor, finds radiance
+// pp.escape there: zero, except in a test that wants a furnace.
 //
 // The estimator. A path starts at the camera and is followed until it leaves
 // the scene. Free paths are sampled by delta tracking against a majorant per
 // brick of voxels (binding 1), so the collisions that cost a field read are
-// as few as the field's own contrast allows. At every scattering event one
-// shadow ray is sent to a point of the sun's disc, its transmittance
-// estimated by ratio tracking on the same bricks. The sky is never sampled:
-// a path collects it when it leaves upward, which costs nothing and has no
-// shadow ray to lose. Nothing is counted twice, because the sun's disc is
-// added on leaving only to a path that has not scattered.
+// as few as the field's own contrast allows. At every scattering event, in
+// cloud, in air or at the sea, one shadow ray is sent to a point of the
+// sun's disc, its transmittance estimated by ratio tracking on the same
+// bricks. The sky is what the paths find by scattering in the air. Nothing
+// is counted twice, because the sun's disc is added on leaving only to a path
+// that has not scattered.
 //
 // The forward peak. Half of what a droplet or a crystal scatters goes into a
 // peak a degree or a few wide. Followed literally, sunlight that reaches a
@@ -101,6 +102,18 @@
 // lanes still in flight to the front of a second buffer (pt_pack) each time
 // half have come to rest, and dispatches only those.
 //
+// Far from the field. Positions are float32, and a path that wanders through
+// the thin upper air can end up tens of thousands of kilometres from the
+// cloud, where a position is good to metres. In the box, the brick a point
+// is found in and the cells the field is read from must agree to well
+// within a cell, or a read can fall outside its brick's majorant. So a ray
+// that would walk the box from far away is started again near it: under
+// PERIODIC_DOMAIN every ray starts from the same place in the stored tile
+// (pt_aim), and a path's ray that meets the box only beyond PT_FAR_ENTRY_M
+// along it starts again where it enters (pt_path). A shadow ray can meet
+// the box only from within the box's shadow, whose length is the box's top
+// over the sine of the sun's elevation.
+//
 // The tiled field. Under PERIODIC_DOMAIN the field repeats without end
 // along x and y, as the march's does: a ray leaves the cloud by the top or
 // the floor of the box only (or after PERIODIC_MAX_RANGE_M, where the tiles
@@ -108,28 +121,25 @@
 // read by that place wrapped into the one that is stored, and the host
 // makes the majorants and the empty reaches across the seams.
 //
-// The air. With pp.rayleigh_height > 0 the air is in the scene and the sky
-// table is not: two scatterers whose extinction falls off exponentially with
-// height above z = 0, the molecules (Rayleigh's phase function, no
-// absorption, an extinction per colour channel) and the haze (Henyey and
-// Greenstein's, one extinction for all channels). They fill everything
-// above the sea, not the box alone, so the sun's irradiance is then the one
-// above the atmosphere, the sky is what the paths find by scattering in the
-// air, and a path that leaves upward finds nothing. Because the air's
-// optical depth along a straight ray has a closed form, a path's distance to
-// its next scattering in air is drawn from that form when its ray starts and
-// the walk through the bricks is untouched: the ray's stretch is cut short
-// at that distance if it falls inside the box. The molecules' extinction
-// differs by channel, so the distance is drawn for one channel chosen by the
-// path's throughput, and the path's throughput takes, per channel, what the
-// stretch really transmits (times the channel's extinction, at a scattering
-// by the molecules) over the mean of the same under that choice
-// (transport.wgsl's mc_molecule_weight). A shadow ray does not scatter in
-// air; what it would collect is multiplied by the air's transmittance
-// toward the sun, per channel.
+// The air. Two scatterers whose extinction falls off exponentially with
+// height above z = 0, everywhere above the floor: the molecules (Rayleigh's
+// phase function, no absorption, an extinction per colour channel) and the
+// haze (Henyey and Greenstein's, one extinction for all channels and an
+// albedo per channel). Either may be zero, as both are in a furnace test
+// without air. Because the air's optical depth along a straight ray has a
+// closed form, a path's distance to its next scattering in air is drawn from
+// that form when its ray starts and the walk through the bricks is
+// untouched: the ray's stretch is cut short at that distance if it falls
+// inside the box. The molecules' extinction differs by channel, so the
+// distance is drawn for one channel chosen by the path's throughput, and the
+// path's throughput takes, per channel, what the stretch really transmits
+// (times the channel's extinction, at a scattering by the molecules) over the
+// mean of the same under that choice (transport.wgsl's mc_molecule_weight).
+// A shadow ray does not scatter in air; what it would collect is multiplied
+// by the air's transmittance toward the sun, per channel.
 //
 // The haze by a field. With pp.haze_field on, the haze is not the same at
-// every height's every point: binding 15 holds, over the box, its extinction
+// every height's every point: binding 5 holds, over the box, its extinction
 // as a share (0 to 1) of pp.haze exp(-z / pp.haze_height), which is then the
 // most it can be. A scattering by the haze drawn from that most is real with
 // the share as its chance, and otherwise the path goes on as it was going. A
@@ -200,30 +210,31 @@ struct PathParams {
     // Whether pt_guide starts from the bricks' centres (1) and not their
     // corners (0). How far along its ray pt_guide sums (m); 0 or less for
     // the whole way to the edge of the box. The sea's waves: the facets'
-    // total mean square slope (0 for the matte sea), and the angle a pixel
-    // spans (radians), which sets how much of the wave tile a camera ray's
-    // footprint averages.
+    // total mean square slope, and the angle a pixel spans (radians), which
+    // sets how much of the wave tile a camera ray's footprint averages.
     guide_centres: u32,
     guide_reach: f32,
     sea_alpha2: f32,
     pixel_angle: f32,
     // The air (top of the file): the molecules' extinction at z = 0 per
-    // channel (m^-1) and its scale height (m; 0 for no air at all). Then
-    // the haze's extinction at z = 0 (m^-1), its scale height (m), its
-    // single-scattering albedo and its phase function's g.
+    // channel (m^-1) and its scale height (m). Then the haze's albedo per
+    // channel, and its extinction at z = 0 (m^-1): the most it is, where it
+    // follows a field.
     rayleigh: vec3<f32>,
     rayleigh_height: f32,
+    haze_albedo: vec3<f32>,
     haze: f32,
+    // The radiance a ray finds where it leaves the scene, per channel: zero
+    // but in a furnace test. Then the haze's scale height (m).
+    escape: vec3<f32>,
     haze_height: f32,
-    haze_albedo: f32,
+    // The haze's phase function's g. Above 0.5: the haze follows the field
+    // at binding 5 (top of the file). Above 0.5, for a test: the sun lights
+    // a scattering in air as if no cloud stood in its way. Then a spare.
     haze_g: f32,
-    // Above 0.5: the haze follows the field at binding 15 (top of the
-    // file). Above 0.5, for a test: the sun lights a scattering in air as if
-    // no cloud stood in its way. Then two spares.
     haze_field: f32,
     air_unshadowed: f32,
-    spare0: f32,
-    spare1: f32,
+    spare: f32,
 };
 
 // What a lane is doing.
@@ -305,6 +316,11 @@ struct PathStatus {
     // high: what a render cost, in the unit the walking is made of.
     steps_low: atomic<u32>,
     steps_high: atomic<u32>,
+    // The first tentative collision of the round where the field read above
+    // its brick's majorant, so that one can be explained: the number found,
+    // then 20 words of the first (pt_record_violation).
+    violations: atomic<u32>,
+    violation: array<f32, 20>,
 };
 
 @group(2) @binding(0) var<uniform> pp: PathParams;
@@ -324,12 +340,9 @@ const PT_LIQUID: u32 = 0u;
 const PT_ICE: u32 = 1u;
 const PT_LIQUID_REST: u32 = 2u;
 const PT_ICE_REST: u32 = 3u;
-// The sky's radiance over the upper hemisphere: u is azimuth / 2 pi, the
-// azimuth measured from +y toward +x, texel centres at (j + 0.5) / width; v
-// runs from the horizon (the first row's centre) to the zenith (the last's).
-@group(2) @binding(5) var pt_sky: texture_2d<f32>;
-// Bilinear; repeat in u, clamp in v.
-@group(2) @binding(6) var pt_sky_samp: sampler;
+// The haze's share of its most, over the box, stored like the field
+// (width = z, height = y, depth = x). Read only where pp.haze_field is on.
+@group(2) @binding(5) var pt_haze: texture_3d<f32>;
 @group(2) @binding(7) var<storage, read_write> pt_status: PathStatus;
 // The sun's roulette's guide: per brick, stored like the majorants, an
 // optical depth (unscaled) from the brick toward the sun's centre to the
@@ -343,9 +356,9 @@ const PT_ICE_REST: u32 = 3u;
 @group(2) @binding(9) var<storage, read_write> pt_guide_out: array<f32>;
 // Where pt_pack moves the lanes still in flight.
 @group(2) @binding(10) var<storage, read_write> pt_lanes_to: array<Lane>;
-// The haze's share of its most, over the box, stored like the field
-// (width = z, height = y, depth = x). Read only where pp.haze_field is on.
-@group(2) @binding(15) var pt_haze: texture_3d<f32>;
+// How far along a path's ray its walk through the box may begin (m): float32
+// positions there are good to 3 cm (Far from the field, top of the file).
+const PT_FAR_ENTRY_M: f32 = 1e5;
 // pt_guide is dispatched in rows of this many corners.
 const PT_GUIDE_ROW: u32 = 262144u;
 
@@ -380,18 +393,6 @@ fn pt_sun_solid_angle() -> f32 {
 
 // --- the surroundings -----------------------------------------------------------
 
-// The sky's radiance in direction d. Below the horizon it is the horizon's.
-fn pt_sky_radiance(d: vec3<f32>) -> vec3<f32> {
-    let dims = vec2<f32>(textureDimensions(pt_sky, 0));
-    let elevation = asin(clamp(d.z, 0.0, 1.0));
-    let row = elevation / (0.5 * MC_PI) * (dims.y - 1.0);
-    let uv = vec2<f32>(atan2(d.x, d.y) / MC_TWO_PI, (row + 0.5) / dims.y);
-    return textureSampleLevel(pt_sky, pt_sky_samp, uv, 0.0).rgb;
-}
-
-// Point a lane's ray from `origin` along `dir`: the stretch of it inside the
-// box, and a fresh optical depth to the first tentative collision. A ray
-// that misses the box gets an empty stretch and leaves at its first step.
 // The stretch of a ray inside the cloud's box: its near and far distances.
 // The box is the field's; tiled, it is the slab between the field's floor
 // and top, to PERIODIC_MAX_RANGE_M from where the ray enters it.
@@ -433,11 +434,20 @@ fn pt_stored(cell: vec3<i32>) -> vec3<i32> {
     return vec3<i32>(cell.z, cell.y, cell.x);
 }
 
+// Point a lane's ray from `origin` along `dir`: the stretch of it inside the
+// box, and a fresh optical depth to the first tentative collision. A ray
+// that misses the box gets an empty stretch and leaves at its first step.
+// Tiled, the ray starts from the same place in the stored tile (Far from the
+// field, top of the file).
 fn pt_aim(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
           origin: vec3<f32>, dir: vec3<f32>) {
-    let span = pt_span(origin, dir);
+    var start = origin;
+    if (PERIODIC_DOMAIN) {
+        start = wrap_to_domain(origin);
+    }
+    let span = pt_span(start, dir);
     let t0 = max(span.x, 0.0);
-    (*ln).o = origin;
+    (*ln).o = start;
     (*ln).d = dir;
     (*ln).t = t0;
     (*ln).t_end = select(t0, span.y, span.y > t0);
@@ -504,10 +514,6 @@ fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
 
 // --- the air --------------------------------------------------------------------
 
-fn pt_air() -> bool {
-    return pp.rayleigh_height > 0.0;
-}
-
 // The haze's extinction at p as a share of pp.haze exp(-z / height).
 fn pt_haze_share(p: vec3<f32>) -> f32 {
     if (pp.haze_field < 0.5) {
@@ -533,49 +539,202 @@ fn pt_air_to_sun(p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return exp(-(pp.rayleigh * molecules + vec3<f32>(haze)));
 }
 
-// Start the path's ray from `origin` along `dir`. With air, the distance to
-// its next scattering in air is drawn here, for the molecules (in a channel
-// chosen by the path's throughput, transport.wgsl's Colour) and for the
-// haze, the nearer taken; a ray that would reach it inside the box ends its
-// stretch there. The path's throughput must be set before this is called.
+// The distance along the lane's ray to its next scattering in air, for the
+// molecules (in a channel chosen by the path's throughput, transport.wgsl's
+// Colour) and for the haze, the nearer taken and kept in the lane with which
+// it is.
+fn pt_air_ahead(ln: ptr<function, Lane>,
+                rng: ptr<function, vec4<u32>>) -> f32 {
+    let channel = mc_pick((*ln).thr, mc_rand(rng));
+    let t_molecules = mc_air_distance(
+        (*ln).o.z, (*ln).d.z, pp.rayleigh[channel], pp.rayleigh_height,
+        mc_exponential(rng));
+    let t_haze = mc_air_distance((*ln).o.z, (*ln).d.z, pp.haze,
+                                 pp.haze_height, mc_exponential(rng));
+    let t_air = min(t_molecules, t_haze);
+    (*ln).air_t = bitcast<u32>(t_air);
+    (*ln).air_kind = select(1u, 2u, t_haze < t_molecules);
+    return t_air;
+}
+
+// Start the path's ray from `origin` along `dir`. The distance to its next
+// scattering in air is drawn here, for the molecules (in a channel chosen by
+// the path's throughput, transport.wgsl's Colour) and for the haze, the
+// nearer taken; a ray that would reach it inside the box ends its stretch
+// there. The path's throughput must be set before this is called.
 fn pt_path(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
            origin: vec3<f32>, dir: vec3<f32>) {
     pt_aim(ln, rng, origin, dir);
     (*ln).mode = PT_PATH;
-    if (pt_air()) {
-        let channel = mc_pick((*ln).thr, mc_rand(rng));
-        let t_molecules = mc_air_distance(
-            origin.z, dir.z, pp.rayleigh[channel], pp.rayleigh_height,
-            mc_exponential(rng));
-        let t_haze = mc_air_distance(origin.z, dir.z, pp.haze,
-                                     pp.haze_height, mc_exponential(rng));
-        let t_air = min(t_molecules, t_haze);
-        (*ln).air_t = bitcast<u32>(t_air);
-        (*ln).air_kind = select(1u, 2u, t_haze < t_molecules);
-        if (t_air <= (*ln).t) {
-            (*ln).t_end = (*ln).t;
-        } else {
-            (*ln).t_end = min((*ln).t_end, t_air);
-        }
+    var t_air = pt_air_ahead(ln, rng);
+    // A ray that comes to the box only far along it, and that the air lets
+    // through to there, starts again where it enters (Far from the field,
+    // top of the file): the stretch to there is weighed as a stretch the
+    // molecules let through, and the air's distance is drawn afresh.
+    if (t_air > (*ln).t && (*ln).t > PT_FAR_ENTRY_M
+        && (*ln).t_end > (*ln).t) {
+        (*ln).thr = mc_molecule_weight(
+            (*ln).thr, pp.rayleigh,
+            mc_air_mass((*ln).o.z, dir.z, pp.rayleigh_height, (*ln).t),
+            false);
+        pt_aim(ln, rng, (*ln).o + dir * (*ln).t, dir);
+        t_air = pt_air_ahead(ln, rng);
+    }
+    if (t_air <= (*ln).t) {
+        (*ln).t_end = (*ln).t;
+    } else {
+        (*ln).t_end = min((*ln).t_end, t_air);
     }
 }
 
-// --- the sea's waves ------------------------------------------------------------
+// Throughput roulette, on whether the path goes on from a scattering (its
+// shadow ray is sent either way). A path whose largest weight has fallen
+// under the threshold (one that came off the sea, one aimed at the sun, or
+// one tens of thousands of scatterings deep) goes on with the matching
+// probability at the threshold's weight, or ends: the same mean for a
+// fraction of the walking.
+fn pt_goes_on(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>) -> bool {
+    let weight = max(max((*ln).thr.x, (*ln).thr.y), (*ln).thr.z);
+    if (weight >= pp.weight_roulette) {
+        return true;
+    }
+    let goes_on = mc_rand(rng) * pp.weight_roulette < weight;
+    (*ln).thr = (*ln).thr * (pp.weight_roulette / weight);
+    return goes_on;
+}
 
-// Water's reflectance at normal incidence, and the slope variance of the
-// whole wave tile (ocean.wgsl's fif_slope_variance at its last level).
-const PT_SEA_F0: f32 = 0.02;
+// A scattering in air where the path's ray ends, by the molecules or by the
+// haze (air_kind 1 or 2). As in cloud, one shadow ray to the sun, then a new
+// direction from the scatterer's phase function.
+fn pt_scatter_in_air(ln: ptr<function, Lane>,
+                     rng: ptr<function, vec4<u32>>) {
+    let here = (*ln).o + (*ln).d * bitcast<f32>((*ln).air_t);
+    let sun = pt_sun_direction(rng);
+    let mu = dot((*ln).d, sun);
+    let molecules = (*ln).air_kind == 1u;
+    var phase: f32;
+    if (molecules) {
+        phase = mc_rayleigh(mu);
+    } else {
+        (*ln).thr = (*ln).thr * pp.haze_albedo;
+        phase = mc_hg(mu, pp.haze_g);
+    }
+    (*ln).depth = (*ln).depth + 1u;
+    let gain = (*ln).thr * phase * pp.sun_irradiance
+             * pt_air_to_sun(here, sun);
+    var d_next = vec3<f32>(0.0);
+    if (pt_goes_on(ln, rng)) {
+        let xi = mc_rand(rng);
+        var turn: f32;
+        if (molecules) {
+            turn = mc_rayleigh_sample(xi);
+        } else {
+            turn = mc_hg_sample(xi, pp.haze_g);
+        }
+        d_next = mc_about((*ln).d, turn, MC_TWO_PI * mc_rand(rng));
+    }
+    pt_shadow(ln, rng, here, sun, gain, d_next);
+    if (pp.air_unshadowed > 0.5) {
+        (*ln).air_kind = 3u;
+    }
+}
+
+// --- the sea --------------------------------------------------------------------
+
+// Water's refractive index across the visible, one for every channel: 1.34,
+// sea water's at 20 C (Mobley 1994, Light and Water), which changes by under
+// 1% from 450 to 650 nm. Its reflectance at normal incidence,
+// ((n - 1) / (n + 1))^2. The slope variance of the whole wave tile
+// (ocean.wgsl's fif_slope_variance at its last level).
+const PT_WATER_N: f32 = 1.34;
+const PT_SEA_F0: f32 = 0.0211118;
 const PT_SEA_TILE_VARIANCE: f32 = 0.009703;
 // The share of paths that go on from the sea by reflection off a facet; the
 // rest go on from the water below it.
 const PT_SEA_REFLECT_SHARE: f32 = 0.9;
 
-// Fresnel's reflectance of water for light meeting a facet at the angle
-// whose cosine is c (Schlick's form).
-fn pt_sea_fresnel(c: f32) -> f32 {
-    let k = 1.0 - clamp(c, 0.0, 1.0);
-    let k2 = k * k;
-    return PT_SEA_F0 + (1.0 - PT_SEA_F0) * k2 * k2 * k;
+// What the body of the water sends back, per channel, of light that crosses
+// the surface on the way in at cosine c_in to the vertical and on the way out
+// at c_out: u.water_reflectance at normal incidence, and less toward grazing
+// by what the surface reflects instead, each way. Over pi it is the body's
+// BRDF. Its light crosses the mean surface, so the cosines are to the
+// vertical and not to the wave tile's normal.
+fn pt_sea_body(c_in: f32, c_out: f32) -> vec3<f32> {
+    return u.water_reflectance * (1.0 - mc_fresnel(c_in, PT_WATER_N))
+         * (1.0 - mc_fresnel(c_out, PT_WATER_N)) / (1.0 - PT_SEA_F0);
+}
+
+// The path's ray meets the sea, t_sea along it. One shadow ray to the sun,
+// lighting the facets that face halfway between it and the viewer and the
+// water's body; then the path goes on off a facet drawn from the slopes'
+// distribution, or out of the water.
+fn pt_meet_sea(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
+               t_sea: f32) {
+    let at_sea = (*ln).o + (*ln).d * t_sea;
+    let sun = pt_sun_direction(rng);
+    // The mean normal of the ray's footprint: a camera ray's is its
+    // pixel's; any later ray's is taken wide, the whole tile, the same
+    // anywhere. A camera ray's own origin may have been moved (pt_aim,
+    // pt_path), so where it meets the sea, and how far that is, are
+    // reckoned from the camera, as the march reckons them.
+    var lod = u.tile_max_lod;
+    var tile_xy = at_sea.xy;
+    if ((*ln).depth == 0u) {
+        let t_camera = (u.surface_z - u.cam_origin.z) / (*ln).d.z;
+        tile_xy = u.cam_origin.xy + (*ln).d.xy * t_camera;
+        lod = clamp(log2(max(t_camera * pp.pixel_angle / u.tile_cell, 1.0)),
+                    0.0, u.tile_max_lod);
+    }
+    let toward = -(*ln).d;
+    var normal = ocean_wave_normal_mipped(tile_xy, lod);
+    if (dot(normal, toward) <= 1e-3) {
+        normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let alpha2 = max(pp.sea_alpha2 - (PT_SEA_TILE_VARIANCE
+                                      - fif_slope_variance_removed(lod)), 1e-4);
+    let n_out = max(dot(normal, toward), 1e-3);
+    let seen = mc_facets_visible(n_out, alpha2);
+    let up_out = max(toward.z, 0.0);
+    let up_sun = max(sun.z, 0.0);
+    var lit = pt_sea_body(up_sun, up_out) / MC_PI * up_sun;
+    let n_sun = dot(normal, sun);
+    if (n_sun > 0.0) {
+        // @domain: the sum of two unit vectors less than 180 degrees apart (both above the surface)
+        let half = normalize(toward + sun);
+        let n_half = max(dot(normal, half), 1e-4);
+        lit = lit + vec3<f32>(mc_fresnel(dot(toward, half), PT_WATER_N)
+                              * mc_beckmann(n_half, alpha2) * seen
+                              * mc_facets_visible(n_sun, alpha2)
+                              / (4.0 * n_out));
+    }
+    let gain = (*ln).thr * pp.sun_irradiance * lit
+             * pt_air_to_sun(at_sea, sun);
+    var d_next = vec3<f32>(0.0);
+    if (mc_rand(rng) < PT_SEA_REFLECT_SHARE) {
+        let facet = mc_beckmann_sample(normal, alpha2, rng);
+        let out_facet = dot(toward, facet);
+        let onward = 2.0 * out_facet * facet - toward;
+        let n_on = dot(normal, onward);
+        if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
+            (*ln).thr = (*ln).thr
+                * (mc_fresnel(out_facet, PT_WATER_N) * seen
+                   * mc_facets_visible(n_on, alpha2) * out_facet
+                   / (n_out * max(dot(normal, facet), 1e-4)
+                      * PT_SEA_REFLECT_SHARE));
+            // @domain: the reflection of a unit vector in a unit facet normal
+            d_next = normalize(onward);
+        }
+    } else {
+        // Out of the water, cosine-weighted about the vertical: the body's
+        // value over pi, times the cosine, over the density cos / pi.
+        d_next = mc_about(vec3<f32>(0.0, 0.0, 1.0),
+                          1.0 - sqrt(max(mc_rand(rng), 0.0)),
+                          MC_TWO_PI * mc_rand(rng));
+        (*ln).thr = (*ln).thr * pt_sea_body(d_next.z, up_out)
+                  / (1.0 - PT_SEA_REFLECT_SHARE);
+    }
+    (*ln).depth = (*ln).depth + 1u;
+    pt_shadow(ln, rng, at_sea, sun, gain, d_next);
 }
 
 // Add a 64-bit amount, as two words, to the film's sum at word `at`.
@@ -610,6 +769,37 @@ fn pt_deposit(pixel: u32, radiance: vec3<f32>) {
     pt_add_value(at + 6u, min(lum * lum, PT_SQUARE_CAP), PT_SQUARE_UNITS);
     atomicAdd(&pt_film[at + 8u], 1u);
     atomicAdd(&pt_status.samples, 1u);
+}
+
+// Keep the round's first violation of a majorant: the point read, the field
+// there and the majorant, the ray (origin, direction, the distance it had
+// reached before the tracker step and the step's end), the brick as stored
+// (z, y, x), the lane's mode and pixel.
+fn pt_record_violation(ln: Lane, here: vec3<f32>, sigma: f32, majorant: f32,
+                       t_before: f32, t_exit: f32, stored: vec3<i32>) {
+    if (atomicAdd(&pt_status.violations, 1u) != 0u) {
+        return;
+    }
+    pt_status.violation[0] = here.x;
+    pt_status.violation[1] = here.y;
+    pt_status.violation[2] = here.z;
+    pt_status.violation[3] = sigma;
+    pt_status.violation[4] = majorant;
+    pt_status.violation[5] = ln.o.x;
+    pt_status.violation[6] = ln.o.y;
+    pt_status.violation[7] = ln.o.z;
+    pt_status.violation[8] = ln.d.x;
+    pt_status.violation[9] = ln.d.y;
+    pt_status.violation[10] = ln.d.z;
+    pt_status.violation[11] = t_before;
+    pt_status.violation[12] = ln.t;
+    pt_status.violation[13] = t_exit;
+    pt_status.violation[14] = f32(stored.x);
+    pt_status.violation[15] = f32(stored.y);
+    pt_status.violation[16] = f32(stored.z);
+    pt_status.violation[17] = f32(ln.mode);
+    pt_status.violation[18] = f32(ln.pixel);
+    pt_status.violation[19] = f32(ln.depth);
 }
 
 // Add a lane's counts since its last report to its pixel.
@@ -658,12 +848,9 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             ln.depth = ln.depth + 1u;
             // The stretch through the molecules that ends here. First, while
             // the throughput is the one its length was drawn under.
-            if (pt_air()) {
-                ln.thr = mc_molecule_weight(
-                    ln.thr, pp.rayleigh,
-                    mc_air_mass(ln.o.z, ln.d.z, pp.rayleigh_height, ln.t),
-                    false);
-            }
+            ln.thr = mc_molecule_weight(
+                ln.thr, pp.rayleigh,
+                mc_air_mass(ln.o.z, ln.d.z, pp.rayleigh_height, ln.t), false);
             // What scatters here is liquid and ice in the proportion of their
             // extinction.
             var ice = 0.0;
@@ -695,10 +882,8 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 phase = mix(phase, ice_phase * pp.ice_albedo, ice);
             }
-            var gain = ln.thr * phase * pp.sun_irradiance;
-            if (pt_air()) {
-                gain = gain * pt_air_to_sun(here, sun);
-            }
+            let gain = ln.thr * phase * pp.sun_irradiance
+                     * pt_air_to_sun(here, sun);
 
             // The path goes on from one kind of scatterer, chosen by the same
             // proportion, and takes its albedo.
@@ -706,21 +891,8 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             ln.thr = ln.thr * select(pp.liquid_albedo, pp.ice_albedo,
                                      table == PT_ICE);
 
-            // Throughput roulette, on whether the path goes on from here (its
-            // shadow ray is sent either way). A path whose largest weight has
-            // fallen under the threshold (one that came off the sea, one aimed
-            // at the sun, or one tens of thousands of scatterings deep) goes on
-            // with the matching probability at the threshold's weight, or ends:
-            // the same mean for a fraction of the walking.
-            let weight = max(max(ln.thr.x, ln.thr.y), ln.thr.z);
-            var goes_on = true;
-            if (weight < pp.weight_roulette) {
-                goes_on = mc_rand(&rng) * pp.weight_roulette < weight;
-                ln.thr = ln.thr * (pp.weight_roulette / weight);
-            }
-
             var d_next = vec3<f32>(0.0);
-            if (goes_on) {
+            if (pt_goes_on(&ln, &rng)) {
                 // The new direction, from that kind's phase function in one
                 // channel, chosen by the throughput (transport.wgsl, Colour);
                 // each channel then takes its own function's value over the
@@ -785,200 +957,40 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                     ln.mode = PT_END;
                 }
             } else {
-                // The path's ray. The sea, if it is there and the ray goes
-                // down to it.
-                var down = u.surface_enabled > 0.5 && ln.d.z < 0.0
-                        && ln.o.z > u.surface_z;
-                var t_sea = 0.0;
-                if (down) {
-                    t_sea = (u.surface_z - ln.o.z) / ln.d.z;
-                    // With air the sea needs no range: the air ends the
-                    // ray long before float32 gives out.
-                    down = t_sea <= pp.sea_range || pt_air();
+                // The path's ray, at the end of its stretch. The floor, if
+                // the ray goes down to it.
+                var t_floor = MC_FAR;
+                if (ln.d.z < 0.0) {
+                    t_floor = max((u.surface_z - ln.o.z) / ln.d.z, 0.0);
                 }
-                // With air: whether the ray scatters in it before it gets
-                // to the sea or out of the atmosphere, and the stretch's
-                // weight either way.
-                var in_air = false;
-                if (pt_air()) {
-                    let t_air = bitcast<f32>(ln.air_t);
-                    let t_stop = select(MC_FAR, t_sea, down);
-                    in_air = t_air < t_stop;
-                    ln.thr = mc_molecule_weight(
-                        ln.thr, pp.rayleigh,
-                        mc_air_mass(ln.o.z, ln.d.z, pp.rayleigh_height,
-                                    select(t_stop, t_air, in_air)),
-                        in_air && ln.air_kind == 1u);
-                }
+                // Whether the ray scatters in air before it gets to the
+                // floor or out of the atmosphere, and the stretch's weight
+                // either way.
+                let t_air = bitcast<f32>(ln.air_t);
+                let in_air = t_air < t_floor;
+                ln.thr = mc_molecule_weight(
+                    ln.thr, pp.rayleigh,
+                    mc_air_mass(ln.o.z, ln.d.z, pp.rayleigh_height,
+                                min(t_air, t_floor)),
+                    in_air && ln.air_kind == 1u);
                 var no_haze = false;
                 if (in_air && ln.air_kind == 2u && pp.haze_field > 0.5) {
                     no_haze = mc_rand(&rng) >= pt_haze_share(
-                        ln.o + ln.d * bitcast<f32>(ln.air_t));
+                        ln.o + ln.d * t_air);
                 }
                 if (no_haze) {
                     // Less haze here than the most it was drawn from, and
                     // this time none: the path goes on as it was going.
-                    pt_path(&ln, &rng, ln.o + ln.d * bitcast<f32>(ln.air_t),
-                            ln.d);
+                    pt_path(&ln, &rng, ln.o + ln.d * t_air, ln.d);
                 } else if (in_air) {
-                    // A scattering in air: by the molecules or by the haze.
-                    // As in cloud, one shadow ray to the sun, then a new
-                    // direction from the scatterer's phase function.
-                    let here = ln.o + ln.d * bitcast<f32>(ln.air_t);
-                    let sun = pt_sun_direction(&rng);
-                    let mu = dot(ln.d, sun);
-                    let g = pp.haze_g;
-                    var phase: f32;
-                    if (ln.air_kind == 1u) {
-                        phase = 3.0 / (16.0 * MC_PI) * (1.0 + mu * mu);
-                    } else {
-                        ln.thr = ln.thr * pp.haze_albedo;
-                        // 1 + g^2 - 2 g mu is at least (1 - |g|)^2.
-                        let spread = max(1.0 + g * g - 2.0 * g * mu, 1e-12);
-                        phase = (1.0 - g * g)
-                              / (4.0 * MC_PI * pow(spread, 1.5));
-                    }
-                    ln.depth = ln.depth + 1u;
-                    let gain = ln.thr * phase * pp.sun_irradiance
-                             * pt_air_to_sun(here, sun);
-                    let weight = max(max(ln.thr.x, ln.thr.y), ln.thr.z);
-                    var goes_on = true;
-                    if (weight < pp.weight_roulette) {
-                        goes_on = mc_rand(&rng) * pp.weight_roulette < weight;
-                        ln.thr = ln.thr * (pp.weight_roulette / weight);
-                    }
-                    var d_next = vec3<f32>(0.0);
-                    if (goes_on) {
-                        let xi = mc_rand(&rng);
-                        var turn: f32;
-                        if (ln.air_kind == 1u) {
-                            // Rayleigh's: mu^3 + 3 mu = 2 z, z = 2 (2 xi - 1),
-                            // by Cardano.
-                            let z = 2.0 * (2.0 * xi - 1.0);
-                            // @domain: z + sqrt(z^2 + 1) > 0
-                            let root = pow(z + sqrt(z * z + 1.0), 1.0 / 3.0);
-                            turn = 1.0 - (root - 1.0 / root);
-                        } else if (abs(g) < 1e-3) {
-                            turn = 2.0 * xi;
-                        } else {
-                            let r = (1.0 - g * g) / (1.0 - g + 2.0 * g * xi);
-                            turn = 1.0 - (1.0 + g * g - r * r) / (2.0 * g);
-                        }
-                        d_next = mc_about(ln.d, clamp(turn, 0.0, 2.0),
-                                          MC_TWO_PI * mc_rand(&rng));
-                    }
-                    pt_shadow(&ln, &rng, here, sun, gain, d_next);
-                    if (pp.air_unshadowed > 0.5) {
-                        ln.air_kind = 3u;
-                    }
-                } else if (down) {
-                    let at_sea = ln.o + ln.d * t_sea;
-                    let sun = pt_sun_direction(&rng);
-                    var gain = vec3<f32>(0.0);
-                    var d_next = vec3<f32>(0.0);
-                    if (pp.sea_alpha2 <= 0.0) {
-                        // A matte surface: reflectance / pi toward every
-                        // direction, lit by the sun's irradiance on its
-                        // plane.
-                        gain = ln.thr * u.water_reflectance / MC_PI
-                             * max(sun.z, 0.0) * pp.sun_irradiance;
-                        // The path goes on in a cosine-weighted direction,
-                        // which leaves the reflectance as its weight. It is
-                        // what brings the sea its skylight, so it is not
-                        // rouletted here; a path this faint that goes on to
-                        // scatter in cloud meets the throughput roulette
-                        // there.
-                        ln.thr = ln.thr * u.water_reflectance;
-                        d_next = mc_about(
-                            vec3<f32>(0.0, 0.0, 1.0),
-                            1.0 - sqrt(max(mc_rand(&rng), 0.0)),
-                            MC_TWO_PI * mc_rand(&rng));
-                    } else {
-                        // Water with waves (the top of the file). The mean
-                        // normal of the ray's footprint: a camera ray's is
-                        // its pixel's; any later ray's is taken wide.
-                        var lod = u.tile_max_lod;
-                        if (ln.depth == 0u) {
-                            lod = clamp(
-                                log2(max(t_sea * pp.pixel_angle / u.tile_cell,
-                                         1.0)),
-                                0.0, u.tile_max_lod);
-                        }
-                        let toward = -ln.d;
-                        var normal = ocean_wave_normal_mipped(at_sea.xy, lod);
-                        if (dot(normal, toward) <= 1e-3) {
-                            normal = vec3<f32>(0.0, 0.0, 1.0);
-                        }
-                        let alpha2 = max(
-                            pp.sea_alpha2 - (PT_SEA_TILE_VARIANCE
-                                - fif_slope_variance_removed(lod)), 1e-4);
-                        let n_out = max(dot(normal, toward), 1e-3);
-                        let seen = mc_facets_visible(n_out, alpha2);
-                        let below = (1.0 - PT_SEA_F0) * u.water_reflectance;
-                        // The sun, by the shadow ray: off the facets that
-                        // face halfway between it and the viewer, and out
-                        // of the water.
-                        let n_sun = dot(normal, sun);
-                        if (n_sun > 0.0) {
-                            // @domain: the sum of two unit vectors less than 180 degrees apart (both above the surface)
-                            let half = normalize(toward + sun);
-                            let n_half = max(dot(normal, half), 1e-4);
-                            let c2 = n_half * n_half;
-                            let facets = exp(-(1.0 - c2) / (c2 * alpha2))
-                                       / (MC_PI * alpha2 * c2 * c2);
-                            let mirror = pt_sea_fresnel(dot(toward, half))
-                                       * facets * seen
-                                       * mc_facets_visible(n_sun, alpha2)
-                                       / (4.0 * n_out);
-                            gain = ln.thr * pp.sun_irradiance
-                                 * (vec3<f32>(mirror) + below / MC_PI * n_sun);
-                        }
-                        // The path goes on off a facet drawn from the
-                        // slopes' distribution, or out of the water.
-                        if (mc_rand(&rng) < PT_SEA_REFLECT_SHARE) {
-                            let tan2 = -alpha2 * log(max(1.0 - mc_rand(&rng),
-                                                         1e-30));
-                            // @domain: 1 + a squared tangent, at least 1
-                            let root = sqrt(1.0 + tan2);
-                            let facet = mc_about(
-                                normal, tan2 / (root * (root + 1.0)),
-                                MC_TWO_PI * mc_rand(&rng));
-                            let out_facet = dot(toward, facet);
-                            let onward = 2.0 * out_facet * facet - toward;
-                            let n_on = dot(normal, onward);
-                            if (out_facet > 0.0 && n_on > 0.0
-                                && onward.z > 1e-4) {
-                                ln.thr = ln.thr
-                                    * (pt_sea_fresnel(out_facet) * seen
-                                       * mc_facets_visible(n_on, alpha2)
-                                       * out_facet
-                                       / (n_out * max(dot(normal, facet), 1e-4)
-                                          * PT_SEA_REFLECT_SHARE));
-                                // @domain: the reflection of a unit vector in a unit facet normal
-                                d_next = normalize(onward);
-                            }
-                        } else {
-                            ln.thr = ln.thr * below
-                                   / (1.0 - PT_SEA_REFLECT_SHARE);
-                            d_next = mc_about(
-                                vec3<f32>(0.0, 0.0, 1.0),
-                                1.0 - sqrt(max(mc_rand(&rng), 0.0)),
-                                MC_TWO_PI * mc_rand(&rng));
-                        }
-                    }
-                    ln.depth = ln.depth + 1u;
-                    if (pt_air()) {
-                        gain = gain * pt_air_to_sun(at_sea, sun);
-                    }
-                    pt_shadow(&ln, &rng, at_sea, sun, gain, d_next);
+                    pt_scatter_in_air(&ln, &rng);
+                } else if (u.surface_enabled > 0.5 && t_floor <= pp.sea_range) {
+                    pt_meet_sea(&ln, &rng, t_floor);
                 } else {
-                    // The sky (with air there is none beyond it); and the
-                    // sun's disc, for a path that has not scattered (a
-                    // scattered one has had its shadow rays).
-                    if (!pt_air()) {
-                        ln.radiance = ln.radiance
-                                    + ln.thr * pt_sky_radiance(ln.d);
-                    }
+                    // The ray leaves the scene. The sun's disc, for a path
+                    // that has not scattered (a scattered one has had its
+                    // shadow rays).
+                    ln.radiance = ln.radiance + ln.thr * pp.escape;
                     if (ln.depth == 0u && pt_in_sun(ln.d)) {
                         ln.radiance = ln.radiance + ln.thr * pp.sun_irradiance
                                     / pt_sun_solid_angle();
@@ -1014,10 +1026,11 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             let corner = vec2<f32>(f32(ln.pixel % pp.image_size.x),
                                    f32(ln.pixel / pp.image_size.x));
             let at = corner + vec2<f32>(mc_rand(&rng), mc_rand(&rng));
+            let tan_half_fov = u.tan_half_fov;
             let ndc_x = (2.0 * at.x / f32(pp.image_size.x) - 1.0)
-                      * u.tan_half_fov;
+                      * tan_half_fov;
             let ndc_y = (1.0 - 2.0 * at.y / f32(pp.image_size.y))
-                      * u.tan_half_fov / u.aspect;
+                      * tan_half_fov / u.aspect;
             // @domain: forward plus in-plane offsets of the camera's orthonormal basis
             let dir = normalize(u.cam_forward + ndc_x * u.cam_right
                                 + ndc_y * u.cam_up);
@@ -1072,11 +1085,14 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 ln.t = t_exit;
                 continue;
             }
+            let t_before = ln.t;
             ln.t = ln.t + ln.tau / rate;
             let here = ln.o + ln.d * ln.t;
             let sigma = sample_sigma(here);
             if (sigma > majorant) {
                 violations = violations + 1u;
+                pt_record_violation(ln, here, sigma, majorant, t_before,
+                                    t_exit, pt_stored(cell));
             }
             ln.tau = mc_exponential(&rng);
 
