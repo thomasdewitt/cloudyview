@@ -157,6 +157,18 @@ def test_tone_unmap_inverts_tone_map_where_nothing_clipped(
         f"{e[worst] * EXPOSURE}, through display {d[worst]}")
 
 
+@pytest.mark.parametrize("contrast", CONTRASTS)
+@pytest.mark.parametrize("white_point", WHITE_POINTS)
+@pytest.mark.parametrize("gamma", GAMMAS)
+def test_the_python_tone_map_is_the_shaders(run, gamma, white_point, contrast):
+    rows = _radiances(white_point)
+    shown = run(rows, gamma, white_point, contrast)[0]
+    from cloudyview.image import tone_map
+    np.testing.assert_allclose(
+        tone_map(rows[:, :3], EXPOSURE, gamma, white_point, contrast), shown,
+        atol=1e-5)
+
+
 def test_the_cases_the_first_version_got_wrong(run):
     # A highlight in the shoulder (its fixed point oscillated there and came
     # back ~10 % dark), and a dark value at gamma 4 (its root cancelled to 0).

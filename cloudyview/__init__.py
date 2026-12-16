@@ -53,6 +53,7 @@ from .optical_depth import vertically_integrated_optical_depth
 from .domain import DomainGeometry, compute_domain_geometry
 from .field import CloudField, load
 from .camera import Camera
+from .radiance import RadianceImage, load_radiance
 
 
 def glimpse(*args, **kwargs):
@@ -73,6 +74,11 @@ def behold(*args, **kwargs):
 def save_image(*args, **kwargs):
     """Lazily call :func:`cloudyview.image.save_image`."""
     return import_module(".image", __name__).save_image(*args, **kwargs)
+
+
+def to_image(*args, **kwargs):
+    """Lazily call :func:`cloudyview.image.to_image`."""
+    return import_module(".image", __name__).to_image(*args, **kwargs)
 
 
 def quantize_uint8(*args, **kwargs):
@@ -104,4 +110,5 @@ __all__ = ["io", "optical_depth", "domain",
            "vertically_integrated_optical_depth",
            "DomainGeometry", "compute_domain_geometry",
            "CloudField", "load", "Camera",
+           "RadianceImage", "load_radiance", "to_image",
            "glimpse", "witness", "behold", "save_image", "quantize_uint8"]

@@ -1,5 +1,10 @@
-"""Images on their way out: the 8-bit encode and PNG save, glimpse's top-view
-plot, and the render metadata a PNG can carry."""
+"""Pictures: from radiance to display values, the 8-bit encode and PNG save,
+glimpse's top-view plot, and the render metadata a PNG can carry.
+
+Every renderer's radiance (radiance.py) becomes a picture here and nowhere
+else: to_image() applies an exposure and the tone curve. The curve is the one
+in soar/shader/tonemap.wgsl, which says what it does; this is its Python copy,
+and tests/renderer/test_tone_unmap.py holds the two together."""
 
 from __future__ import annotations
 
@@ -12,6 +17,97 @@ import matplotlib.pyplot as plt
 import matplotlib.colors
 
 from .camera import Camera
+from .radiance import SUN_IRRADIANCE, RadianceImage
+
+LUMINANCE = np.array((0.2126, 0.7152, 0.0722))
+
+# The tone curve's defaults, and how far highlights move to the curve that
+# keeps their colour (TONE_MAP_SHOULDER in tonemap.wgsl).
+DEFAULT_GAMMA = 1.66
+DEFAULT_WHITE_POINT = 15.0
+DEFAULT_CONTRAST = 1.0
+TONE_MAP_SHOULDER = 0.35
+
+# The automatic exposure, as the app sets it (web/soar/constants.js,
+# AUTO_EXPOSURE_*): the rank above which pixels count as highlights, where
+# under the white point their mean would be put, how much of the way there
+# the exposure goes (all of it darkens a view toward the sun too far), and
+# the range it stays in.
+AUTO_HIGHLIGHT_RANK = 0.99
+AUTO_HIGHLIGHT_FRACTION = 0.90
+AUTO_RESPONSE = 0.5
+AUTO_LIMITS = (1.0, 4.0)
+
+
+def relative_radiance(view: RadianceImage) -> np.ndarray:
+    """Radiance in units of a sunlit white wall's: a matte surface of
+    reflectance 1 facing the sun, above the air, is 1 in every channel. This
+    is what an exposure multiplies, and it makes the sun's own colour white.
+    """
+    return view.radiance * (np.pi / np.asarray(SUN_IRRADIANCE))
+
+
+def auto_exposure(view: RadianceImage,
+                  white_point: float = DEFAULT_WHITE_POINT) -> float:
+    """The exposure the app's automatic exposure would settle on."""
+    y = np.sort((relative_radiance(view) @ LUMINANCE).ravel())
+    highlight = float(y[int(AUTO_HIGHLIGHT_RANK * y.size):].mean())
+    if not highlight > 0:
+        raise ValueError("the image holds no light, so there is nothing to "
+                         "set an exposure by; give one")
+    lo, hi = AUTO_LIMITS
+    full = AUTO_HIGHLIGHT_FRACTION * white_point / highlight
+    if full >= hi:
+        return hi
+    return max(lo, hi * (full / hi) ** AUTO_RESPONSE)
+
+
+def tone_map(scene, exposure: float, gamma: float = DEFAULT_GAMMA,
+             white_point: float = DEFAULT_WHITE_POINT,
+             contrast: float = DEFAULT_CONTRAST) -> np.ndarray:
+    """Linear (..., 3) values to display values in [0, 1]: tonemap.wgsl's
+    tone_map."""
+    e = np.asarray(scene, np.float64) * exposure
+    w2 = white_point ** 2
+    per_channel = e * (1.0 + e / w2) / (1.0 + e)
+    y = (e @ LUMINANCE)[..., None]
+    keeps_colour = e * (1.0 + y / w2) / (1.0 + y)
+    t = np.clip((y - 1.0) / 2.0, 0.0, 1.0)
+    k = TONE_MAP_SHOULDER * t * t * (3.0 - 2.0 * t)
+    mapped = per_channel + (keeps_colour - per_channel) * k
+    encoded = np.clip(mapped, 0.0, 1.0) ** (1.0 / gamma)
+    return np.clip(0.5 + (encoded - 0.5) * contrast, 0.0, 1.0)
+
+
+def to_image(view: RadianceImage, exposure: Optional[float] = None,
+             gamma: float = DEFAULT_GAMMA,
+             white_point: float = DEFAULT_WHITE_POINT,
+             contrast: float = DEFAULT_CONTRAST) -> np.ndarray:
+    """A picture of a radiance image: (height, width, 3) values in [0, 1].
+
+    Parameters
+    ----------
+    view : RadianceImage
+        From glimpse, witness, behold or load_radiance.
+    exposure : float, optional
+        What the light is multiplied by; twice as much is one stop brighter.
+        At 1 a sunlit white wall is 1 going into the tone curve. Default:
+        auto_exposure(view). Give one number to compare several views.
+    gamma, white_point, contrast : float
+        The display gamma, the exposed light that shows as white, and the
+        contrast about mid-grey after the gamma.
+    """
+    if not isinstance(view, RadianceImage):
+        raise TypeError("to_image takes a RadianceImage, as the renderers "
+                        f"return; got {type(view).__name__}")
+    if exposure is None:
+        exposure = auto_exposure(view, white_point)
+    for name, value in (("exposure", exposure), ("gamma", gamma),
+                        ("white_point", white_point), ("contrast", contrast)):
+        if not (np.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be positive; got {value}")
+    return tone_map(relative_radiance(view), exposure, gamma, white_point,
+                    contrast).astype(np.float32)
 
 
 def quantize_uint8(
