@@ -106,6 +106,10 @@ class LightMarcher:
         wgpu, d = f.wgpu, f.device
         self.wgpu, self.device = wgpu, d
         light.require(f.fingerprint, light.sun_azimuth, light.sun_elevation)
+        if light.air is not None:
+            raise NotImplementedError(
+                "this light was baked in air, and the march does not take "
+                "air yet")
         if light.cell_voxels != baker.cell_voxels:
             raise ValueError("the bake's cells are not the baker's")
         if describe_phase(liquid, ice, phase_buffer([liquid, ice])) \

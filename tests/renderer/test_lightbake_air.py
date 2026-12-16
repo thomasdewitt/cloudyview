@@ -1,0 +1,203 @@
+"""witness's light bake in air (shader/lightbake.wgsl, the head's "The air").
+
+The checks: in air that absorbs nothing, over a cloud that absorbs nothing,
+every bit of the sun's light leaves by the top, the floor or the period's
+wall; and over an empty field the air's profile and what leaves are those of
+an independent Monte Carlo of the same air, written here in numpy, one
+channel at a time and without the bake's shared paths or colour weights.
+"""
+
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+
+from cloudyview import atmosphere, scattering
+from cloudyview.soar import lightbake as lbk
+from tests.conftest import soar_gpu_adapter
+
+gpu = pytest.mark.skipif(soar_gpu_adapter() is None,
+                         reason="needs a real GPU adapter")
+VOXEL = 50.0
+# The box's floor; the air's is z = 0.
+FLOOR_Z = 1000.0
+SUN = (150.0, 40.0)
+E = (1.0, 1.0, 1.0)
+
+
+@pytest.fixture(scope="module")
+def device():
+    if soar_gpu_adapter() is None:
+        pytest.skip("needs a real GPU adapter")
+    import wgpu
+    return wgpu.gpu.request_adapter_sync(
+        power_preference="high-performance").request_device_sync()
+
+
+def field_on(device, sigma, periodic):
+    return lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, FLOOR_Z),
+        bmax=(sigma.shape[0] * VOXEL, sigma.shape[1] * VOXEL,
+              FLOOR_Z + sigma.shape[2] * VOXEL),
+        periodic=periodic, device=device)
+
+
+def lossless(phase):
+    return dataclasses.replace(phase, coalbedo=np.zeros(3))
+
+
+def hazy(haze_albedo=atmosphere.HAZE_ALBEDO):
+    # Haze of optical depth 0.3 at the floor's humidity, molecules as they are.
+    return atmosphere.Air(haze_dry=0.3 / atmosphere.HAZE_HEIGHT_M
+                          / float(atmosphere.haze_growth(0.6)),
+                          relative_humidity=0.6, haze_albedo=haze_albedo)
+
+
+def lumpy(shape, seed):
+    rng = np.random.default_rng(seed)
+    sigma = np.zeros(shape, np.float32)
+    for _ in range(4):
+        c = [rng.integers(2, n - 2) for n in shape]
+        cube = tuple(slice(max(0, a - 3), a + 4) for a in c)
+        sigma[cube] = 0.004 + rng.random(sigma[cube].shape) * 0.02
+    return sigma
+
+
+@gpu
+@pytest.mark.parametrize("periodic", [False, True])
+def test_the_suns_light_all_leaves_lossless_air(device, periodic):
+    sigma = lumpy((32, 32, 16), seed=4)
+    field = field_on(device, sigma, periodic)
+    light = lbk.LightBaker(field).bake(
+        sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+        liquid=lossless(scattering.liquid()),
+        air=hazy(haze_albedo=(1.0, 1.0, 1.0)),
+        margin=None if periodic else 3000.0,
+        photons=1 << 22, rounds=8, seed=3)
+    s = light.stats["sun"]
+    assert s["violations"] == 0 and s["cut"] == 0
+    leaving = {k: np.asarray(v) for k, v in s["leaving"].items()}
+    if periodic:
+        assert np.all(leaving["wall"] == 0)
+    total = leaving["top"] + leaving["floor"] + leaving["wall"]
+    mu = math.sin(math.radians(SUN[1]))
+    np.testing.assert_allclose(total, mu * np.asarray(E), rtol=2e-3)
+    # The cloud's light was tallied, and the air's.
+    assert light.sun[light.complete].max() > 0
+    assert light.profile.shape == (lbk.LEVELS, 3)
+    assert np.all(light.profile[:8] > 0)
+
+
+def numpy_air(air: atmosphere.Air, channel: int, mu0: float, photons: int,
+              level_dz: float, levels: int, floor_z: float, seed: int):
+    """The flux of scattered light, averaged over each level, and the
+    irradiance leaving by the top and reaching the floor, per unit of the
+    sun's irradiance, in horizontally uniform air over a black floor: one
+    channel, every photon followed until it leaves, the flux by the
+    collision estimator (a collision's incoming weight over the extinction
+    there) from the second collision on."""
+    rng = np.random.default_rng(seed)
+    beta = np.array([air.rayleigh[channel], air.haze_most()])
+    height = np.array([air.rayleigh_height, air.haze_height])
+    albedo = np.array([1.0, air.haze_albedo[channel]])
+
+    def first_from_top(mu):
+        tau = rng.exponential(size=(2, mu.size))
+        return height[:, None] * np.log(beta[:, None] * height[:, None]
+                                        / (mu[None] * tau))
+
+    def distance(z, mu):
+        """Per scatterer, the distance along the ray to its next event."""
+        tau = rng.exponential(size=(2, z.size))
+        local = beta[:, None] * np.exp(-z[None] / height[:, None])
+        q = tau / local * mu[None] / height[:, None]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            far = -height[:, None] / mu[None] * np.log1p(-q)
+            flat = tau / local
+        t = np.where(np.abs(q) < 1e-9, flat, far)
+        return np.where(q >= 1.0, np.inf, t)
+
+    w = np.ones(photons)
+    mu_dir = np.full(photons, -mu0)
+    d = np.stack([np.sqrt(1 - mu0 ** 2) * np.ones(photons), np.zeros(photons),
+                  -mu0 * np.ones(photons)], axis=1)
+    zs = first_from_top(np.full(photons, mu0))
+    kind = np.argmax(zs, axis=0)
+    z = zs.max(axis=0)
+    alive = z > floor_z
+    floor = float(np.sum(w[~alive]))
+    top = 0.0
+    tally = np.zeros(levels)
+    first = True
+    z, w, d, kind = z[alive], w[alive], d[alive], kind[alive]
+    while z.size:
+        if not first:
+            ext = (beta[:, None] * np.exp(-z[None] / height[:, None])).sum(0)
+            k = np.floor((z - floor_z) / level_dz).astype(int)
+            ok = (k >= 0) & (k < levels)
+            np.add.at(tally, k[ok], (w / ext)[ok])
+        first = False
+        w = w * albedo[kind]
+        # The new direction: Rayleigh or Henyey-Greenstein about the old.
+        xi = rng.random(z.size)
+        zr = 2.0 * (2.0 * xi - 1.0)
+        root = np.cbrt(zr + np.sqrt(zr * zr + 1.0))
+        cos_r = root - 1.0 / root
+        g = air.haze_g
+        r = (1 - g * g) / (1 - g + 2 * g * xi)
+        cos_h = (1 + g * g - r * r) / (2 * g)
+        c = np.clip(np.where(kind == 0, cos_r, cos_h), -1.0, 1.0)
+        phi = 2 * np.pi * rng.random(z.size)
+        a = np.where(np.abs(d[:, 2:3]) < 0.9, [[0, 0, 1.0]], [[1.0, 0, 0]])
+        u1 = np.cross(d, a)
+        u1 /= np.linalg.norm(u1, axis=1, keepdims=True)
+        u2 = np.cross(d, u1)
+        sn = np.sqrt(1 - c * c)[:, None]
+        d = (c[:, None] * d + sn * (np.cos(phi)[:, None] * u1
+                                    + np.sin(phi)[:, None] * u2))
+        t = distance(z, d[:, 2])
+        kind = np.argmin(t, axis=0)
+        t = t.min(axis=0)
+        z_next = z + d[:, 2] * t
+        up = ~np.isfinite(t) & (d[:, 2] >= 0)
+        down = (~np.isfinite(t) & (d[:, 2] < 0)) | (np.isfinite(t)
+                                                   & (z_next <= floor_z))
+        top += float(np.sum(w[up]))
+        floor += float(np.sum(w[down]))
+        keep = ~(up | down)
+        z, w, d, kind = z_next[keep], w[keep], d[keep], kind[keep]
+    # Each photon stands for mu0 / photons of irradiance per unit area.
+    per = mu0 / photons
+    return tally * per / level_dz, top * per, floor * per
+
+
+@gpu
+def test_clear_air_is_the_numpy_walks(device):
+    air = hazy()
+    sigma = np.zeros((16, 16, 8), np.float32)
+    field = field_on(device, sigma, periodic=True)
+    light = lbk.LightBaker(field).bake(
+        sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+        liquid=scattering.liquid(), air=air, photons=1 << 24, rounds=8,
+        seed=5)
+    mu0 = math.sin(math.radians(SUN[1]))
+    s = light.stats["sun"]
+    assert s["violations"] == 0 and s["cut"] == 0
+    # Levels (250 m) to 7 km, where both walks scatter often enough to
+    # agree to a few tenths of a percent; above, the numpy walk's noise is
+    # a percent or more.
+    groups = [(0, 4), (4, 12), (12, 28)]
+    for channel in range(3):
+        flux, top, floor = numpy_air(
+            air, channel, mu0, 1 << 22, lbk.LEVEL_DZ, lbk.LEVELS,
+            0.0, seed=10 + channel)
+        mine = light.profile[:, channel]
+        for a, b in groups:
+            want = flux[a:b].mean()
+            got = mine[a:b].mean()
+            assert abs(got / want - 1) < 0.015, (channel, a, b, got, want)
+        np.testing.assert_allclose(s["leaving"]["top"][channel], top,
+                                   rtol=0.01)
+        np.testing.assert_allclose(s["leaving"]["floor"][channel], floor,
+                                   rtol=0.003)
