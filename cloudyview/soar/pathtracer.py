@@ -19,6 +19,7 @@ import numpy as np
 
 from .. import atmosphere, radiance, scattering
 from . import shader
+from .bricks import BrickBuilder, brick_dims
 from .renderer import write_r16_volume
 from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
                        SURFACE_TILE_SCHEMAS, decode_surface_level,
@@ -290,21 +291,18 @@ class PathTracer:
         # Group 1 is the march's per-frame targets; the tracer has none.
         self._empty_layout = d.create_bind_group_layout(entries=[])
         storage = {"type": "storage"}
+        read_only = {"type": "read-only-storage"}
         self._path_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
-            {"binding": 1, "visibility": vis,
-             "texture": {"sample_type": "unfilterable-float",
-                         "view_dimension": "3d"}},
+            {"binding": 1, "visibility": vis, "buffer": read_only},
             {"binding": 2, "visibility": vis, "buffer": storage},
             {"binding": 3, "visibility": vis, "buffer": storage},
-            {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+            {"binding": 4, "visibility": vis, "buffer": read_only},
             {"binding": 5, "visibility": vis, "texture": tex3d},
             {"binding": 7, "visibility": vis, "buffer": storage},
-            {"binding": 8, "visibility": vis,
-             "texture": {"sample_type": "unfilterable-float",
-                         "view_dimension": "3d"}},
+            {"binding": 8, "visibility": vis, "buffer": read_only},
         ])
+        self._bricks = BrickBuilder(d, periodic=self.periodic)
         self._pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 self._scene_layout, self._empty_layout, self._path_layout]),
@@ -313,6 +311,12 @@ class PathTracer:
         self._guide_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 9, "visibility": vis, "buffer": storage},
+        ])
+        # pt_guide_least reduces pt_guide's corners to one value a brick.
+        self._least_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 9, "visibility": vis, "buffer": storage},
+            {"binding": 11, "visibility": vis, "buffer": storage},
         ])
         # pt_pack moves lanes from one buffer to another and counts them.
         self._pack_layout = d.create_bind_group_layout(entries=[
@@ -328,6 +332,10 @@ class PathTracer:
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 self._scene_layout, self._empty_layout, self._guide_layout]),
             compute={"module": self._module, "entry_point": "pt_guide"})
+        self._least_pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                self._scene_layout, self._empty_layout, self._least_layout]),
+            compute={"module": self._module, "entry_point": "pt_guide_least"})
 
         self._uniform_buf = d.create_buffer(
             size=UNIFORM_NBYTES,
@@ -356,8 +364,11 @@ class PathTracer:
                                        np.zeros(4, np.float16), 8)
         self._empty_group = d.create_bind_group(layout=self._empty_layout,
                                                 entries=[])
+        # A stand-in for a per-brick buffer the shader does not read.
+        self._dummy_buf = d.create_buffer(
+            size=16, usage=wgpu.BufferUsage.STORAGE)
         self._vol_tex = None
-        self._majorant_tex = None
+        self._majorant_buf = None
         self._brick = None
         self._shape = None
         self._ice_tex = None
@@ -407,26 +418,13 @@ class PathTracer:
             size=(nz, ny, nx), dimension="3d", format="r16float",
             usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
         write_r16_volume(self.device, self._vol_tex, half)
-        # Rounded up into float32, then one more step, so that the filter's
-        # arithmetic cannot land above it.
-        # An empty brick holds minus its reach instead (see the shader's
-        # binding 1): zero or less, never a majorant.
-        if self.periodic and (nx % brick or ny % brick):
-            raise ValueError(
-                f"a tiled field's bricks must tile its sides: {nx} x {ny} "
-                f"cells are not whole bricks of {brick}")
-        m = brick_majorant(half, brick, self.periodic).astype(np.float32)
-        empty = m == 0
-        m = np.nextafter(m * np.float32(1.0 + 1e-5), np.float32(np.inf))
-        m[empty] = -empty_reach(~empty, periodic=self.periodic)[empty].astype(
-            np.float32)
-        self.empty_fraction = float(empty.mean())
-        bx, by, bz = m.shape
-        self._majorant_tex = self._texture(
-            (bz, by, bx), "3d", "r32float", np.ascontiguousarray(m), bz * 4)
+        # The majorants, from the texture as the shader reads it
+        # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
+        self._majorant_buf = self._bricks.build(self._vol_tex, (nx, ny, nz),
+                                                brick)
         self._brick = int(brick)
         self._shape = (nx, ny, nz)
-        self._brick_dims = (bx, by, bz)
+        self._brick_dims = brick_dims((nx, ny, nz), brick)
         self._guide = None
         self._ice_tex = None
         if ice_fraction is not None:
@@ -583,8 +581,9 @@ class PathTracer:
         return tau
 
     def _sun_tau(self, state, view, scene_group):
-        """The sun's roulette's guide for this scene and sun, as a texture:
-        per brick, the least optical depth toward the sun over its corners.
+        """The sun's roulette's guide for this scene and sun, as a buffer:
+        per brick, the least optical depth toward the sun over its corners
+        (pt_guide, then pt_guide_least).
 
         The uniform block and the parameters must be on the device. Kept
         until the volume, the box or the sun changes.
@@ -596,42 +595,54 @@ class PathTracer:
         wgpu, d = self.wgpu, self.device
         bx, by, bz = self._brick_dims
         corners = (bx + 1) * (by + 1) * (bz + 1)
-        out = d.create_buffer(size=corners * 4, usage=(
+        bricks = bx * by * bz
+        out = d.create_buffer(size=corners * 4, usage=wgpu.BufferUsage.STORAGE)
+        least = d.create_buffer(size=bricks * 4, usage=(
             wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC))
-        group = d.create_bind_group(layout=self._guide_layout, entries=[
-            {"binding": 0, "resource": {"buffer": self._params_buf,
-                                        "offset": 0, "size": PARAMS_NBYTES}},
-            {"binding": 9, "resource": {"buffer": out, "offset": 0,
-                                        "size": out.size}},
-        ])
+
+        def whole(buf):
+            return {"buffer": buf, "offset": 0, "size": buf.size}
+        params = whole(self._params_buf)
+        params["size"] = PARAMS_NBYTES
+        guide_group = d.create_bind_group(layout=self._guide_layout, entries=[
+            {"binding": 0, "resource": params},
+            {"binding": 9, "resource": whole(out)}])
+        least_group = d.create_bind_group(layout=self._least_layout, entries=[
+            {"binding": 0, "resource": params},
+            {"binding": 9, "resource": whole(out)},
+            {"binding": 11, "resource": whole(least)}])
         enc = d.create_command_encoder()
-        cp = enc.begin_compute_pass()
-        cp.set_pipeline(self._guide_pipeline)
-        cp.set_bind_group(0, scene_group)
-        cp.set_bind_group(1, self._empty_group)
-        cp.set_bind_group(2, group)
-        cp.dispatch_workgroups(min(math.ceil(corners / WORKGROUP),
-                                   GUIDE_ROW // WORKGROUP),
-                               math.ceil(corners / GUIDE_ROW), 1)
-        cp.end()
+        for pipeline, group, count in (
+                (self._guide_pipeline, guide_group, corners),
+                (self._least_pipeline, least_group, bricks)):
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(pipeline)
+            cp.set_bind_group(0, scene_group)
+            cp.set_bind_group(1, self._empty_group)
+            cp.set_bind_group(2, group)
+            cp.dispatch_workgroups(min(math.ceil(count / WORKGROUP),
+                                       GUIDE_ROW // WORKGROUP),
+                                   math.ceil(count / GUIDE_ROW), 1)
+            cp.end()
         d.queue.submit([enc.finish()])
-        # Corner (i, j, k) at i + nx (j + ny k): axes (k, j, i) = (z, y, x),
-        # the order the brick textures are stored in.
-        tau = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
-            bz + 1, by + 1, bx + 1)
         out.destroy()
-        self.sun_tau_corners = tau               # (z, y, x) over the corners
-        least = np.minimum.reduce([tau[k:k + bz, j:j + by, i:i + bx]
-                                   for k in (0, 1) for j in (0, 1)
-                                   for i in (0, 1)])
-        # (x, y, z), as the majorants are held: z runs fastest in memory,
-        # which is the texture's width.
-        least = np.ascontiguousarray(least.transpose(2, 1, 0))
-        self.sun_tau = least
-        tex = self._texture((bz, by, bx), "3d", "r32float",
-                            np.ascontiguousarray(least), bz * 4)
-        self._guide = (key, tex)
-        return tex
+        self._guide = (key, least)
+        return least
+
+    def majorants(self) -> np.ndarray:
+        """The majorant grid as the walk reads it, (bx, by, bz) float32: a
+        majorant (m^-1), or minus the empty reach (shader/bricks.wgsl)."""
+        if self._majorant_buf is None:
+            raise RuntimeError("call upload_volume() before majorants()")
+        return np.frombuffer(self.device.queue.read_buffer(
+            self._majorant_buf), np.float32).reshape(self._brick_dims).copy()
+
+    def sun_guide(self) -> np.ndarray:
+        """The last render's sun guide, (bx, by, bz) float32 (pt_sun_tau)."""
+        if self._guide is None:
+            raise RuntimeError("no render with the sun's roulette yet")
+        return np.frombuffer(self.device.queue.read_buffer(
+            self._guide[1]), np.float32).reshape(self._brick_dims).copy()
 
     def render(self, state: SceneState, view: ViewState, *, spp: int,
                air: "atmosphere.Air",
@@ -840,20 +851,20 @@ class PathTracer:
 
         def whole(buf, size):
             return {"buffer": buf, "offset": 0, "size": size}
-        sun_tau = self._dummy_3d
+        sun_tau = self._dummy_buf
         if sun_roulette > 0:
             d.queue.write_buffer(self._params_buf, 0, params.tobytes())
             sun_tau = self._sun_tau(state, view, scene_group)
-        sun_tau_view = sun_tau.create_view()
         path_groups = [d.create_bind_group(layout=self._path_layout, entries=[
             {"binding": 0, "resource": whole(self._params_buf, PARAMS_NBYTES)},
-            {"binding": 1, "resource": self._majorant_tex.create_view()},
+            {"binding": 1, "resource": whole(self._majorant_buf,
+                                             self._majorant_buf.size)},
             {"binding": 2, "resource": whole(buf, buf.size)},
             {"binding": 3, "resource": whole(film, film.size)},
             {"binding": 4, "resource": whole(phase_buf, phase_buf.size)},
             {"binding": 5, "resource": haze_tex.create_view()},
             {"binding": 7, "resource": whole(status, STATUS_NBYTES)},
-            {"binding": 8, "resource": sun_tau_view},
+            {"binding": 8, "resource": whole(sun_tau, sun_tau.size)},
         ]) for buf in lane_bufs]
         # pack_groups[k] packs buffer k into the other one.
         pack_groups = [d.create_bind_group(layout=self._pack_layout, entries=[

@@ -1,0 +1,150 @@
+// The majorant grid of the Monte Carlo programs, built from the field's
+// texture: the path tracer's bricks (pathtrace.wgsl) and the light bake's
+// cells (lightbake.wgsl) are the same grid.
+//
+// bricks.assemble() joins this file after the ocean's module, whose `vol`
+// (group 0, binding 1) is the field; group 2 is this file's. bricks.py and web/soar/bricks.js are its hosts, and pathtracer.py's
+// brick_majorant and empty_reach say the same in numpy, which is how the tests
+// hold it.
+//
+// Bricks. Brick k of an axis covers voxels [k, k + 1) bricks from the box's low
+// corner; the last may overhang the box. Brick (x, y, z) is element
+// (x ny + y) nz + z of the grid, ny and nz counted in bricks. It holds the
+// majorant of the field over it, the most of its voxels and one voxel beyond
+// each face, which bounds every trilinear read inside it; or, empty, minus its
+// reach: the number of bricks beyond it, in every direction, that are empty
+// too, at most BR_REACH_CAP. Bricks beyond the grid hold no cloud; when tiled
+// (PERIODIC_DOMAIN), the grid wraps along x and y.
+//
+// The passes, one thread a brick: br_brick_max, then br_reach once per axis
+// (the host swaps the distance buffers between passes), then br_reach_finish.
+
+struct BrParams {
+    // Bricks per field axis (x, y, z), and their number.
+    brick_dims: vec3<u32>,
+    bricks: u32,
+    // Voxels per brick side. The axis of a br_reach pass. Two spares.
+    brick_voxels: u32,
+    axis: u32,
+    spare0: u32,
+    spare1: u32,
+};
+
+@group(2) @binding(0) var<uniform> br: BrParams;
+// Per brick, as the head of the file says: the majorant (m^-1), or minus the
+// empty reach.
+@group(2) @binding(1) var<storage, read_write> br_majorant: array<f32>;
+// The reach passes' distances per brick: each pass reads the first and writes
+// the second.
+@group(2) @binding(2) var<storage, read_write> br_dist_in: array<u32>;
+@group(2) @binding(3) var<storage, read_write> br_dist_out: array<u32>;
+
+// Dispatches of one thread per brick come in rows of this many (2^21: 32768
+// workgroups of 64, under the 65535 a dimension may have).
+const BR_ROW: u32 = 2097152u;
+// The farthest the reach passes look, in bricks.
+const BR_REACH_CAP: u32 = 32u;
+
+fn br_unflat(i: u32) -> vec3<i32> {
+    let d = br.brick_dims;
+    return vec3<i32>(i32(i / (d.y * d.z)), i32((i / d.z) % d.y), i32(i % d.z));
+}
+
+fn br_flat(c: vec3<i32>) -> u32 {
+    let d = br.brick_dims;
+    return (u32(c.x) * d.y + u32(c.y)) * d.z + u32(c.z);
+}
+
+// x mod n for an integer that may be negative, floored: the integer
+// remainder of a negative number is not the same on every backend.
+fn br_wrap_index(x: i32, n: i32) -> i32 {
+    let f = f32(x);
+    let m = f32(n);
+    return i32(f - m * floor(f / m));
+}
+
+// The field's voxel (x, y, z) as the texture holds it: x and y wrapped when
+// tiled, every index otherwise held to the field.
+fn br_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
+    var v = vec3<i32>(clamp(x, 0, n.x - 1), clamp(y, 0, n.y - 1),
+                      clamp(z, 0, n.z - 1));
+    if (PERIODIC_DOMAIN) {
+        v = vec3<i32>(br_wrap_index(x, n.x), br_wrap_index(y, n.y), v.z);
+    }
+    return textureLoad(vol, vec3<i32>(v.z, v.y, v.x), 0).r;
+}
+
+// Each brick's majorant: the most of the field over its voxels and one voxel
+// beyond each face, times 1 + 1e-5 and one float32 step more, so that the
+// filter's arithmetic cannot land above it; or 0 for an empty brick. Also the
+// reach passes' first distances: 0 for a brick with cloud, BR_REACH_CAP + 1
+// for one without.
+@compute @workgroup_size(64)
+fn br_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * BR_ROW;
+    if (gid.x >= BR_ROW || i >= br.bricks) {
+        return;
+    }
+    let c = br_unflat(i);
+    let n = vec3<i32>(textureDimensions(vol, 0).zyx);
+    let side = i32(br.brick_voxels);
+    let first = c * side - vec3<i32>(1);
+    let last = (c + vec3<i32>(1)) * side;
+    var most = 0.0;
+    for (var x = first.x; x <= last.x; x = x + 1) {
+        for (var y = first.y; y <= last.y; y = y + 1) {
+            for (var z = first.z; z <= last.z; z = z + 1) {
+                most = max(most, br_voxel(x, y, z, n));
+            }
+        }
+    }
+    if (most > 0.0) {
+        most = bitcast<f32>(bitcast<u32>(most * 1.00001) + 1u);
+    }
+    br_majorant[i] = most;
+    br_dist_out[i] = select(BR_REACH_CAP + 1u, 0u, most > 0.0);
+}
+
+// One axis (br.axis) of the distance to the nearest brick with cloud in the
+// chessboard metric (the most of the three axes' offsets), found one axis at a
+// time: the least, over bricks along the axis, of the greater of their
+// distance so far and the offset to them. Distances past the cap are held at
+// cap + 1.
+@compute @workgroup_size(64)
+fn br_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * BR_ROW;
+    if (gid.x >= BR_ROW || i >= br.bricks) {
+        return;
+    }
+    let axis = br.axis;
+    let c = br_unflat(i);
+    let dims = vec3<i32>(br.brick_dims);
+    let cap = i32(BR_REACH_CAP) + 1;
+    var best = u32(cap);
+    for (var t = -cap; t <= cap; t = t + 1) {
+        var q = c;
+        q[axis] = q[axis] + t;
+        if (q[axis] < 0 || q[axis] >= dims[axis]) {
+            if (!PERIODIC_DOMAIN || axis == 2u) {
+                continue;
+            }
+            q[axis] = br_wrap_index(q[axis], dims[axis]);
+        }
+        best = min(best, max(br_dist_in[br_flat(q)], u32(abs(t))));
+    }
+    br_dist_out[i] = best;
+}
+
+// An empty brick's value: minus its reach, the distance less one, at most the
+// cap (br_dist_in holds the distance after the last pass).
+@compute @workgroup_size(64)
+fn br_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * BR_ROW;
+    if (gid.x >= BR_ROW || i >= br.bricks) {
+        return;
+    }
+    if (br_majorant[i] <= 0.0) {
+        let d = br_dist_in[i];
+        br_majorant[i] = -f32(min(max(d, 1u) - 1u, BR_REACH_CAP));
+    }
+}

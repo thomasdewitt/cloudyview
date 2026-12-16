@@ -324,12 +324,12 @@ struct PathStatus {
 };
 
 @group(2) @binding(0) var<uniform> pp: PathParams;
-// The majorant of each brick (m^-1), stored like the field: width = z,
-// height = y, depth = x. Read with textureLoad only. An empty brick holds
-// zero or less: minus the number of bricks beyond it, in every direction,
-// that are empty too (bricks outside the grid counting as empty), so a ray
-// in it can cross that whole cube of bricks in one step.
-@group(2) @binding(1) var pt_majorant: texture_3d<f32>;
+// The majorant of each brick (m^-1), brick (x, y, z) at element
+// pt_brick_index's (bricks.wgsl builds it). An empty brick holds zero or
+// less: minus the number of bricks beyond it, in every direction, that are
+// empty too (bricks outside the grid counting as empty), so a ray in it can
+// cross that whole cube of bricks in one step.
+@group(2) @binding(1) var<storage, read> pt_majorant: array<f32>;
 @group(2) @binding(2) var<storage, read_write> pt_lanes: array<Lane>;
 @group(2) @binding(3) var<storage, read_write> pt_film: array<atomic<u32>>;
 // The phase tables (transport.wgsl says how they are laid out): table 0
@@ -344,18 +344,20 @@ const PT_ICE_REST: u32 = 3u;
 // (width = z, height = y, depth = x). Read only where pp.haze_field is on.
 @group(2) @binding(5) var pt_haze: texture_3d<f32>;
 @group(2) @binding(7) var<storage, read_write> pt_status: PathStatus;
-// The sun's roulette's guide: per brick, stored like the majorants, an
+// The sun's roulette's guide: per brick, held like the majorants, an
 // optical depth (unscaled) from the brick toward the sun's centre to the
-// edge of the box: the least over the brick's eight corners, so that a
-// scattering anywhere in the brick is rarely much better lit than the guide
-// says. Read only where pp.sun_roulette > 0.
-@group(2) @binding(8) var pt_sun_tau: texture_3d<f32>;
+// edge of the box: the least over the brick's eight corners (pt_guide, then
+// pt_guide_least), so that a scattering anywhere in the brick is rarely much
+// better lit than the guide says. Read only where pp.sun_roulette > 0.
+@group(2) @binding(8) var<storage, read> pt_sun_tau: array<f32>;
 // pt_guide's output: the optical depth toward the sun from each corner of
 // the brick grid, corner (i, j, k) at i + nx (j + ny k), nx and ny the
 // corners along x and y (one more than the bricks).
 @group(2) @binding(9) var<storage, read_write> pt_guide_out: array<f32>;
 // Where pt_pack moves the lanes still in flight.
 @group(2) @binding(10) var<storage, read_write> pt_lanes_to: array<Lane>;
+// pt_guide_least's output, the buffer pt_step reads as pt_sun_tau.
+@group(2) @binding(11) var<storage, read_write> pt_guide_least_out: array<f32>;
 // How far along a path's ray its walk through the box may begin (m): float32
 // positions there are good to 3 cm (Far from the field, top of the file).
 const PT_FAR_ENTRY_M: f32 = 1e5;
@@ -434,6 +436,13 @@ fn pt_stored(cell: vec3<i32>) -> vec3<i32> {
     return vec3<i32>(cell.z, cell.y, cell.x);
 }
 
+// The element of a brick, given as pt_stored gives it, in the per-brick
+// buffers: brick (x, y, z) at (x ny + y) nz + z (bricks.wgsl's order).
+fn pt_brick_index(stored: vec3<i32>) -> u32 {
+    let d = pp.brick_dims;
+    return (u32(stored.z) * d.y + u32(stored.y)) * d.z + u32(stored.x);
+}
+
 // Point a lane's ray from `origin` along `dir`: the stretch of it inside the
 // box, and a fresh optical depth to the first tentative collision. A ray
 // that misses the box gets an empty stretch and leaves at its first step.
@@ -488,7 +497,7 @@ fn pt_light(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
             d_next: vec3<f32>) {
     var weight = 1.0;
     if (pp.sun_roulette > 0.0) {
-        let tau = textureLoad(pt_sun_tau, pt_stored(pt_brick(here)), 0).r;
+        let tau = pt_sun_tau[pt_brick_index(pt_stored(pt_brick(here)))];
         // The shadow ray's own optical depth is scaled; so is the guide's.
         let wanted = exp(-pp.shadow_scale * tau) / pp.sun_roulette;
         if (wanted < 1.0) {
@@ -1060,7 +1069,7 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Never behind the probe: a ray grazing a face still moves on.
             let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
                              ln.t_end);
-            let majorant = textureLoad(pt_majorant, pt_stored(cell), 0).r;
+            let majorant = pt_majorant[pt_brick_index(pt_stored(cell))];
             if (majorant <= 0.0) {
                 // Empty, and so is everything within -majorant bricks of it:
                 // the ray goes to where it leaves that cube. Nothing is sampled
@@ -1172,6 +1181,29 @@ fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
         sum = sum + sample_sigma(origin + u.sun_dir * ((f32(i) + 0.5) * h));
     }
     pt_guide_out[index] = sum * h;
+}
+
+// The guide per brick: the least of pt_guide's optical depths over the
+// brick's eight corners (pp.guide_centres off), at pt_brick_index's element.
+@compute @workgroup_size(64)
+fn pt_guide_least(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let index = gid.x + gid.y * PT_GUIDE_ROW;
+    let d = pp.brick_dims;
+    if (gid.x >= PT_GUIDE_ROW || index >= d.x * d.y * d.z) {
+        return;
+    }
+    let x = index / (d.y * d.z);
+    let y = (index / d.z) % d.y;
+    let z = index % d.z;
+    let nx = d.x + 1u;
+    let ny = d.y + 1u;
+    var least = pt_guide_out[x + nx * (y + ny * z)];
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let c = vec3<u32>(x + (k & 1u), y + ((k >> 1u) & 1u),
+                          z + ((k >> 2u) & 1u));
+        least = min(least, pt_guide_out[c.x + nx * (c.y + ny * c.z)]);
+    }
+    pt_guide_least_out[index] = least;
 }
 
 // --- the tail ------------------------------------------------------------------
