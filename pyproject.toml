@@ -66,6 +66,7 @@ include = ["cloudyview*"]
 cloudyview = [
     "Mie_tables/*_normalized.txt",
     "Mie_tables/IceP11.txt",
+    "phase_tables.npz",
     "soar/shader/manifest.json",
     "soar/shader/*.wgsl",
     "soar/shader/city/*.wgsl",
