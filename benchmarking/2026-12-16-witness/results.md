@@ -118,7 +118,7 @@ Costs (s), the GPU to itself:
 Upload, majorants and bake are once per field and sun; the grid and the even
 flux once per sun; the march per view. The demo scores above were made with
 4 voxels marched first; the grid alone and the march all the way give the
-same scores to 0.003 in sum and 0.002 in correlation on all three.
+same scores to 0.005 in sum and 0.002 in correlation on all three.
 
 ## The grid of the depth toward the sun, against the march per point
 
@@ -143,7 +143,7 @@ cloud that casts it). Default: 16 voxels; per point is an option
 
 ## The corona (`corona.py`, `corona_figure.py`)
 
-A tiled layer of droplets in colour, 1000-1500 m, column optical depth 0.3
+A tiled layer of droplets in colour, 1050-1450 m, column optical depth 0.3
 to 3 (median 0.9), the sun at 35 degrees; the camera at 200 m looking at the
 sun, 20 degrees across, 512 x 512. The path tracer follows the forward peak
 whole (peak_share 0), 16384 samples a pixel in 17.4 s, 2.8 % noise a pixel;
@@ -154,7 +154,7 @@ pixels left out):
 | degrees | 0-1 | 1-2 | 2-3 | 3-4 | 4-6 | 6-8 | 8-10 | 10-15 |
 |---|---|---|---|---|---|---|---|---|
 | witness | 1.35 | 1.13 | 1.01 | 0.93 | 0.95 | 0.91 | 0.88 | 0.84 |
-| the beam not thinned | 1.30 | 1.09 | 0.98 | 0.90 | 0.93 | 0.89 | 0.87 | 0.85 |
+| the beam exact, seen through the scaled cloud | 1.30 | 1.09 | 0.98 | 0.90 | 0.93 | 0.89 | 0.87 | 0.85 |
 | first scattering through the exact cloud | 1.10 | 0.91 | 0.82 | 0.75 | 0.76 | 0.71 | 0.67 | 0.61 |
 | exact single scattering + even | 0.88 | 0.73 | 0.65 | 0.60 | 0.60 | 0.56 | 0.51 | 0.45 |
 
@@ -165,7 +165,7 @@ degrees and the rise to 1.08 at 2.7 in the ratio). Exact single scattering
 misses up to half the light: the peak's repeated scatterings are real
 light, and counting the peak's share as beam puts it back, but too near the
 sun (1.35 inside a degree), because n scatterings through the peak spread
-it n times as wide where witness spreads it once. Beyond 4 degrees the
+it about root n times as wide where witness spreads it once. Beyond 4 degrees the
 deficit grows with angle, the slab's again: the broad lobe's second and
 later scatterings, which an even source cannot carry forward.
 
