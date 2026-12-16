@@ -63,8 +63,6 @@ UNIT_TARGET = 2.0 ** 28
 UNIT_CEILING = 2.0 ** 30
 # The optical depth toward the sun: one texel per this many voxels a side
 # (the light cache's divisor), marched at this many voxels a step.
-TAU_DIVISOR = 2
-TAU_STEP_VOXELS = 0.5
 LUM = np.array((0.2126, 0.7152, 0.0722))
 SOURCES = ("sun", "sky")
 FORMAT = 1
@@ -201,12 +199,11 @@ class FieldOnDevice:
         return tex
 
     def scene_state(self) -> SceneState:
-        """The uniform block's field rows: the box, and the light march's
-        step for the optical depth toward the sun."""
+        """The uniform block's field rows: the box (the steps are soar's,
+        which witness's programs do not read)."""
         small = min(self.voxel)
         return SceneState(bmin=list(self.bmin), bmax=list(self.bmax),
-                          dt_view=0.5 * small,
-                          dt_light=TAU_STEP_VOXELS * small,
+                          dt_view=0.5 * small, dt_light=0.5 * small,
                           periodic=self.periodic, ocean_enabled=False)
 
     def write_uniforms(self, sun_azimuth: float, sun_elevation: float,
@@ -248,6 +245,17 @@ def sun_direction(azimuth_deg: float, elevation_deg: float) -> np.ndarray:
     az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
     return np.array((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el),
                      math.sin(el)))
+
+
+def require_normalised(p, name: str) -> None:
+    """Raise unless each channel of `p` integrates to 1 over the sphere, in
+    the reading the GPU's tables use (linear in the cosine between nodes).
+    Sampling would not notice a table that integrates to 4 pi; evaluating
+    it, and its asymmetry, would."""
+    total = scattering.sphere_integral(p.one_minus_mu, p.values)
+    if np.any(np.abs(total - 1.0) > 1e-4):
+        raise ValueError(f"the {name} phase function integrates to {total} "
+                         f"over the sphere, not 1")
 
 
 def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
@@ -403,9 +411,6 @@ class LightBaker:
             "lb_reach_finish": layout((0, {"buffer": uni}),
                                       (1, {"buffer": rw}),
                                       (14, {"buffer": rw})),
-            "lb_tau": layout((0, {"buffer": uni}), (17, {"storage_texture": {
-                "access": "write-only", "format": "rgba16float",
-                "view_dimension": "3d"}})),
         }
         self.pipelines = {
             name: d.create_compute_pipeline(
@@ -515,74 +520,6 @@ class LightBaker:
         return self._read(self.majorant_buf, np.float32).reshape(
             self.cell_dims).copy()
 
-    # -- the optical depth toward the sun -----------------------------------
-
-    def sun_tau(self, sun_azimuth: float, sun_elevation: float, *,
-                divisor: int = TAU_DIVISOR):
-        """A 3D rgba16float texture of the optical depth toward the sun's
-        centre (red) from texel centres every `divisor` voxels, laid out as
-        the field's texture: the march binds it as light_tau. Returns
-        (texture, seconds)."""
-        d, f, wgpu = self.device, self.field, self.wgpu
-        if f.periodic and sun_elevation <= 0:
-            raise ValueError("a tiled field needs the sun above the horizon")
-        nx, ny, nz = f.shape
-        cx, cy, cz = (-(-n // divisor) for n in (nx, ny, nz))
-        tex = d.create_texture(
-            size=(cz, cy, cx), dimension="3d", format="rgba16float",
-            usage=(wgpu.TextureUsage.STORAGE_BINDING
-                   | wgpu.TextureUsage.TEXTURE_BINDING
-                   | wgpu.TextureUsage.COPY_SRC))
-        f.write_uniforms(sun_azimuth, sun_elevation)
-        scene = f.scene_group()
-        group = self._group("lb_tau", {0: self.params_buf, 17: tex})
-        p = self._params()
-        t0 = time.perf_counter()
-        planes, x0 = 1, 0
-        while x0 < cx:
-            n = min(planes, cx - x0)
-            p.view(np.uint32)[29] = x0
-            self._write_params(p)
-            t1 = time.perf_counter()
-            enc = d.create_command_encoder()
-            cp = enc.begin_compute_pass()
-            cp.set_pipeline(self.pipelines["lb_tau"])
-            cp.set_bind_group(0, scene)
-            cp.set_bind_group(1, f.empty_group)
-            cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
-            cp.end()
-            d.queue.submit([enc.finish()])
-            self._wait()
-            took = time.perf_counter() - t1
-            x0 += n
-            planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
-                             1024))
-        return tex, time.perf_counter() - t0
-
-    def read_tau(self, tex) -> np.ndarray:
-        """The optical depth texture's red channel, (cx, cy, cz) float32."""
-        d = self.device
-        cz, cy, cx = tex.size
-        row = -(-cz * 8 // 256) * 256
-        buf = d.create_buffer(size=row * cy * cx,
-                              usage=(self.wgpu.BufferUsage.COPY_DST
-                                     | self.wgpu.BufferUsage.MAP_READ))
-        enc = d.create_command_encoder()
-        enc.copy_texture_to_buffer(
-            {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-            {"buffer": buf, "offset": 0, "bytes_per_row": row,
-             "rows_per_image": cy},
-            (cz, cy, cx))
-        d.queue.submit([enc.finish()])
-        raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
-        buf.destroy()
-        texels = raw.reshape(cx, cy, row)[:, :, :cz * 8].copy().view(
-            np.float16).reshape(cx, cy, cz, 4)
-        return texels[..., 0].astype(np.float32)
-
-    # -- the walk -----------------------------------------------------------
-
     def cell_volumes(self) -> np.ndarray:
         """Each cell's volume inside the box (m^3), (cx, cy, cz)."""
         f = self.field
@@ -627,6 +564,9 @@ class LightBaker:
         f, d, wgpu = self.field, self.device, self.wgpu
         if rounds < 2:
             raise ValueError("rounds is at least 2: the noise is their spread")
+        require_normalised(liquid, "liquid")
+        if ice is not None:
+            require_normalised(ice, "ice")
         if f.periodic and sun_elevation <= 0:
             raise ValueError("a tiled field needs the sun above the horizon")
         if not isinstance(liquid, scattering.PhaseFunction):

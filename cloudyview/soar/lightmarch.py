@@ -1,0 +1,414 @@
+"""witness's march: an image of a field from a light bake (lightbake.py), on
+the GPU (shader/lightmarch.wgsl, whose head says what each point gives off).
+
+    field = FieldOnDevice(sigma, bmin=..., bmax=..., periodic=...)
+    baker = LightBaker(field)
+    light = baker.bake(...)
+    march = LightMarcher(baker, light, liquid=..., ice=..., sky=...)
+    image = march.render(view)              # MarchResult: linear radiance
+
+The march is cheap and the bake is not: one LightMarcher renders any number
+of views of its field under its bake's sun.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+
+from .. import scattering
+from . import shader
+from .lightbake import (LUM, SUBMIT_BUDGET_S, BakedLight, LightBaker,
+                        describe_phase, require_normalised)
+from .pathtracer import phase_buffer
+from .uniforms import ViewState
+
+PARAMS_NBYTES = 160
+# The march's step, in voxels (the smallest side); the march toward the sun
+# takes the same.
+STEP_VOXELS = 0.5
+# Voxels per texel side of the grid of the optical depth toward the sun.
+TAU_DIVISOR = 2
+# Rays per pixel side.
+SUB = 2
+# A ray stops when every transmittance is below this.
+CUTOFF = 1e-4
+# Points of the sun's disc in its average of a phase function: rings
+# (Gauss-Legendre in the square of the radius, so that each ring's share
+# of the disc is its weight) times points per ring.
+DISC_RINGS = 12
+DISC_POINTS = 48
+# Extra nodes, evenly in angle, below this angle (degrees): where the disc's
+# average differs most from the function.
+DISC_FINE_DEG = 4.0
+DISC_FINE_NODES = 400
+
+
+def disc_averaged(p: "scattering.PhaseFunction",
+                  sun_half_angle_deg: float) -> "scattering.PhaseFunction":
+    """The phase function seen from a point lit by the whole sun's disc:
+    p(Theta) averaged over the disc's points, Theta the angle to the disc's
+    centre. p is linear in the cosine between its nodes, as the shader reads
+    it; the result is too, on p's nodes and DISC_FINE_NODES more near the
+    forward direction."""
+    x_nodes = np.asarray(p.one_minus_mu, np.float64)
+    fine = np.radians(np.linspace(0.0, DISC_FINE_DEG, DISC_FINE_NODES))
+    theta = np.unique(np.concatenate((np.radians(p.angles_deg), fine)))
+    radius = math.radians(sun_half_angle_deg)
+    # Gauss-Legendre in s = (rho / radius)^2 on [0, 1]: uniform over the disc.
+    s, w = np.polynomial.legendre.leggauss(DISC_RINGS)
+    s, w = 0.5 * (s + 1.0), 0.5 * w
+    rho = radius * np.sqrt(s)
+    psi = (np.arange(DISC_POINTS) + 0.5) / DISC_POINTS * 2.0 * math.pi
+    # Disc points about +z, and the view at angle theta in the x-z plane.
+    pts = np.stack([
+        (np.sin(rho)[:, None] * np.cos(psi)[None, :]).ravel(),
+        (np.sin(rho)[:, None] * np.sin(psi)[None, :]).ravel(),
+        np.repeat(np.cos(rho), DISC_POINTS)], axis=1)
+    weights = np.repeat(w, DISC_POINTS) / DISC_POINTS
+    view = np.stack([np.sin(theta), np.zeros_like(theta), np.cos(theta)],
+                    axis=1)
+    off = view[:, None, :] - pts[None, :, :]
+    x = 0.5 * np.sum(off * off, axis=2)                  # 1 - cos, (n, m)
+    values = np.stack([
+        np.interp(x, x_nodes, p.values[:, c]) @ weights for c in range(3)],
+        axis=1)
+    return scattering.PhaseFunction(np.degrees(theta), values, p.coalbedo)
+
+
+@dataclass
+class MarchResult:
+    radiance: np.ndarray        # (h, w, 3) float32, linear radiance
+    depth: np.ndarray           # (h, w) float32: cloud optical depth, the
+                                # mean over the pixel's rays
+    seconds: float              # the march alone
+
+
+class LightMarcher:
+    """The march's pipeline for one bake: its flux, its sun's optical depth
+    grid, the phase functions it was baked with."""
+
+    def __init__(self, baker: LightBaker, light: BakedLight, *,
+                 liquid: "scattering.PhaseFunction",
+                 ice: Optional["scattering.PhaseFunction"] = None,
+                 sky: Optional[np.ndarray] = None,
+                 tau_divisor: int = TAU_DIVISOR):
+        self.baker = baker
+        self.field = f = baker.field
+        self.light = light
+        wgpu, d = f.wgpu, f.device
+        self.wgpu, self.device = wgpu, d
+        light.require(f.fingerprint, light.sun_azimuth, light.sun_elevation)
+        if light.cell_voxels != baker.cell_voxels:
+            raise ValueError("the bake's cells are not the baker's")
+        if describe_phase(liquid, ice, phase_buffer([liquid, ice])) \
+                != light.phase:
+            raise ValueError("these phase functions and albedos are not the "
+                             "ones the light was baked with")
+        require_normalised(liquid, "liquid")
+        if ice is not None:
+            require_normalised(ice, "ice")
+        if f.ice_tex is not None and ice is None:
+            raise ValueError("the field has an ice fraction: give the ice's "
+                             "phase function")
+        self.liquid, self.ice = liquid, ice
+        self.module = d.create_shader_module(code=shader.specialize(
+            shader.assemble_transport("lightmarch.wgsl"),
+            periodic=f.periodic, nested=False))
+        vis = wgpu.ShaderStage.COMPUTE
+        self.layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 1, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 2, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 3, "visibility": vis,
+             "buffer": {"type": "read-only-storage"}},
+            {"binding": 4, "visibility": vis,
+             "buffer": {"type": "read-only-storage"}},
+            {"binding": 5, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "2d"}},
+            {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 7, "visibility": vis, "buffer": {"type": "storage"}},
+        ])
+        self.pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, self.layout]),
+            compute={"module": self.module, "entry_point": "lm_pixel"})
+        self.even_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 1, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 8, "visibility": vis, "storage_texture": {
+                "access": "write-only", "format": "rgba16float",
+                "view_dimension": "3d"}},
+        ])
+        self.even_pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, self.even_layout]),
+            compute={"module": self.module, "entry_point": "lm_even"})
+        self.params_buf = d.create_buffer(
+            size=PARAMS_NBYTES,
+            usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+
+        # The flux, sun and sky together, over the sun's luminance.
+        self.flux_scale = float(np.asarray(light.sun_irradiance) @ LUM)
+        total = light.total() / self.flux_scale
+        texels = np.zeros(total.shape[:3] + (4,), np.float16)
+        texels[..., :3] = total
+        if not np.all(np.isfinite(texels)):
+            raise ValueError("the flux overflows half precision")
+        cx, cy, cz = total.shape[:3]
+        self.flux_tex = f.texture((cz, cy, cx), "3d", "rgba16float",
+                                  np.ascontiguousarray(texels), cz * 8)
+        wrap = "repeat" if f.periodic else "clamp-to-edge"
+        self.flux_sampler = d.create_sampler(
+            address_mode_u="clamp-to-edge", address_mode_v=wrap,
+            address_mode_w=wrap, mag_filter="linear", min_filter="linear")
+        self.sky_on = sky is not None
+        if sky is not None:
+            table = np.asarray(sky, np.float64)
+            rows, cols = table.shape[:2]
+            sky_texels = np.zeros((rows, cols, 4), np.float16)
+            sky_texels[..., :3] = table
+            self.sky_tex = f.texture((cols, rows, 1), "2d", "rgba16float",
+                                     sky_texels, cols * 8)
+        else:
+            self.sky_tex = f.dummy_2d
+        self.sky_sampler = d.create_sampler(
+            address_mode_u="repeat", address_mode_v="clamp-to-edge",
+            mag_filter="linear", min_filter="linear")
+        self.phase_tables = phase_buffer([
+            disc_averaged(liquid, light.sun_half_angle_deg),
+            None if ice is None else disc_averaged(ice,
+                                                   light.sun_half_angle_deg)])
+        self.phase_buf = d.create_buffer_with_data(
+            data=self.phase_tables, usage=wgpu.BufferUsage.STORAGE)
+        if baker.cell_voxels % tau_divisor:
+            raise ValueError(f"the optical depth grid's texels ({tau_divisor} "
+                             f"voxels) must tile the cells "
+                             f"({baker.cell_voxels})")
+        self.tau_divisor = int(tau_divisor)
+        self.tau_layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 4, "visibility": vis,
+             "buffer": {"type": "read-only-storage"}},
+            {"binding": 9, "visibility": vis, "storage_texture": {
+                "access": "write-only", "format": "rgba16float",
+                "view_dimension": "3d"}},
+        ])
+        self.tau_pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, self.tau_layout]),
+            compute={"module": self.module, "entry_point": "lm_tau"})
+        self.tau_tex, self.tau_seconds = self._sun_tau()
+        t0 = time.perf_counter()
+        self.even_tex = d.create_texture(
+            size=(cz, cy, cx), dimension="3d", format="rgba16float",
+            usage=(wgpu.TextureUsage.STORAGE_BINDING
+                   | wgpu.TextureUsage.TEXTURE_BINDING))
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation)
+        d.queue.write_buffer(self.params_buf, 0, self._params(
+            (1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0).tobytes())
+        enc = d.create_command_encoder()
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(self.even_pipeline)
+        cp.set_bind_group(0, f.scene_group(light_tau=self.tau_tex))
+        cp.set_bind_group(1, f.empty_group)
+        cp.set_bind_group(2, d.create_bind_group(
+            layout=self.even_layout, entries=[
+                {"binding": 0, "resource": {"buffer": self.params_buf,
+                                            "offset": 0,
+                                            "size": PARAMS_NBYTES}},
+                {"binding": 1, "resource": self.flux_tex.create_view()},
+                {"binding": 8, "resource": self.even_tex.create_view()}]))
+        cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), cx)
+        cp.end()
+        d.queue.submit([enc.finish()])
+        baker._wait()
+        self.even_seconds = time.perf_counter() - t0
+
+    def _sun_tau(self):
+        """The grid of the optical depth toward the sun's centre (lm_tau),
+        a texel every tau_divisor voxels, as a texture the march binds as
+        light_tau. Returns (texture, seconds)."""
+        f, d, wgpu = self.field, self.device, self.wgpu
+        light = self.light
+        if f.periodic and light.sun_elevation <= 0:
+            raise ValueError("a tiled field needs the sun above the horizon")
+        cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
+        tex = d.create_texture(
+            size=(cz, cy, cx), dimension="3d", format="rgba16float",
+            usage=(wgpu.TextureUsage.STORAGE_BINDING
+                   | wgpu.TextureUsage.TEXTURE_BINDING
+                   | wgpu.TextureUsage.COPY_SRC))
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation)
+        scene = f.scene_group()
+        group = d.create_bind_group(layout=self.tau_layout, entries=[
+            {"binding": 0, "resource": {"buffer": self.params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 4, "resource": {
+                "buffer": self.baker.majorant_buf, "offset": 0,
+                "size": self.baker.majorant_buf.size}},
+            {"binding": 9, "resource": tex.create_view()}])
+        p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
+        t0 = time.perf_counter()
+        planes, x0 = 1, 0
+        while x0 < cx:
+            n = min(planes, cx - x0)
+            p.view(np.uint32)[2] = x0
+            d.queue.write_buffer(self.params_buf, 0, p.tobytes())
+            t1 = time.perf_counter()
+            enc = d.create_command_encoder()
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(self.tau_pipeline)
+            cp.set_bind_group(0, scene)
+            cp.set_bind_group(1, f.empty_group)
+            cp.set_bind_group(2, group)
+            cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
+            cp.end()
+            d.queue.submit([enc.finish()])
+            self.baker._wait()
+            took = time.perf_counter() - t1
+            x0 += n
+            planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
+                             1024))
+        return tex, time.perf_counter() - t0
+
+    def read_tau(self) -> np.ndarray:
+        """The grid of the optical depth toward the sun, (cx, cy, cz)
+        float32."""
+        d = self.device
+        cz, cy, cx = self.tau_tex.size
+        row = -(-cz * 8 // 256) * 256
+        buf = d.create_buffer(size=row * cy * cx,
+                              usage=(self.wgpu.BufferUsage.COPY_DST
+                                     | self.wgpu.BufferUsage.COPY_SRC))
+        enc = d.create_command_encoder()
+        enc.copy_texture_to_buffer(
+            {"texture": self.tau_tex, "mip_level": 0, "origin": (0, 0, 0)},
+            {"buffer": buf, "offset": 0, "bytes_per_row": row,
+             "rows_per_image": cy},
+            (cz, cy, cx))
+        d.queue.submit([enc.finish()])
+        raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
+        buf.destroy()
+        texels = raw.reshape(cx, cy, row)[:, :, :cz * 8].copy().view(
+            np.float16).reshape(cx, cy, cz, 4)
+        return texels[..., 0].astype(np.float32)
+
+    def _params(self, size, *, sub, step_voxels, seed, through=0,
+                sun_disc=True, direct_tau=False, even_gain=1.0,
+                first_gain=1.0, beam_thinned=True) -> np.ndarray:
+        """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
+        f, light = self.field, self.light
+        p = np.zeros(PARAMS_NBYTES // 4, np.float32)
+        ints = p.view(np.uint32)
+        ints[0:2] = size
+        ints[3] = sub
+        ints[4:7] = self.baker.cell_dims
+        ints[7] = seed
+        p[8:11] = self.baker.cell_size
+        p[11] = step_voxels * min(f.voxel)
+        p[12:15] = light.sun_irradiance
+        p[15] = self.flux_scale
+        p[16:19] = 1.0 - np.asarray(self.liquid.coalbedo, np.float64)
+        ints[19] = 1 if f.ice_tex is not None else 0
+        if self.ice is not None:
+            p[20:23] = 1.0 - np.asarray(self.ice.coalbedo, np.float64)
+            p[28:31] = self.ice.asymmetry
+        ints[23] = through
+        p[24:27] = self.liquid.asymmetry
+        ints[27] = 1 if sun_disc else 0
+        ints[31] = 1 if self.sky_on else 0
+        p[32] = 2.0 * math.sin(0.5 * math.radians(
+            light.sun_half_angle_deg)) ** 2
+        p[33] = CUTOFF
+        p[34] = even_gain
+        p[35] = first_gain
+        ints[36] = 1 if direct_tau else 0
+        ints[37] = 1 if beam_thinned else 0
+        p[38] = scattering.PEAK_SHARE
+        ints[39] = self.baker.cell_voxels // self.tau_divisor
+        return p
+
+    def render(self, view: ViewState, *, sub: int = SUB,
+               step_voxels: float = STEP_VOXELS, seed: int = 0,
+               through: str = "thinned", beam_thinned: bool = True,
+               sun_disc: bool = True, direct_tau: bool = False,
+               even_gain: float = 1.0,
+               first_gain: float = 1.0) -> MarchResult:
+        """The image `view` sees (its output_size), in linear radiance.
+
+        The defaults are witness's. The rest are for measuring what each
+        choice costs: `through` is what the first scattering is seen
+        through ("thinned", "scaled" or "exact"); `beam_thinned` False
+        scatters the exact beam and reads the flux as baked; `direct_tau`
+        marches toward the sun from each point instead of reading the grid;
+        the gains scale the even and the first terms.
+        """
+        modes = ("thinned", "scaled", "exact")
+        if through not in modes:
+            raise ValueError(f"through is one of {modes}; got {through!r}")
+        f, d, wgpu = self.field, self.device, self.wgpu
+        light = self.light
+        if (abs(view.sun_azimuth - light.sun_azimuth) > 1e-6
+                or abs(view.sun_elevation - light.sun_elevation) > 1e-6):
+            raise ValueError("the view's sun is not the bake's")
+        w, h = (int(v) for v in view.output_size)
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view)
+        scene = f.scene_group(light_tau=self.tau_tex)
+        out = d.create_buffer(size=w * h * 16,
+                              usage=(wgpu.BufferUsage.STORAGE
+                                     | wgpu.BufferUsage.COPY_SRC))
+        group = d.create_bind_group(layout=self.layout, entries=[
+            {"binding": 0, "resource": {"buffer": self.params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 1, "resource": (self.even_tex if beam_thinned
+                                        else self.flux_tex).create_view()},
+            {"binding": 2, "resource": self.flux_sampler},
+            {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
+                                        "size": self.phase_buf.size}},
+            {"binding": 4, "resource": {
+                "buffer": self.baker.majorant_buf, "offset": 0,
+                "size": self.baker.majorant_buf.size}},
+            {"binding": 5, "resource": self.sky_tex.create_view()},
+            {"binding": 6, "resource": self.sky_sampler},
+            {"binding": 7, "resource": {"buffer": out, "offset": 0,
+                                        "size": out.size}},
+        ])
+        params = self._params(
+            (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
+            through=modes.index(through), sun_disc=sun_disc,
+            direct_tau=direct_tau, even_gain=even_gain,
+            first_gain=first_gain, beam_thinned=beam_thinned)
+        t0 = time.perf_counter()
+        rows, y0 = 8, 0
+        while y0 < h:
+            n = min(rows, h - y0)
+            params.view(np.uint32)[2] = y0
+            d.queue.write_buffer(self.params_buf, 0, params.tobytes())
+            t1 = time.perf_counter()
+            enc = d.create_command_encoder()
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(self.pipeline)
+            cp.set_bind_group(0, scene)
+            cp.set_bind_group(1, f.empty_group)
+            cp.set_bind_group(2, group)
+            cp.dispatch_workgroups(math.ceil(w / 8), math.ceil(n / 8), 1)
+            cp.end()
+            d.queue.submit([enc.finish()])
+            self.baker._wait()
+            took = time.perf_counter() - t1
+            y0 += n
+            rows = int(min(max(8, n * SUBMIT_BUDGET_S / max(took, 1e-4)), h))
+            rows = -(-rows // 8) * 8
+        seconds = time.perf_counter() - t0
+        pix = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
+            h, w, 4)
+        out.destroy()
+        return MarchResult(radiance=pix[..., :3].copy(),
+                           depth=pix[..., 3].copy(), seconds=seconds)
