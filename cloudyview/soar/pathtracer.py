@@ -230,6 +230,140 @@ def phase_buffer(tables) -> np.ndarray:
     return np.concatenate([head.view(np.float32)] + parts)
 
 
+PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1"
+
+
+def phase_package(liquid, ice, peak_share: float) -> tuple:
+    """The phase tables a browser host needs, which it cannot compute:
+    (data, meta). data is float32 rows, the four tables phase_buffer takes
+    (the droplets', the ice's, and the two rests at `peak_share`), each
+    phase_rows' nodes then index; meta says where each is, and carries the
+    albedos. web/soar/pathtracer.js's phaseBuffer joins the tables a field
+    reads under a directory, as phase_buffer does, to the byte."""
+    if not 0.0 < peak_share < 1.0:
+        raise ValueError(f"a package's peak_share is in (0, 1); got "
+                         f"{peak_share}")
+    parts, tables, row = [], [], 0
+    for name, p in (("liquid", liquid), ("ice", ice),
+                    ("liquid_rest", liquid.without_peak(peak_share)),
+                    ("ice_rest", ice.without_peak(peak_share))):
+        nodes, index = phase_rows(p)
+        parts += [nodes, index]
+        tables.append({"name": name, "row": row,
+                       "nodes": nodes.shape[0] // 2,
+                       "rows": nodes.shape[0] + index.shape[0]})
+        row += nodes.shape[0] + index.shape[0]
+    data = np.concatenate(parts).astype(np.float32)
+    meta = {"schema": PHASE_PACKAGE_SCHEMA, "rows": int(data.shape[0]),
+            "phase_bins": PHASE_BINS, "peak_share": float(peak_share),
+            "tables": tables,
+            "liquid_coalbedo": [float(v) for v in liquid.coalbedo],
+            "ice_coalbedo": [float(v) for v in ice.coalbedo]}
+    return data, meta
+
+
+def air_numbers(air: "atmosphere.Air") -> dict:
+    """What the tracer's parameters take from an atmosphere.Air: plain
+    numbers, which web/soar/pathtracer.js takes too. `haze_field` says
+    whether the haze follows Air.haze_share()'s field."""
+    if not isinstance(air, atmosphere.Air):
+        raise TypeError(f"air is an atmosphere.Air; got {type(air).__name__}")
+    most = float(air.haze_most())
+    return {"rayleigh": [float(v) for v in air.rayleigh],
+            "rayleigh_height": float(air.rayleigh_height),
+            "haze_albedo": [float(v) for v in air.haze_albedo],
+            "haze_most": most, "haze_height": float(air.haze_height),
+            "haze_g": float(air.haze_g),
+            "haze_field": air.haze_share() is not None and most > 0}
+
+
+def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
+                liquid_coalbedo, ice_coalbedo, peak_share: float, sea: bool,
+                wind_speed, air: dict, sun_irradiance, escape_radiance,
+                sun_half_angle_deg: float, shadow_roulette: float,
+                weight_roulette: float, aim: float, sun_roulette: float,
+                seed: int, steps: int, walk: int, sea_range_m,
+                air_unshadowed: bool):
+    """The shader's PathParams for one render, but for the per-round
+    tickets and sample_base, and the scale the radiances were divided by:
+    (float32 array of PARAMS_NBYTES / 4, scale). PathTracer.render says
+    what each argument is; `air` is air_numbers'. `ice_coalbedo` None is a
+    field without ice, whose ice slot holds the droplets'.
+    web/soar/pathtracer.js's pathParams is the twin, pinned by test."""
+    sun = np.asarray(sun_irradiance, np.float64)
+    escape = np.asarray(escape_radiance, np.float64)
+    if sun.shape != (3,) or escape.shape != (3,) or np.any(sun < 0) \
+            or np.any(escape < 0):
+        raise ValueError("sun_irradiance and escape_radiance are three "
+                         "values each, 0 or more")
+    # The film's sums are fixed point, with room for radiances of order one
+    # (PT_RADIANCE_UNITS): the sun and what leaves the scene go to the shader
+    # divided by the largest of them, and the sums come back multiplied by
+    # it.
+    scale = float(max(sun.max(), escape.max()))
+    if scale == 0.0:
+        scale = 1.0
+    if not 0.0 <= aim < 1.0:
+        raise ValueError(f"aim is in [0, 1); got {aim}")
+    if walk < 1:
+        raise ValueError(f"walk must be at least 1 step; got {walk}")
+    if sun_roulette < 0:
+        raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
+    box = np.asarray(bmax, np.float64) - np.asarray(bmin, np.float64)
+    voxel = box / np.asarray(shape, np.float64)
+    brick_size = voxel * brick
+    w, h = (int(v) for v in render_size)
+    liquid = np.asarray(liquid_coalbedo, np.float64)
+    ice = liquid if ice_coalbedo is None else np.asarray(ice_coalbedo,
+                                                         np.float64)
+    params = np.zeros(PARAMS_NBYTES // 4, np.float32)
+    ints = params.view(np.uint32)
+    ints[0:3] = brick_dims(shape, brick)
+    ints[3] = steps
+    params[4:7] = brick_size
+    params[8:11] = sun / scale
+    # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the form
+    # the shader wants (PathParams.sun_one_minus_cos).
+    params[11] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    params[12:15] = 1.0 - liquid
+    params[15] = shadow_roulette
+    params[16:19] = 1.0 - ice
+    ints[19] = seed
+    ints[20:22] = (w, h)
+    params[22] = 1e-3 * brick_size.min()
+    params[23] = weight_roulette
+    params[25] = DEFAULT_SEA_RANGE_M if sea_range_m is None else sea_range_m
+    params[26] = aim
+    params[27] = peak_share
+    # A shadow ray's optical depth is scaled by 1 - albedo * share. The
+    # albedos differ from 1 and from each other by a few parts in a million,
+    # so one albedo stands for all: the droplets' mean.
+    params[28] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) \
+        * peak_share
+    ints[29] = walk
+    params[30] = sun_roulette
+    params[31] = GUIDE_STEP_VOXELS * voxel.min()
+    if sea:
+        lo, hi = WIND_RANGE_M_S
+        if wind_speed is None or not lo <= wind_speed <= hi:
+            raise ValueError(
+                f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
+                f"(WIND_RANGE_M_S); got {wind_speed}")
+        params[34] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
+    # A pixel's angle at the picture's middle.
+    params[35] = 2.0 * math.tan(0.5 * math.radians(fov)) / w
+    params[36:39] = air["rayleigh"]
+    params[39] = air["rayleigh_height"]
+    params[40:43] = air["haze_albedo"]
+    params[43] = air["haze_most"]
+    params[44:47] = escape / scale
+    params[47] = air["haze_height"]
+    params[48] = air["haze_g"]
+    params[49] = 1.0 if air["haze_field"] else 0.0
+    params[50] = 1.0 if air_unshadowed else 0.0
+    return params, scale
+
+
 @dataclass
 class PathTraceResult:
     """One render: per-pixel means and what it took."""
@@ -247,6 +381,9 @@ class PathTraceResult:
     complete: bool              # every pixel has all its samples
     # The first violation, by VIOLATION_FIELDS, if there was one.
     violation: Optional[dict] = None
+    # The film's words, (h, w, PIXEL_WORDS) uint32: what the shader summed
+    # (the top of pathtrace.wgsl), from which everything above is read.
+    film: Optional[np.ndarray] = None
 
 
 class PathTracer:
@@ -739,10 +876,6 @@ class PathTracer:
                 usage=wgpu.BufferUsage.STORAGE))
         phase_buf = self._phase_buf[3]
         w, h = (int(v) for v in view.render_size)
-        box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
-                                                              np.float64)
-        brick_size = box / np.asarray(self._shape) * self._brick
-
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(state, view).tobytes())
         pixels = w * h
@@ -754,75 +887,28 @@ class PathTracer:
         # one (PT_RADIANCE_UNITS): the sun and what leaves the scene go to
         # the shader divided by the largest of them, and the sums come back
         # multiplied by it.
-        sun = np.asarray(sun_irradiance, np.float64)
-        escape = np.asarray(escape_radiance, np.float64)
-        if sun.shape != (3,) or escape.shape != (3,) or np.any(sun < 0) \
-                or np.any(escape < 0):
-            raise ValueError("sun_irradiance and escape_radiance are three "
-                             "values each, 0 or more")
-        scale = float(max(sun.max(), escape.max()))
-        if scale == 0.0:
-            scale = 1.0
-        params = np.zeros(PARAMS_NBYTES // 4, np.float32)
+        params, scale = path_params(
+            shape=self._shape, bmin=state.bmin, bmax=state.bmax,
+            brick=self._brick, render_size=(w, h), fov=view.fov,
+            liquid_coalbedo=liquid.coalbedo,
+            ice_coalbedo=None if ice is None else ice.coalbedo,
+            peak_share=share, sea=bool(state.ocean_enabled),
+            wind_speed=wind_speed, air=air_numbers(air),
+            sun_irradiance=sun_irradiance, escape_radiance=escape_radiance,
+            sun_half_angle_deg=sun_half_angle_deg,
+            shadow_roulette=shadow_roulette, weight_roulette=weight_roulette,
+            aim=aim, sun_roulette=sun_roulette, seed=seed, steps=steps,
+            walk=walk, sea_range_m=sea_range_m,
+            air_unshadowed=air_unshadowed)
         ints = params.view(np.uint32)
-        ints[0:3] = self._brick_dims
-        ints[3] = steps
-        params[4:7] = brick_size
-        params[8:11] = sun / scale
-        # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the
-        # form the shader wants (PathParams.sun_one_minus_cos).
-        params[11] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
-        params[12:15] = 1.0 - np.asarray(liquid.coalbedo, np.float64)
-        params[15] = shadow_roulette
-        params[16:19] = 1.0 - np.asarray(
-            (ice if ice is not None else liquid).coalbedo, np.float64)
-        ints[19] = seed
-        ints[20:22] = (w, h)
-        params[22] = 1e-3 * brick_size.min()
-        params[23] = weight_roulette
-        params[25] = (DEFAULT_SEA_RANGE_M if sea_range_m is None
-                      else sea_range_m)
-        if not 0.0 <= aim < 1.0:
-            raise ValueError(f"aim is in [0, 1); got {aim}")
-        params[26] = aim
-        params[27] = share
-        # A shadow ray's optical depth is scaled by 1 - albedo * share. The
-        # albedos differ from 1 and from each other by a few parts in a
-        # million, so one albedo stands for all: the droplets' mean.
-        params[28] = 1.0 - (1.0 - float(np.mean(liquid.coalbedo))) * share
-        if walk < 1:
-            raise ValueError(f"walk must be at least 1 step; got {walk}")
-        ints[29] = walk
-        if sun_roulette < 0:
-            raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
-        params[30] = sun_roulette
-        params[31] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
         sea = bool(state.ocean_enabled)
-        if sea:
-            lo, hi = WIND_RANGE_M_S
-            if wind_speed is None or not lo <= wind_speed <= hi:
-                raise ValueError(
-                    f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
-                    f"(WIND_RANGE_M_S); got {wind_speed}")
-            params[34] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
-        # A pixel's angle at the picture's middle.
-        params[35] = 2.0 * math.tan(0.5 * math.radians(view.fov)) / w
-        params[36:39] = air.rayleigh
-        params[39] = air.rayleigh_height
-        params[40:43] = air.haze_albedo
-        params[43] = air.haze_most()
-        params[44:47] = escape / scale
-        params[47] = air.haze_height
-        params[48] = air.haze_g
-        params[50] = 1.0 if air_unshadowed else 0.0
         haze_tex = self._dummy_3d
         haze_share = air.haze_share()
-        if haze_share is not None and air.haze_most() > 0:
+        if params[49] > 0.5:
             hx, hy, hz = haze_share.shape
             haze_tex = self._texture(
                 (hz, hy, hx), "3d", "r16float",
                 np.ascontiguousarray(haze_share.astype(np.float16)), hz * 2)
-            params[49] = 1.0
 
         rw = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
               | wgpu.BufferUsage.COPY_DST)
@@ -966,8 +1052,9 @@ class PathTracer:
             base += round_spp
         seconds = time.perf_counter() - t_start
 
-        words = np.frombuffer(d.queue.read_buffer(film), np.uint32)
-        words = words.reshape(h, w, PIXEL_WORDS).astype(np.uint64)
+        film_words = np.frombuffer(d.queue.read_buffer(film),
+                                   np.uint32).reshape(h, w, PIXEL_WORDS).copy()
+        words = film_words.astype(np.uint64)
         # A run that stopped short leaves its lanes for whoever asks why:
         # (lanes, 32) words, the shader's Lane struct.
         self.unfinished_lanes = None
@@ -999,4 +1086,4 @@ class PathTracer:
             seconds=seconds, dispatches=dispatches, steps=total_steps,
             lanes=lanes,
             complete=bool(not stopped and finished == pixels * spp),
-            violation=violation)
+            violation=violation, film=film_words)
