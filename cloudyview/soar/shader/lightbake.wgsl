@@ -1,0 +1,790 @@
+// The light bake: the scalar flux of scattered light in every cell of the
+// field, by a forward Monte Carlo walk of photons from the sun and the sky;
+// and the optical depth toward the sun from every point of a grid.
+//
+// witness lights a point by the flux found here, scattered evenly over 4 pi,
+// and adds the first scattering of the sun's beam exactly (lightmarch.wgsl).
+// So the flux kept here is the light that has scattered at least once: a
+// sun photon is tallied from its first real collision on, and its stretch
+// before that, the unscattered beam, is not, because the march computes the
+// beam itself from the optical depth toward the sun (lb_tau). Skylight has
+// scattered in the air already, and is tallied from where it enters.
+//
+// shader.assemble_transport("lightbake.wgsl") joins this file after the
+// ocean's module (the uniform block, the field and the ice fraction of
+// group 0) and transport.wgsl (random numbers, directions, the phase
+// tables); group 2 is this file's.
+//
+// Cells. The tally's cells are the bricks of the majorant grid, lb.cell_voxels
+// voxels a side: cell k of an axis covers [k, k + 1) cell sizes from the
+// box's low corner, and the last one may overhang the box (it is then cut at
+// the box's face). A cell holds the majorant of the field over it (the most
+// of its voxels and one voxel beyond on each side, which bounds every
+// trilinear read inside it), or, empty, minus its reach: the number of cells
+// beyond it, in every direction, that are empty too. pathtracer.py's
+// brick_majorant and empty_reach say the same in numpy; lb_brick_max and the
+// lb_reach passes build it from the texture.
+//
+// The walk. Free paths are sampled by delta tracking against the cell's
+// majorant. Each stretch a photon covers inside a cell adds weight times
+// length to that cell: the track-length estimator of the integral of the
+// scalar flux over the cell. An empty cell is crossed in one step, and an
+// empty cell of reach r >= 2 lets the photon cross the cube of cells within
+// r - 1 of it at once, untallied. Every cell of that cube is at least two
+// cells from any cloud, so of reach 1 or more, and the march reads the flux
+// only where there is cloud, by trilinear interpolation between the centres
+// of the cells about a point, which touch the point's cell and so are of
+// reach 0. The flux of a cell of reach 1 or more is left incomplete, and the
+// host marks it so.
+//
+// Colour. A photon carries a weight per channel and is one path for all
+// three: at a scattering the angle is drawn for one channel, chosen by
+// mc_pick, and the weights are multiplied by mc_choice_density's ratio (the
+// top of transport.wgsl).
+//
+// Integer tallies. A lane adds up what its photon leaves in one cell in
+// float32 and, on leaving the cell, adds the sum to that cell's counter, one
+// per channel, atomically, in fixed point (lb.unit integers per weight
+// metre) rounded up or down at random with the photon's own stream. What a
+// photon adds and where depends on the photon alone (its stream is seeded by
+// its number), and integer addition is the same in any order, so the tally
+// does not depend on which lane ran which photon, or when. A counter that
+// would wrap is counted in lb_status.overflow, and the host refuses the
+// result.
+//
+// Rounds. A round runs lb.tickets photons, numbered from lb.photon_base, and
+// ends when every lane has come to rest. lb_fold then adds each cell's
+// counters into running sums (lb_sum_*, in weight metres, so that lb.unit
+// may change from one round to the next), and the square of their
+// luminance into another, and clears the counters, so the spread between
+// rounds gives each cell's noise.
+//
+// Lanes and tickets are the path tracer's (pathtrace.wgsl): a lane is one
+// photon in flight, a dispatch moves every lane lb.steps events, and a lane
+// whose photon ends takes the next ticket.
+//
+// The tiled field. Under PERIODIC_DOMAIN the field repeats along x and y. The
+// sun and the sky then enter through the top only; a photon that leaves by a
+// side comes back in by the opposite one; it leaves for good by the top or
+// the floor. The cells must tile the box in x and y.
+
+struct LbParams {
+    // Cells per field axis (x, y, z), and the events a lane takes in one
+    // dispatch.
+    cell_dims: vec3<u32>,
+    steps: u32,
+    // One cell's size (m) per axis, and the photons of this round.
+    cell_size: vec3<f32>,
+    tickets: u32,
+    // A sun photon's weight per channel, before the change in the box's
+    // shadow with its direction within the disc (lb_start_sun). Then the
+    // number of this round's first photon.
+    sun_weight: vec3<f32>,
+    photon_base: u32,
+    // The single-scattering albedo of the droplets and of the ice, per
+    // channel. Then the seed of every stream, and which light this run
+    // carries (0 the sun, 1 the sky).
+    liquid_albedo: vec3<f32>,
+    seed: u32,
+    ice_albedo: vec3<f32>,
+    source: u32,
+    // 1 when the field has an ice fraction and mc_phase an ice table. 1, for
+    // a test, to tally the sun's beam alone, each photon ending at its first
+    // real collision. The roulette's threshold on a photon's largest
+    // channel (0 for none). Tally integers per weight metre.
+    has_ice: u32,
+    band0_only: u32,
+    weight_roulette: f32,
+    unit: f32,
+    // One minus the cosine of the sun's angular radius. A sky photon's
+    // weight is the sky's radiance times its sampling factor times this.
+    // The number of cells. The box's shadow on a plane facing the sun's
+    // centre (m^2): a sun photon's weight is scaled by its own direction's
+    // shadow over this.
+    sun_one_minus_cos: f32,
+    sky_scale: f32,
+    cells: u32,
+    shadow_area: f32,
+    // Voxels per cell side. The first field-x plane of an lb_tau dispatch,
+    // or the axis of an lb_reach pass. Two spares.
+    cell_voxels: u32,
+    tau_base: u32,
+    spare0: u32,
+    spare1: u32,
+};
+
+// What a lane is doing.
+const LB_NEW: u32 = 0u;      // the next event takes a ticket
+const LB_FLY: u32 = 1u;      // following its ray
+const LB_DONE: u32 = 2u;     // the round's tickets are gone; the lane rests
+const LB_SCATTER: u32 = 3u;  // at a real collision, at pos
+
+struct LbLane {
+    // Where the photon is, and the optical depth (against the majorants)
+    // left before its next tentative collision.
+    pos: vec3<f32>,
+    tau: f32,
+    // Its unit direction of travel, and the lane's mode (LB_*).
+    dir: vec3<f32>,
+    mode: u32,
+    // Its weight per channel, and the cell it is in (x, y, z packed as
+    // (x ny + y) nz + z, x and y wrapped into the grid when tiled). pos is
+    // always in that cell, to rounding.
+    w: vec3<f32>,
+    cell: u32,
+    // What it has left in one cell and not yet added to the tally, and that
+    // cell (LB_NO_CELL for none).
+    acc: vec3<f32>,
+    acc_cell: u32,
+    // Its random stream (xoshiro128++).
+    rng: vec4<u32>,
+    // Its number; whether its track is tallied (for a sun photon, 0 while
+    // it is still in the beam); its real collisions; its events.
+    photon: u32,
+    tallied: u32,
+    scatterings: u32,
+    events: u32,
+};
+
+const LB_NO_CELL: u32 = 0xffffffffu;
+
+struct LbStatus {
+    // The round's next ticket. Lanes that found the tickets gone. Photons
+    // finished. Counters that would have wrapped (must stay 0). Tentative
+    // collisions where the field exceeded its cell's majorant (must stay
+    // 0). lb_pack's count. Events taken, 64 bits in two words. Photons cut
+    // short at LB_MAX_EVENTS events (reported). The largest counter of the
+    // last round, as lb_fold found it (the host keeps it under a quarter of
+    // the counters' range by its choice of lb.unit). Two spares.
+    next: atomic<u32>,
+    done: atomic<u32>,
+    finished: atomic<u32>,
+    overflow: atomic<u32>,
+    violations: atomic<u32>,
+    packed: atomic<u32>,
+    events_low: atomic<u32>,
+    events_high: atomic<u32>,
+    cut: atomic<u32>,
+    largest: atomic<u32>,
+    spare1: u32,
+    spare2: u32,
+};
+
+@group(2) @binding(0) var<uniform> lb: LbParams;
+// Per cell, as the head of the file says: the majorant (m^-1), or minus the
+// empty reach. Written by lb_brick_max and lb_reach_finish.
+@group(2) @binding(1) var<storage, read_write> lb_majorant: array<f32>;
+@group(2) @binding(2) var<storage, read_write> lb_lanes: array<LbLane>;
+@group(2) @binding(3) var<storage, read_write> lb_status: LbStatus;
+// The round's counters per cell, one buffer a channel: each stays under
+// WebGPU's default binding size up to 2^25 cells.
+@group(2) @binding(4) var<storage, read_write> lb_tally_r: array<atomic<u32>>;
+@group(2) @binding(5) var<storage, read_write> lb_tally_g: array<atomic<u32>>;
+@group(2) @binding(6) var<storage, read_write> lb_tally_b: array<atomic<u32>>;
+// The phase tables (transport.wgsl): table 0 the droplets', 1 the ice's.
+@group(2) @binding(7) var<storage, read> mc_phase: array<vec4<f32>>;
+// The sky's radiance over the upper hemisphere (PathTracer.set_sky's table)
+// and its sampler (repeat in u, clamp in v).
+@group(2) @binding(8) var lb_sky: texture_2d<f32>;
+@group(2) @binding(9) var lb_sky_samp: sampler;
+// The running sums over rounds (lb_fold): each channel's counters, and the
+// square of their luminance.
+@group(2) @binding(10) var<storage, read_write> lb_sum_r: array<f32>;
+@group(2) @binding(11) var<storage, read_write> lb_sum_g: array<f32>;
+@group(2) @binding(12) var<storage, read_write> lb_sum_b: array<f32>;
+@group(2) @binding(13) var<storage, read_write> lb_sum_sq: array<f32>;
+// The reach passes' distances per cell: each pass reads the first and
+// writes the second (the host swaps the buffers between passes).
+@group(2) @binding(14) var<storage, read_write> lb_dist_in: array<u32>;
+@group(2) @binding(15) var<storage, read_write> lb_dist_out: array<u32>;
+// Where lb_pack moves the lanes still in flight.
+@group(2) @binding(16) var<storage, read_write> lb_lanes_to: array<LbLane>;
+// The optical depth toward the sun (red), on the light cache's grid
+// (renderer.py's bake_light_cache): (nz, ny, nx) texels as the field's
+// texture is laid out, texel i at box fraction (i + 0.5) / n.
+@group(2) @binding(17) var lb_tau_out: texture_storage_3d<rgba16float, write>;
+
+const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+// Dispatches of one thread per cell come in rows of this many (2^21: 32768
+// workgroups of 64, under the 65535 a dimension may have).
+const LB_ROW: u32 = 2097152u;
+// The farthest the reach passes look, in cells: empty_reach's cap.
+const LB_REACH_CAP: u32 = 32u;
+// A photon that takes this many events is ended, and counted (lb_status.cut):
+// a guard against a path that would never leave (in a tiled field, one
+// running almost level between clouds).
+const LB_MAX_EVENTS: u32 = 16777216u;
+
+// --- the sky -----------------------------------------------------------------------
+
+// The sky's radiance arriving from direction `toward` (pointing at the sky);
+// none from below the horizon. The table's layout is pathtrace.wgsl's
+// pt_sky_radiance.
+fn lb_sky_radiance(toward: vec3<f32>) -> vec3<f32> {
+    if (toward.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let dims = vec2<f32>(textureDimensions(lb_sky, 0));
+    let elevation = asin(clamp(toward.z, 0.0, 1.0));
+    let row = elevation / (0.5 * MC_PI) * (dims.y - 1.0);
+    let uv = vec2<f32>(atan2(toward.x, toward.y) / MC_TWO_PI, (row + 0.5) / dims.y);
+    return textureSampleLevel(lb_sky, lb_sky_samp, uv, 0.0).rgb;
+}
+
+// --- cells -------------------------------------------------------------------------
+
+fn lb_flat(c: vec3<i32>) -> u32 {
+    let d = lb.cell_dims;
+    return (u32(c.x) * d.y + u32(c.y)) * d.z + u32(c.z);
+}
+
+fn lb_unflat(i: u32) -> vec3<i32> {
+    let d = lb.cell_dims;
+    return vec3<i32>(i32(i / (d.y * d.z)), i32((i / d.z) % d.y), i32(i % d.z));
+}
+
+// x mod n for an integer that may be negative, floored: the integer
+// remainder of a negative number is not the same on every backend.
+fn lb_wrap_index(x: i32, n: i32) -> i32 {
+    let f = f32(x);
+    let m = f32(n);
+    return i32(f - m * floor(f / m));
+}
+
+// --- the tally ---------------------------------------------------------------------
+
+fn lb_add(which: u32, cell: u32, value: f32, rng: ptr<function, vec4<u32>>) {
+    // Rounded up with the chance of the fraction, so that no amount is lost
+    // on average however small.
+    let v = u32(floor(value * lb.unit + mc_rand(rng)));
+    if (v == 0u) {
+        return;
+    }
+    var before = 0u;
+    if (which == 0u) {
+        before = atomicAdd(&lb_tally_r[cell], v);
+    } else if (which == 1u) {
+        before = atomicAdd(&lb_tally_g[cell], v);
+    } else {
+        before = atomicAdd(&lb_tally_b[cell], v);
+    }
+    if (before + v < before) {
+        atomicAdd(&lb_status.overflow, 1u);
+    }
+}
+
+// Add what the lane has left in its last cell to the tally.
+fn lb_flush(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
+    if ((*ln).acc_cell != LB_NO_CELL) {
+        let cell = (*ln).acc_cell;
+        let acc = max((*ln).acc, vec3<f32>(0.0));
+        lb_add(0u, cell, acc.x, rng);
+        lb_add(1u, cell, acc.y, rng);
+        lb_add(2u, cell, acc.z, rng);
+    }
+    (*ln).acc = vec3<f32>(0.0);
+    (*ln).acc_cell = LB_NO_CELL;
+}
+
+// The photon covers `length` metres of its current cell.
+fn lb_cover(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
+            length: f32) {
+    if ((*ln).tallied == 0u || length <= 0.0) {
+        return;
+    }
+    if ((*ln).acc_cell != (*ln).cell) {
+        lb_flush(ln, rng);
+        (*ln).acc_cell = (*ln).cell;
+    }
+    (*ln).acc = (*ln).acc + (*ln).w * length;
+}
+
+// The photon is gone: its last cell is added, and the lane takes the next
+// ticket at its next event.
+fn lb_finish(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
+    lb_flush(ln, rng);
+    (*ln).mode = LB_NEW;
+    atomicAdd(&lb_status.finished, 1u);
+}
+
+// --- where photons start ------------------------------------------------------------
+
+// Put the photon at p, a point of the box's surface, heading into the box
+// along d.
+fn lb_place(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
+            p: vec3<f32>, d: vec3<f32>) {
+    // A point on a high face is in the last cell; a point of a tiled
+    // field's top is in the box in x and y, and only rounding could put it
+    // out of the grid.
+    let dims = vec3<i32>(lb.cell_dims);
+    let c = clamp(vec3<i32>(floor((p - u.bmin) / lb.cell_size)),
+                  vec3<i32>(0), dims - vec3<i32>(1));
+    (*ln).pos = p;
+    (*ln).dir = d;
+    (*ln).cell = lb_flat(c);
+    (*ln).tau = mc_exponential(rng);
+    (*ln).mode = LB_FLY;
+}
+
+// A point of the box's face normal to `axis` (0 x, 1 y, 2 z), on its high
+// side or its low side, uniform over the face.
+fn lb_face_point(axis: u32, high: bool, r1: f32, r2: f32) -> vec3<f32> {
+    let ext = u.bmax - u.bmin;
+    var f = vec3<f32>(r1, r2, 0.0);
+    if (axis == 0u) {
+        f = vec3<f32>(0.0, r1, r2);
+    } else if (axis == 1u) {
+        f = vec3<f32>(r1, 0.0, r2);
+    }
+    var p = u.bmin + f * ext;
+    if (high) {
+        p[axis] = u.bmax[axis];
+    }
+    return p;
+}
+
+// The areas the box's faces cast on a plane normal to d (by axis), from a
+// beam along d: the projections of the faces it lights, the top alone when
+// tiled.
+fn lb_shadow(d: vec3<f32>) -> vec3<f32> {
+    let ext = u.bmax - u.bmin;
+    let faces = vec3<f32>(ext.y * ext.z, ext.x * ext.z, ext.x * ext.y);
+    if (PERIODIC_DOMAIN) {
+        return vec3<f32>(0.0, 0.0, faces.z * abs(d.z));
+    }
+    return faces * abs(d);
+}
+
+// A sun photon: a direction from the disc, and a point uniform over the box's
+// shadow in that direction, which is a lit face chosen by its projected area
+// and a point uniform on it. Its weight is the sun's, times its own shadow's
+// area over the central direction's, which the host's conversion assumes.
+fn lb_start_sun(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
+    let d = -mc_cone(u.sun_dir, lb.sun_one_minus_cos, rng);
+    let shadow = lb_shadow(d);
+    let total = shadow.x + shadow.y + shadow.z;
+    let pick = mc_rand(rng) * total;
+    var axis = 2u;
+    if (pick < shadow.x) {
+        axis = 0u;
+    } else if (pick < shadow.x + shadow.y) {
+        axis = 1u;
+    }
+    // A photon heading down enters by the top; one heading along -x by the
+    // high x face.
+    let r1 = mc_rand(rng);
+    let r2 = mc_rand(rng);
+    (*ln).w = lb.sun_weight * (total / lb.shadow_area);
+    (*ln).tallied = lb.band0_only;
+    lb_place(ln, rng, lb_face_point(axis, d[axis] < 0.0, r1, r2), d);
+}
+
+// A sky photon: a point uniform over the faces the sky comes in by (the top
+// and the four sides, or the top alone when tiled), a direction into the box
+// with density cos / pi over the inward hemisphere (for a side, over the
+// half of it that comes down from the sky, at twice that density: light
+// coming up into a side comes from below the horizon, where the sky table
+// has none), and the weight radiance x cos / density x the faces' area.
+// Returns false for a direction the sky sends nothing along.
+fn lb_start_sky(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> bool {
+    let ext = u.bmax - u.bmin;
+    let top = ext.x * ext.y;
+    let x_face = ext.y * ext.z;
+    let y_face = ext.x * ext.z;
+    var sides = 0.0;
+    if (!PERIODIC_DOMAIN) {
+        sides = 2.0 * (x_face + y_face);
+    }
+    let total = top + sides;
+    let pick = mc_rand(rng) * total;
+    let r1 = mc_rand(rng);
+    let r2 = mc_rand(rng);
+    var p = lb_face_point(2u, true, r1, r2);
+    var n = vec3<f32>(0.0, 0.0, -1.0);
+    var factor = MC_PI;
+    if (pick >= top) {
+        let side = pick - top;
+        var axis = 1u;
+        var high = side >= 2.0 * x_face + y_face;
+        if (side < 2.0 * x_face) {
+            axis = 0u;
+            high = side >= x_face;
+        }
+        p = lb_face_point(axis, high, r1, r2);
+        n = vec3<f32>(0.0);
+        n[axis] = select(1.0, -1.0, high);
+        factor = 0.5 * MC_PI;
+    }
+    var d = mc_about(n, 1.0 - sqrt(mc_rand(rng)), MC_TWO_PI * mc_rand(rng));
+    if (factor < MC_PI) {
+        // A side: the half of the hemisphere that comes down.
+        d.z = -abs(d.z);
+    }
+    let radiance = lb_sky_radiance(-d);
+    if (max(max(radiance.x, radiance.y), radiance.z) <= 0.0) {
+        return false;
+    }
+    (*ln).w = radiance * (factor * total * lb.sky_scale);
+    (*ln).tallied = 1u;
+    lb_place(ln, rng, p, d);
+    return true;
+}
+
+// --- the walk ----------------------------------------------------------------------
+
+// A real collision at the lane's position: the kind of scatterer by the ice's
+// share of the extinction there, its albedo, and a new direction from its
+// phase function, the angle drawn for one channel.
+fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
+    if (lb.band0_only != 0u) {
+        lb_finish(ln, rng);
+        return;
+    }
+    var is_ice = false;
+    if (lb.has_ice != 0u) {
+        let ice = clamp(ice_fraction_at((*ln).pos), 0.0, 1.0);
+        is_ice = mc_rand(rng) < ice;
+    }
+    let table = select(0u, 1u, is_ice);
+    let w0 = (*ln).w;
+    let channel = mc_pick(w0, mc_rand(rng));
+    let drawn = mc_phase_sample(table, channel, rng);
+    var w = w0 * drawn.yzw / max(mc_choice_density(w0, drawn.yzw), 1e-30);
+    w = w * select(lb.liquid_albedo, lb.ice_albedo, is_ice);
+    (*ln).dir = mc_about((*ln).dir, drawn.x, MC_TWO_PI * mc_rand(rng));
+    (*ln).tallied = 1u;
+    (*ln).scatterings = (*ln).scatterings + 1u;
+    let most = max(max(w.x, w.y), w.z);
+    if (lb.weight_roulette > 0.0 && most < lb.weight_roulette) {
+        if (mc_rand(rng) * lb.weight_roulette < most) {
+            w = w * (lb.weight_roulette / most);
+        } else {
+            (*ln).w = w;
+            lb_finish(ln, rng);
+            return;
+        }
+    }
+    (*ln).w = w;
+    (*ln).tau = mc_exponential(rng);
+    (*ln).mode = LB_FLY;
+}
+
+// One step of flight: to the next tentative collision in the lane's cell, or
+// out of the cell (or of the empty cube about it) into the next. Returns 1
+// for a tentative collision where the field exceeded the majorant.
+fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
+    let c = lb_unflat((*ln).cell);
+    let m = lb_majorant[(*ln).cell];
+    var k = 0;
+    if (m <= 0.0) {
+        k = max(i32(-m) - 1, 0);
+    }
+    let cs = lb.cell_size;
+    var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * cs;
+    var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * cs;
+    lo.z = max(lo.z, u.bmin.z);
+    hi.z = min(hi.z, u.bmax.z);
+    if (!PERIODIC_DOMAIN) {
+        lo = max(lo, u.bmin);
+        hi = min(hi, u.bmax);
+    }
+    let d = (*ln).dir;
+    let ahead = select(lo, hi, d > vec3<f32>(0.0));
+    var to_face = max((ahead - (*ln).pos) * safe_inv_dir(d), vec3<f32>(0.0));
+    to_face = select(to_face, vec3<f32>(MC_FAR), abs(d) <= vec3<f32>(1e-9));
+    var axis = 0u;
+    if (to_face.y < to_face[axis]) {
+        axis = 1u;
+    }
+    if (to_face.z < to_face[axis]) {
+        axis = 2u;
+    }
+    let t_exit = to_face[axis];
+
+    if (m > 0.0) {
+        let t_hit = (*ln).tau / m;
+        if (t_hit < t_exit) {
+            lb_cover(ln, rng, t_hit);
+            (*ln).pos = (*ln).pos + d * t_hit;
+            let sigma = sample_sigma((*ln).pos);
+            if (mc_rand(rng) * m < sigma) {
+                (*ln).mode = LB_SCATTER;
+            } else {
+                (*ln).tau = mc_exponential(rng);
+            }
+            return select(0u, 1u, sigma > m);
+        }
+        (*ln).tau = (*ln).tau - m * t_exit;
+    }
+    if (k == 0) {
+        lb_cover(ln, rng, t_exit);
+    }
+    var p = (*ln).pos + d * t_exit;
+    p[axis] = ahead[axis];
+    // The next cell: the one across the face crossed, found from the cell
+    // index and not from the position, so that rounding cannot hold a
+    // photon on a face. Across a cube, the other axes come from the
+    // position, held to the cube.
+    var next = c;
+    next[axis] = c[axis] + select(-(k + 1), k + 1, d[axis] > 0.0);
+    if (k > 0) {
+        let at = vec3<i32>(floor((p - u.bmin) / cs));
+        for (var b = 0u; b < 3u; b = b + 1u) {
+            if (b != axis) {
+                next[b] = clamp(at[b], c[b] - k, c[b] + k);
+            }
+        }
+    }
+    let dims = vec3<i32>(lb.cell_dims);
+    (*ln).pos = p;
+    if (next.z < 0 || next.z >= dims.z) {
+        lb_finish(ln, rng);
+        return 0u;
+    }
+    if (PERIODIC_DOMAIN) {
+        // Back into the stored grid, and the position by as many whole
+        // periods.
+        let turns = floor(vec2<f32>(next.xy) / vec2<f32>(dims.xy));
+        next = vec3<i32>(lb_wrap_index(next.x, dims.x),
+                         lb_wrap_index(next.y, dims.y), next.z);
+        (*ln).pos = vec3<f32>(p.xy - turns * (u.bmax.xy - u.bmin.xy), p.z);
+    } else if (any(next.xy < vec2<i32>(0)) || any(next.xy >= dims.xy)) {
+        lb_finish(ln, rng);
+        return 0u;
+    }
+    (*ln).cell = lb_flat(next);
+    return 0u;
+}
+
+// Move one lane up to lb.steps events. Returns the events taken.
+fn lb_walk(lane: u32) -> u32 {
+    var ln = lb_lanes[lane];
+    if (ln.mode == LB_DONE) {
+        return 0u;
+    }
+    var rng = ln.rng;
+    var violations = 0u;
+    var taken = 0u;
+    for (var n = 0u; n < lb.steps; n = n + 1u) {
+        taken = taken + 1u;
+        if (ln.mode == LB_NEW) {
+            let ticket = atomicAdd(&lb_status.next, 1u);
+            if (ticket >= lb.tickets) {
+                ln.mode = LB_DONE;
+                atomicAdd(&lb_status.done, 1u);
+                break;
+            }
+            ln.photon = lb.photon_base + ticket;
+            rng = mc_stream(ln.photon, lb.source, lb.seed);
+            ln.acc = vec3<f32>(0.0);
+            ln.acc_cell = LB_NO_CELL;
+            ln.scatterings = 0u;
+            ln.events = 0u;
+            if (lb.source == 0u) {
+                lb_start_sun(&ln, &rng);
+            } else if (!lb_start_sky(&ln, &rng)) {
+                lb_finish(&ln, &rng);
+            }
+            continue;
+        }
+        ln.events = ln.events + 1u;
+        if (ln.events >= LB_MAX_EVENTS) {
+            atomicAdd(&lb_status.cut, 1u);
+            lb_finish(&ln, &rng);
+            continue;
+        }
+        if (ln.mode == LB_SCATTER) {
+            lb_scatter(&ln, &rng);
+        } else {
+            violations = violations + lb_fly(&ln, &rng);
+        }
+    }
+    ln.rng = rng;
+    lb_lanes[lane] = ln;
+    if (violations > 0u) {
+        atomicAdd(&lb_status.violations, violations);
+    }
+    return taken;
+}
+
+var<workgroup> lb_wg_events: atomic<u32>;
+
+@compute @workgroup_size(64)
+fn lb_step(@builtin(global_invocation_id) gid: vec3<u32>,
+           @builtin(local_invocation_index) li: u32) {
+    // Workgroup memory is not reliably zero at the start on every backend.
+    if (li == 0u) {
+        atomicStore(&lb_wg_events, 0u);
+    }
+    workgroupBarrier();
+    var taken = 0u;
+    if (gid.x < arrayLength(&lb_lanes)) {
+        taken = lb_walk(gid.x);
+    }
+    atomicAdd(&lb_wg_events, taken);
+    workgroupBarrier();
+    if (li == 0u) {
+        let total = atomicLoad(&lb_wg_events);
+        let before = atomicAdd(&lb_status.events_low, total);
+        if (before + total < before) {
+            atomicAdd(&lb_status.events_high, 1u);
+        }
+    }
+}
+
+// The tail: move a lane still in flight to the next free place of the second
+// buffer (pathtrace.wgsl's pt_pack).
+@compute @workgroup_size(64)
+fn lb_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let lane = gid.x;
+    if (lane >= arrayLength(&lb_lanes) || lb_lanes[lane].mode == LB_DONE) {
+        return;
+    }
+    let place = atomicAdd(&lb_status.packed, 1u);
+    lb_lanes_to[place] = lb_lanes[lane];
+}
+
+// --- the end of a round -------------------------------------------------------------
+
+// Add each cell's counters, in weight metres, to the running sums, and clear
+// them; and the round's largest counter to lb_status.largest.
+var<workgroup> lb_wg_largest: atomic<u32>;
+
+@compute @workgroup_size(64)
+fn lb_fold(@builtin(global_invocation_id) gid: vec3<u32>,
+           @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        atomicStore(&lb_wg_largest, 0u);
+    }
+    workgroupBarrier();
+    let i = gid.x + gid.y * LB_ROW;
+    var most = 0u;
+    if (gid.x < LB_ROW && i < lb.cells) {
+        let n = vec3<u32>(atomicLoad(&lb_tally_r[i]), atomicLoad(&lb_tally_g[i]),
+                          atomicLoad(&lb_tally_b[i]));
+        most = max(max(n.x, n.y), n.z);
+        atomicStore(&lb_tally_r[i], 0u);
+        atomicStore(&lb_tally_g[i], 0u);
+        atomicStore(&lb_tally_b[i], 0u);
+        let v = vec3<f32>(n) / lb.unit;
+        lb_sum_r[i] = lb_sum_r[i] + v.x;
+        lb_sum_g[i] = lb_sum_g[i] + v.y;
+        lb_sum_b[i] = lb_sum_b[i] + v.z;
+        let lum = dot(v, LB_LUM);
+        lb_sum_sq[i] = lb_sum_sq[i] + lum * lum;
+    }
+    atomicMax(&lb_wg_largest, most);
+    workgroupBarrier();
+    if (li == 0u) {
+        atomicMax(&lb_status.largest, atomicLoad(&lb_wg_largest));
+    }
+}
+
+// --- the majorants and the empty reach, from the texture ---------------------------
+
+// The field's voxel (x, y, z) as the texture holds it: x and y wrapped when
+// tiled, every index otherwise held to the field.
+fn lb_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
+    var v = vec3<i32>(clamp(x, 0, n.x - 1), clamp(y, 0, n.y - 1),
+                      clamp(z, 0, n.z - 1));
+    if (PERIODIC_DOMAIN) {
+        v = vec3<i32>(lb_wrap_index(x, n.x), lb_wrap_index(y, n.y), v.z);
+    }
+    return textureLoad(vol, vec3<i32>(v.z, v.y, v.x), 0).r;
+}
+
+// Each cell's majorant: the most of the field over its voxels and one voxel
+// beyond each face, times 1 + 1e-5 and one float32 step more (as
+// PathTracer.upload_volume rounds brick_majorant's), or 0 for an empty
+// cell. Also the reach passes' first distances: 0 for a cell with cloud,
+// LB_REACH_CAP + 1 for one without.
+@compute @workgroup_size(64)
+fn lb_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * LB_ROW;
+    if (gid.x >= LB_ROW || i >= lb.cells) {
+        return;
+    }
+    let c = lb_unflat(i);
+    let n = vec3<i32>(textureDimensions(vol, 0).zyx);
+    let side = i32(lb.cell_voxels);
+    let first = c * side - vec3<i32>(1);
+    let last = (c + vec3<i32>(1)) * side;
+    var most = 0.0;
+    for (var x = first.x; x <= last.x; x = x + 1) {
+        for (var y = first.y; y <= last.y; y = y + 1) {
+            for (var z = first.z; z <= last.z; z = z + 1) {
+                most = max(most, lb_voxel(x, y, z, n));
+            }
+        }
+    }
+    if (most > 0.0) {
+        most = bitcast<f32>(bitcast<u32>(most * 1.00001) + 1u);
+    }
+    lb_majorant[i] = most;
+    lb_dist_out[i] = select(LB_REACH_CAP + 1u, 0u, most > 0.0);
+}
+
+// One axis (lb.tau_base) of the distance to the nearest cell with cloud in
+// the chessboard metric (the most of the three axes' offsets), found one
+// axis at a time: the least, over cells along the axis, of the greater of
+// their distance so far and the offset to them. Distances past the cap are
+// held at cap + 1. Cells beyond the grid hold no cloud; when tiled, x and y
+// wrap.
+@compute @workgroup_size(64)
+fn lb_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * LB_ROW;
+    if (gid.x >= LB_ROW || i >= lb.cells) {
+        return;
+    }
+    let axis = lb.tau_base;
+    let c = lb_unflat(i);
+    let dims = vec3<i32>(lb.cell_dims);
+    let cap = i32(LB_REACH_CAP) + 1;
+    var best = u32(cap);
+    for (var t = -cap; t <= cap; t = t + 1) {
+        var q = c;
+        q[axis] = q[axis] + t;
+        if (q[axis] < 0 || q[axis] >= dims[axis]) {
+            if (!PERIODIC_DOMAIN || axis == 2u) {
+                continue;
+            }
+            q[axis] = lb_wrap_index(q[axis], dims[axis]);
+        }
+        best = min(best, max(lb_dist_in[lb_flat(q)], u32(abs(t))));
+    }
+    lb_dist_out[i] = best;
+}
+
+// An empty cell's value: minus its reach, the distance less one, at most the
+// cap (lb_dist_in holds the distance after the last pass).
+@compute @workgroup_size(64)
+fn lb_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * LB_ROW;
+    if (gid.x >= LB_ROW || i >= lb.cells) {
+        return;
+    }
+    if (lb_majorant[i] <= 0.0) {
+        let d = lb_dist_in[i];
+        lb_majorant[i] = -f32(min(max(d, 1u) - 1u, LB_REACH_CAP));
+    }
+}
+
+// --- the optical depth toward the sun ----------------------------------------------
+
+// One texel per thread over (z, y) and the field-x planes from lb.tau_base:
+// light_march_tau at the texel's own position, at the fine step and with no
+// jitter, as fs_bake_light bakes the light cache.
+@compute @workgroup_size(8, 8, 1)
+fn lb_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let tex = textureDimensions(lb_tau_out);
+    let x = gid.z + lb.tau_base;
+    if (gid.x >= tex.x || gid.y >= tex.y || x >= tex.z) {
+        return;
+    }
+    let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
+    let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
+    let p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+    let tau = light_march_tau(p, u.sun_dir, 0.0, 0.0);
+    textureStore(lb_tau_out, vec3<u32>(gid.x, gid.y, x),
+                 vec4<f32>(tau, 0.0, 0.0, 0.0));
+}
