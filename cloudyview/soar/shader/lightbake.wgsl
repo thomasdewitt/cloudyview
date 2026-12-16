@@ -1,13 +1,12 @@
 // The light bake: the scalar flux of scattered light in every cell of the
-// field, by a forward Monte Carlo walk of photons from the sun and the sky;
-// and the optical depth toward the sun from every point of a grid.
+// field, by a forward Monte Carlo walk of photons from the sun and the sky.
 //
 // witness lights a point by the flux found here, scattered evenly over 4 pi,
 // and adds the first scattering of the sun's beam exactly (lightmarch.wgsl).
 // So the flux kept here is the light that has scattered at least once: a
 // sun photon is tallied from its first real collision on, and its stretch
 // before that, the unscattered beam, is not, because the march computes the
-// beam itself from the optical depth toward the sun (lb_tau). Skylight has
+// beam itself from the optical depth toward the sun. Skylight has
 // scattered in the air already, and is tallied from where it enters.
 //
 // shader.assemble_transport("lightbake.wgsl") joins this file after the
@@ -105,10 +104,9 @@ struct LbParams {
     sky_scale: f32,
     cells: u32,
     shadow_area: f32,
-    // Voxels per cell side. The first field-x plane of an lb_tau dispatch,
-    // or the axis of an lb_reach pass. Two spares.
+    // Voxels per cell side. The axis of an lb_reach pass. Two spares.
     cell_voxels: u32,
-    tau_base: u32,
+    axis: u32,
     spare0: u32,
     spare1: u32,
 };
@@ -199,10 +197,6 @@ struct LbStatus {
 @group(2) @binding(15) var<storage, read_write> lb_dist_out: array<u32>;
 // Where lb_pack moves the lanes still in flight.
 @group(2) @binding(16) var<storage, read_write> lb_lanes_to: array<LbLane>;
-// The optical depth toward the sun (red), on the light cache's grid
-// (renderer.py's bake_light_cache): (nz, ny, nx) texels as the field's
-// texture is laid out, texel i at box fraction (i + 0.5) / n.
-@group(2) @binding(17) var lb_tau_out: texture_storage_3d<rgba16float, write>;
 
 const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // Dispatches of one thread per cell come in rows of this many (2^21: 32768
@@ -415,6 +409,7 @@ fn lb_start_sky(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> boo
         n[axis] = select(1.0, -1.0, high);
         factor = 0.5 * MC_PI;
     }
+    // @domain: mc_rand is in [0, 1)
     var d = mc_about(n, 1.0 - sqrt(mc_rand(rng)), MC_TWO_PI * mc_rand(rng));
     if (factor < MC_PI) {
         // A side: the half of the hemisphere that comes down.
@@ -724,7 +719,7 @@ fn lb_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
     lb_dist_out[i] = select(LB_REACH_CAP + 1u, 0u, most > 0.0);
 }
 
-// One axis (lb.tau_base) of the distance to the nearest cell with cloud in
+// One axis (lb.axis) of the distance to the nearest cell with cloud in
 // the chessboard metric (the most of the three axes' offsets), found one
 // axis at a time: the least, over cells along the axis, of the greater of
 // their distance so far and the offset to them. Distances past the cap are
@@ -736,7 +731,7 @@ fn lb_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= LB_ROW || i >= lb.cells) {
         return;
     }
-    let axis = lb.tau_base;
+    let axis = lb.axis;
     let c = lb_unflat(i);
     let dims = vec3<i32>(lb.cell_dims);
     let cap = i32(LB_REACH_CAP) + 1;
@@ -767,24 +762,4 @@ fn lb_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
         let d = lb_dist_in[i];
         lb_majorant[i] = -f32(min(max(d, 1u) - 1u, LB_REACH_CAP));
     }
-}
-
-// --- the optical depth toward the sun ----------------------------------------------
-
-// One texel per thread over (z, y) and the field-x planes from lb.tau_base:
-// light_march_tau at the texel's own position, at the fine step and with no
-// jitter, as fs_bake_light bakes the light cache.
-@compute @workgroup_size(8, 8, 1)
-fn lb_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let tex = textureDimensions(lb_tau_out);
-    let x = gid.z + lb.tau_base;
-    if (gid.x >= tex.x || gid.y >= tex.y || x >= tex.z) {
-        return;
-    }
-    let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
-    let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
-    let p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
-    let tau = light_march_tau(p, u.sun_dir, 0.0, 0.0);
-    textureStore(lb_tau_out, vec3<u32>(gid.x, gid.y, x),
-                 vec4<f32>(tau, 0.0, 0.0, 0.0));
 }
