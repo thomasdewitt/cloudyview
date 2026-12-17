@@ -168,3 +168,39 @@ def test_a_light_baked_in_air_takes_no_sky_table(device):
                        photons=1 << 16, rounds=2)
     with pytest.raises(ValueError, match="sky"):
         lmh.LightMarcher(baker, light, liquid=p, sky=np.zeros((4, 8, 3)))
+
+
+@gpu
+def test_the_march_draws_the_floor_its_light_was_baked_over(device, tmp_path):
+    """A light baked in air over the black floor is drawn over the black
+    floor only, and one over the sea only over the sea at its wind; the
+    saved light keeps its floor."""
+    p = scattering.liquid()
+    sigma = np.zeros((8, 8, 4), np.float32)
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, FLOOR_Z),
+        bmax=(8 * VOXEL, 8 * VOXEL, FLOOR_Z + 4 * VOXEL), periodic=True,
+        device=device)
+    baker = lbk.LightBaker(field)
+    v = ViewState(camera_position=[200.0, 200.0, 100.0], azimuth=SUN[0],
+                  elevation=-20.0, fov=40.0, output_size=(16, 12),
+                  render_size=(16, 12), sun_azimuth=SUN[0],
+                  sun_elevation=SUN[1])
+    kw = dict(sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+              liquid=p, air=hazy(), photons=1 << 16, rounds=2)
+    black = baker.bake(**kw)
+    sea = baker.bake(**kw, wind_speed=5.0)
+    path = tmp_path / "sea.npz"
+    sea.save(path)
+    sea = lbk.BakedLight.load(path)
+    assert sea.wind_speed == 5.0
+    on_black = lmh.LightMarcher(baker, black, liquid=p)
+    on_sea = lmh.LightMarcher(baker, sea, liquid=p)
+    on_black.render(v)
+    on_sea.render(v, wind_speed=5.0)
+    with pytest.raises(ValueError, match="black floor"):
+        on_black.render(v, wind_speed=5.0)
+    with pytest.raises(ValueError, match="the sea at 5.0 m/s"):
+        on_sea.render(v)
+    with pytest.raises(ValueError, match="the sea at 5.0 m/s"):
+        on_sea.render(v, wind_speed=7.0)

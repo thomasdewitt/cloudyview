@@ -69,8 +69,9 @@
 //
 // The air. With lb.air_on the field stands in the air of atmosphere.Air, as
 // in pathtrace.wgsl: molecules and haze everywhere above the floor (the
-// plane z = u.surface_z, black), thinning exponentially with height above
-// z = 0, met by transport.wgsl's closed forms; the haze has one extinction
+// plane z = u.surface_z: black, or with lb.sea_on the sea), thinning
+// exponentially with height above z = 0, met by transport.wgsl's closed
+// forms; the haze has one extinction
 // (one relative humidity, for now). There is no sky table then: the sky is
 // the sun's light scattered by the air, and it comes with the sun's photons.
 // The walk is no longer the box's but the column's: from the floor up
@@ -87,7 +88,10 @@
 // the sun's ray from the top of the air at a point uniform over the period,
 // or, if that scattering would be below the box's top, on the plane of the
 // box's top, still in the beam. A photon leaves by the top when it rises
-// with no scattering in air ahead, and ends at the floor. Where the box is,
+// with no scattering in air ahead, and ends at a black floor. The sea sends
+// it on as the path tracer's does (mc_sea_onward: off a facet, or out of the
+// water's body), at the slopes' variance lb.sea_alpha2, and the march must
+// then draw the same sea (lightmarch.py raises otherwise). Where the box is,
 // its cloud and the air are met together: the distance to a ray's next
 // scattering in air is drawn when the ray starts, and the walk through the
 // cells stops there.
@@ -115,9 +119,9 @@
 // outside the cells with cloud is cut at the levels' bounds. (A cell on
 // uneven levels may be taller than several levels: one at the centre
 // would put a clear cell's light at the wrong height.) The same
-// buffer counts the weight that leaves by the top, that reaches the floor
-// and that is let go at the period's wall, for the host's check that the
-// energy adds up.
+// buffer counts the weight that leaves by the top, that reaches the floor,
+// that is let go at the period's wall and that the sea sends back up, for
+// the host's check that the energy adds up.
 //
 // The air's grid. Under a cloud the air's light is not the period's
 // average, and the cells keep none where they are empty. So the bake also
@@ -167,11 +171,12 @@ struct LbParams {
     sky_scale: f32,
     cells: u32,
     shadow_area: f32,
-    // Voxels per cell side. Three spares.
+    // Voxels per cell side. A spare. 1 when the floor is the sea (with air
+    // only), and its slopes' variance (as lightmarch.wgsl's lm.sea_alpha2).
     cell_voxels: u32,
     spare_axis: u32,
-    spare0: u32,
-    spare1: u32,
+    sea_on: u32,
+    sea_alpha2: f32,
     // The air (atmosphere.Air): the molecules' extinction at z = 0 per
     // channel (m^-1) and their scale height (m); the haze's albedo per
     // channel and its extinction at z = 0; its scale height and its phase
@@ -306,10 +311,11 @@ struct LbStatus {
 // Where lb_pack moves the lanes still in flight.
 @group(2) @binding(16) var<storage, read_write> lb_lanes_to: array<LbLane>;
 // The air's profile (the head of the file): LB_LEVEL_COPIES copies of
-// 3 lb.levels LB_BINS + 9 counters, each level's bins' red, green and blue,
-// then the weight per channel that left by the top, that reached the floor
-// and that was let go at the period's wall, all in integers per
-// lb.level_unit weight metres (the last nine as weight times lb.level_dz).
+// 3 lb.levels LB_BINS + 12 counters, each level's bins' red, green and blue,
+// then the weight per channel that left by the top, that reached the floor,
+// that was let go at the period's wall and that the sea sent back up, all
+// in integers per lb.level_unit weight metres (the last twelve as weight
+// times lb.level_dz).
 @group(2) @binding(17) var<storage, read_write> lb_level: array<atomic<u32>>;
 
 const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -332,6 +338,7 @@ const LB_BINS: u32 = 384u;
 const LB_SLOT_TOP: u32 = 0u;
 const LB_SLOT_FLOOR: u32 = 3u;
 const LB_SLOT_WALL: u32 = 6u;
+const LB_SLOT_SEA: u32 = 9u;
 
 // --- the sky -----------------------------------------------------------------------
 
@@ -494,7 +501,7 @@ fn lb_level_slot(k: u32, d: vec3<f32>) -> u32 {
 // an LB_SLOT_*, past the levels), in the copy of photon `photon`.
 fn lb_level_add(photon: u32, slot: u32, value: vec3<f32>,
                 rng: ptr<function, vec4<u32>>) {
-    let stride = 3u * lb.levels * LB_BINS + 9u;
+    let stride = 3u * lb.levels * LB_BINS + 12u;
     let base = (photon % LB_LEVEL_COPIES) * stride + slot;
     for (var c = 0u; c < 3u; c = c + 1u) {
         let v = u32(floor(max(value[c], 0.0) * lb.level_unit + mc_rand(rng)));
@@ -684,6 +691,25 @@ fn lb_leave(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
     lb_level_add((*ln).photon, 3u * lb.levels * LB_BINS + slot,
                  w * lb.level_dz, rng);
     lb_finish(ln, rng);
+}
+
+// The photon meets the sea at pos (the head of the file): its weight is
+// tallied as reaching the floor, and the sea sends it on, that weight
+// tallied as the sea's, or ends it.
+fn lb_sea(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
+    let w = (*ln).w;
+    let tail = 3u * lb.levels * LB_BINS;
+    lb_level_add((*ln).photon, tail + LB_SLOT_FLOOR, w * lb.level_dz, rng);
+    let d = (*ln).dir;
+    let sea = mc_sea_surface((*ln).pos, d, false, 0.0, lb.sea_alpha2);
+    let on = mc_sea_onward(u.water_reflectance, sea.xyz, -d, sea.w, w, rng);
+    if (all(on.dir == vec3<f32>(0.0))) {
+        lb_finish(ln, rng);
+        return;
+    }
+    lb_level_add((*ln).photon, tail + LB_SLOT_SEA, on.thr * lb.level_dz, rng);
+    (*ln).dir = on.dir;
+    lb_scattered(ln, rng, on.thr);
 }
 
 // --- where photons start ------------------------------------------------------------
@@ -1130,7 +1156,11 @@ fn lb_fly_out(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
         (*ln).mode = LB_AIR;
     } else if (what == 1u) {
         (*ln).pos = vec3<f32>(q.xy, u.surface_z);
-        lb_leave(ln, rng, LB_SLOT_FLOOR, (*ln).w);
+        if (lb.sea_on != 0u) {
+            lb_sea(ln, rng);
+        } else {
+            lb_leave(ln, rng, LB_SLOT_FLOOR, (*ln).w);
+        }
     } else if (what == 2u) {
         (*ln).pos = clamp(q, u.bmin, u.bmax);
         (*ln).cell = lb_cell_of((*ln).pos);

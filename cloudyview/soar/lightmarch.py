@@ -623,7 +623,9 @@ class LightMarcher:
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
         then it is the sea, the path tracer's (its render's wind_speed and
-        WIND_RANGE_M_S), seen by the march but not by the bake.
+        WIND_RANGE_M_S). A light baked in air must have been baked over the
+        same floor (BakedLight.require_floor); a light without air never met
+        one, and the sea's light is then in no cloud.
 
         The defaults are witness's. The rest are for measuring what each
         choice costs: `through` is what the first scattering is seen
@@ -648,6 +650,7 @@ class LightMarcher:
                     f"(WIND_RANGE_M_S); got {wind_speed}")
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
+        light.require_floor(wind_speed)
         if (abs(view.sun_azimuth - light.sun_azimuth) > 1e-6
                 or abs(view.sun_elevation - light.sun_elevation) > 1e-6):
             raise ValueError("the view's sun is not the bake's")

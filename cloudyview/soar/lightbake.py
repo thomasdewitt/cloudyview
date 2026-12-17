@@ -45,7 +45,8 @@ import numpy as np
 from .. import atmosphere, levels, scattering
 from . import shader
 from .bricks import BrickBuilder
-from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
+from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
+                         phase_buffer)
 from .surfaces import ocean_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
@@ -102,7 +103,7 @@ PROFILE_PIECES = 65536
 CUT_SHARE_MAX = 1e-6
 MU_BINS = 24
 PHI_BINS = 16
-LEVEL_TAIL = 9
+LEVEL_TAIL = 12
 # The profile's fixed point: a copy's level reaches UNIT_TARGET in a round
 # when the photons' tallied track through it averages this (m).
 LEVEL_HEADROOM_M = 20000.0
@@ -117,7 +118,7 @@ GRID_HEADROOM_M = 2000.0
 GRID_CLEAR_MIN = 0.05
 LUM = np.array((0.2126, 0.7152, 0.0722))
 SOURCES = ("sun", "sky")
-FORMAT = 2
+FORMAT = 3
 
 
 def field_fingerprint_start(shape, bmin, bmax, periodic: bool,
@@ -164,7 +165,8 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
                 sun_irradiance, liquid_coalbedo, ice_coalbedo, has_ice: bool,
                 seed: int, band0_only: bool, weight_roulette: float,
                 sun_half_angle_deg: float, sky_area: float, sun_area: float,
-                air: Optional[dict] = None) -> np.ndarray:
+                air: Optional[dict] = None,
+                wind_speed: Optional[float] = None) -> np.ndarray:
     """LbParams, as the head of shader/lightbake.wgsl lays it out, but for
     the words each round sets (round_params).
 
@@ -174,7 +176,9 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
     `sun_area` the area across the beam that sun photons start over.
     `air` is None, or the air's: its description (air_description) under
     "desc", and margin, period, domain_lo, level_dz, levels, grid_cell and
-    grid_dims as bake() works them out.
+    grid_dims as bake() works them out. `wind_speed` (m/s, with air only)
+    makes the floor the sea, as lightmarch.march_params takes it; None
+    leaves it black.
     """
     e = np.asarray(sun_irradiance, np.float64)
     e_ref = float(e @ LUM)
@@ -208,6 +212,12 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
         p[52:54] = air["grid_cell"]
         ints[55] = profile_words(int(air["levels"]))
         ints[56:59] = air["grid_dims"]
+    if wind_speed is not None:
+        if air is None:
+            raise ValueError("the sea is under the air: without air the walk "
+                             "never reaches the floor")
+        ints[30] = 1
+        p[31] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
     return p
 
 
@@ -610,6 +620,9 @@ class BakedLight:
     air_grid_se: Optional[np.ndarray] = None
     air_grid_cell: Optional[tuple] = None
     air_grid_lo: Optional[tuple] = None
+    # With air, the floor: None black, else the sea at this wind speed (m/s
+    # at 12.5 m). Without air the walk never reaches a floor (None).
+    wind_speed: Optional[float] = None
 
     def require_air(self, air: Optional["atmosphere.Air"]) -> None:
         """Raise unless this light was baked in this air (None: none)."""
@@ -617,6 +630,19 @@ class BakedLight:
         if want != self.air:
             raise ValueError(f"this light was baked in other air: "
                              f"{self.air}; asked for {want}")
+
+    def require_floor(self, wind_speed: Optional[float]) -> None:
+        """Raise unless a march with this floor (None black, else the sea's
+        wind speed) may read this light: with air, only on the floor it was
+        baked over. A light without air never met a floor; the sea over it
+        has none of its light in the cloud."""
+        if self.air is None:
+            return
+        if wind_speed != self.wind_speed:
+            def floor(w):
+                return "a black floor" if w is None else f"the sea at {w} m/s"
+            raise ValueError(f"this light was baked over {floor(self.wind_speed)}; "
+                             f"the march asks for {floor(wind_speed)}")
 
     def require(self, fingerprint: str, sun_azimuth: float,
                 sun_elevation: float) -> None:
@@ -886,7 +912,7 @@ class LightBaker:
         tail = rounds[:, words:].mean(axis=0) * per_weight / (
             area * level_dz)
         leaving = {"top": tail[0:3].tolist(), "floor": tail[3:6].tolist(),
-                   "wall": tail[6:9].tolist()}
+                   "wall": tail[6:9].tolist(), "sea": tail[9:12].tolist()}
         return (mean.astype(np.float32), se.astype(np.float32),
                 radiance.astype(np.float32), leaving)
 
@@ -901,7 +927,8 @@ class LightBaker:
              rounds: int = 8, lanes: int = DEFAULT_LANES, seed: int = 0,
              weight_roulette: float = 0.1,
              sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
-             band0_only: bool = False, progress=None) -> BakedLight:
+             band0_only: bool = False, wind_speed: Optional[float] = None,
+             progress=None) -> BakedLight:
         """Walk `photons` photons from the sun and `sky_photons` (default
         the same) from the sky, in `rounds` rounds of equal size, and return
         the flux they leave.
@@ -913,7 +940,9 @@ class LightBaker:
         steradian; None bakes the sun alone.
 
         `air` puts the field in an atmosphere.Air instead (one relative
-        humidity), above a black floor at z = 0: the sun's irradiance is
+        humidity), above a floor at z = 0, black unless `wind_speed` (m/s at
+        12.5 m, WIND_RANGE_M_S) makes it the path tracer's sea, which the
+        march must then draw at the same wind (BakedLight.require_floor): the sun's irradiance is
         then the one above the air, there is no sky table, and the walk is
         the column (the head of shader/lightbake.wgsl). An open field then
         needs `margin`, the clear air kept about it on every side (m); a
@@ -966,6 +995,15 @@ class LightBaker:
                 raise ValueError("level_dz > 0 and levels >= 1")
         elif margin is not None:
             raise ValueError("margin is for a field in air")
+        if wind_speed is not None:
+            if air is None:
+                raise ValueError("the sea is under the air: without air the "
+                                 "walk never reaches the floor")
+            lo, hi = WIND_RANGE_M_S
+            if not lo <= wind_speed <= hi:
+                raise ValueError(
+                    f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
+                    f"(WIND_RANGE_M_S); got {wind_speed}")
         sky_photons = photons if sky_photons is None else sky_photons
         work = {"sun": int(photons)}
         sky_tex, sky_fp = f.dummy_2d, None
@@ -995,7 +1033,7 @@ class LightBaker:
         phase_buf = d.create_buffer_with_data(
             data=tables, usage=wgpu.BufferUsage.STORAGE)
         f.write_uniforms(sun_azimuth, sun_elevation)
-        scene = f.scene_group()
+        scene = f.scene_group(sea=wind_speed is not None)
 
         toward = sun_direction(sun_azimuth, sun_elevation)
         e_ref = float(e @ LUM)
@@ -1036,7 +1074,8 @@ class LightBaker:
                 "desc": air_desc, "margin": margin, "period": period,
                 "domain_lo": domain_lo, "level_dz": level_dz,
                 "levels": int(levels), "grid_cell": grid_cell,
-                "grid_dims": grid_dims})
+                "grid_dims": grid_dims},
+            wind_speed=wind_speed)
         n_levels = int(levels) if air is not None else 0
         level_words = profile_words(n_levels)
 
@@ -1278,4 +1317,5 @@ class LightBaker:
             air_grid_cell=None if air is None else tuple(
                 float(v) for v in grid_cell),
             air_grid_lo=None if air is None else tuple(
-                float(v) for v in domain_lo))
+                float(v) for v in domain_lo),
+            wind_speed=None if wind_speed is None else float(wind_speed))
