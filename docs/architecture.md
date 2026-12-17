@@ -7,14 +7,16 @@ renderers and one app:
   matplotlib, no GPU.
 - **witness**: a volumetric ray marcher on the GPU. Fast enough to fly
   through, with lighting tuned by eye against photographs.
-- **behold**: a Monte Carlo path tracer (Mitsuba 3). Physically faithful and
-  very slow for clouds.
+- **behold**: a Monte Carlo path tracer on the GPU, with droplets, ice, air,
+  haze and sea, in colour. It returns radiance (`radiance.py`), and
+  `image.py` makes the picture.
 - **soar**: the browser app (`web/soar/`). It flies through a field with the
   witness renderer, and takes stills and videos.
 
 witness and soar are one renderer. The rest of this page is about that
-renderer; peek and behold are each one file (`peek.py`; `behold.py`
-with `radiative_transfer.py`).
+renderer. peek is one file. behold is `behold.py` over
+`soar/pathtracer.py`, whose shader, `soar/shader/pathtrace.wgsl`, says how it
+works.
 
 ## Where things are
 
@@ -25,7 +27,12 @@ cloudyview/               the Python package
   camera.py               the Camera and its angle conventions
   peek.py witness.py behold.py        the three renderers, each with its CLI
   track.py                `soar TRACK.json`: a recorded flight, to video
-  image.py                saving images; reading a soar still's metadata
+  scattering.py           phase functions and albedos of droplets and ice
+  atmosphere.py           the molecules and haze behold traces
+  levels.py               uneven model levels, put onto even cells
+  radiance.py             RadianceImage: what a renderer measured
+  image.py                radiance -> picture; saving; a soar still's metadata
+  develop.py              `develop view.npz`: a picture from saved radiance
   soar/                   the renderer witness and the browser share
     shader/               the WGSL shader, in files (see below)
     ocean/, city/         the surface tiles (binary, pre-baked)

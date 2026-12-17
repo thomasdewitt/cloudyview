@@ -14,7 +14,7 @@ For rendering with more fine-grained control, `cloudyview` may be installed to g
 
 - **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
 - **Witness** (`witness`): Fast volumetric ray marching with visually tuned heuristics, on GPU
-- **Behold** (`behold`): Physically accurate Monte Carlo path tracing with Mitsuba 3. Very, very expensive for clouds.
+- **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, air, haze and sea, in colour
 
 The source code for Soar is in `web/soar`.
 
@@ -109,59 +109,45 @@ The browser renders the same track in the tab ("Render it to video") — this
 is for a GPU under your own control, a render that survives the tab, and a
 terminal to watch it from.
 
-### Behold: Photorealistic Rendering
+### Behold: Path Tracing
 
 ```bash
-behold example_cloud.nc --cpu
+behold example_cloud.nc
 ```
 
-Generates photorealistic path-traced render using Mitsuba 3.
+Follows light paths back from every pixel, through droplets, ice crystals, air
+and haze and off the sea, and writes `behold_example_cloud.png`. With
+`--radiance` it also saves the light itself, as `.npz`; `develop` makes more
+pictures from that file without tracing again.
 
-Arguments:
+```bash
+behold example_cloud.nc --spp 1024 --size 1920 1080 --radiance
+develop behold_example_cloud.npz --exposure 0.5 -o darker.png
+```
 
-- `--cpu` or `--gpu`: Backend selection (required)
-- `quality`: `min`, `low`, `medium` (default), `high`, `max`, or `custom`
-
-Quality tiers:
-
-- `min`: 150×100, spp=1, max_depth=2, rr_depth=1
-- `low`: 300×200, spp=32, max_depth=4, rr_depth=2
-- `medium`: 600×400, spp=512, max_depth=8, rr_depth=4 (default)
-- `high`: 960×640, spp=1024, max_depth=8, rr_depth=4
-- `max`: 1200×800, spp=2048, max_depth=96, rr_depth=64 (untruncated path depths)
-- `custom`: User-specified spp, resolution, and/or max_depth/rr_depth
-  (unspecified depths default to `max`'s)
-
-Clouds bury most of a path tracer's budget in dense multiple scattering, so
-`min` through `high` truncate paths early (`max_depth=8` or less) and accept
-the darkening bias; `max` keeps the deep budgets and is not tractable for
-most cloud fields.
-
-Options:
-
-| Argument                  | Default      | Description                                                           |
-| ------------------------- | ------------ | --------------------------------------------------------------------- |
-| `--output`, `-o`          | `.`          | Output directory for renders                                          |
-| `--ice FILE`              | —            | Separate NetCDF file with the ice variable (SAM LPT split-file style) |
-| `--spp N`                 | varies       | Samples per pixel (for custom quality)                                |
-| `--size W H`              | varies       | Image dimensions in pixels (for custom quality)                       |
-| `--max-depth N`           | varies       | Maximum ray bounce depth (for custom quality override)                |
-| `--rr-depth N`            | varies       | Russian roulette depth (for custom quality override)                  |
-| `--camera-position X Y Z` | `0 0 -0.999` | Camera position in relative coords (±1.0 = domain edge)               |
-| `--camera-azimuth`        | `0`          | Camera view azimuth in degrees (0=N, 90=E, 180=S, 270=W)              |
-| `--camera-elevation`      | `35`         | Camera view elevation in degrees (angle above horizon)                |
-| `--fov`                   | `100`        | Camera field of view in degrees                                       |
-| `--sun-azimuth`           | `20`         | Sun azimuth in degrees (0=N, 90=E, 180=S, 270=W)                      |
-| `--sun-elevation`         | `55`         | Sun elevation in degrees (angle above horizon)                        |
+| Argument | Default | What it sets |
+|---|---|---|
+| `--spp` | `256` | Samples per pixel. Four times as many halves the noise |
+| `--size W H` | `960 640` | Image size in pixels |
+| `--radiance` | off | Also save the radiance |
+| `--camera-position X Y Z` | `0 0 -0.999` | Relative position (±1.0 = domain edge; z = -1 is the sea) |
+| `--camera-azimuth`, `--camera-elevation`, `--fov` | `0`, `35`, `100` | Camera, degrees (0=N, 90=E; `fov` is horizontal) |
+| `--sun-azimuth`, `--sun-elevation` | `20`, `55` | Sun, degrees |
+| `--haze` | `5e-05` | Extinction of dry haze at the ground, per metre |
+| `--relative-humidity` | `0.8` | 0 to 1; haze thickens with it |
+| `--ice-habit`, `--ice-roughness` | `8 columns`, `severe` | The ice crystals |
+| `--wind-speed` | `5` | Over the sea, m/s |
+| `--no-ocean` | off | Black below, in place of the sea |
+| `--periodic` | off | Repeat the field without end in x and y |
+| `--exposure`, `--gamma`, `--white-point`, `--contrast` | automatic exposure | The picture |
 
 ## Installation for programmatic rendering
 
 ```bash
-pip install cloudyview            # peek and witness
-pip install 'cloudyview[behold]'  # + Mitsuba 3 for path-traced renders
+pip install cloudyview
 ```
 
-`witness` needs a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
+`witness` and `behold` need a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
 elsewhere). The soar shader and the ocean and city tiles ship inside the
 package (`cloudyview/soar/`); the web app reaches the same files through
 symlinks under `web/soar/`, so the browser and the Python host compile one
@@ -179,8 +165,7 @@ or `pip install -e ".[dev]"`.
 
 ## Library usage
 
-CloudyView is library-first: 3D cloud volume in, image array out. The CLIs
-below are thin wrappers over these functions.
+CloudyView is library-first. The CLIs are thin wrappers over these functions.
 
 ```python
 import cloudyview as cv
@@ -202,17 +187,21 @@ cam = cv.Camera(position=(0, -0.8, -0.95),  # relative coords, ±1 = domain edge
 
 albedo = cv.peek(field)                           # (ny, nx) two-stream visual albedo
 img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
-img = cv.behold(field, camera=cam, quality="high")     # (H, W, 3), Mitsuba 3
 
-cv.save_image(img, "render.png")
+view = cv.behold(field, camera=cam, spp=1024)          # a RadianceImage
+view.save("view.npz")                                  # cv.load_radiance reads it
+dark = cv.to_image(view, exposure=0.5)                 # (H, W, 3) in [0, 1]
+bright = cv.to_image(view, exposure=4.0)               # from the same light
+
+cv.save_image(bright, "render.png")
 ```
 
 Notes:
 
-- Render functions return arrays and never write files; use `cv.save_image`
-  or matplotlib for output.
-- `cv.witness(...)` drives soar's WGSL ray marcher through wgpu.
-  `cv.behold(..., gpu=True)` selects Mitsuba's CUDA variant.
+- Render functions never write files; use `cv.save_image` or matplotlib for
+  output.
+- `cv.witness(...)` drives soar's WGSL ray marcher through wgpu,
+  and `cv.behold(...)` the path tracer.
 - Library code raises exceptions and is quiet by default
   (`verbose=True` restores the CLI-style diagnostics).
 - The functions `cv.peek` / `cv.witness` / `cv.behold` shadow the
@@ -269,8 +258,8 @@ peek my_cloud_data.nc
 # 2. Fast volumetric render
 witness my_cloud_data.nc
 
-# 3. Photorealistic render
-behold my_cloud_data.nc high --gpu --output ./renders
+# 3. Path-traced render
+behold my_cloud_data.nc --spp 1024 --output ./renders
 ```
 
 ### Witness Examples
@@ -289,20 +278,14 @@ witness cloud.nc --size 1200 800
 ### Behold Examples
 
 ```bash
-# Fast CPU preview
-behold cloud.nc --cpu
+# Quick look
+behold cloud.nc --spp 32
 
-# Balanced GPU render
-behold cloud.nc --gpu
+# A large, clean picture, with the light saved
+behold cloud.nc --spp 4096 --size 1920 1080 --radiance --output ./final_renders
 
-# Production quality render
-behold cloud.nc max --gpu --output ./final_renders
-
-# Quick GPU preview
-behold cloud.nc low --gpu
-
-# Custom quality: 1024x768 at 256 spp with max_depth=64
-behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth 32
+# Clear air, a low sun, smooth ice crystals (which make halos)
+behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ```
 
 ## Where things are
@@ -322,7 +305,7 @@ behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth
 
 - **Peek**: 2D column optical depth visualization
 - **Witness**: Fast volumetric ray marching with multi-scattering
-- **Behold**: Photorealistic Monte Carlo path tracing with Mitsuba 3
+- **Behold**: Monte Carlo path tracing, in physical radiance
 
 ### Data Handling
 
@@ -330,16 +313,16 @@ behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth
 - Comprehensive validation (checks dimensions, units and coordinates)
 - Support for both liquid and ice water phases
 - Works with different coordinate systems
-- Variable vertical spacing supported
+- Uneven vertical levels: `peek` and `behold` place them where they are;
+  `witness` and Soar space them evenly
 
 ### Radiative Transfer (Behold)
 
-- Full volumetric path tracing with Mitsuba 3
-- Physically-based Preetham sunsky model
-- Accurate Mie scattering from pre-computed phase functions
-- Configurable camera and sun positions via CLI flags
-- Multiple quality levels from instant preview to production
-- Progressive rendering with checkpoints
+- Unlimited scattering in cloud, air and haze, on the GPU
+- Phase functions and albedos of droplets and ice crystals per colour channel
+- Rayleigh scattering by the air, and haze that thickens with humidity
+- A sea with waves, roughened by the wind
+- Radiance out, with its standard error, for any number of pictures
 - Ocean surface with realistic reflections
 
 ### Configuration
@@ -356,43 +339,13 @@ behold cloud.nc custom --gpu --size 1024 768 --spp 256 --max-depth 64 --rr-depth
 - `matplotlib>=3.3`: 2D plotting
 - `xarray>=0.18`: NetCDF file handling with labeled arrays
 - `netCDF4>=1.5`: NetCDF4 file support
-- `wgpu>=0.30`: WebGPU for witness (needs a GPU at run time)
+- `wgpu>=0.30`: WebGPU for witness and behold (needs a GPU at run time)
 
-### Optional Dependencies
+## Scattering tables
 
-- **For behold (photorealistic rendering)**: `mitsuba>=3.0.0`, `drjit>=0.3.0` — `pip install 'cloudyview[behold]'`
-
-## Mie Phase Function Tables
-
-Behold uses pre-computed Mie scattering phase function tables for accurate cloud scattering.
-
-### Liquid Water Droplets
-
-- **Mie0_normalized.txt**: Forward scattering peak (strongly forward-scattered component)
-- **MiePF3_normalized.txt**: Rest of phase function distribution (sideways and backward scattering, wavelength-dependent RGB values)
-
-These tables are from the PhD thesis:
-
-**Antoine Bouthors (2008)** - "Real-time realistic rendering of clouds"
-PhD Thesis, Université Grenoble I - Joseph Fourier
-https://theses.hal.science/tel-00319974
-
-The dual-table approach enables efficient importance sampling by separately handling the extremely strong forward peak and the much weaker sideways/backward scattering regions. The tables are blended with equal weighting (0.5) for optimal sampling.
-
-### Ice Crystals
-
-- **IceMie0_normalized.txt**: Forward scattering peak for ice crystals (RGB wavelength-dependent)
-- **IceMiePF3_normalized.txt**: Rest of phase function distribution for ice crystals (RGB wavelength-dependent)
-
-These tables are derived from:
-
-**Baum, B.A., Yang, P., Heymsfield, A.J., Bansemer, A., Cole, B.H., Merrelli, A., Schmitt, C., Wang, C. (2014)** - "Ice cloud single-scattering property models with the full phase matrix at wavelengths from 0.2 to 100 µm"
-*Journal of Quantitative Spectroscopy and Radiative Transfer*, 146, 123-139.
-https://www.sciencedirect.com/science/article/pii/S0022407314000867#ab0010
-
-Full ice scattering database downloaded from: http://download.ssec.wisc.edu/files/polarization_models/
-
-**Note**: The complete ice scattering data and processing scripts are located in `data/ice_models/`, which contains a script to reformat the original data and extract the phase functions needed for rendering.
+`cloudyview/phase_tables.npz` holds the phase functions and albedos of cloud
+droplets (Mie theory) and ice crystals (Yang et al. 2013), per colour channel.
+`tools/make_phase_tables.py` makes it and gives the sources.
 
 ## Author
 

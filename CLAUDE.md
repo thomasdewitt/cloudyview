@@ -18,7 +18,9 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 
 - `peek <file.nc>`: quick 2D visual-albedo top view (matplotlib).
 - `witness <file.nc>`: volumetric ray-marched render on the GPU, through wgpu.
-- `behold <file.nc> --cpu|--gpu [quality]`: path-traced render (Mitsuba 3).
+- `behold <file.nc> [--spp N] [--radiance]`: path-traced render on the GPU
+  (`soar/pathtracer.py`), with air, haze, ice and sea, in colour.
+- `develop view.npz`: another picture from a saved radiance image.
 - `soar <track.json>`: re-render a flight recorded in the browser app into an
   mp4 (`cloudyview/track.py`; frames piped to ffmpeg).
 - Soar itself, the real-time fly-through, is a browser app under `web/soar/`:
@@ -31,21 +33,14 @@ witness and soar are one renderer: the WGSL under `cloudyview/soar/shader/`
 a change to both.
 
 Library API: `cv.load()` gives a `CloudField`; `cv.Camera`;
-`cv.peek/witness/behold` return arrays. Examples in the README.
+`cv.peek` and `cv.witness` return arrays, `cv.behold` a `RadianceImage`, which
+`cv.to_image` makes pictures of. Examples in the README.
 
 ## Geometry is exact; lighting is tuned
 
 In witness and soar, where things are and what occludes what comes straight
 from the field, the camera and the sun. Do not trade that for speed or looks.
 Brightness and colour are approximations tuned by eye, and are fair game.
-
-## behold is slow
-
-Deep path budgets are catastrophically slow on real clouds: with the old
-depths (max_depth=64+, rr_depth=16+), medium and high renders of reasonable
-cloud fields were on the order of months. The presets min to high therefore
-truncate at max_depth<=8; only `max` keeps deep budgets. Do not quote or
-estimate behold render times.
 
 ## Running soar locally
 
@@ -76,10 +71,11 @@ For a change to the shader or a host that should not move pixels:
 - `node tools/pinned_still.mjs`: stills from the browser with every input
   pinned, for a before/after hash.
 
-`tests/reference_images/` holds golden images for witness/soar (eight views)
-and behold. They must be baked on real GPU hardware; the generator refuses a
-software rasterizer. Re-bake one set with `tests/generate_references.py
---target soar|behold`, and only when the look is meant to have changed.
+`tests/reference_images/soar_witness` holds golden images for witness/soar
+(eight views). They must be baked on real GPU hardware; the generator,
+`tests/generate_references.py`, refuses a software rasterizer. Re-bake only
+when the look is meant to have changed. behold has no golden images: it is
+held to exact solutions (`tests/renderer/test_slab.py`).
 
 ## Deploying
 

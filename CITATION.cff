@@ -26,6 +26,6 @@ abstract: >-
   models, or synthetic cascades) at three levels of physical fidelity:
   peek computes column optical depth for a quick satellite-like view,
   witness ray-marches the volume on GPU with visually tuned multiple
-  scattering, and behold path-traces it with Mitsuba 3 using Mie scattering
-  phase functions and a physically based sky. The same WGSL ray marcher
+  scattering, and behold path-traces it on GPU with the scattering of
+  droplets, ice crystals, air, haze and sea. The same WGSL ray marcher
   also powers Soar, a browser-based real-time fly-through.
