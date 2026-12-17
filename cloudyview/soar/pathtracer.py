@@ -30,7 +30,7 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
 PARAMS_NBYTES = 208
-PIXEL_WORDS = 16
+PIXEL_WORDS = 17
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
 # The shader's PathStatus: six counters, then the count of violations and
@@ -385,21 +385,57 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     return params, scale
 
 
+def resolve_film(film: np.ndarray, scale: float) -> dict:
+    """What a film's words, (..., PIXEL_WORDS) uint32 laid out as the top
+    of pathtrace.wgsl says, hold: PathTraceResult's mean, samples,
+    luminance_se, scatterings, path_tentatives, shadow_tentatives and
+    violations, the radiance and its error times `scale`."""
+    if film.shape[-1] != PIXEL_WORDS:
+        was = (" (16 was the film before its squared luminance took three "
+               "words)" if film.shape[-1] == 16 else "")
+        raise ValueError(
+            f"a film of {film.shape[-1]} words a pixel; this tracer's has "
+            f"{PIXEL_WORDS}{was}")
+    words = film.astype(np.uint64)
+
+    def wide(k):
+        """The 64-bit sum whose low word is word k."""
+        return (words[..., k] + (words[..., k + 1] << np.uint64(32))
+                ).astype(np.float64)
+    samples = words[..., 9].astype(np.uint32)
+    n = samples.astype(np.float64)
+    total = np.stack([wide(0), wide(2), wide(4)], axis=-1) / RADIANCE_UNITS
+    # The squares are 96 bits: the third word counts 2^64.
+    squares = (wide(6) + words[..., 8].astype(np.float64) * 2.0 ** 64
+               ) / SQUARE_UNITS
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = total / n[..., None]
+        lum = mean @ LUM
+        var = np.maximum(squares / n - lum * lum, 0.0) * n / np.maximum(
+            n - 1.0, 1.0)
+        se = np.sqrt(var / n)
+    return dict(mean=mean * scale, samples=samples, luminance_se=se * scale,
+                scatterings=wide(10), path_tentatives=wide(12),
+                shadow_tentatives=wide(14),
+                violations=int(words[..., 16].sum()))
+
+
 @dataclass
 class PathTraceResult:
     """One render: per-pixel means and what it took."""
     mean: np.ndarray            # (h, w, 3) float64, linear radiance
     samples: np.ndarray         # (h, w) finished samples
-    # (h, w) the standard error of the mean luminance as the film's sums
-    # give it, which is too small wherever a sample was bright: the film
-    # caps each sample's squared luminance at PT_SQUARE_CAP (pathtrace.wgsl;
-    # 1e4, in units of the sun's irradiance squared), and the sun's disc,
-    # its glint and forward-peak fireflies go far past that. On TWP-ICE's
-    # default behold view, 16 seeds at 256 and at 4096 samples, the scatter
-    # of a pixel over the seeds over this error was 0.96 to 0.99 at the
-    # median, 1.4 to 1.5 at the 99th percentile and 22 to 36 at the worst
-    # pixel, and the scatter of the picture's sum was 23 to 28 times what
-    # these errors add up to. An error is the scatter over seeds.
+    # (h, w) the standard error of the mean luminance, from the film's sums
+    # of the samples and of their squares. Over renders it is honest: on
+    # TWP-ICE's default behold view, 16 seeds at 64, 256 and 4096 samples,
+    # a pixel's scatter over the seeds over the rms of this error went as
+    # an exact error's would with 16 seeds (median 0.96 to 0.99, 99th
+    # percentile 1.41 to 1.45, worst of 14400 pixels 1.77 to 1.85), and the
+    # picture's sum as one pixel's (0.95 to 1.26). One render's can be too
+    # small where a rare bright path has not been drawn yet: 1.8 % of
+    # pixels lay beyond three of their render's errors from the other
+    # seeds' mean at 64 samples, 0.76 % at 256 and 0.37 % at 4096, where a
+    # normal error puts 0.27 %.
     luminance_se: np.ndarray
     scatterings: np.ndarray     # (h, w) scattering events, all samples
     path_tentatives: np.ndarray     # (h, w) tentative collisions, path rays
@@ -1137,7 +1173,6 @@ class PathTracer:
 
         film_words = np.frombuffer(d.queue.read_buffer(film),
                                    np.uint32).reshape(h, w, PIXEL_WORDS).copy()
-        words = film_words.astype(np.uint64)
         # A run that stopped short leaves its lanes for whoever asks why:
         # (lanes, 32) words, the shader's Lane struct.
         self.unfinished_lanes = None
@@ -1148,25 +1183,9 @@ class PathTracer:
         for buf in (*lane_bufs, film, status):
             buf.destroy()
 
-        def wide(k):
-            """The 64-bit sum whose low word is word k."""
-            return (words[..., k] + (words[..., k + 1] << np.uint64(32))
-                    ).astype(np.float64)
-        samples = words[..., 8].astype(np.uint32)
-        n = samples.astype(np.float64)
-        total = np.stack([wide(0), wide(2), wide(4)], axis=-1) / RADIANCE_UNITS
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mean = total / n[..., None]
-            lum = mean @ LUM
-            var = np.maximum(wide(6) / SQUARE_UNITS / n - lum * lum,
-                             0.0) * n / np.maximum(n - 1.0, 1.0)
-            se = np.sqrt(var / n)
         return PathTraceResult(
-            mean=mean * scale, samples=samples, luminance_se=se * scale,
-            scatterings=wide(9), path_tentatives=wide(11),
-            shadow_tentatives=wide(13),
-            violations=int(words[..., 15].sum()),
-            seconds=seconds, dispatches=dispatches, steps=total_steps,
+            **resolve_film(film_words, scale), seconds=seconds,
+            dispatches=dispatches, steps=total_steps,
             lanes=lanes,
             complete=bool(not stopped and finished == pixels * spp),
             violation=violation, film=film_words)

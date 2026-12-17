@@ -344,6 +344,90 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     assert got[0] == pytest.approx(1.0)
 
 
+def wgsl_piece(source: str, name: str) -> str:
+    """`fn name` or `const name` as it stands in a WGSL source."""
+    import re
+    if m := re.search(rf"^const {name}\b[^\n]*\n", source, re.M):
+        return m.group(0)
+    start = source.index(f"\nfn {name}(") + 1
+    return source[start:source.index("\n}\n", start) + 3]
+
+
+@gpu
+def test_the_squares_carry_across_their_three_words():
+    """pathtrace.wgsl's pt_add_square, by value: a carry out of the low word
+    into the middle one, out of both into the top, a value that reaches
+    the top word itself, values that are not numbers or past the guard,
+    and many adds at once into one sum, held to the exact sum of each
+    value's floor in units of 2^-30."""
+    import wgpu
+    from fractions import Fraction
+    from cloudyview.soar import shader
+    source = (shader.SHADER_DIR / shader.PATHTRACE_FILE).read_text()
+    code = "".join(wgsl_piece(source, n) for n in (
+        "PT_SQUARE_UNITS", "PT_SQUARE_MOST", "pt_add_square")) + """
+@group(0) @binding(0) var<storage, read_write> pt_film: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read> values: array<f32>;
+@group(0) @binding(2) var<storage, read> slots: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < arrayLength(&values)) {
+        pt_add_square(3u * slots[gid.x], values[gid.x]);
+    }
+}
+"""
+    most = np.float32(1e12)
+    rng = np.random.default_rng(7)
+    # (words the sum starts at, low first; the values added to it)
+    cases = [
+        ((0xFFFFFFF0, 0, 0), [2.0 ** -25]),            # low into middle
+        ((0xFFFFFFFF, 0xFFFFFFFF, 0), [2.0 ** -30]),   # both into the top
+        ((0, 0, 0), [2.0 ** 34 + 2.0 ** 12]),          # the top word itself
+        ((0, 0, 0), [5.75]),                           # low and middle
+        ((0, 0, 0), [np.nan, -1.0, np.inf, 2e12, 1e12, 1e-12]),
+        ((0, 0, 0), 10.0 ** rng.uniform(-6, 12, 65536)),
+        ((0, 0, 0), np.full(65536, 3.75)),             # a carry nearly every add
+    ]
+    start = np.array([w for c in cases for w in c[0]], np.uint32)
+    values = np.concatenate([np.asarray(v, np.float32) for _, v in cases])
+    slots = np.concatenate([np.full(len(v), i, np.uint32)
+                            for i, (_, v) in enumerate(cases)])
+    d = soar_gpu_adapter().request_device_sync()
+    usage = wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
+    film = d.create_buffer_with_data(data=start.tobytes(), usage=usage)
+    vbuf = d.create_buffer_with_data(data=values.tobytes(), usage=usage)
+    sbuf = d.create_buffer_with_data(data=slots.tobytes(), usage=usage)
+    pipe = d.create_compute_pipeline(layout="auto", compute={
+        "module": d.create_shader_module(code=code), "entry_point": "main"})
+    group = d.create_bind_group(
+        layout=pipe.get_bind_group_layout(0),
+        entries=[{"binding": i, "resource": {"buffer": b, "offset": 0,
+                                             "size": b.size}}
+                 for i, b in enumerate((film, vbuf, sbuf))])
+    enc = d.create_command_encoder()
+    cp = enc.begin_compute_pass()
+    cp.set_pipeline(pipe)
+    cp.set_bind_group(0, group)
+    cp.dispatch_workgroups(-(-values.size // 64))
+    cp.end()
+    d.queue.submit([enc.finish()])
+    got = np.frombuffer(d.queue.read_buffer(film), np.uint32).reshape(-1, 3)
+
+    def units(v):
+        """What one value adds, in units of 2^-30."""
+        if not v >= 0:
+            return 0
+        return int(Fraction(float(min(v, most))) * 2 ** 30)
+    for i, (first, vs) in enumerate(cases):
+        want = sum(int(w) << (32 * k) for k, w in enumerate(first)) + sum(
+            units(v) for v in np.asarray(vs, np.float32))
+        have = sum(int(w) << (32 * k) for k, w in enumerate(got[i]))
+        assert have == want, (i, hex(have), hex(want))
+    # The cases reach every word: the carries happened.
+    assert tuple(got[0]) == (0x10, 1, 0) and tuple(got[1]) == (0, 0, 1)
+    assert tuple(got[2]) == (0, 1024, 1) and got[5][2] > 0
+
+
 def water_fresnel(c, n=1.34):
     """Unpolarised Fresnel reflectance of water at incidence cosine c."""
     c = np.clip(c, 0.0, 1.0)
