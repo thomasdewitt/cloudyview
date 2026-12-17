@@ -574,7 +574,10 @@ async function runScene(name, server, dataBase) {
     // The file carries its levels' heights, so behold can trace it: a small
     // picture at the fewest samples, stopped after its first round, its
     // exposure metered on its own radiance and then set by hand, resumed to
-    // the end, and saved at that exposure with what made it.
+    // the end, and saved at that exposure with what made it. The page asks
+    // before it is left while the run goes and until its picture is saved:
+    // what its beforeunload listener decides, through a dispatched event,
+    // since the prompt itself is the browser's.
     await step(name, "render a still with behold, stop and resume it", `
       s.pause();
       s.captureSize = [160, 90];
@@ -584,9 +587,14 @@ async function runScene(name, server, dataBase) {
       t.expect(s.beholdSpp === 64, "64 samples a pixel");
       t.expect(s.beholdProblem() === null, "behold can trace this file, but: " + s.beholdProblem());
       const n = t.blobs.length;
+      const leaving = () => !window.dispatchEvent(
+        new Event("beforeunload", { cancelable: true }));
+      t.expect(!leaving(), "no leave prompt without a run");
+      let askedRunning = null;
       // Stop at the first round's end, where the picture is first made: a
       // render this small could finish before a click after it landed.
       s._beholdDevelop = (run, mean) => {
+        askedRunning ??= leaving();
         t.button("Stop").click();
         return Object.getPrototypeOf(s)._beholdDevelop.call(s, run, mean);
       };
@@ -597,6 +605,8 @@ async function runScene(name, server, dataBase) {
       const run = s.beholdRun;
       t.expect(run.status === "stopped", "stopped, got " + run.status + " " + run.error);
       t.expect(run.done === 6 && run.picture, "the first round's 6 samples a pixel and its picture, got " + run.done);
+      t.expect(askedRunning === true, "a leave prompt while the run goes");
+      t.expect(leaving(), "a leave prompt for the stopped run's picture");
       t.expect(document.querySelector("#menu .behold-status").textContent.startsWith("Stopped at"),
                "the status line to say so");
       const kept = run.done;
@@ -620,8 +630,17 @@ async function runScene(name, server, dataBase) {
       t.expect(s.beholdRun.status === "done", "done, got " + s.beholdRun.status + " " + s.beholdRun.error);
       t.expect(s.beholdRun.look.exposure === 7, "the hand's exposure kept through the rounds, got " + s.beholdRun.look.exposure);
       t.expect(t.blobs.length === n, "no download before Save");
+      t.expect(leaving(), "a leave prompt for the finished picture, not saved");
       t.button("Save the picture").click();
       await t.until(() => t.blobs.length > n, 10000, "the download; the toast says: " + t.toast());
+      t.expect(!leaving(), "no leave prompt once it is saved");
+      const exposureSlider = document.querySelector("#menu .behold-exposure input");
+      exposureSlider.value = "8";
+      exposureSlider.dispatchEvent(new Event("input"));
+      t.expect(leaving(), "a leave prompt at an exposure not saved");
+      exposureSlider.value = "7";
+      exposureSlider.dispatchEvent(new Event("input"));
+      t.expect(!leaving(), "none back at the saved exposure");
       t.expect(/^cloudyview_behold_.*\\.png$/.test(t.downloads.at(-1)), "a .png filename, got " + t.downloads.at(-1));
       const blob = t.blobs.at(-1);
       const bitmap = await createImageBitmap(blob);
@@ -641,9 +660,12 @@ async function runScene(name, server, dataBase) {
                "the behold command, got " + meta.reproduction_command);
       s.ui.close();
       return { detail: "stopped at " + kept + ", metered " + metered.toFixed(3) +
-                       ", set to 7, resumed, PNG 160x90\\n        " + meta.reproduction_command,
+                       ", set to 7, resumed, PNG 160x90, leave prompt until saved\\n        " + meta.reproduction_command,
                vary: bytes.length + " bytes" };`,
       600000);
+    // A run the step left going or unsaved, had it failed, would hold the
+    // next scene's navigation at the leave-page prompt.
+    await tab.eval(`window.soar.releaseBehold().then(() => true)`, 60000);
   }
 
   await step(name, "nothing went wrong along the way", `
