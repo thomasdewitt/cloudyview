@@ -27,7 +27,6 @@ volume of gigabytes as it loads, but it sees each gzip file's last eight
 bytes, the CRC-32 and length of what it holds.
 """
 
-import dataclasses
 import gzip
 import json
 import struct
@@ -48,12 +47,13 @@ INTERLEAVED = "interleaved"
 
 
 def floor_of(light: BakedLight) -> dict:
-    """The floor the light was baked over. Every light of this bake is over
-    a black floor; one that names its floor must be read for it."""
-    if any(f.name == "floor" for f in dataclasses.fields(light)):
-        raise NotImplementedError("BakedLight now says what its floor is: "
-                                  "lightfile.floor_of must read it")
-    return {"kind": "black"}
+    """The floor the light was baked over (BakedLight.wind_speed): {"kind":
+    "black"}, or {"kind": "sea", "wind_speed": m/s}. The reader draws the
+    light only over that floor (lightbake.js requireFloor). Files written
+    before lights named their floor say black, which every light then was."""
+    if light.wind_speed is None:
+        return {"kind": "black"}
+    return {"kind": "sea", "wind_speed": float(light.wind_speed)}
 
 
 def march_arrays(light: BakedLight) -> dict:

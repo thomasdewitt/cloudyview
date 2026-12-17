@@ -16,7 +16,9 @@
 // (lightfile.js parseLight): what the march's textures are made from, in
 // the precision they hold it, and what it was made for.
 //
-// The floor is black: the sea in the march is not built here yet.
+// The floor is black, or the path tracer's sea at a wind (params'
+// windSpeed). A light in air is drawn only over the floor it was made over
+// (lightbake.js requireFloor): the sea's light is in its cloud and its air.
 
 "use strict";
 
@@ -26,7 +28,8 @@ import { fromHalf, makeHalfWriter } from "./half.js";
 import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
-import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3 } from "./lightbake.js";
+import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
+         requireFloor } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
 export const PARAMS_NBYTES = 272;
@@ -248,6 +251,21 @@ export function marchParams({
   return p;
 }
 
+/** A light's floor as its file's header says it (lightfile.py floor_of):
+ *  { kind: "black" }, or { kind: "sea", wind_speed } (m/s). */
+export function floorOf(windSpeed) {
+  return windSpeed === null ? { kind: "black" }
+                            : { kind: "sea", wind_speed: windSpeed };
+}
+
+/** The wind of a light's floor: null for black, else the sea's (m/s). */
+export function floorWind(floor) {
+  if (floor?.kind === "black") return null;
+  if (floor?.kind === "sea" && Number.isFinite(floor.wind_speed)) return floor.wind_speed;
+  throw new Error(`this lighting was made over ${JSON.stringify(floor)}, which ` +
+                  "witness does not know");
+}
+
 /** Halves (a Uint16Array) of `values`, as numpy's astype(float16). */
 function halves(values) {
   const h = makeHalfWriter(values.length);
@@ -288,7 +306,7 @@ export function marchLightOf(light) {
     header: null, field: light.field,
     shape: light.shape, bmin: light.bmin, bmax: light.bmax,
     periodic: light.periodic, zLevels: light.field.zLevels,
-    hasIce: light.ice !== null, demo: null, floor: { kind: "black" },
+    hasIce: light.ice !== null, demo: null, floor: floorOf(light.windSpeed),
     sunAzimuth: light.sunAzimuth, sunElevation: light.sunElevation,
     sunHalfAngleDeg: light.sunHalfAngleDeg, sunIrradiance: light.sunIrradiance,
     cellVoxels: light.cellVoxels, cellDims: light.cellDims, phase: light.phase,
@@ -366,11 +384,7 @@ export class LightMarcher {
     m.device = d;
     m.sources = sources;
     requireField(light, f);
-    if (light.floor?.kind !== "black") {
-      throw new Error(`this lighting was made over ${JSON.stringify(light.floor)}, ` +
-                      "and witness here reads only lightings made over a black " +
-                      "floor");
-    }
+    m.floorWind = floorWind(light.floor);
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
     if (!geom.cellDims.every((n, k) => n === light.cellDims[k])) {
@@ -720,6 +734,7 @@ export class LightMarcher {
     const d = this.device;
     const [w, h] = view.outputSize;
     const sea = (marchOpts.windSpeed ?? null) !== null;
+    requireFloor(this.floorWind, marchOpts.windSpeed ?? null);
     const [scene, uniforms] = this.sceneFor(view, { sea });
     const out = d.createBuffer({ label: "witness-out", size: w * h * 16,
                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -875,6 +890,7 @@ export class LightMarcher {
    *  for a picture `width` pixels wide (the sea's pixel angle reads it; the
    *  image's size is otherwise the uniform block's there, camera_ray). */
   screenParams(width, opts = {}) {
+    requireFloor(this.floorWind, opts.windSpeed ?? null);
     return this.params([width, 1], { ...opts, sub: 1 });
   }
 

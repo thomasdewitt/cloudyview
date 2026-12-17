@@ -4,7 +4,9 @@ write it as the app reads it (cloudyview/soar/lightfile.py).
 The field is read from the demo's volume.bin.gz and ice.bin.gz, the bytes
 the browser uploads, so the light is for the field soar draws to the half
 float. The light file names those files (their sizes and CRC-32s), and soar
-refuses a light whose demo files differ.
+refuses a light whose demo files differ. The light is made over the floor
+soar draws, the sea at behold's default wind (bake_volume's default), and
+the file says so: soar refuses a light made over another floor.
 
     uv run python tools/demo_light.py web/soar/demos/twpice --sun 100 51.5 \\
         --out SCRATCH/twpice
@@ -87,7 +89,6 @@ def main():
         ice_fraction=f["ice_fraction"], z_levels=f["z_levels"],
         periodic=f["periodic"], sun_azimuth=az, sun_elevation=el,
         haze=args.haze, relative_humidity=args.relative_humidity,
-        ocean=False,           # the light's file does not record its floor yet
         photons=args.photons, seed=args.seed, verbose=True)
     seconds = time.perf_counter() - t0
     # More than CUT_SHARE_MAX of them cut short has voided the light already.
@@ -95,7 +96,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     block = lightfile.write_light(out / f"light-{az:g}-{el:g}.bin.gz", light,
                                   z_levels=f["z_levels"], demo=files)
-    print(f"{f['meta']['id']}: {args.photons:,} photons ({cut} cut short) in "
+    print(f"{f['meta']['id']}: over {lightfile.floor_of(light)}; "
+          f"{args.photons:,} photons ({cut} cut short) in "
           f"{seconds:.1f} s; {block['bytes'] / 1e6:.1f} MB gzipped, "
           f"{block['bytes_uncompressed'] / 1e6:.1f} MB inflated")
     print(json.dumps(block, indent=1))

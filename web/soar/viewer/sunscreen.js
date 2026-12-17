@@ -13,7 +13,8 @@
 
 "use strict";
 
-import { computeLighting, lightingRecipe } from "../witnessscreen.js";
+import { computeLighting, lightingRecipe, witnessWind } from "../witnessscreen.js";
+import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
 export const SUN_SCREEN_PANELS = Object.freeze(["witnessSun", "witnessComputing"]);
@@ -47,12 +48,13 @@ export const sunscreen = {
   },
 
   /** What the screen would compute for the sun as it is now
-   *  (lightingRecipe): like the lighting held, where there is one. Throws
-   *  for a sun it cannot light. */
+   *  (lightingRecipe): over the floor witness draws, like the lighting
+   *  held where there is one. Throws for a sun it cannot light. */
   sunScreenRecipe() {
     return lightingRecipe({
       sun: { azimuth: this.sunAzimuth, elevation: this.sunElevation },
       periodic: this.renderer.periodic, bmax: this.scene.bmax,
+      windSpeed: witnessWind(wantedWitnessFloor()),
       like: this.renderer.witness?.light ?? null });
   },
 
