@@ -15,6 +15,9 @@ size of the difference, luminance and colour) and summed; and, per cell
 with cloud, the seeds' mean flux per channel likewise.
 
 --main is the checkout whose data/demos holds the fields (not in git).
+
+It ran at 5c5cf8b (mc-witness-grey). The switch it compares is gone since:
+the shared phase function is the bake's only way.
 """
 
 import argparse
