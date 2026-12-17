@@ -22,7 +22,7 @@ from typing import Optional
 
 import numpy as np
 
-from .. import scattering
+from .. import levels, scattering
 from . import shader
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised)
@@ -47,6 +47,11 @@ CUTOFF = 3e-3
 # channel) and this height (m).
 AIR_DTAU = 0.05
 AIR_DZ = 250.0
+# clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
+PERIODIC_MAX_RANGE_M = 4.0e5
+# The loops the shader counts when they reach their caps (lm_capped).
+CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
+          "the air", "lm_ray's along the view ray")
 # Points per side of each of the profile's bins in the integral of a phase
 # function over it (air_scattered), and the directions J is found for: so
 # many even in the vertical cosine from -1 to 1 and in the azimuth from the
@@ -222,6 +227,7 @@ class LightMarcher:
             {"binding": 13, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
             {"binding": 14, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -242,6 +248,10 @@ class LightMarcher:
         self.params_buf = d.create_buffer(
             size=PARAMS_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.capped_buf = d.create_buffer(
+            size=16, usage=(wgpu.BufferUsage.STORAGE
+                            | wgpu.BufferUsage.COPY_SRC
+                            | wgpu.BufferUsage.COPY_DST))
 
         # The flux, sun and sky together, over the sun's luminance.
         self.flux_scale = float(np.asarray(light.sun_irradiance) @ LUM)
@@ -323,6 +333,7 @@ class LightMarcher:
             {"binding": 9, "visibility": vis, "storage_texture": {
                 "access": "write-only", "format": "rgba16float",
                 "view_dimension": "3d"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.tau_pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -377,8 +388,11 @@ class LightMarcher:
             {"binding": 4, "resource": {
                 "buffer": self.baker.majorant_buf, "offset": 0,
                 "size": self.baker.majorant_buf.size}},
-            {"binding": 9, "resource": tex.create_view()}])
+            {"binding": 9, "resource": tex.create_view()},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}}])
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
+        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         planes, x0 = 1, 0
         while x0 < cx:
@@ -400,7 +414,39 @@ class LightMarcher:
             x0 += n
             planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
                              1024))
-        return tex, time.perf_counter() - t0
+        seconds = time.perf_counter() - t0
+        self._check_capped("the grid of the optical depth toward the sun")
+        return tex, seconds
+
+    def _check_capped(self, what: str):
+        """Raise if any of the shader's capped loops reached its cap
+        (lm_capped) since the counts were last cleared."""
+        counts = np.frombuffer(self.device.queue.read_buffer(self.capped_buf),
+                               np.uint32)
+        hit = [f"{int(c)} x {name}" for c, name in zip(counts, CAPPED) if c]
+        if hit:
+            raise RuntimeError(f"{what}: loops reached their caps ("
+                               + "; ".join(hit) + "); the result is void")
+
+    def _tau_steps(self, step_voxels: float) -> int:
+        """lm_tau_to's cap: more steps than the longest path toward the sun
+        in the field needs, a step for each march step and three for each
+        cell it crosses (each jump past empty cells crosses one)."""
+        f = self.field
+        ext = np.asarray(f.bmax, np.float64) - np.asarray(f.bmin, np.float64)
+        if f.periodic:
+            mu = math.sin(math.radians(self.light.sun_elevation))
+            path = (PERIODIC_MAX_RANGE_M if mu * PERIODIC_MAX_RANGE_M <= ext[2]
+                    else ext[2] / mu)
+        else:
+            path = float(np.linalg.norm(ext))
+        step = step_voxels * f.step_voxel
+        cell = float(np.min(self.baker.cell_size))
+        if f.uneven:
+            thin = levels.thinnest(f.z_levels)
+            step *= min(1.0, thin / f.step_voxel)
+            cell = min(cell, self.baker.cell_voxels * thin)
+        return int(math.ceil(path / step) + 3 * math.ceil(path / cell) + 64)
 
     def read_tau(self) -> np.ndarray:
         """The grid of the optical depth toward the sun, (cx, cy, cz)
@@ -461,6 +507,7 @@ class LightMarcher:
         ints[39] = self.baker.cell_voxels // self.tau_divisor
         ints[66] = self.baker.cell_voxels
         p[40] = near_voxels * f.step_voxel
+        ints[41] = self._tau_steps(step_voxels)
         air = light.air
         if air is not None:
             p[44:47] = air["rayleigh"]
@@ -539,6 +586,8 @@ class LightMarcher:
             {"binding": 12, "resource": self.air_sampler},
             {"binding": 13, "resource": self.grid_tex.create_view()},
             {"binding": 14, "resource": self.grid_sampler},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}},
         ])
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
@@ -547,6 +596,7 @@ class LightMarcher:
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid)
+        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         rows, y0 = 8, 0
         while y0 < h:
@@ -572,5 +622,6 @@ class LightMarcher:
         pix = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
             h, w, 4)
         out.destroy()
+        self._check_capped("the march")
         return MarchResult(radiance=pix[..., :3].copy(),
                            depth=pix[..., 3].copy(), seconds=seconds)

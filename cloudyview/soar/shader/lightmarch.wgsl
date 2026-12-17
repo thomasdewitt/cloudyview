@@ -130,9 +130,11 @@ struct LmParams {
     peak_share: f32,
     tau_per_cell: u32,
     // How far toward the sun (m) the optical depth is marched before the
-    // grid is read (lm_tau_sun). Three spares.
+    // grid is read (lm_tau_sun). The most steps lm_tau_to may take: more
+    // than the longest path toward the sun in the field needs (the host's).
+    // Two spares.
     near_m: f32,
-    spare0: u32,
+    tau_steps: u32,
     spare1: u32,
     spare2: u32,
     // The air (lightbake.py's air_description): the molecules' extinction
@@ -201,11 +203,18 @@ struct LmParams {
 // the field is tiled and are held at the edge when it is open.
 @group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
+// Loops that reached their caps, counted (they must stay 0: the host raises):
+// lm_tau_to's, lm_air_segment's, and the view ray's in lm_ray.
+@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 4>;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
 // c >= 1 - omega f >= 1/2 is below 1e-55), and the march toward it stops.
 const LM_TAU_CAP: f32 = 256.0;
+// The most steps of a view ray's march, and of one stretch of it through the
+// air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
+const LM_VIEW_STEPS: u32 = 1000000u;
+const LM_AIR_STEPS: u32 = 100000u;
 
 fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
     if (d.z <= 0.0) {
@@ -289,8 +298,9 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 // when tiled), by the midpoint rule on steps of lm_step_at, jumping past
 // empty cells: the field is linear between voxel centres, so a step that
 // does not cross a centre's plane is exact, and one that does nearly so. No
-// step limit but the cap on the depth itself; a far cloud shades as a near
-// one does.
+// limit but the cap on the depth itself (a far cloud shades as a near one
+// does) and lm.tau_steps, which no path in the field needs: reaching it is
+// counted, and the host raises.
 fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
     return lm_tau_to(p, d, MC_FAR);
 }
@@ -312,15 +322,26 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
     let t1 = min(span.y, limit);
     var t = max(span.x, 0.0);
     var tau = 0.0;
-    for (var n = 0u; n < 16000000u; n = n + 1u) {
+    for (var n = 0u; n <= lm.tau_steps; n = n + 1u) {
         if (t >= t1 || tau > LM_TAU_CAP) {
             break;
         }
-        let run = lm_empty_run(p + d * t, d);
+        if (n == lm.tau_steps) {
+            atomicAdd(&lm_capped[0], 1u);
+            break;
+        }
+        let q = p + d * t;
+        let run = lm_empty_run(q, d);
         if (run > 0.0) {
             // The far face of the empty cells; a hair past it when rounding
-            // leaves the point in the same cell.
-            t = t + max(run, 1e-4 * lm.step);
+            // leaves the point in the same cell. The hair is at least four
+            // of the float spacings of t and of the point. A fixed one
+            // (1e-4 of a step) is lost in t's rounding past some 30 km, and
+            // where the wrap leaves the point a fraction of a millimetre
+            // inside a face (a wide tiled field's seam), t stops: stratified
+            // under a sun 4.5 degrees up.
+            let big = max(t, max(max(abs(q.x), abs(q.y)), abs(q.z)));
+            t = t + max(run, max(1e-4 * lm.step, 4.8e-7 * big));
             continue;
         }
         let h = min(lm_step_at(p + d * t), t1 - t);
@@ -506,9 +527,13 @@ fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
                   jitter: f32, in_box: bool, carry: ptr<function, LmCarry>) -> bool {
     let top = u.surface_z + lm.level_dz * f32(lm.levels);
     var t = ta;
-    for (var n = 0u; n < 100000u; n = n + 1u) {
+    for (var n = 0u; n <= LM_AIR_STEPS; n = n + 1u) {
         if (t >= tb) {
             return true;
+        }
+        if (n == LM_AIR_STEPS) {
+            atomicAdd(&lm_capped[1], 1u);
+            return false;
         }
         let z = origin.z + dir.z * t;
         if (z >= top && dir.z >= 0.0) {
@@ -653,7 +678,11 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
         // so on uneven levels the steps tile the ray with the sample's place
         // in each the same.
         var a = t0;
-        for (var n = 0u; n < 1000000u && going; n = n + 1u) {
+        for (var n = 0u; going && n <= LM_VIEW_STEPS; n = n + 1u) {
+            if (n == LM_VIEW_STEPS) {
+                atomicAdd(&lm_capped[2], 1u);
+                break;
+            }
             let dt = lm_step_at(origin + dir * a);
             let t = a + jitter * dt;
             if (t >= t1) {
