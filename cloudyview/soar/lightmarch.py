@@ -38,6 +38,8 @@ STEP_VOXELS = 0.5
 # depth itself before reading the grid (shader: lm_tau_sun).
 TAU_DIVISOR = 2
 NEAR_VOXELS = 16.0
+# The most the buffer lm_tau writes a slab of that grid into may hold (bytes).
+TAU_SLAB_BYTES = 64 << 20
 # Rays per pixel side.
 SUB = 2
 # A ray stops when every transmittance is below this, and nothing behind it is
@@ -419,9 +421,7 @@ class LightMarcher:
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
-            {"binding": 9, "visibility": vis, "storage_texture": {
-                "access": "write-only", "format": "rgba16float",
-                "view_dimension": "3d"}},
+            {"binding": 9, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.tau_pipeline = d.create_compute_pipeline(
@@ -457,18 +457,25 @@ class LightMarcher:
 
     def _sun_tau(self):
         """The grid of the optical depth toward the sun's centre (lm_tau),
-        a texel every tau_divisor voxels, as a texture the march binds as
-        light_tau. Returns (texture, seconds)."""
+        a texel every tau_divisor voxels, as the r16float texture the march
+        binds as light_tau. lm_tau writes a slab of field-x planes at a time
+        into a buffer in half precision, each copied on into the texture.
+        Returns (texture, seconds)."""
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
         if f.periodic and light.sun_elevation <= 0:
             raise ValueError("a tiled field needs the sun above the horizon")
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
         tex = d.create_texture(
-            size=(cz, cy, cx), dimension="3d", format="rgba16float",
-            usage=(wgpu.TextureUsage.STORAGE_BINDING
-                   | wgpu.TextureUsage.TEXTURE_BINDING
+            size=(cz, cy, cx), dimension="3d", format="r16float",
+            usage=(wgpu.TextureUsage.TEXTURE_BINDING
+                   | wgpu.TextureUsage.COPY_DST
                    | wgpu.TextureUsage.COPY_SRC))
+        pitch = -(-cz * 2 // 256) * 256              # bytes a row, as lm_tau
+        slab = max(1, min(cx, TAU_SLAB_BYTES // (pitch * cy)))
+        stage = d.create_buffer(size=slab * pitch * cy,
+                                usage=(wgpu.BufferUsage.STORAGE
+                                       | wgpu.BufferUsage.COPY_SRC))
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
         scene = f.scene_group()
         group = d.create_bind_group(layout=self.tau_layout, entries=[
@@ -477,7 +484,8 @@ class LightMarcher:
             {"binding": 4, "resource": {
                 "buffer": self.baker.majorant_buf, "offset": 0,
                 "size": self.baker.majorant_buf.size}},
-            {"binding": 9, "resource": tex.create_view()},
+            {"binding": 9, "resource": {"buffer": stage, "offset": 0,
+                                        "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
                                          "offset": 0, "size": 16}}])
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
@@ -485,7 +493,7 @@ class LightMarcher:
         t0 = time.perf_counter()
         planes, x0 = 1, 0
         while x0 < cx:
-            n = min(planes, cx - x0)
+            n = min(planes, slab, cx - x0)
             p.view(np.uint32)[2] = x0
             d.queue.write_buffer(self.params_buf, 0, p.tobytes())
             t1 = time.perf_counter()
@@ -495,8 +503,13 @@ class LightMarcher:
             cp.set_bind_group(0, scene)
             cp.set_bind_group(1, f.empty_group)
             cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
+            cp.dispatch_workgroups(math.ceil(cz / 16), math.ceil(cy / 8), n)
             cp.end()
+            enc.copy_buffer_to_texture(
+                {"buffer": stage, "offset": 0, "bytes_per_row": pitch,
+                 "rows_per_image": cy},
+                {"texture": tex, "mip_level": 0, "origin": (0, 0, x0)},
+                (cz, cy, n))
             d.queue.submit([enc.finish()])
             self.baker._wait()
             took = time.perf_counter() - t1
@@ -504,6 +517,7 @@ class LightMarcher:
             planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
                              1024))
         seconds = time.perf_counter() - t0
+        stage.destroy()
         self._check_capped("the grid of the optical depth toward the sun")
         return tex, seconds
 
@@ -542,7 +556,7 @@ class LightMarcher:
         float32."""
         d = self.device
         cz, cy, cx = self.tau_tex.size
-        row = -(-cz * 8 // 256) * 256
+        row = -(-cz * 2 // 256) * 256
         buf = d.create_buffer(size=row * cy * cx,
                               usage=(self.wgpu.BufferUsage.COPY_DST
                                      | self.wgpu.BufferUsage.COPY_SRC))
@@ -555,9 +569,9 @@ class LightMarcher:
         d.queue.submit([enc.finish()])
         raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
         buf.destroy()
-        texels = raw.reshape(cx, cy, row)[:, :, :cz * 8].copy().view(
-            np.float16).reshape(cx, cy, cz, 4)
-        return texels[..., 0].astype(np.float32)
+        texels = raw.reshape(cx, cy, row)[:, :, :cz * 2].copy().view(
+            np.float16).reshape(cx, cy, cz)
+        return texels.astype(np.float32)
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
