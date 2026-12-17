@@ -317,10 +317,14 @@ class LightMarcher:
             address_mode_u=wrap, address_mode_v=wrap,
             address_mode_w="clamp-to-edge", mag_filter="linear",
             min_filter="linear")
+        # The march's tables (lightmarch.wgsl's mc_phase): the functions
+        # averaged over the sun's disc, then their rests without the peak.
         self.phase_tables = phase_buffer([
             disc_averaged(liquid, light.sun_half_angle_deg),
             None if ice is None else disc_averaged(ice,
-                                                   light.sun_half_angle_deg)])
+                                                   light.sun_half_angle_deg),
+            liquid.without_peak(scattering.PEAK_SHARE),
+            None if ice is None else ice.without_peak(scattering.PEAK_SHARE)])
         self.phase_buf = d.create_buffer_with_data(
             data=self.phase_tables, usage=wgpu.BufferUsage.STORAGE)
         if baker.cell_voxels % tau_divisor:

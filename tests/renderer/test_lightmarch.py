@@ -317,6 +317,54 @@ def test_the_sea_is_the_tracers(device, wind, look_down):
 
 
 @gpu
+def test_the_glint_under_a_thin_cloud_is_the_tracers(device):
+    """Under a uniform slab of cloud (optical depth 0.5, 1 toward a sun 30
+    degrees up), looking at the sun's glint: the light the cloud's forward
+    peak turned on its way in comes with the thinned beam, at the sea's
+    sunlit term, and the ray on from the sea scatters the beam by the rest
+    of the phase function without the peak, as the tracer's paths past a
+    camera ray's first scattering do. Scattered by the whole function, the
+    peak's light was counted twice and the glint was some 13 % bright. Only
+    the pixels whose mirror ray is within 10 degrees of the sun are
+    compared: further off, the sea shows the slab's underside, which the
+    march has some 20 % dark (a black floor shows the same) for reasons of
+    its own."""
+    from cloudyview.atmosphere import Air
+    from cloudyview.soar.pathtracer import PathTracer
+    from cloudyview.soar.uniforms import SceneState
+    sky, sun_az, sun_el, size, wind = 0.05, 40.0, 30.0, (64, 48), 5.0
+    sigma = np.full((16, 16, 8), 0.5 / 200.0, np.float32)
+    m, _ = marcher(device, sigma, (50.0, 50.0, 25.0), True, sun_az, sun_el,
+                   sky=np.full((16, 32, 3), sky), bmin=(0.0, 0.0, 500.0),
+                   photons=1 << 18)
+    v = view((0.0, 0.0, 50.0), sun_az, -sun_el, 40.0, size, sun_az, sun_el)
+    mine = m.render(v, wind_speed=wind, sub=16,
+                    sun_disc=False).radiance.astype(np.float64)
+    pt = PathTracer(periodic=True, device=device)
+    pt.upload_volume(sigma, ice_fraction=None)
+    pt.set_phase(scattering.liquid(), None,
+                 peak_share=scattering.PEAK_SHARE)
+    state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=[800.0, 800.0, 700.0],
+                       dt_view=12.5, dt_light=12.5, periodic=True,
+                       ocean_enabled=True)
+    r = pt.render(state, v, spp=1024, air=Air.none(), sun_irradiance=SUN,
+                  seed=5, wind_speed=wind, escape_radiance=(sky,) * 3)
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    w, h = size
+    rows = (np.arange(h) + 0.5)[:, None] * np.ones((1, w))
+    cols = np.ones((h, 1)) * (np.arange(w) + 0.5)[None, :]
+    d = ray_directions(v, np.stack([cols, rows], axis=-1))
+    el, az = math.radians(sun_el), math.radians(sun_az)
+    sun = np.array([math.cos(el) * math.sin(az), math.cos(el) * math.cos(az),
+                    math.sin(el)])
+    mirror = d * np.array([1.0, 1.0, -1.0])
+    glint = (d[..., 2] < -0.01) & (mirror @ sun > math.cos(math.radians(10)))
+    assert glint.sum() > 500
+    ratio = (mine @ lum)[glint].sum() / (r.mean @ lum)[glint].sum()
+    assert abs(ratio - 1.0) < 0.05, ratio
+
+
+@gpu
 def test_without_the_sea_the_floor_stays_black(device):
     """A ray going down past the cloud finds nothing at the floor unless the
     render has the sea: without air and without a wind, a view down at an
