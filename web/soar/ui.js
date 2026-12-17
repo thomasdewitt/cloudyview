@@ -1337,13 +1337,6 @@ export class UI {
     m.append(this._backButton());
   }
 
-  /**
-   * Bring the behold part of the capture panel up to date: the picture, the
-   * bar and the status line where only they changed, the whole panel where
-   * the run moved on (its buttons are different). Off the capture panel
-   * there is nothing to show: a run goes on while the menu is open, and the
-   * panel shows where it has got to when it is opened again.
-   */
   /** Whether the capture panel is showing behold's preview and status. */
   get beholdOnPanel() {
     return this.panel === "capture" && !this.menu.hidden &&
@@ -1351,6 +1344,13 @@ export class UI {
       Boolean(this._behold?.preview.isConnected);
   }
 
+  /**
+   * Bring the behold part of the capture panel up to date: the picture, the
+   * bar and the status line where only they changed, the whole panel where
+   * the run moved on (its buttons are different). Off the capture panel
+   * there is nothing to show: a run goes on while the menu is open, and the
+   * panel shows where it has got to when it is opened again.
+   */
   refreshBehold() {
     const app = this.app;
     const run = app.beholdShown;
