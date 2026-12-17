@@ -1,5 +1,5 @@
 """Tests for the library-first public API: cv.load / CloudField, cv.Camera,
-and the render functions cv.peek / cv.witness / cv.behold."""
+and the render functions cv.peek / cv.glimpse / cv.behold."""
 
 import importlib
 from pathlib import Path
@@ -10,10 +10,10 @@ import xarray as xr
 
 import cloudyview as cv
 
-# The package attributes peek/witness/behold are the render functions;
+# The package attributes peek/glimpse/behold are the render functions;
 # the CLI modules are imported explicitly where needed.
 peek_mod = importlib.import_module("cloudyview.peek")
-witness_mod = importlib.import_module("cloudyview.witness")
+glimpse_mod = importlib.import_module("cloudyview.glimpse")
 
 from tests.conftest import TEST_DATA_FILES
 
@@ -244,13 +244,13 @@ def test_peek_matches_cli_albedo(monkeypatch, tmp_path):
 
 
 # =============================================================================
-# cv.witness
+# cv.glimpse
 # =============================================================================
 
 @pytest.mark.slow
-def test_witness_returns_image():
+def test_glimpse_returns_image():
     field = cv.load(str(_twpice_path()))
-    img = cv.witness(field, camera=cv.Camera(), size=(30, 20))
+    img = cv.glimpse(field, camera=cv.Camera(), size=(30, 20))
     assert img.shape == (20, 30, 3)
     assert np.all(np.isfinite(img))
     assert img.min() >= 0.0 and img.max() <= 1.0
@@ -295,12 +295,12 @@ def test_behold_same_seed_same_picture():
 
 
 def test_behold_keeps_the_cloud_on_its_own_levels():
-    """Uneven levels: behold traces the extinction witness made, on the
+    """Uneven levels: behold traces the extinction glimpse made, on the
     field's own levels at their own heights, with the ice's share of each
     level and the humidity cut to the same band."""
     import importlib
     behold = importlib.import_module("cloudyview.behold")
-    level_of = importlib.import_module("cloudyview.witness")._field_level
+    level_of = importlib.import_module("cloudyview.glimpse")._field_level
     field = _small_cloud()
     field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
     level = level_of(field, "single")

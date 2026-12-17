@@ -6,7 +6,7 @@
 // A C-order (nx, ny, nz) array already has z varying fastest, so it maps onto
 // a 3D texture of width nz, height ny, depth nx with no reshuffling at all;
 // the shader (volume.wgsl) swizzles its sample coordinates to match. Nothing
-// is padded: voxel i is texel i. The boundary behaviour — witness's linear
+// is padded: voxel i is texel i. The boundary behaviour — glimpse's linear
 // taper into zero, and the periodic wrap — is a sampler
 // address mode plus an analytic window in the shader (sample_level), which
 // is exact and does not cost a 2048-cell axis the two ghost texels that would
@@ -633,7 +633,7 @@ export class Scene {
   /**
    * Attach a finer level. The nest ALWAYS tapers to zero at its own edges,
    * even in a periodic domain: that taper is how it blends out into the
-   * coarse field around it, which is what witness does per level.
+   * coarse field around it, which is what glimpse does per level.
    */
   attachNest(nest) {
     if (nest.zLevels != null) {

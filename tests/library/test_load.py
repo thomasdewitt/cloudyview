@@ -22,7 +22,7 @@ import xarray as xr
 
 from cloudyview import io
 from cloudyview.field import CloudField, load as load_field
-from cloudyview.witness import crop_empty_z
+from cloudyview.glimpse import crop_empty_z
 from tests.conftest import REPO
 
 
@@ -34,7 +34,7 @@ from tests.conftest import REPO
 # Fill values (_FillValue/missing_value) decode to NaN and mean cloud-free
 # air, so they load as zero condensate with a stated assumption. Any other
 # non-finite value refuses the load — it would otherwise propagate into
-# peek's tau and the witness/behold textures and render as silent holes.
+# peek's tau and the glimpse/behold textures and render as silent holes.
 # Small negative condensate is normal LES numerics and clamps to zero,
 # stated. Coordinates must end up strictly ascending or the voxels have no
 # defined place in space.
@@ -891,18 +891,18 @@ def test_native_unstructured_output_still_refuses(tmp_path):
 
 
 def test_the_cli_carries_the_answer(monkeypatch):
-    witness = __import__("importlib").import_module("cloudyview.witness")
+    glimpse = __import__("importlib").import_module("cloudyview.glimpse")
     captured = {}
-    monkeypatch.setattr(witness, "main",
+    monkeypatch.setattr(glimpse, "main",
                         lambda *a, **k: captured.update(k))
     monkeypatch.setattr(sys, "argv", [
-        "witness", "f.nc", "--dx", "100", "--dy", "100", "--dz", "50",
+        "glimpse", "f.nc", "--dx", "100", "--dy", "100", "--dz", "50",
         "--z-first", "top"])
-    witness.cli()
+    glimpse.cli()
     assert captured["grid_spacing"] == {"x": 100.0, "y": 100.0, "z": 50.0}
     assert captured["z_first"] == "top"
-    monkeypatch.setattr(sys, "argv", ["witness", "f.nc"])
-    witness.cli()
+    monkeypatch.setattr(sys, "argv", ["glimpse", "f.nc"])
+    glimpse.cli()
     assert captured["grid_spacing"] is None and captured["z_first"] is None
 
 

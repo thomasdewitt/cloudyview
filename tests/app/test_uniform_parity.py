@@ -45,7 +45,7 @@ CASES = [
     ("low_sun", {}, {"sun_elevation": 6.0, "sun_azimuth": 250.0}),
     ("sun_at_reference", {}, {"sun_elevation": 55.0}),
     ("split_fade", {}, {"sun_elevation": 50.0}),
-    ("witness_gamma", {}, {"tone_map_gamma": sh.TONE_MAP_GAMMA_WITNESS}),
+    ("glimpse_gamma", {}, {"tone_map_gamma": sh.TONE_MAP_GAMMA_WITNESS}),
     # Haze feeds three rows through a non-linear ramp (10.z raw, 16.w aerial
     # beta, 19.y ocean haze), so both ends and one interior point.
     ("haze_clear", {}, {"haze": 0.0}),

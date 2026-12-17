@@ -14,7 +14,7 @@
 // the same file, and a rule duplicated in two hosts is a rule that drifts.
 // These two have silently disagreed about texture construction once already —
 // the browser wrapped a periodic field's lateral ghost ring and the Python
-// host shipped zeros there, so every `witness --periodic` render and all
+// host shipped zeros there, so every `glimpse --periodic` render and all
 // eight goldens tapered into a boundary that was not there, for the entire
 // life of the periodic renderer, and nothing said a word. (That ring is gone
 // — the wrap is a sampler mode now — but the lesson is why this file is
@@ -91,7 +91,7 @@ export function occupiedBand(occupied) {
   // Widen upward when there is room, else downward: when the only occupied
   // plane is the LAST one, `hi = min(n-1, lo+1)` was a no-op, the band came
   // back one plane deep, and volumeAABB read c[1] of a one-element z array —
-  // a NaN box and a silently garbage render. witness.py/behold.py apply the
+  // a NaN box and a silently garbage render. glimpse.py/behold.py apply the
   // identical rule; the two hosts must reach the same band.
   if (hi === lo) {
     if (lo + 1 < n) hi = lo + 1;

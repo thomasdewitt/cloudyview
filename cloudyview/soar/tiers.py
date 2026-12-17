@@ -4,7 +4,7 @@ The browser's table is QUALITY_PRESETS in web/soar/constants.js; tests pin
 the two together.
 """
 
-# The capture recipe of each tier: what `witness --quality` and a `soar` video
+# The capture recipe of each tier: what `glimpse --quality` and a `soar` video
 # render with. A capture marches with the sampling the browser reaches when
 # the camera is parked, which is the High tier's step factors on every tier.
 # So the tiers differ in lighting method, in accumulated passes and in the

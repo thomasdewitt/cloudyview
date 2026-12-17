@@ -26,10 +26,10 @@ TEST_DATA_FILES = {
 }
 
 # =============================================================================
-# Soar / witness look regression
+# Soar / glimpse look regression
 # =============================================================================
 #
-# The witness CLI and the browser's soar app run the same WGSL shader, so one
+# The glimpse CLI and the browser's soar app run the same WGSL shader, so one
 # set of golden images pins the look of both. These eight cameras are the
 # frozen judge views of the lighting loop (cloudyview-lighting-harness/
 # views.json). They are copied here rather than read from that repo so the
@@ -61,7 +61,7 @@ SOAR_RENDER_SETTINGS = {
     "periodic": True,
     "sun_azimuth": 20.0,
     "sun_elevation": 55.0,
-    # Stated, not inherited. witness's default LOD strength is 0.5, and these
+    # Stated, not inherited. glimpse's default LOD strength is 0.5, and these
     # references were baked at 1.0 — a golden set
     # whose inputs follow a default silently stops comparing against what it
     # was baked from the moment that default moves. Every other input here is
@@ -153,7 +153,7 @@ def build_soar_level(nc_path=None):
 
     import cloudyview as cv
     from cloudyview import optical_depth
-    from cloudyview.witness import (
+    from cloudyview.glimpse import (
         ICE_NEGLIGIBLE_G_KG, RE_ICE_UM, RE_LIQUID_UM, NestedLevel, _volume_aabb,
         crop_empty_z,
     )
@@ -188,7 +188,7 @@ def build_soar_level(nc_path=None):
 def render_soar_view(level, view):
     """Render one frozen view off `level`, returning float RGB in [0, 1]."""
     from cloudyview.soar.uniforms import camera_world_origin
-    from cloudyview.witness import render_nested
+    from cloudyview.glimpse import render_nested
 
     position = camera_world_origin(view["camera_position"], level.bmin, level.bmax)
     return render_nested(

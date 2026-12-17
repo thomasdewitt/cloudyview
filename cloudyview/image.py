@@ -178,7 +178,7 @@ def save_image(
 ) -> None:
     """Save a float RGB image (values in [0, 1]) as an 8-bit PNG.
 
-    Companion to the library render functions (`cv.witness`, `cv.behold`),
+    Companion to the library render functions (`cv.glimpse`, `cv.behold`),
     which return arrays and never write files themselves. See
     :func:`quantize_uint8` for the encode, which is dithered.
     """

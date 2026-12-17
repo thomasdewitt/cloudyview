@@ -8,7 +8,7 @@ error, not a surface without a clock, and a period of 0 is refused (a wrap
 at 0 is NaN). The three places that read it — the tile loaders
 (scene.js tileClockPeriod, surfaces.surface_clock_period_s), the uniform
 packers (tests/app/test_uniform_parity.py holds the two to each other,
-including the static sea's clock packing 0) and witness's --time — agree.
+including the static sea's clock packing 0) and glimpse's --time — agree.
 """
 import json
 import re
@@ -65,10 +65,10 @@ def test_the_city_clock_is_the_steams():
 
 @pytest.mark.parametrize("surface", ["ocean"])
 def test_the_clock_is_refused_where_nothing_moves(surface):
-    """witness --time over a surface with no clock would be a silent
+    """glimpse --time over a surface with no clock would be a silent
     no-op, so it is refused; over the city it is taken (and this call then
     fails for having no field, past the clock)."""
-    from cloudyview.witness import render_nested
+    from cloudyview.glimpse import render_nested
     kw = dict(azimuth=0.0, elevation=0.0, sun_azimuth=0.0, sun_elevation=45.0,
               scene_time=5.0)
     with pytest.raises(ValueError, match="has no clock"):

@@ -1,6 +1,6 @@
 // Every number the look depends on, ported one-for-one from Python.
 //
-// Sources: cloudyview/soar/look.py (shared with witness),
+// Sources: cloudyview/soar/look.py (shared with glimpse),
 // cloudyview/soar/uniforms.py, cloudyview/soar/surfaces.py and
 // cloudyview/soar/tiers.py. A value that drifts from its Python twin silently
 // changes the picture, so tests/app/test_uniform_parity.py runs this file under
@@ -9,7 +9,7 @@
 
 "use strict";
 
-// --- soar/look.py: the witness realism package --------------------------
+// --- soar/look.py: the glimpse realism package --------------------------
 
 export const SUN_COLOR = [20.2, 21.0, 22.4];
 export const LEGACY_AMBIENT = [0.18, 0.225, 0.33];
@@ -196,7 +196,7 @@ export const STEP_VOXEL_FACTOR = 2.0;
 export const APP_LIGHT_MARCH_LOD_DEGREES = 1.4;
 export const APP_VIEW_STEP_LOD_DEGREES = 0.6;
 
-// Tone-map gamma. 1.4 is witness's reference.
+// Tone-map gamma. 1.4 is glimpse's reference.
 // The default is 1.66 — the gamma the look constants were tuned against a
 // real photo at; the look and the encode are a matched pair.
 export const TONE_MAP_GAMMA_WITNESS = 1.4;
@@ -409,7 +409,7 @@ export function tierLodStrength(tier, city) {
 // research pilot over clouds may still drag it down.
 export const LOD_STRENGTH_LIMITS = [0.01, 3.0];
 
-// witness's default and the uniform block's own default. Captures do not
+// glimpse's default and the uniform block's own default. Captures do not
 // read it: a capture at tier T takes T's own parked look —
 // T's lodStrength over clouds, CITY_PARKED_LOD_STRENGTH over
 // the city — so what a still marches is what a parked T view marches.
@@ -1177,7 +1177,7 @@ export const ICE_NEGLIGIBLE_G_KG = 1e-6;
 // One pair of coefficients for the whole toolkit, the same as
 // cloudyview/optical_depth.py: the extinction the march reads, the ice
 // fraction, and the column optical depth of the minimap all use them, so a
-// field loaded here is the field witness renders.
+// field loaded here is the field glimpse renders.
 
 // Liquid, tau = 1.5 * LWP / r_e_um: geometric optics, Q_ext = 2 exactly.
 // Petty (2006), "A First Course in Atmospheric Radiation", 2nd ed., Eq. 7.86.

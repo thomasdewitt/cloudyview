@@ -373,15 +373,15 @@ async function runScene(name, server, dataBase) {
     s.sceneTime = 0;
     s.ui.open("terminal");
     const box = () => [...document.querySelectorAll("#menu .row")].at(-1).textContent;
-    const witness = box();
-    t.expect(witness === s.witnessCommand(), "the panel to show witnessCommand()");
-    t.expect(witness.includes("witness"), "a witness command, got " + witness);
+    const glimpse = box();
+    t.expect(glimpse === s.glimpseCommand(), "the panel to show glimpseCommand()");
+    t.expect(glimpse.includes("glimpse"), "a glimpse command, got " + glimpse);
     t.button("behold").click();
     const behold = box();
     t.expect(s.terminalRenderer === "behold" && behold === s.beholdCommand(), "the panel to show beholdCommand()");
-    t.button("witness").click();
-    t.expect(s.terminalRenderer === "witness", "witness selected again");
-    return "\\n        " + witness + "\\n        " + behold;`);
+    t.button("glimpse").click();
+    t.expect(s.terminalRenderer === "glimpse", "glimpse selected again");
+    return "\\n        " + glimpse + "\\n        " + behold;`);
 
   await step(name, "save a still", `
     s.captureSize = [320, 180];
@@ -568,7 +568,7 @@ async function runScene(name, server, dataBase) {
       t.expect(s.iceModeOn === false, "ice mode off on a new field");
       return "asked " + questions.join(", ") + "; loaded; volume " + (s.scene.dims ?? s.scene.shape ?? s.scene.volumeShape ?? []).join("x")
         + ", ice available " + s.scene.iceAvailable + ", nested " + Boolean(s.scene.nested)
-        + "\\n        " + s.witnessCommand({ size: [320, 180] }).replace(/--time \\S+/, "--time T");`,
+        + "\\n        " + s.glimpseCommand({ size: [320, 180] }).replace(/--time \\S+/, "--time T");`,
       300000);
 
     // The file carries its levels' heights, so behold can trace it: a small

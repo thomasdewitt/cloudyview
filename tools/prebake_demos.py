@@ -17,7 +17,7 @@ Two products per demo, both written to web/soar/demos/<id>/:
 
   still.webp
       One converged ground-level frame for the landing page, rendered with
-      witness — which is the same shader the browser runs, so the preview
+      glimpse — which is the same shader the browser runs, so the preview
       is the thing itself rather than an impression of it.
 
 And one still that is not a demo's: cyberpunk mode's landing backdrop,
@@ -62,7 +62,7 @@ from cloudyview.soar.uniforms import (DEFAULT_CONTRAST, DEFAULT_EXPOSURE,
                                       DEFAULT_TONE_MAP_WHITE_POINT)
 from cloudyview.soar.tiers import QUALITY_PRESETS
 from cloudyview.soar.uniforms import camera_world_origin
-from cloudyview.witness import NestedLevel, crop_empty_z, render_nested
+from cloudyview.glimpse import NestedLevel, crop_empty_z, render_nested
 from export_web_assets import _volume_aabb
 
 # The tone map the app flies with, imported rather than restated: a still that
@@ -180,7 +180,7 @@ DEMOS = [
     # root domain, not crops out of a larger run, so the wrap is the field's
     # own and `periodic` stays at its default.
     #
-    # z="auto" rather than a typed range: the browser and witness both trim
+    # z="auto" rather than a typed range: the browser and glimpse both trim
     # empty planes before rendering, so the domain box a camera is normalized
     # against IS the occupied band. See occupied_z_band.
     dict(
@@ -650,10 +650,10 @@ def read_condensate(spec: dict, crop: dict, src: Path = None,
 
 
 def occupied_z_band(spec: dict, slab: int = 256) -> tuple:
-    """The z planes that hold cloud, by the rule witness and the browser use.
+    """The z planes that hold cloud, by the rule glimpse and the browser use.
 
     Why this is computed rather than typed. A camera position in soar is
-    normalized to the domain box, and BOTH the browser's ingest and witness
+    normalized to the domain box, and BOTH the browser's ingest and glimpse
     trim empty z planes before rendering — so the box a flight is placed in is
     the occupied band, not the file's z extent. A raw netCDF is flown, the
     reproduction command copied, and that camera means "relative to the
@@ -766,7 +766,7 @@ def load_demo(spec: dict) -> CloudField:
                for a in _coords(src / spec["liquid"][0], crop,
                                 coord_names(spec)))
     if f > 1:
-        # The averaged grid's own band, as witness and behold cut it: an edge
+        # The averaged grid's own band, as glimpse and behold cut it: an edge
         # plane averaged with an empty one the growth added can store as zero
         # (cloudyview.coarsen), and a shipped box that kept it would not be
         # the box `--coarsen` renders in.
@@ -956,7 +956,7 @@ def baked_level(spec: dict, out: Path) -> NestedLevel:
 
     It is not a reconstruction. bmin/bmax are read out of meta.json rather
     than inferred, the fp16 quantization is the one the GPU receives either
-    way, and witness.EXTINCTION_MULTIPLIER is 1.0 — so this and the
+    way, and glimpse.EXTINCTION_MULTIPLIER is 1.0 — so this and the
     source-field path are the same picture. If anything it is the truer one:
     it is the volume the demo serves, not a fresh float64 derivation that no
     viewer will ever see.
@@ -1000,9 +1000,9 @@ def march(spec: dict, subject, *, position, azimuth, elevation, fov, size,
 
     Two subjects, one signature, so render_still and the auto-exposure meter
     do not each have to know which one they were handed. A CloudField goes
-    through witness, which turns condensate into extinction on the way; a
+    through glimpse, which turns condensate into extinction on the way; a
     NestedLevel already IS the extinction and goes straight to the marcher
-    with the camera converted to absolute metres the way witness converts it.
+    with the camera converted to absolute metres the way glimpse converts it.
     """
     kw = {_LOOK_ARG[k]: v for k, v in look.items()
           # With the tone map compiled out there is no exposure to apply, and
@@ -1030,7 +1030,7 @@ def march(spec: dict, subject, *, position, azimuth, elevation, fov, size,
             camera_world_origin(position, subject.bmin, subject.bmax),
             azimuth=azimuth, elevation=elevation, fov_degrees=fov,
             image_size=tuple(size), verbose=False, **common, **kw)
-    return cv.witness(
+    return cv.glimpse(
         subject,
         cv.Camera(position=position, azimuth=azimuth, elevation=elevation,
                   fov=fov),
@@ -1046,7 +1046,7 @@ def march(spec: dict, subject, *, position, azimuth, elevation, fov, size,
 # the jump cut the whole `still` block exists to prevent.
 #
 # The meter itself is the real march with the tone map compiled out (see
-# witness's return_linear), reduced to the MEAN LUMINANCE ABOVE the 99th
+# glimpse's return_linear), reduced to the MEAN LUMINANCE ABOVE the 99th
 # percentile — the mean and not the percentile, so a handful of specular
 # glints cannot be outvoted by the sky behind them.
 AE_PERCENTILE = 0.99
@@ -1138,7 +1138,7 @@ def render_still(spec: dict, subject, target: Path, size,
 
     # The look, resolved: the app's defaults with the demo's overrides on top.
     # Resolved rather than sparse because these numbers are also the record of
-    # how the picture was made — witness has to be able to reproduce it from
+    # how the picture was made — glimpse has to be able to reproduce it from
     # them alone, and "the rest were the defaults" is only a reproduction if
     # you also know which defaults were in force.
     look = {**LOOK_DEFAULTS, **{k: still[k] for k in LOOK_DEFAULTS if k in still}}
@@ -1190,7 +1190,7 @@ def render_still(spec: dict, subject, target: Path, size,
     # The camera goes into meta.json because the app opens there: the viewer
     # reads `still.camera` and starts flight from it, so clicking a case puts
     # you where its picture was taken from. `look` rides along as the record
-    # of how the picture was tone-mapped — witness reproduces it exactly from
+    # of how the picture was tone-mapped — glimpse reproduces it exactly from
     # these numbers, and the viewer can choose to adopt them.
     return {"file": target.name, "size": list(size), "bytes": int(nbytes),
             "camera": {"position": list(position), "azimuth": azimuth,

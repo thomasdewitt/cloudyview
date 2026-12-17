@@ -50,7 +50,7 @@ from .soar.uniforms import (
     ViewState,
     camera_world_origin,
 )
-from .witness import RE_LIQUID_UM, _field_level, _x_slabs
+from .glimpse import RE_LIQUID_UM, _field_level, _x_slabs
 
 DEFAULT_SIZE = (960, 640)
 DEFAULT_SPP = 256

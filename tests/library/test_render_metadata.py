@@ -21,7 +21,7 @@ def test_a_stills_metadata_reads_back(tmp_path: Path):
         "camera": {"position": [0.25, -0.5, -0.75], "azimuth": 123.5,
                    "elevation": 12.25, "fov": 92.0},
         "sun": {"azimuth": 20.0, "elevation": 55.0},
-        "reproduction_command": "witness /data/QC.nc --quality high",
+        "reproduction_command": "glimpse /data/QC.nc --quality high",
     }
     info = PngInfo()
     info.add_text(PNG_TEXT_KEY, json.dumps(written))

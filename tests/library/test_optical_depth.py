@@ -109,7 +109,7 @@ def test_the_browser_and_the_demo_baker_use_the_same_coefficients():
     an ice fraction itself (web/soar/optical.js), and the demo baker writes
     the ice fraction of a baked demo. Both must use the coefficients
     compute_extinction_field uses, or the same field would be a different
-    cloud in the browser than in witness: the browser kept the
+    cloud in the browser than in glimpse: the browser kept the
     geometric-optics ice coefficient, 1.55 times smaller, after Python moved
     to Ebert & Curry."""
     import json
@@ -145,7 +145,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
     """
     from cloudyview.behold import _cloud
     from cloudyview.field import CloudField
-    from cloudyview.witness import _field_level
+    from cloudyview.glimpse import _field_level
 
     n = 4
     coords = np.arange(n, dtype=np.float64) * 100.0

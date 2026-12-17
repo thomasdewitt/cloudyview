@@ -5,16 +5,16 @@ renderers and one app:
 
 - **peek**: a 2D view from above, the two-stream albedo of each column.
   matplotlib, no GPU.
-- **witness**: a volumetric ray marcher on the GPU. Fast enough to fly
+- **glimpse**: a volumetric ray marcher on the GPU. Fast enough to fly
   through, with lighting tuned by eye against photographs.
 - **behold**: a Monte Carlo path tracer on the GPU, with droplets, ice, air,
   haze and sea, in colour. It returns radiance (`radiance.py`), and
   `image.py` makes the picture.
 - **soar**: the browser app (`web/soar/`). It flies through a field with the
-  witness renderer, and takes stills and videos. Its stills can also be
+  glimpse renderer, and takes stills and videos. Its stills can also be
   path traced by behold, in the browser (`web/soar/viewer/beholding.js`).
 
-witness and soar are one renderer. The rest of this page is about that
+glimpse and soar are one renderer. The rest of this page is about that
 renderer. peek is one file. behold is `behold.py` over
 `soar/pathtracer.py`, whose shader, `soar/shader/pathtrace.wgsl`, says how it
 works.
@@ -26,7 +26,7 @@ cloudyview/               the Python package
   field.py, io.py         load a NetCDF file into a CloudField
   optical_depth.py        cloud water -> extinction
   camera.py               the Camera and its angle conventions
-  peek.py witness.py behold.py        the three renderers, each with its CLI
+  peek.py glimpse.py behold.py        the three renderers, each with its CLI
   track.py                `soar TRACK.json`: a recorded flight, to video
   scattering.py           phase functions and albedos of droplets and ice
   atmosphere.py           the molecules and haze behold traces
@@ -35,7 +35,7 @@ cloudyview/               the Python package
   radiance.py             RadianceImage: what a renderer measured
   image.py                radiance -> picture; saving; a soar still's metadata
   develop.py              `develop view.npz`: a picture from saved radiance
-  soar/                   the renderer witness and the browser share
+  soar/                   the renderer glimpse and the browser share
     shader/               the WGSL shader, in files (see below)
     ocean/, city/         the surface tiles (binary, pre-baked)
     shader.py             joins the shader files into a module
@@ -60,7 +60,7 @@ docs/
 The renderer is the WGSL under `cloudyview/soar/shader/`. A *host* compiles
 it, fills its uniform block, binds its textures and draws. There are two:
 JavaScript in the browser (`web/soar/renderer.js`) and Python through wgpu
-(`cloudyview/soar/renderer.py`, which `witness` and `soar TRACK.json` use).
+(`cloudyview/soar/renderer.py`, which `glimpse` and `soar TRACK.json` use).
 Because the shader is shared, a host can only differ from the other in what
 it hands the shader, and that is what the tests pin.
 
@@ -147,7 +147,7 @@ While the camera moves the browser renders at the tier's *flight* settings.
 When it stops, it climbs a ladder of finer settings as long as each step
 stays affordable (the *hold* ladder), and accumulates. A still or a video
 frame is the top of that ladder, accumulated for the tier's sample count,
-and `witness --quality` renders the same thing from Python.
+and `glimpse --quality` renders the same thing from Python.
 
 ### The tiers
 
@@ -198,7 +198,7 @@ and ice, which dimensions are x, y and z, and what the units are, without
 guessing. They read a file the same way and are tested on the same cases.
 Where a file leaves a question open they differ on purpose: the browser asks
 it, and the library stops and names the option that answers it. What the
-browser was told comes back out as flags in the `witness` and `behold`
+browser was told comes back out as flags in the `glimpse` and `behold`
 commands it prints.
 
 - Cloud water becomes extinction (`optical_depth.py`, `web/soar/optical.js`):
@@ -235,7 +235,7 @@ commands it prints.
   renderer and scores frames against the picture the same tier converges to
   at each pose. It is how a change to what a moving view looks like is
   measured.
-- `tests/reference_images/` holds eight reference views of the witness
+- `tests/reference_images/` holds eight reference views of the glimpse
   renderer. They guard the look; they are re-baked deliberately when the
   look is meant to change (`tests/generate_references.py`).
 

@@ -96,7 +96,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 // and the canvas is a plain (non-srgb) unorm8 swapchain, so the hardware
 // quantizes exactly what fs_main/fs_exact return. That makes it the one
 // correct place for the dither — see `DITHER_WGSL`, and see
-// cloudyview/image.py's quantize_uint8 for witness's matching encode.
+// cloudyview/image.py's quantize_uint8 for glimpse's matching encode.
 // Anything dithered earlier would be averaged back out by accumulation.
 const DITHER_WGSL = `
 // TPDF dither, ~1 LSB, for the float -> unorm8 present.
@@ -1936,7 +1936,7 @@ export class Renderer {
    * flight step (4.0/12.0) while a parked minimal view marches at High's
    * 2.0/2.0.
    * Pure preset, no session overrides — which is also what keeps a capture
-   * reproducible from the CLI: witness --quality applies the same recipe
+   * reproducible from the CLI: glimpse --quality applies the same recipe
    * with nothing invisible mixed in.
    *
    * The one deviation from "parked, full stop": render scale is 1.0 at the

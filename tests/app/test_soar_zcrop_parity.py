@@ -2,7 +2,7 @@
 
 Cropping empty sky off a field moves bmin.z and bmax.z, and the domain box is
 what cameras place against and what the march sweeps. So a browser that crops
-to planes 216-352 and a `witness` that crops to 215-352 do not render slightly
+to planes 216-352 and a `glimpse` that crops to 215-352 do not render slightly
 different images of one scene — they render two different scenes, and the
 golden suite cannot see it because the field it pins (the TWP-ICE subvolume)
 is already tight in z and crops to nothing at all.
@@ -10,7 +10,7 @@ is already tight in z and crops to nothing at all.
 That is the same shape of hole tests/test_soar_texture_parity.py was written
 to close: a rule duplicated in two hosts, agreeing by inspection until it did
 not. So the rule lives in one pure module, web/soar/zcrop.js, and this runs it
-under node against cloudyview.witness.crop_empty_z on the same fields.
+under node against cloudyview.glimpse.crop_empty_z on the same fields.
 
 The fields are chosen for the ways a band rule goes wrong: empty sky at one
 end, at both, at neither; a single occupied plane (which must widen, because
@@ -36,7 +36,7 @@ import textwrap
 import numpy as np
 import pytest
 
-from cloudyview.witness import crop_empty_z
+from cloudyview.glimpse import crop_empty_z
 
 from tests.conftest import REPO
 

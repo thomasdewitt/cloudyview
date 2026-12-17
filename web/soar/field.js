@@ -2,9 +2,9 @@
 // field inside another.
 //
 // This is the only copy of the nest rules. The AABB arithmetic must agree
-// with witness's (cloudyview/witness.py _volume_aabb) to the float — these
+// with glimpse's (cloudyview/glimpse.py _volume_aabb) to the float — these
 // numbers decide what the shader samples, and a browser that places a nest
-// differently from witness is worse than one that refuses.
+// differently from glimpse is worse than one that refuses.
 //
 // Conventions: coordinates are CELL CENTRES in metres, ascending, and every
 // bounding box pads by half a cell. Array layout is (x, y, z) with z fastest.
@@ -27,7 +27,7 @@ const AXES = ["x", "y", "z"];
  * The z half-cells come from the FIRST and LAST spacings separately, which is
  * what lets a stretched vertical grid land its boundary in the right place.
  * (The march itself still maps world to grid linearly, so the interior of a
- * stretched grid is rendered as if uniform — same as witness.)
+ * stretched grid is rendered as if uniform — same as glimpse.)
  */
 export function volumeAABB(x, y, z) {
   const half = (c, i, j) => 0.5 * Math.abs(c[i] - c[j]);

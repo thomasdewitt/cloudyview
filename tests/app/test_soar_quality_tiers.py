@@ -122,7 +122,7 @@ def js():
 
 
 def test_the_two_hosts_agree_on_each_tiers_lighting_method(js):
-    """A capture at a tier, from the browser or from `witness --quality`,
+    """A capture at a tier, from the browser or from `glimpse --quality`,
     marches that tier's lighting method: the light cache, and whether the
     forward pre-march runs. The two tables are in two languages."""
     from cloudyview.soar.tiers import QUALITY_PRESETS

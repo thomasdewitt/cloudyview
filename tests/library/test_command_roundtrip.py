@@ -8,7 +8,7 @@ units, timestep, an attached ice file — `viewer._selectionFlags` writes the
 answers out as flags, and this test proves the CLI accepts every one of them.
 
 The emission is driven under node (viewer.js imports clean without a DOM);
-the parse is the real witness argparse with `main` stubbed out.
+the parse is the real glimpse argparse with `main` stubbed out.
 """
 
 import importlib
@@ -25,8 +25,8 @@ import pytest
 
 import cloudyview as cv
 
-# The package exports witness the FUNCTION; the CLI lives on the module.
-witness = importlib.import_module("cloudyview.witness")
+# The package exports glimpse the FUNCTION; the CLI lives on the module.
+glimpse = importlib.import_module("cloudyview.glimpse")
 
 from tests.conftest import REPO
 
@@ -86,22 +86,22 @@ def emitted():
     return json.loads(proc.stdout)
 
 
-def _parse_with_witness_cli(monkeypatch, flag_string):
+def _parse_with_glimpse_cli(monkeypatch, flag_string):
     captured = {}
 
     def fake_main(*args, **kwargs):
         captured["args"] = args
         captured["kwargs"] = kwargs
 
-    monkeypatch.setattr(witness, "main", fake_main)
-    argv = ["witness", "input.nc"] + shlex.split(flag_string)
+    monkeypatch.setattr(glimpse, "main", fake_main)
+    argv = ["glimpse", "input.nc"] + shlex.split(flag_string)
     monkeypatch.setattr(sys, "argv", argv)
-    witness.cli()
+    glimpse.cli()
     return captured["kwargs"]
 
 
 def test_full_selection_round_trips(monkeypatch, emitted):
-    kwargs = _parse_with_witness_cli(
+    kwargs = _parse_with_glimpse_cli(
         monkeypatch, emitted["full"] + " --quality max")
     assert kwargs["liquid_water_var"] == "clw"
     assert kwargs["ice"] == "DALES cli.nc"          # quoting survived shlex
@@ -136,13 +136,13 @@ def test_a_view_without_ice_stays_without_ice(monkeypatch, emitted):
     # --no-ice is a fact about the view, not a default: the CLI must not
     # re-infer ice the browser did not show.
     assert "--no-ice" in emitted["noIce"]
-    kwargs = _parse_with_witness_cli(monkeypatch, emitted["noIce"])
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["noIce"])
     assert kwargs["no_ice"] is True
     assert kwargs["ice"] is None
 
 
 def test_same_file_ice_names_the_variable(monkeypatch, emitted):
-    kwargs = _parse_with_witness_cli(monkeypatch, emitted["sameFileIce"])
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["sameFileIce"])
     assert kwargs["ice_water_var"] == "qi"
     assert kwargs["ice"] is None
     assert kwargs["no_ice"] is False
@@ -153,10 +153,10 @@ def test_the_grid_spacing_answer_round_trips(monkeypatch, emitted):
     with them — the CLI refuses a spacing on an axis with meters, so an
     extra flag would break the reproduction rather than be ignored."""
     assert "--dy" not in emitted["spaced"]
-    kwargs = _parse_with_witness_cli(monkeypatch, emitted["spaced"])
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["spaced"])
     assert kwargs["grid_spacing"] == {"x": 250.0, "z": 40.5}
     assert kwargs["z_first"] == "top"
-    plain = _parse_with_witness_cli(monkeypatch, emitted["noIce"])
+    plain = _parse_with_glimpse_cli(monkeypatch, emitted["noIce"])
     assert plain["grid_spacing"] is None and plain["z_first"] is None
 
 
@@ -168,23 +168,23 @@ def test_a_coarse_demo_says_how_its_grid_was_made(monkeypatch, emitted):
     """The coarse marine demo names its FINE source file, so its command
     carries the block average that made the shipped grid from it."""
     assert emitted["coarseDemo"] == "--coarsen 2"
-    assert _parse_with_witness_cli(
+    assert _parse_with_glimpse_cli(
         monkeypatch, emitted["coarseDemo"])["coarsen"] == 2
-    assert _parse_with_witness_cli(monkeypatch, "")["coarsen"] is None
+    assert _parse_with_glimpse_cli(monkeypatch, "")["coarsen"] is None
 
 
 # --- the surface: what the world stands on ---------------------------------
 #
-# A cyberpunk still's command used to carry no surface at all, so `witness`
+# A cyberpunk still's command used to carry no surface at all, so `glimpse`
 # rendered the day ocean under it. This half drives the browser's real
-# witnessCommand for each surface and runs what comes out through the real
-# witness CLI all the way to pack_uniforms — only the GPU is stubbed — and
+# glimpseCommand for each surface and runs what comes out through the real
+# glimpse CLI all the way to pack_uniforms — only the GPU is stubbed — and
 # checks that the rows which say where the world stands are the browser's:
 # the specialization, row 8 (the city tile's world offset), row 9 (the bound
 # tile's cell, extent and top mip), row 24 (the surface offset the view
 # rendered with) and row 0 (the camera, through the relative round trip).
 
-witness_module = witness
+glimpse_module = glimpse
 
 # The field the fake loader hands the CLI: 8 x 8 x 4 cells of 100 m, cloud in
 # every cell so the z crop keeps the whole box.
@@ -238,7 +238,7 @@ _SURFACE_JS = textwrap.dedent("""
         _surfaceOriginFlags: P._surfaceOriginFlags,
       };
       out[c.name] = {
-        command: P.witnessCommand.call(self, {
+        command: P.glimpseCommand.call(self, {
           size: [640, 360], lodStrength: 1.0, haze: 0.35,
           hazeHeightDependent: false, exposure: 2.5, quality: "high" }),
         surfaceOffsetM: P._surfaceOffsetM.call(self),
@@ -259,7 +259,7 @@ def _surface_field():
 
 @pytest.fixture(scope="module")
 def surface_commands():
-    bmin, bmax = witness_module._volume_aabb(_surface_field())
+    bmin, bmax = glimpse_module._volume_aabb(_surface_field())
     cases = [dict(name=name, scene=scene, tile=tile, period=period,
                   clock=clock, drift=drift, sceneTime=SCENE_TIME,
                   bmin=list(bmin), bmax=list(bmax))
@@ -305,13 +305,13 @@ def test_the_surface_round_trips_to_the_uniforms(
         made.append(_FakeRenderer(surface))
         return made[-1]
 
-    monkeypatch.setattr(witness_module, "_renderer_for", fake_renderer_for)
-    monkeypatch.setattr(witness_module, "_load_field",
+    monkeypatch.setattr(glimpse_module, "_renderer_for", fake_renderer_for)
+    monkeypatch.setattr(glimpse_module, "_load_field",
                         lambda *a, **k: _surface_field())
     argv = shlex.split(emitted["command"])
     monkeypatch.setattr(sys, "argv",
                         argv + ["--output", str(tmp_path)])
-    witness_module.cli()
+    glimpse_module.cli()
 
     (renderer,) = made
     u = renderer.uniforms
@@ -358,8 +358,8 @@ def test_a_still_command_carries_the_capture_size(surface_commands):
     assert "--size 640 360" in surface_commands["ocean"]["command"]
 
 
-def test_witness_refuses_a_city_without_a_district():
-    from cloudyview.witness import render_nested
+def test_glimpse_refuses_a_city_without_a_district():
+    from cloudyview.glimpse import render_nested
     with pytest.raises(ValueError, match="city_offset"):
         render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
                       sun_azimuth=0, sun_elevation=20, surface="city")
@@ -369,8 +369,8 @@ def test_witness_refuses_a_city_without_a_district():
                       city_offset=(0, 0))
 
 
-def test_witness_takes_a_roof_density_only_for_a_city_without_a_tier():
-    from cloudyview.witness import render_nested
+def test_glimpse_takes_a_roof_density_only_for_a_city_without_a_tier():
+    from cloudyview.glimpse import render_nested
     with pytest.raises(ValueError, match="surface='city'"):
         render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
                       sun_azimuth=0, sun_elevation=20, surface="ocean",
@@ -387,8 +387,8 @@ def test_witness_takes_a_roof_density_only_for_a_city_without_a_tier():
 # marine-congestus-coarse is demo_marine-congestus.nc block-averaged 2x2x2 by
 # tools/prebake_demos.py, and the browser can only name that fine file. Here
 # a small fine field goes through the bake's own load_demo, the browser's
-# witnessCommand is built over the box the bake would ship, and the command
-# runs through the real witness CLI and loader (only the GPU is stubbed): the
+# glimpseCommand is built over the box the bake would ship, and the command
+# runs through the real glimpse CLI and loader (only the GPU is stubbed): the
 # field it marches must be the bake's to the fp16 bit, in the same box, with
 # the camera where the browser had it. Before `--coarsen` it marched the fine
 # field in a box ~10 m taller.
@@ -413,7 +413,7 @@ _COARSE_JS = textwrap.dedent("""
       _surfaceOriginFlags: P._surfaceOriginFlags,
     };
     process.stdout.write(JSON.stringify({
-      command: P.witnessCommand.call(self, {
+      command: P.glimpseCommand.call(self, {
         size: [64, 36], lodStrength: 1.0, haze: 0.35,
         hazeHeightDependent: false, exposure: 2.5, quality: "high" }),
       position,
@@ -498,10 +498,10 @@ def test_a_coarse_demo_command_marches_the_baked_grid(monkeypatch, tmp_path,
         made.append(_FakeRenderer(surface))
         return made[-1]
 
-    monkeypatch.setattr(witness_module, "_renderer_for", fake_renderer_for)
+    monkeypatch.setattr(glimpse_module, "_renderer_for", fake_renderer_for)
     monkeypatch.setattr(sys, "argv", shlex.split(emitted["command"])
                         + ["--output", str(tmp_path)])
-    witness_module.cli()
+    glimpse_module.cli()
 
     (level,) = levels
     # The bake's field, bit for bit as the r16float texture holds it...
@@ -524,7 +524,7 @@ def test_a_coarse_demo_command_marches_the_baked_grid(monkeypatch, tmp_path,
                           iwc=block_mean(field.iwc, 2),
                           x=axis_mean(field.x, 2), y=axis_mean(field.y, 2),
                           z=axis_mean(field.z, 2))
-    other = witness_module._field_level(whole, "single").sigma
+    other = glimpse_module._field_level(whole, "single").sigma
     assert other.shape != baked.shape or not np.array_equal(
         other.astype(np.float16).view(np.uint16), baked.view(np.uint16))
 
@@ -546,9 +546,9 @@ def test_coarsen_refuses_what_it_cannot_average(tmp_path):
         grow_band(0, 7, 7, 2)
 
 
-def test_witness_refuses_a_coarse_field_under_a_nest(capsys):
+def test_glimpse_refuses_a_coarse_field_under_a_nest(capsys):
     # Refused before the load: the file need not exist for the pair to be
     # wrong, and the message is what tells this exit from a missing file's.
     with pytest.raises(SystemExit):
-        witness_module.main("missing.nc", nest_group="/nest", coarsen=2)
+        glimpse_module.main("missing.nc", nest_group="/nest", coarsen=2)
     assert "--coarsen and --nest-group" in capsys.readouterr().err

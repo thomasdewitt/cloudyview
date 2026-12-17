@@ -5,7 +5,7 @@
 // liquid, Ebert & Curry for ice), sigma is m^-1.
 //
 // The atmosphere is a fixed isothermal profile, NOT the field's own: the
-// same assumption witness and behold make, so all three agree.
+// same assumption glimpse and behold make, so all three agree.
 
 "use strict";
 

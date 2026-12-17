@@ -4,23 +4,23 @@ A toolkit for 3D cloud field visualization with optical depth calculations and M
 
 ## Interactive rendering in browser (recommended)
 
-Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF file containing cloud condensate, adjust quality and time of day, and render images and videos. Soar uses the `witness` renderer, described below.
+Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF file containing cloud condensate, adjust quality and time of day, and render images and videos. Soar uses the `glimpse` renderer, described below.
 
-![Witness render of a STEAM cloud field, looking into the sun](https://raw.githubusercontent.com/thomasdewitt/cloudyview/main/docs/witness_small_c002_s0100_into_sun.png)
+![Glimpse render of a STEAM cloud field, looking into the sun](https://raw.githubusercontent.com/thomasdewitt/cloudyview/main/docs/witness_small_c002_s0100_into_sun.png)
 
 ## Programmatic rendering: Overview
 
 For rendering with more fine-grained control, `cloudyview` may be installed to give three terminal commands for renders in three increasing levels of cost:
 
 - **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
-- **Witness** (`witness`): Fast volumetric ray marching with visually tuned heuristics, on GPU
+- **Glimpse** (`glimpse`): Fast volumetric ray marching with visually tuned heuristics, on GPU
 - **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, air, haze and sea, in colour
 
 The source code for Soar is in `web/soar`.
 
 ## Quick Start: Terminal Commands
 
-For `witness` and `behold`, it is recommended to first choose your view in [Soar](https://thomasddewitt.com/soar), and use the "Render this view in terminal" command, which gives a command to copy-paste.
+For `glimpse` and `behold`, it is recommended to first choose your view in [Soar](https://thomasddewitt.com/soar), and use the "Render this view in terminal" command, which gives a command to copy-paste.
 
 All scripts require a NetCDF file with cloud ice/water mixing ratio variables.
 
@@ -38,12 +38,12 @@ Options:
 - `--label-dirs`: Label N/S/W/E sections of the domain
 - `--label`: Overlay camera marker and field-of-view on the top view
 - `--camera-position X Y Z`, `--camera-azimuth`, `--camera-elevation`, `--fov`:
-  Camera used by `--label` (same conventions as witness/behold)
+  Camera used by `--label` (same conventions as glimpse/behold)
 
-### Witness: Fast Volumetric Rendering
+### Glimpse: Fast Volumetric Rendering
 
 ```bash
-witness example_cloud.nc
+glimpse example_cloud.nc
 ```
 
 Generates a volumetric ray-marched render with multi-scattering, procedural sky, and ocean surface.
@@ -76,7 +76,7 @@ The image controls are the same knobs the browser app exposes, so a soar
 view reproduces exactly in the terminal. All three commands also accept the
 dataset-selection overrides described under
 [Input Data Requirements](#input-data-requirements) (`--group`,
-`--liquid-water-var`, `--x-dim`, ...); see `witness --help` for the full
+`--liquid-water-var`, `--x-dim`, ...); see `glimpse --help` for the full
 list.
 
 ### Soar: Render a Recorded Flight
@@ -102,7 +102,7 @@ the command needs only the track; the flags override one thing at a time.
 | `--fps`              | `60`                 | Frame rate                                                        |
 | `--quality`          | the header's tier    | Render at another soar tier                                       |
 | `--crf`              | `18`                 | x264 quality, lower is better                                     |
-| `--nest-group GROUP` | —                    | As for `witness`                                                  |
+| `--nest-group GROUP` | —                    | As for `glimpse`                                                  |
 
 Needs a GPU and the `ffmpeg` binary on PATH; there is no fallback encoder.
 The browser renders the same track in the tab ("Render it to video") — this
@@ -147,7 +147,7 @@ develop behold_example_cloud.npz --exposure 0.5 -o darker.png
 pip install cloudyview
 ```
 
-`witness` and `behold` need a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
+`glimpse` and `behold` need a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
 elsewhere). The soar shader and the ocean and city tiles ship inside the
 package (`cloudyview/soar/`); the web app reaches the same files through
 symlinks under `web/soar/`, so the browser and the Python host compile one
@@ -186,7 +186,7 @@ cam = cv.Camera(position=(0, -0.8, -0.95),  # relative coords, ±1 = domain edge
                 fov=100)                    # horizontal field of view
 
 albedo = cv.peek(field)                           # (ny, nx) two-stream visual albedo
-img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
+img = cv.glimpse(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
 
 view = cv.behold(field, camera=cam, spp=1024)          # a RadianceImage
 view.save("view.npz")                                  # cv.load_radiance reads it
@@ -200,15 +200,15 @@ Notes:
 
 - Render functions never write files; use `cv.save_image` or matplotlib for
   output.
-- `cv.witness(...)` drives soar's WGSL ray marcher through wgpu,
+- `cv.glimpse(...)` drives soar's WGSL ray marcher through wgpu,
   and `cv.behold(...)` the path tracer.
 - Library code raises exceptions and is quiet by default
   (`verbose=True` restores the CLI-style diagnostics).
-- The functions `cv.peek` / `cv.witness` / `cv.behold` shadow the
+- The functions `cv.peek` / `cv.glimpse` / `cv.behold` shadow the
   same-named submodules on the package namespace; the modules remain
-  importable directly (e.g. `from cloudyview.witness import NestedLevel`).
+  importable directly (e.g. `from cloudyview.glimpse import NestedLevel`).
 - A finer field nested inside a coarser one renders as
-  `cv.witness(field, camera, nest=fine_field)`.
+  `cv.glimpse(field, camera, nest=fine_field)`.
 - `cloudyview.image.read_metadata("still.png")` returns what soar embedded
   in a still: the source file, camera, sun and the command that reproduces
   it.
@@ -228,7 +228,7 @@ override flags: `--group`, `--liquid-water-var`, `--liquid-water-group`,
 `--ice-water-var`, `--ice-water-group`, `--coords-group`,
 `--x-coord`/`--y-coord`/`--z-coord`, and `--x-dim`/`--y-dim`/`--z-dim`.
 Physical x/y/z coordinates are always required (index axes are not enough:
-optical depth and rendering depend on grid spacing). See `witness --help`
+optical depth and rendering depend on grid spacing). See `glimpse --help`
 for the rules and example patterns.
 
 ## Coordinate System
@@ -256,23 +256,23 @@ Elevation angles are measured from the horizon:
 peek my_cloud_data.nc
 
 # 2. Fast volumetric render
-witness my_cloud_data.nc
+glimpse my_cloud_data.nc
 
 # 3. Path-traced render
 behold my_cloud_data.nc --spp 1024 --output ./renders
 ```
 
-### Witness Examples
+### Glimpse Examples
 
 ```bash
 # Default render
-witness cloud.nc
+glimpse cloud.nc
 
 # Soar's max capture tier, custom camera
-witness cloud.nc --quality max --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
+glimpse cloud.nc --quality max --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
 
 # Custom size (default 600x400)
-witness cloud.nc --size 1200 800
+glimpse cloud.nc --size 1200 800
 ```
 
 ### Behold Examples
@@ -291,9 +291,9 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ## Where things are
 
 - `cloudyview/` is the Python package: loading (`field.py`, `io.py`), the
-  three renderers (`peek.py`, `witness.py`, `behold.py`) and `track.py`,
+  three renderers (`peek.py`, `glimpse.py`, `behold.py`) and `track.py`,
   which renders a recorded flight (`soar TRACK.json`).
-- `cloudyview/soar/` is the renderer that `witness` and the browser share:
+- `cloudyview/soar/` is the renderer that `glimpse` and the browser share:
   the WGSL shader (`shader/`), its surface tiles, and the Python host that
   drives it through wgpu.
 - `web/soar/` is the browser app.
@@ -304,7 +304,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ### Visualizations
 
 - **Peek**: 2D column optical depth visualization
-- **Witness**: Fast volumetric ray marching with multi-scattering
+- **Glimpse**: Fast volumetric ray marching with multi-scattering
 - **Behold**: Monte Carlo path tracing, in physical radiance
 
 ### Data Handling
@@ -314,7 +314,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - Support for both liquid and ice water phases
 - Works with different coordinate systems
 - Uneven vertical levels: `peek` and `behold` place them where they are;
-  `witness` and Soar space them evenly
+  `glimpse` and Soar space them evenly
 
 ### Radiative Transfer (Behold)
 
@@ -339,7 +339,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - `matplotlib>=3.3`: 2D plotting
 - `xarray>=0.18`: NetCDF file handling with labeled arrays
 - `netCDF4>=1.5`: NetCDF4 file support
-- `wgpu>=0.30`: WebGPU for witness and behold (needs a GPU at run time)
+- `wgpu>=0.30`: WebGPU for glimpse and behold (needs a GPU at run time)
 
 ## Scattering tables
 

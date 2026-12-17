@@ -1,22 +1,23 @@
 #!/usr/bin/env python
-"""witness: a still image of a cloud field, ray-marched on the GPU.
+"""glimpse: a still image of a cloud field, ray-marched on the GPU.
 
 Library:
     import cloudyview as cv
-    image = cv.witness(cv.load("cloud.nc"), cv.Camera(azimuth=30))
+    image = cv.glimpse(cv.load("cloud.nc"), cv.Camera(azimuth=30))
 
 Command line:
-    witness cloud.nc [--quality high] [--size W H] ...
+    glimpse cloud.nc [--quality high] [--size W H] ...
 
-witness prepares a field and a camera for soar's shader and runs it through
+glimpse prepares a field and a camera for soar's shader and runs it through
 wgpu (soar/renderer.py). The browser app runs the same shader files, so a
-witness image is the picture soar shows. Rendering needs a GPU; there is no
-CPU path.
+glimpse image is the picture soar shows. Rendering needs a GPU; there is no
+CPU path. glimpse was called witness until the light-baked renderer
+(witness.py) took that name.
 
 The layers, from the top:
     cli()            parses the command line
-    main()           loads the field, calls witness(), saves the PNG
-    witness()        a CloudField and a Camera -> an image
+    main()           loads the field, calls glimpse(), saves the PNG
+    glimpse()        a CloudField and a Camera -> an image
     render_nested()  extinction levels and a camera in metres -> an image
 
 Coordinates are meteorological: +x east, +y north, +z up.
@@ -79,7 +80,7 @@ from .soar.uniforms import (
     camera_world_origin,
 )
 
-__all__ = ["witness", "render_nested", "tone_map", "NestedLevel",
+__all__ = ["glimpse", "render_nested", "tone_map", "NestedLevel",
            "crop_empty_z", "main", "cli"]
 
 # The image size when none is given, in pixels (width, height).
@@ -283,13 +284,13 @@ def render_nested(
     """Render one or two extinction levels, finest first, from a camera
     position in absolute metres.
 
-    This is the entry below witness(): the caller has already turned its
+    This is the entry below glimpse(): the caller has already turned its
     fields into NestedLevels and placed the camera. The keywords are
-    witness()'s, where they are described; `image_size` and `fov_degrees`
+    glimpse()'s, where they are described; `image_size` and `fov_degrees`
     are its `size` and its camera's `fov`, and `step_voxel_factor` is the
     march step in units of the smallest voxel when no `quality` sets it.
 
-    `city_roof_density` is the one keyword witness() does not have: the
+    `city_roof_density` is the one keyword glimpse() does not have: the
     city's roof clutter, which otherwise comes from `quality`'s tier, or is
     1 (the density the roofs were tuned at) with no tier. It is for a still
     that wants a tier's roofs at its own number of passes, which `quality`
@@ -529,7 +530,7 @@ def _field_level(field: CloudField, name: str, verbose: bool = False) -> NestedL
                        z=level_z)
 
 
-def witness(
+def glimpse(
     field: CloudField,
     camera: Optional[Camera] = None,
     *,
@@ -670,12 +671,12 @@ def witness(
 
 def main(filename: str, output: str = None, *, nest_group: str = None,
          custom_size: tuple = None, **options) -> None:
-    """What the `witness` command does with its parsed arguments: load the
-    field, render it, and save `witness_<input-stem>.png` in `output`.
+    """What the `glimpse` command does with its parsed arguments: load the
+    field, render it, and save `glimpse_<input-stem>.png` in `output`.
 
     `options` are the other arguments, under the names the library uses:
     camera_position, camera_azimuth, camera_elevation and camera_fov for the
-    Camera; load()'s keywords (cli.LOAD_KEYWORDS); and witness()'s keywords.
+    Camera; load()'s keywords (cli.LOAD_KEYWORDS); and glimpse()'s keywords.
     One that is None was not given on the command line and is left out, so
     that the library's default applies.
 
@@ -686,7 +687,7 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
 
     Exits with status 1 on any error.
     """
-    print(f"CloudyView Witness: Loading {filename}")
+    print(f"CloudyView Glimpse: Loading {filename}")
     start_time = time.perf_counter()
 
     options = {k: v for k, v in options.items() if v is not None}
@@ -696,7 +697,7 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
                      if "camera_" + k in options}
     if custom_size:
         options["size"] = tuple(custom_size)
-    # What is left in `options` are witness() keywords.
+    # What is left in `options` are glimpse() keywords.
 
     try:
         if nest_group and "ice" in load_kwargs:
@@ -742,12 +743,12 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
                     f"Could not load the nest field from group '{nest_group}' "
                     f"of {filename}: {exc}") from exc
 
-        image = witness(field, camera=Camera(**camera_kwargs), nest=nest,
+        image = glimpse(field, camera=Camera(**camera_kwargs), nest=nest,
                         verbose=True, **options)
 
         output_dir = Path(output) if output else Path(".")
         output_dir.mkdir(parents=True, exist_ok=True)
-        output_file = output_dir / f"witness_{Path(filename).stem}.png"
+        output_file = output_dir / f"glimpse_{Path(filename).stem}.png"
 
         from .image import save_image
         save_image(image, str(output_file))
@@ -765,18 +766,18 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
 
 
 def cli():
-    """Command-line interface for witness.py"""
+    """Command-line interface for glimpse.py"""
     parser = argparse.ArgumentParser(
-        prog="witness",
+        prog="glimpse",
         description="Interactive-style volumetric cloud rendering with fast ray marching.",
         formatter_class=CloudyViewHelpFormatter,
         epilog=dedent(
             f"""
-            What `witness` does:
+            What `glimpse` does:
               1. Loads a 3D cloud field from NetCDF.
               2. Converts liquid water and optional ice water to extinction.
               3. Ray-marches the volume with single- and multi-scattering approximations.
-              4. Writes one tone-mapped PNG named `witness_<input-stem>.png`.
+              4. Writes one tone-mapped PNG named `glimpse_<input-stem>.png`.
 
             Input requirements:
               - A liquid water array is required; an ice water array is optional.
@@ -811,19 +812,19 @@ def cli():
               Relative camera coordinates resolve against the outer domain.
 
             Dependencies:
-              `witness --help` works without a GPU. Rendering needs one: this drives
+              `glimpse --help` works without a GPU. Rendering needs one: this drives
               the same WGSL shader the browser app runs, through wgpu, so there is a
               single renderer core rather than a CPU copy that drifts from it.
 
             {DATA_SELECTION_HELP}
 
             Examples:
-              witness cloud.nc
-              witness cloud.nc --quality max --output renders
-              witness cloud.nc --size 1200 800 --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
-              witness cloud.nc --group /physics/clouds --liquid-water-var QCLOUD --ice-water-var QICE
-              witness cloud.nc --nest-group /nest --white-point 15 --gamma 1.66 --haze 1.0 --periodic
-              witness custom.nc --liquid-water-group /state/liquid --ice-water-group /state/ice --coords-group /grid --x-dim ni --y-dim nj --z-dim nk --x-coord xh --y-coord yh --z-coord zh
+              glimpse cloud.nc
+              glimpse cloud.nc --quality max --output renders
+              glimpse cloud.nc --size 1200 800 --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
+              glimpse cloud.nc --group /physics/clouds --liquid-water-var QCLOUD --ice-water-var QICE
+              glimpse cloud.nc --nest-group /nest --white-point 15 --gamma 1.66 --haze 1.0 --periodic
+              glimpse custom.nc --liquid-water-group /state/liquid --ice-water-group /state/ice --coords-group /grid --x-dim ni --y-dim nj --z-dim nk --x-coord xh --y-coord yh --z-coord zh
             """
         ),
     )

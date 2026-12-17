@@ -2,7 +2,7 @@
 
 The browser builds the height table the shaders read (bindings 9 and 10)
 itself, from the levels the loader or the demo hands it; the two hosts must
-build the same bytes, or a field flown in soar and rendered by witness would
+build the same bytes, or a field flown in soar and rendered by glimpse would
 put its cloud at different heights. No GPU. Skips without node.
 """
 

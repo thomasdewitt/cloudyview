@@ -1,7 +1,7 @@
 """The Python host builds and uploads a field without whole-field copies.
 
 Rendering the fine utah-convection demo (2048 x 2048 x 495, liquid and ice)
-from Python ran out of memory past 32 GB (2026-11-09): witness._field_level
+from Python ran out of memory past 32 GB (2026-11-09): glimpse._field_level
 built the whole field's extinction (five field-sized float32 arrays alive at
 the liquid + ice sum), copied it to float64, then copied the occupied band;
 the upload made a whole-field fp16 copy and a tobytes() twin of it. Now the
@@ -26,7 +26,7 @@ from cloudyview.soar.renderer import SoarRenderer
 from cloudyview.field import CloudField
 
 # The module, not the function the package re-exports under the same name.
-witness = importlib.import_module("cloudyview.witness")
+glimpse = importlib.import_module("cloudyview.glimpse")
 
 
 def _field(nx=24, ny=20, nz=40, ice=True, seed=3, z_dtype=np.float32):
@@ -46,20 +46,20 @@ def _field(nx=24, ny=20, nz=40, ice=True, seed=3, z_dtype=np.float32):
 def _old_field_level_sigma(field, multiplier):
     """The whole-field construction this replaced, verbatim in effect."""
     iwc = field.iwc
-    if iwc is not None and float(np.max(iwc)) < witness.ICE_NEGLIGIBLE_G_KG:
+    if iwc is not None and float(np.max(iwc)) < glimpse.ICE_NEGLIGIBLE_G_KG:
         iwc = None
     sigma = optical_depth.compute_extinction_field(
-        field.lwc, field.z, re=witness.RE_LIQUID_UM, iwc=iwc,
-        re_ice=witness.RE_ICE_UM)
+        field.lwc, field.z, re=glimpse.RE_LIQUID_UM, iwc=iwc,
+        re_ice=glimpse.RE_ICE_UM)
     sigma = np.ascontiguousarray(sigma * multiplier, dtype=np.float64)
-    sigma, z_crop, (lo, hi) = witness.crop_empty_z(sigma, field.z)
+    sigma, z_crop, (lo, hi) = glimpse.crop_empty_z(sigma, field.z)
     return np.ascontiguousarray(sigma)
 
 
 @pytest.fixture
 def multiplier(monkeypatch):
     m = 1.7
-    monkeypatch.setattr(witness, "EXTINCTION_MULTIPLIER", m)
+    monkeypatch.setattr(glimpse, "EXTINCTION_MULTIPLIER", m)
     return m
 
 
@@ -68,9 +68,9 @@ def multiplier(monkeypatch):
 def test_the_band_is_the_old_whole_field_result_bit_for_bit(
         monkeypatch, multiplier, ice, z_dtype):
     # Slabs of 2-3 x-rows, so the tiling is exercised many times over.
-    monkeypatch.setattr(witness, "_SLAB_VOXELS", 1000)
+    monkeypatch.setattr(glimpse, "_SLAB_VOXELS", 1000)
     field = _field(ice=ice, z_dtype=z_dtype)
-    level = witness._field_level(field, "single")
+    level = glimpse._field_level(field, "single")
     old = _old_field_level_sigma(field, multiplier)
     assert level.sigma.shape == old.shape
     assert old.shape[2] < field.lwc.shape[2]          # it did crop
@@ -82,20 +82,20 @@ def test_the_band_is_the_old_whole_field_result_bit_for_bit(
 
 
 def test_negligible_ice_is_still_dropped(monkeypatch, multiplier):
-    monkeypatch.setattr(witness, "_SLAB_VOXELS", 1000)
+    monkeypatch.setattr(glimpse, "_SLAB_VOXELS", 1000)
     field = _field()
-    field.iwc[...] = witness.ICE_NEGLIGIBLE_G_KG * 0.5
-    level = witness._field_level(field, "single")
+    field.iwc[...] = glimpse.ICE_NEGLIGIBLE_G_KG * 0.5
+    level = glimpse._field_level(field, "single")
     assert np.array_equal(level.sigma.astype(np.float64),
                           _old_field_level_sigma(field, multiplier))
 
 
 def test_the_peak_is_a_band_not_five_fields(monkeypatch):
-    monkeypatch.setattr(witness, "_SLAB_VOXELS", 4000)
+    monkeypatch.setattr(glimpse, "_SLAB_VOXELS", 4000)
     field = _field(nx=96, ny=64, nz=60)
     tracemalloc.start()
     try:
-        level = witness._field_level(field, "single")
+        level = glimpse._field_level(field, "single")
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
