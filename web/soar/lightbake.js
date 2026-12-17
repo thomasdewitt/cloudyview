@@ -1125,7 +1125,10 @@ export class LightBaker {
                          seconds: (performance.now() - tStart) / 1000 });
           if (stopped()) stop();
           // The batch to the budget: more dispatches, or fewer events in
-          // each where one alone is over it. Neither changes a photon.
+          // each where one alone is over it. Neither is meant to change a
+          // photon, but on congestus the result does depend on the
+          // dispatches a batch, so on when lanes are packed; cause not
+          // found (benchmarking/2026-12-17-browser-lighting/results.md).
           perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
                                                    Math.max(took, 1e-4)), 1), 4096);
           if (firstBatch) roundSubmit = perSubmit;

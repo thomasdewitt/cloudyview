@@ -135,3 +135,24 @@ without end. Both are now ended by closeAllocations (gpu.js) with a
 sentence in the sun screen; checked in the page on dycoms by making one
 allocation oversize (a validation error takes the same path), not by
 filling the card.
+
+## 2026-12-17 (Opus 5.5) — Walk-back: batching does move photons on congestus
+
+The round-start section above says "Batching moves no photon", from
+test_witness_browser staying equal to the bit. Cirrus found otherwise the
+same day, in Python on congestus at 16,777,216 photons with the old loop
+and the dispatches a batch pinned: 4096 twice gave the same light (bar the
+header's timing); 1 against 4096 differed in 8 arrays, 0.7 % of the sun
+grid's values, by noise-sized amounts (a cell's relative difference up to
+0.33 where it is noisy; the profile by up to 2e-4). DYCOMS came out the
+same either way. So the bake's result depends on when lanes are packed
+(lb_pack, decided per batch), against the head of lightbake.wgsl. Cirrus
+ruled out: lb_pack copying part of a lane, a photon's stream (it starts
+from the photon's own number), private state, and the level tally (keyed
+by the photon's number). Cause not found.
+
+What the browser shows: test_witness_browser's "few lanes" case packs
+(8192 lanes) and stays equal to the bit between the hosts, whose batches
+are sized by their own timings. So equality there holds for those cases,
+not in general, and the timings above are of a walk whose result moved a
+little with the change of rule.
