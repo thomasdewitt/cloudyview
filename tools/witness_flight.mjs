@@ -15,12 +15,17 @@
 // with the live loop held off, each draw fenced by onSubmittedWorkDone: the
 // median of SAMPLES draws after WARMUP. Headless Chrome cannot fence a frame
 // that touched the canvas, so the live loop's frames are not timed here.
-// Nor does headless Chrome hold the live loop back to the GPU's pace: the
-// loop submits a frame each animation frame and the GPU falls behind (on
-// congestus over the water, 97 s behind after 7 minutes). The loop's counts
-// printed beside the timing (frames submitted while moving, samples a pixel
-// at rest) are therefore the page's, not the GPU's; the pictures are read
-// from the canvas, which waits for the GPU to reach the frame.
+// Nor does headless Chrome hold the live loop back to the GPU's pace, as a
+// window's swap chain does: headless, the loop submits a frame each
+// animation frame and the GPU falls behind (on congestus over the water,
+// 97 s behind after 7 minutes). In a window the backlog does not happen (a
+// headed Chromium at 1560x888, high: a fence takes 2 to 3 frames; the
+// opening view flies at 34 frames a second, the water at 7.8), so soar needs
+// no cap of its own on the frames in flight. The loop's counts printed
+// beside the timing here (frames submitted while moving, samples a pixel at
+// rest) are headless Chrome's, not the GPU's, and the moving picture shows
+// less motion a frame than a window would; the pictures are read from the
+// canvas, which waits for the GPU to reach the frame.
 //
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
