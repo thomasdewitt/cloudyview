@@ -290,6 +290,9 @@ export async function openTab(cdpPort) {
     { expression, awaitPromise: true, returnByValue: true, userGesture: true });
   const tab = {
     send,
+    /** Call `f` with every event (a CDP message with a method); returns
+     *  the call that stops it. */
+    onEvent,
     /** One evaluate, within `timeoutMs` (EVAL_DEADLINE_MS unless the
      *  caller says otherwise): a page wedged mid-evaluate (a stuck GPU
      *  readback) does not hold the tool until the socket closes. */

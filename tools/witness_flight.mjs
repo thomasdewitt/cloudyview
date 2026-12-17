@@ -4,7 +4,7 @@
 //
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
-//       [--out DIR]
+//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -14,12 +14,20 @@
 // with the motion guide) drawn into an offscreen target of the window's size
 // with the live loop held off, each draw fenced by onSubmittedWorkDone: the
 // median of SAMPLES draws after WARMUP. Headless Chrome cannot fence a frame
-// that touched the canvas, so the live loop's frames are not timed here;
-// the live loop's rate over a stretch of flight is printed beside it.
+// that touched the canvas, so the live loop's frames are not timed here.
+// Nor does headless Chrome hold the live loop back to the GPU's pace: the
+// loop submits a frame each animation frame and the GPU falls behind (on
+// congestus over the water, 97 s behind after 7 minutes). The loop's counts
+// printed beside the timing (frames submitted while moving, samples a pixel
+// at rest) are therefore the page's, not the GPU's; the pictures are read
+// from the canvas, which waits for the GPU to reach the frame.
 //
-// --out writes rest.png (parked for REST_S at --tier) and moving.png (W held
-// for MOVE_S, taken while still moving). Exit 0; 1 when witness does not
-// come up; 2 when it cannot run.
+// --camera puts the camera there (m, degrees) before anything is measured;
+// else the demo's opening view. --out writes rest.png (parked for REST_S at
+// --tier) and moving.png (W held for MOVE_S, taken while still moving): the
+// canvas as drawn, read in the page (headless Chrome's own screenshot does
+// not see a WebGPU canvas). Exit 0; 1 when witness does not come up; 2 when
+// it cannot run.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +46,7 @@ const [W, H] = option("--size", "1920x1080").split("x").map(Number);
 const floor = option("--floor", "sea");
 const tier = option("--tier", "high");
 const outDir = option("--out", null);
+const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
 const WARMUP = 3;
 const SAMPLES = 15;
 const REST_S = 8;
@@ -51,6 +60,11 @@ if (!demosDir || !demo) {
 if (outDir) mkdirSync(outDir, { recursive: true });
 
 const sleep = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+// The canvas as last drawn, read right after a frame.
+const canvasPng = async () => Buffer.from((await tab.eval(`(async () => {
+  await new Promise((ok) => requestAnimationFrame(ok));
+  return document.querySelector("canvas").toDataURL("image/png"); })()`))
+  .split(",")[1], "base64");
 const server = await serveTree(webDir, { mounts: { "/soar/demos": demosDir } });
 let tab = null;
 const done = async (code) => { await tab?.close(); server.close(); process.exit(code); };
@@ -100,42 +114,42 @@ try {
   console.log(`witness up after ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
               `(${await tab.eval(`window.soar.renderer.rendererKind`)})`);
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
+  if (cameraAt) {
+    const [x, y, z, az, el] = cameraAt;
+    await tab.eval(`(() => { const c = window.soar.camera;
+      c.position[0] = ${x}; c.position[1] = ${y}; c.position[2] = ${z};
+      c.azimuth = ${az}; c.elevation = ${el};
+      window.soar._wake("witness_flight"); return true; })()`);
+  }
   await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
 
   // At rest: the accumulation and the exposure settle.
   await sleep(REST_S);
   const rest = await tab.eval(`(() => { const s = window.soar;
-    return { exposure: s.exposure,
+    return { exposure: s.exposure, spp: s.renderer.accumCount,
              camera: s.camera.position.map((v) => +v.toFixed(1)),
              azimuth: s.camera.azimuth, elevation: s.camera.elevation }; })()`);
-  console.log(`at rest (${tier}): exposure ${rest.exposure.toFixed(3)}; camera ` +
+  console.log(`at rest (${tier}): ${rest.spp} samples a pixel submitted in ${REST_S} s; ` +
+              `exposure ${rest.exposure.toFixed(3)}; camera ` +
               `${rest.camera.join(", ")} az ${rest.azimuth.toFixed(1)} el ` +
               `${rest.elevation.toFixed(1)}`);
-  if (outDir) {
-    const shot = await tab.send("Page.captureScreenshot", { format: "png" });
-    writeFileSync(join(outDir, "rest.png"), Buffer.from(shot.data, "base64"));
-  }
+  if (outDir) writeFileSync(join(outDir, "rest.png"), await canvasPng());
 
   // In motion: W held. The live loop's rate over the stretch.
   const moving = await tab.eval(`(async () => { const s = window.soar;
-    let frames = 0;
-    let on = true;
-    const count = () => { if (!on) return; frames += 1; requestAnimationFrame(count); };
-    requestAnimationFrame(count);
     s.camera.keys.add("w");
     s._wake("witness_flight");
+    const f0 = s.frameIndex;
     const t = performance.now();
     await new Promise((ok) => setTimeout(ok, ${MOVE_S * 1000}));
-    on = false;
-    return { frames, seconds: (performance.now() - t) / 1000 }; })()`);
-  if (outDir) {
-    const shot = await tab.send("Page.captureScreenshot", { format: "png" });
-    writeFileSync(join(outDir, "moving.png"), Buffer.from(shot.data, "base64"));
-  }
+    return { frames: s.frameIndex - f0, seconds: (performance.now() - t) / 1000,
+             tier: s.renderer.qualityTier,
+             renderScale: s.renderer.renderScale }; })()`);
+  if (outDir) writeFileSync(join(outDir, "moving.png"), await canvasPng());
   await tab.eval(`window.soar.camera.keys.delete("w"); true`);
-  console.log(`in motion: ${moving.frames} animation frames in ` +
-              `${moving.seconds.toFixed(2)} s (` +
-              `${(1000 * moving.seconds / Math.max(moving.frames, 1)).toFixed(1)} ms each)`);
+  console.log(`in motion: the live loop submitted ${moving.frames} frames in ` +
+              `${moving.seconds.toFixed(2)} s at ${moving.tier}, render scale ` +
+              `${moving.renderScale} (the page's pace, not the GPU's)`);
 
   // witness's sample alone, at the window's size, fenced.
   const timing = await tab.eval(`(async () => {
