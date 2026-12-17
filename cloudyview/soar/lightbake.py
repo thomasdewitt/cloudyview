@@ -40,7 +40,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .. import atmosphere, scattering
+from .. import atmosphere, levels, scattering
 from . import shader
 from .bricks import BrickBuilder
 from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
@@ -105,26 +105,33 @@ SOURCES = ("sun", "sky")
 FORMAT = 1
 
 
-def field_fingerprint_start(shape, bmin, bmax, periodic: bool):
-    """The hash a field's fingerprint grows from: its shape, box and
-    tiling. FieldOnDevice adds the field's bytes as it uploads them."""
+def field_fingerprint_start(shape, bmin, bmax, periodic: bool,
+                            z_levels=None):
+    """The hash a field's fingerprint grows from: its shape, box, tiling
+    and, where they are uneven, its levels' heights. FieldOnDevice adds the
+    field's bytes as it uploads them."""
     h = hashlib.sha256()
-    h.update(json.dumps({"shape": [int(v) for v in shape],
-                         "bmin": [float(v) for v in bmin],
-                         "bmax": [float(v) for v in bmax],
-                         "periodic": bool(periodic)},
-                        sort_keys=True).encode())
+    key = {"shape": [int(v) for v in shape],
+           "bmin": [float(v) for v in bmin],
+           "bmax": [float(v) for v in bmax],
+           "periodic": bool(periodic)}
+    if z_levels is not None:
+        key["z_levels"] = [float(v) for v in z_levels]
+    h.update(json.dumps(key, sort_keys=True).encode())
     return h
 
 
 class FieldOnDevice:
     """A field on the GPU as the bake and the march read it: the extinction
-    in half precision, the ice's share in eight bits, the box. Its
-    fingerprint is a hash of exactly those, taken as they are uploaded."""
+    in half precision, the ice's share in eight bits, the box, and the
+    levels' heights (`z_levels`, levels.py; None, or levels evenly spaced,
+    for levels even over the box). Its fingerprint is a hash of exactly
+    those, taken as they are uploaded."""
 
     def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
                  bmax: Sequence[float], periodic: bool,
-                 ice_fraction: Optional[np.ndarray] = None, device=None):
+                 ice_fraction: Optional[np.ndarray] = None,
+                 z_levels: Optional[Sequence[float]] = None, device=None):
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -148,8 +155,17 @@ class FieldOnDevice:
         if max(self.shape) > limit:
             raise ValueError(f"Volume {nx}x{ny}x{nz} exceeds this device's "
                              f"3D texture limit of {limit} on one axis.")
+        # Uneven levels are read at their own heights (UNEVEN_LEVELS): the
+        # bake's and the march's cells are groups of levels, as tall as the
+        # levels make them.
+        self.z_levels = None
+        if z_levels is not None:
+            z = levels.check_box(z_levels, self.bmin[2], self.bmax[2], nz)
+            if levels.uneven(z):
+                self.z_levels = z
+        self.uneven = self.z_levels is not None
         digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
-                                         self.periodic)
+                                         self.periodic, self.z_levels)
         self.vol_tex = d.create_texture(
             size=(nz, ny, nx), dimension="3d", format="r16float",
             usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
@@ -189,6 +205,10 @@ class FieldOnDevice:
         self.fingerprint = digest.hexdigest()
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))
+        # What the march's steps are counted in: the smallest voxel side, on
+        # uneven levels the horizontal one (lightmarch.wgsl lm_step_at
+        # shortens the steps where the levels are closer than that).
+        self.step_voxel = min(self.voxel[:2] if self.uneven else self.voxel)
 
         linear = {"mag_filter": "linear", "min_filter": "linear"}
         self.clamp_sampler = d.create_sampler(
@@ -203,11 +223,18 @@ class FieldOnDevice:
                                      np.zeros(1, np.float16), 2)
         self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
                                      np.zeros(4, np.float16), 8)
-        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): read
-        # only under UNEVEN_LEVELS, which these programs are not compiled
-        # with yet, so 1x1 stand-ins.
+        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): the
+        # field's when its levels are uneven, else a 1x1 stand-in, as for the
+        # nest's, which these programs never have.
         self.dummy_table = self.texture((1, 1, 1), "2d", "rgba32float",
                                         np.zeros(4, np.float32), 16)
+        self.level_table = self.dummy_table
+        if self.uneven:
+            table = levels.height_table(self.z_levels)
+            rows, width = table.shape[:2]
+            self.level_table = self.texture((width, rows, 1), "2d",
+                                            "rgba32float", table.tobytes(),
+                                            width * 16)
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
         # Group 0 as uniforms.wgsl declares it.
@@ -254,6 +281,16 @@ class FieldOnDevice:
                           dt_view=0.5 * small, dt_light=0.5 * small,
                           periodic=self.periodic, ocean_enabled=False)
 
+    def cell_faces_z(self, per: int, count: int) -> np.ndarray:
+        """The heights of the z faces of `count` cells of `per` levels
+        (count + 1,): on uneven levels the edges between layers
+        (volume.wgsl level_cell_face_z), the last perhaps past the box's
+        top."""
+        k = np.arange(count + 1)
+        if self.uneven:
+            return levels.height_at(self.z_levels, k * per - 0.5)
+        return self.bmin[2] + k * (self.voxel[2] * per)
+
     def write_uniforms(self, sun_azimuth: float, sun_elevation: float,
                        view: Optional[ViewState] = None) -> None:
         if view is None:
@@ -284,7 +321,7 @@ class FieldOnDevice:
                                             ).create_view()},
                 {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
                                             ).create_view()},
-                {"binding": 9, "resource": self.dummy_table.create_view()},
+                {"binding": 9, "resource": self.level_table.create_view()},
                 {"binding": 10, "resource": self.dummy_table.create_view()},
             ])
 
@@ -482,7 +519,7 @@ class LightBaker:
         self.cell_size = tuple(v * c for v in f.voxel)
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightbake.wgsl"),
-            periodic=f.periodic, nested=False))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
 
         vis = wgpu.ShaderStage.COMPUTE
         uni = {"type": "uniform"}
@@ -598,26 +635,39 @@ class LightBaker:
         for k, n in enumerate(self.cell_dims):
             lo = f.bmin[k] + np.arange(n) * self.cell_size[k]
             hi = np.minimum(lo + self.cell_size[k], f.bmax[k])
+            if k == 2 and f.uneven:
+                faces = f.cell_faces_z(self.cell_voxels, n)
+                lo, hi = faces[:-1], np.minimum(faces[1:], f.bmax[2])
             lengths.append(hi - lo)
         return (lengths[0][:, None, None] * lengths[1][None, :, None]
                 * lengths[2][None, None, :])
 
     def _grid_clear(self, dims, cell, lo, dz) -> np.ndarray:
         """The clear volume of each of the air's grid cells (m^3), dims:
-        a cell of the box with cloud (majorant above 0) is taken out of the
-        grid cell its centre is in, whole, as lb_flush leaves its tally out
-        of the grid."""
+        its volume less its overlap with the cells of the box that have
+        cloud (majorant above 0), which add nothing to the grid; the rest
+        of the air's light is tallied where it was flown (lb_profile)."""
         f = self.field
-        clear = np.full(dims, cell[0] * cell[1] * dz)
-        cloudy = np.nonzero(self.majorants() > 0)
-        centre = [f.bmin[k] + (cloudy[k] + 0.5) * self.cell_size[k]
-                  for k in range(3)]
-        g = [np.floor((centre[k] - lo[k]) / cell[k]).astype(np.int64)
-             % dims[k] for k in range(2)]
-        g.append(np.floor(centre[2] / dz).astype(np.int64))
-        keep = (g[2] >= 0) & (g[2] < dims[2])
-        np.subtract.at(clear, (g[0][keep], g[1][keep], g[2][keep]),
-                       self.cell_volumes()[cloudy][keep])
+        bounds = []
+        for k, n in enumerate(self.cell_dims):
+            a = f.bmin[k] + np.arange(n) * self.cell_size[k]
+            b = a + self.cell_size[k]
+            if k == 2 and f.uneven:
+                faces = f.cell_faces_z(self.cell_voxels, n)
+                a, b = faces[:-1], faces[1:]
+            bounds.append((a, np.minimum(b, f.bmax[k])))
+        edges = [lo[0] + np.arange(dims[0] + 1) * cell[0],
+                 lo[1] + np.arange(dims[1] + 1) * cell[1],
+                 np.arange(dims[2] + 1) * dz]
+        # Each axis's overlaps (m), cells by the grid's bins.
+        overlap = [np.clip(np.minimum(b[:, None], e[None, 1:])
+                           - np.maximum(a[:, None], e[None, :-1]), 0.0, None)
+                   for (a, b), e in zip(bounds, edges)]
+        cloudy = (self.majorants() > 0).astype(np.float32)
+        t = np.tensordot(cloudy, overlap[2].astype(np.float32), ([2], [0]))
+        t = np.tensordot(t.astype(np.float64), overlap[1], ([1], [0]))
+        t = np.tensordot(t, overlap[0], ([0], [0]))       # (gz, gy, gx)
+        clear = cell[0] * cell[1] * dz - t.transpose(2, 1, 0)
         return np.maximum(clear, 0.0)
 
     def _shadow_area(self, d: np.ndarray) -> float:
@@ -786,7 +836,9 @@ class LightBaker:
         if area["sun"] <= 0:
             raise ValueError("the sun casts no shadow of the box")
         volumes = self.cell_volumes()
-        cell_volume = float(np.prod(self.cell_size))
+        # The tally's headroom is set by the largest cell.
+        cell_volume = (float(volumes.max()) if f.uneven
+                       else float(np.prod(self.cell_size)))
 
         p = self._params()
         ints = p.view(np.uint32)

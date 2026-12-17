@@ -110,10 +110,11 @@
 // angle; lb_dir_bin). The haze scatters mostly forward, so the march needs
 // where the light comes from and not only how much there is. In lb_level,
 // in LB_LEVEL_COPIES copies to spread the atomics; the host sums them. A
-// cell's tally adds to the level of the cell's centre, in the bin of the
-// direction the photon has as it leaves the cell (one direction for the
-// whole of its stay there: exact in clear cells, where a photon scatters
-// seldom); every other stretch is cut at the levels' bounds. The same
+// cell with cloud adds its tally to the level of the cell's centre, in the
+// bin of the direction the photon has as it leaves the cell; every stretch
+// outside the cells with cloud is cut at the levels' bounds. (A cell on
+// uneven levels may be taller than several levels: one at the centre
+// would put a clear cell's light at the wrong height.) The same
 // buffer counts the weight that leaves by the top, that reaches the floor
 // and that is let go at the period's wall, for the host's check that the
 // energy adds up.
@@ -124,10 +125,10 @@
 // lb.grid_cell wide from lb.domain_lo, wrapped with the period, on the
 // profile's levels up to lb.grid_dims.z of them, in lb_level past the
 // profile's words. Every stretch the profile takes below the grid's top is
-// cut at the columns' bounds too, and a cell without cloud adds its tally
-// where its centre is. A cell with cloud adds none: the march reads its own
-// flux there, and the light in a cloud is not the clear air's beside it
-// (the host divides by each grid cell's clear volume).
+// cut at the columns' bounds too. A cell with cloud adds none: the march
+// reads its own flux there, and the light in a cloud is not the clear air's
+// beside it (the host divides by each grid cell's volume outside the cells
+// with cloud).
 
 struct LbParams {
     // Cells per field axis (x, y, z), and the events a lane takes in one
@@ -393,16 +394,19 @@ fn lb_flush(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
         lb_add(0u, cell, acc.x, rng);
         lb_add(1u, cell, acc.y, rng);
         lb_add(2u, cell, acc.z, rng);
-        if (lb.air_on != 0u && lb.levels > 0u) {
-            let centre = u.bmin.z + (f32(lb_unflat(cell).z) + 0.5) * lb.cell_size.z;
-            let k = i32(floor((centre - u.surface_z) / lb.level_dz));
+        if (lb.air_on != 0u && lb.levels > 0u && lb_majorant[cell] > 0.0) {
+            // A clear cell's stretches went to the profile as they were
+            // flown (lb_move).
+            let c = lb_unflat(cell);
+            var centre = u.bmin + (vec3<f32>(c) + 0.5) * lb.cell_size;
+            if (UNEVEN_LEVELS) {
+                centre.z = 0.5 * (level_cell_face_z(c.z, lb.cell_voxels)
+                                  + level_cell_face_z(c.z + 1, lb.cell_voxels));
+            }
+            let k = i32(floor((centre.z - u.surface_z) / lb.level_dz));
             if (k >= 0 && k < i32(lb.levels)) {
                 lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
                              acc, rng);
-            }
-            if (lb_majorant[cell] <= 0.0) {
-                lb_grid_add(u.bmin + (vec3<f32>(lb_unflat(cell)) + 0.5)
-                            * lb.cell_size, acc, rng);
             }
         }
     }
@@ -582,13 +586,13 @@ fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
 }
 
 // The photon moves `t` metres along its ray, tallied in its cell (in the box
-// and its cell is a single one) or in the profile alone; with air its weight
-// is the one at the stretch's middle.
+// and its cell is a single one), and in the profile unless that cell has
+// cloud; with air its weight is the one at the stretch's middle.
 fn lb_move(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>, t: f32,
            in_cell: bool) {
     if (lb.air_on != 0u) {
         (*ln).w = lb_weight_at(ln, (*ln).s + 0.5 * t, false);
-        if (!in_cell) {
+        if (!in_cell || lb_majorant[(*ln).cell] <= 0.0) {
             lb_profile(ln, rng, t);
         }
     }
@@ -598,12 +602,20 @@ fn lb_move(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>, t: f32,
     (*ln).s = (*ln).s + t;
 }
 
+// The cell p is in, unclamped: in a tiled field perhaps past the stored
+// grid's side.
+fn lb_cell_at(p: vec3<f32>) -> vec3<i32> {
+    var c = vec3<i32>(floor((p - u.bmin) / lb.cell_size));
+    if (UNEVEN_LEVELS) {
+        c.z = level_cell_z(p.z, lb.cell_voxels);
+    }
+    return c;
+}
+
 // The cell a point of the box (or of its faces, to rounding) is in.
 fn lb_cell_of(p: vec3<f32>) -> u32 {
     let dims = vec3<i32>(lb.cell_dims);
-    let c = clamp(vec3<i32>(floor((p - u.bmin) / lb.cell_size)),
-                  vec3<i32>(0), dims - vec3<i32>(1));
-    return lb_flat(c);
+    return lb_flat(clamp(lb_cell_at(p), vec3<i32>(0), dims - vec3<i32>(1)));
 }
 
 // The photon ends at the floor (`slot` LB_SLOT_FLOOR), by the top, or at the
@@ -624,12 +636,9 @@ fn lb_place(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
     // A point on a high face is in the last cell; a point of a tiled
     // field's top is in the box in x and y, and only rounding could put it
     // out of the grid.
-    let dims = vec3<i32>(lb.cell_dims);
-    let c = clamp(vec3<i32>(floor((p - u.bmin) / lb.cell_size)),
-                  vec3<i32>(0), dims - vec3<i32>(1));
     (*ln).pos = p;
     (*ln).dir = d;
-    (*ln).cell = lb_flat(c);
+    (*ln).cell = lb_cell_of(p);
     (*ln).tau = mc_exponential(rng);
     (*ln).mode = LB_FLY;
 }
@@ -883,6 +892,10 @@ fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
     let cs = lb.cell_size;
     var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * cs;
     var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * cs;
+    if (UNEVEN_LEVELS) {
+        lo.z = level_cell_face_z(c.z - k, lb.cell_voxels);
+        hi.z = level_cell_face_z(c.z + k + 1, lb.cell_voxels);
+    }
     lo.z = max(lo.z, u.bmin.z);
     hi.z = min(hi.z, u.bmax.z);
     if (!PERIODIC_DOMAIN) {
@@ -954,7 +967,7 @@ fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
     var next = c;
     next[axis] = c[axis] + select(-(k + 1), k + 1, d[axis] > 0.0);
     if (k > 0) {
-        let at = vec3<i32>(floor((p - u.bmin) / cs));
+        let at = lb_cell_at(p);
         for (var b = 0u; b < 3u; b = b + 1u) {
             if (b != axis) {
                 next[b] = clamp(at[b], c[b] - k, c[b] + k);

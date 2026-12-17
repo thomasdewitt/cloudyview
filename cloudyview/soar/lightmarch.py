@@ -199,7 +199,7 @@ class LightMarcher:
         self.liquid, self.ice = liquid, ice
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightmarch.wgsl"),
-            periodic=f.periodic, nested=False))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -438,7 +438,7 @@ class LightMarcher:
         ints[4:7] = self.baker.cell_dims
         ints[7] = seed
         p[8:11] = self.baker.cell_size
-        p[11] = step_voxels * min(f.voxel)
+        p[11] = step_voxels * f.step_voxel
         p[12:15] = light.sun_irradiance
         p[15] = self.flux_scale
         p[16:19] = 1.0 - np.asarray(self.liquid.coalbedo, np.float64)
@@ -459,7 +459,8 @@ class LightMarcher:
         ints[37] = 1 if beam_thinned else 0
         p[38] = scattering.PEAK_SHARE
         ints[39] = self.baker.cell_voxels // self.tau_divisor
-        p[40] = near_voxels * min(f.voxel)
+        ints[66] = self.baker.cell_voxels
+        p[40] = near_voxels * f.step_voxel
         air = light.air
         if air is not None:
             p[44:47] = air["rayleigh"]

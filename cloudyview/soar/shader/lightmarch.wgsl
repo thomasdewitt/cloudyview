@@ -154,12 +154,14 @@ struct LmParams {
     air_dz: f32,
     spare3: u32,
     // The air's grid: its low corner and extent in x and y (m, the
-    // period's), its top above the floor (m), whether there is one.
+    // period's), its top above the floor (m), whether there is one. The
+    // flux grid's cells' side in levels (the bake's cell_voxels), which on
+    // uneven levels says where they are in height. A spare.
     grid_lo: vec2<f32>,
     grid_extent: vec2<f32>,
     grid_top: f32,
     grid_on: u32,
-    spare4: u32,
+    cell_voxels: u32,
     spare5: u32,
 };
 
@@ -232,7 +234,11 @@ fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
 // The bake's flux at p (in the sun's units), trilinear between cell centres.
 fn lm_flux_at(p: vec3<f32>) -> vec3<f32> {
     let q = wrap_to_domain(p);
-    let g = (q - u.bmin) / lm_cells_extent();
+    var g = (q - u.bmin) / lm_cells_extent();
+    if (UNEVEN_LEVELS) {
+        g.z = (level_coord_z(q.z).x + 0.5)
+            / f32(lm.cell_dims.z * lm.cell_voxels);
+    }
     let uvw = vec3<f32>(g.z, g.y, g.x);
     return textureSampleLevel(lm_flux, lm_flux_samp, uvw, 0.0).rgb
          * lm.flux_scale;
@@ -250,8 +256,11 @@ fn lm_cells_extent() -> vec3<f32> {
 fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     let dims = vec3<i32>(lm.cell_dims);
-    let c = clamp(vec3<i32>(floor((q - u.bmin) / lm.cell_size)),
-                  vec3<i32>(0), dims - vec3<i32>(1));
+    var at = vec3<i32>(floor((q - u.bmin) / lm.cell_size));
+    if (UNEVEN_LEVELS) {
+        at.z = level_cell_z(q.z, lm.cell_voxels);
+    }
+    let c = clamp(at, vec3<i32>(0), dims - vec3<i32>(1));
     let m = lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
                         * lm.cell_dims.z + u32(c.z)];
     if (m > 0.0) {
@@ -260,6 +269,10 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let k = i32(-m);
     var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * lm.cell_size;
     var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * lm.cell_size;
+    if (UNEVEN_LEVELS) {
+        lo.z = level_cell_face_z(c.z - k, lm.cell_voxels);
+        hi.z = level_cell_face_z(c.z + k + 1, lm.cell_voxels);
+    }
     lo.z = max(lo.z, u.bmin.z);
     hi.z = min(hi.z, u.bmax.z);
     if (!PERIODIC_DOMAIN) {
@@ -273,12 +286,24 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 }
 
 // The optical depth from p along d to where d leaves the field (its top,
-// when tiled), by the midpoint rule on steps of lm.step, jumping past empty
-// cells: the field is linear between voxel centres, so a step that does not
-// cross a centre's plane is exact, and one that does nearly so. No step limit but the cap on the depth itself; a far
-// cloud shades as a near one does.
+// when tiled), by the midpoint rule on steps of lm_step_at, jumping past
+// empty cells: the field is linear between voxel centres, so a step that
+// does not cross a centre's plane is exact, and one that does nearly so. No
+// step limit but the cap on the depth itself; a far cloud shades as a near
+// one does.
 fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
     return lm_tau_to(p, d, MC_FAR);
+}
+
+// The march's step at p: lm.step, on uneven levels a multiple of the
+// horizontal voxel, shortened where the levels are closer together than
+// that, continuously in height (volume.wgsl level_steps, whose ratio to
+// the uniform block's step it takes).
+fn lm_step_at(p: vec3<f32>) -> f32 {
+    if (!UNEVEN_LEVELS) {
+        return lm.step;
+    }
+    return lm.step * level_steps_at(p).x / u.dt_view;
 }
 
 // lm_tau_toward, stopping after `limit` (m) along d.
@@ -298,7 +323,7 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
             t = t + max(run, 1e-4 * lm.step);
             continue;
         }
-        let h = min(lm.step, t1 - t);
+        let h = min(lm_step_at(p + d * t), t1 - t);
         tau = tau + sample_sigma(p + d * (t + 0.5 * h)) * h;
         t = t + h;
     }
@@ -331,7 +356,11 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
     let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
-    let p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+    var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+    if (UNEVEN_LEVELS) {
+        // Texels even in level index, as sample_light_cache reads them.
+        p.z = level_frac_height((g.z + 0.5) / dims.z);
+    }
     textureStore(lm_tau_out, vec3<u32>(gid.x, gid.y, x),
                  vec4<f32>(lm_tau_toward(p, u.sun_dir), 0.0, 0.0, 0.0));
 }
@@ -560,8 +589,12 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let tau = textureLoad(light_tau, vec3<i32>(j.z, j.y, j.x), 0).r;
                 var ice = 0.0;
                 if (lm.has_ice != 0u) {
-                    let at = u.bmin + (vec3<f32>(j) + 0.5)
+                    var at = u.bmin + (vec3<f32>(j) + 0.5)
                            / vec3<f32>(tex.zyx) * (u.bmax - u.bmin);
+                    if (UNEVEN_LEVELS) {
+                        at.z = level_frac_height((f32(j.z) + 0.5)
+                                                 / f32(tex.x));
+                    }
                     ice = clamp(ice_fraction_at(at), 0.0, 1.0);
                 }
                 beam = beam + exp(-lm_thin(ice) * tau) - exp(-tau);
@@ -570,7 +603,12 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let raw = textureLoad(lm_flux, vec3<i32>(vec3<u32>(gid.x, gid.y, gid.z)), 0).rgb;
-    let centre = u.bmin.z + (f32(cells.z) + 0.5) * lm.cell_size.z;
+    var centre = u.bmin.z + (f32(cells.z) + 0.5) * lm.cell_size.z;
+    if (UNEVEN_LEVELS) {
+        let k = i32(cells.z);
+        centre = 0.5 * (level_cell_face_z(k, lm.cell_voxels)
+                        + level_cell_face_z(k + 1, lm.cell_voxels));
+    }
     let air = lm_air_sun(min(centre, u.bmax.z));
     let even = max(raw - lm.sun_irradiance * air / lm.flux_scale * beam
                    / max(count, 1.0), vec3<f32>(0.0));
@@ -611,10 +649,13 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
         let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
         let forward_liquid = lm.liquid_albedo * lm.liquid_g;
         let forward_ice = lm.ice_albedo * lm.ice_g;
-        let dt = lm.step;
-        var i = 0.0;
+        // Step [a, a + dt] is sampled at a + jitter dt; dt is lm_step_at a,
+        // so on uneven levels the steps tile the ray with the sample's place
+        // in each the same.
+        var a = t0;
         for (var n = 0u; n < 1000000u && going; n = n + 1u) {
-            let t = t0 + (i + jitter) * dt;
+            let dt = lm_step_at(origin + dir * a);
+            let t = a + jitter * dt;
             if (t >= t1) {
                 break;
             }
@@ -622,17 +663,17 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
             let run = lm_empty_run(p, dir);
             if (run > 0.0) {
                 // Past the empty cells, to the first step beyond them.
-                let next = max(i + 1.0, ceil((t + run - t0) / dt - jitter));
-                t_done = min(t0 + next * dt, t1);
+                let b = a + dt * max(1.0, ceil(run / dt));
+                t_done = min(b, t1);
                 if (air) {
-                    going = lm_air_segment(origin, dir, t0 + i * dt, t_done,
-                                           jitter, true, &carry);
+                    going = lm_air_segment(origin, dir, a, t_done, jitter,
+                                           true, &carry);
                 }
-                i = next;
+                a = b;
                 continue;
             }
-            i = i + 1.0;
-            t_done = t0 + i * dt;
+            a = a + dt;
+            t_done = a;
             let sigma = sample_sigma(p);
             var k_air = vec3<f32>(0.0);
             var air_light = vec3<f32>(0.0);

@@ -133,6 +133,21 @@ fn level_frac_height(f: f32) -> f32 {
     return level_height(f * n - 0.5);
 }
 
+// Cells of `per` levels a side, as witness's bake and march tally light
+// in (the path tracer's bricks are the same, pathtrace.wgsl pt_brick): on
+// uneven levels each is as tall as its own levels. The cell holding height
+// z in the outer level, unclamped.
+fn level_cell_z(z: f32, per: u32) -> i32 {
+    return i32(floor((level_coord_z(z).x + 0.5) / f32(per)));
+}
+
+// The height of the face below cell k of `per` levels: the edge between
+// its first level's layer and the one before, beyond the box as far as the
+// outermost spacing carries.
+fn level_cell_face_z(k: i32, per: u32) -> f32 {
+    return level_height(f32(k) * f32(per) - 0.5);
+}
+
 // Voxel size (m) of whichever level is active at the sample point p: along
 // z, the thickness of the layer p is in.
 fn level_voxel_size(p: vec3<f32>, in_nest: bool) -> vec3<f32> {
