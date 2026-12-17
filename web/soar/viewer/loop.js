@@ -150,7 +150,10 @@ export const loop = {
     if (!this._loopAlive(generation)) return;
     // A capture owns the renderer while it runs — the live loop would fight
     // it for the accumulation buffer and neither picture would converge.
-    if (this._capturing) {
+    // So does the sun screen's photon density while it is computed
+    // (viewer/sunscreen.js): a preview frame between its batches only slows
+    // it (on congestus, 53 s with glimpse drawing against 22 s without).
+    if (this._capturing || this._sunScreen?.computing) {
       this._raf = requestAnimationFrame(() => this._frame(generation));
       return;
     }
