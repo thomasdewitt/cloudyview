@@ -4,11 +4,14 @@
  * cloudyview/atmosphere.py makes it from a dry haze and one relative
  * humidity, and the picture of a radiance image, as cloudyview/image.py
  * makes it: the radiance in units of a sunlit white wall's, times the
- * exposure, through tonemap.wgsl's curve. tests/app/test_behold_js.py holds
- * both to their Python.
+ * exposure, through tonemap.wgsl's curve, and the exposure image.py's
+ * automatic exposure picks for it. tests/app/test_behold_js.py holds them
+ * to their Python.
  */
 
 import { LUM, SUN_IRRADIANCE } from "./pathtracer.js";
+import { AUTO_EXPOSURE_PERCENTILE } from "./constants.js";
+import { autoExposureTarget } from "./viewer/exposure.js";
 
 // behold.py's defaults: dry haze at the ground (m^-1), relative humidity,
 // and the wind over the sea (m/s).
@@ -65,40 +68,121 @@ export function airNumbers({ hazeDry, relativeHumidity }) {
  * ImageData of `width` x `height`. The 8-bit encode rounds to nearest,
  * without image.quantize_uint8's dither: a traced picture's own noise is far
  * above a level.
+ *
+ * The curve is image.tone_map's, a pixel at a time. Its last steps, the
+ * gamma, the contrast and the rounding to a byte, only ever raise the byte
+ * as the curve's value rises, so they are done once a picture instead: the
+ * value at which each byte starts (byteThresholds), and a byte is how many
+ * of those a value has reached. A slider redoes a 4K picture in a fraction
+ * of a second that way, where a power a channel took a second.
  */
 export function beholdPicture(mean, width, height,
                               { exposure, gamma, whitePoint, contrast }) {
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  const rel = SUN_IRRADIANCE.map((s) => Math.PI / s);
-  const e = [0, 0, 0];
-  const out = [0, 0, 0];
-  for (let p = 0; p < width * height; p++) {
-    for (let c = 0; c < 3; c++) e[c] = mean[3 * p + c] * rel[c];
-    toneMap(e, exposure, gamma, whitePoint, contrast, out);
+  const pixels = width * height;
+  const rgba = new Uint8ClampedArray(pixels * 4);
+  // Radiance to relative radiance (a sunlit white wall is 1), times the
+  // exposure, per channel.
+  const [sr, sg, sb] = SUN_IRRADIANCE.map((s) => exposure * Math.PI / s);
+  const [lr, lg, lb] = LUM;
+  const w2 = whitePoint ** 2;
+  const starts = byteThresholds(gamma, contrast);
+  const toByte = (v) => {
+    let b = 0;
+    for (let step = 128; step >= 1; step >>= 1) {
+      if (b + step <= 255 && v >= starts[b + step]) b += step;
+    }
+    return b;
+  };
+  for (let p = 0; p < pixels; p++) {
+    const r = mean[3 * p] * sr;
+    const g = mean[3 * p + 1] * sg;
+    const b = mean[3 * p + 2] * sb;
+    // tonemap.wgsl: each channel on its own curve, moving toward the curve
+    // of the luminance (which keeps the colour) as the light passes 1.
+    const y = r * lr + g * lg + b * lb;
+    const t = Math.min(Math.max((y - 1.0) / 2.0, 0.0), 1.0);
+    const k = TONE_MAP_SHOULDER * t * t * (3.0 - 2.0 * t);
+    const keep = (1.0 + y / w2) / (1.0 + y);
     const o = 4 * p;
-    for (let c = 0; c < 3; c++) rgba[o + c] = Math.round(out[c] * 255);
+    const rc = r * (1.0 + r / w2) / (1.0 + r);
+    const gc = g * (1.0 + g / w2) / (1.0 + g);
+    const bc = b * (1.0 + b / w2) / (1.0 + b);
+    rgba[o] = toByte(rc + (r * keep - rc) * k);
+    rgba[o + 1] = toByte(gc + (g * keep - gc) * k);
+    rgba[o + 2] = toByte(bc + (b * keep - bc) * k);
     rgba[o + 3] = 255;
   }
   return rgba;
 }
 
 /**
- * image.tone_map for one pixel of relative radiance `scene` (three values),
- * into `out`: display values in [0, 1].
+ * Where on the tone curve, before its gamma, each byte begins: entry b
+ * (1 to 255) is the least value whose picture rounds to b or more. Byte b
+ * begins where the display value reaches (b - 0.5) / 255; before the
+ * contrast about mid-grey that is 0.5 + ((b - 0.5) / 255 - 0.5) / contrast,
+ * and before the gamma, that to the power gamma. A contrast that puts it
+ * at or below 0 makes the byte always reached; above 1, never.
  */
-export function toneMap(scene, exposure, gamma, whitePoint, contrast,
-                        out = [0, 0, 0]) {
-  const w2 = whitePoint ** 2;
-  const e = [scene[0] * exposure, scene[1] * exposure, scene[2] * exposure];
-  const y = e[0] * LUM[0] + e[1] * LUM[1] + e[2] * LUM[2];
-  const t = Math.min(Math.max((y - 1.0) / 2.0, 0.0), 1.0);
-  const k = TONE_MAP_SHOULDER * t * t * (3.0 - 2.0 * t);
-  for (let c = 0; c < 3; c++) {
-    const perChannel = e[c] * (1.0 + e[c] / w2) / (1.0 + e[c]);
-    const keepsColour = e[c] * (1.0 + y / w2) / (1.0 + y);
-    const mapped = perChannel + (keepsColour - perChannel) * k;
-    const encoded = Math.min(Math.max(mapped, 0.0), 1.0) ** (1.0 / gamma);
-    out[c] = Math.min(Math.max(0.5 + (encoded - 0.5) * contrast, 0.0), 1.0);
+function byteThresholds(gamma, contrast) {
+  const starts = new Float64Array(256);
+  starts[0] = -Infinity;
+  for (let b = 1; b <= 255; b++) {
+    const encoded = 0.5 + ((b - 0.5) / 255 - 0.5) / contrast;
+    starts[b] = encoded <= 0 ? -Infinity
+      : encoded > 1 ? Infinity : encoded ** gamma;
   }
-  return out;
+  return starts;
+}
+
+/**
+ * image.auto_exposure of a radiance image (`mean` as beholdPicture takes
+ * it): the mean luminance of its brightest pixels, the top
+ * 1 - AUTO_EXPOSURE_PERCENTILE of them, in units of a sunlit white wall's,
+ * put where the app's automatic exposure puts it (autoExposureTarget). Null
+ * where the picture holds no light, which leaves nothing to set an exposure
+ * by; image.auto_exposure raises there.
+ */
+export function beholdExposure(mean, whitePoint) {
+  const pixels = mean.length / 3;
+  const [rr, rg, rb] = SUN_IRRADIANCE.map((s) => Math.PI / s);
+  const y = new Float64Array(pixels);
+  for (let p = 0; p < pixels; p++) {
+    y[p] = mean[3 * p] * rr * LUM[0] + mean[3 * p + 1] * rg * LUM[1] +
+           mean[3 * p + 2] * rb * LUM[2];
+  }
+  // The brightest pixels, as a sort would leave them from `first` on;
+  // a selection, not a sort, as a 4K picture's sort takes a second.
+  const first = Math.floor(AUTO_EXPOSURE_PERCENTILE * pixels);
+  selectRank(y, first);
+  let sum = 0;
+  for (let i = first; i < pixels; i++) sum += y[i];
+  const highlight = sum / (pixels - first);
+  return highlight > 0 ? autoExposureTarget(highlight, whitePoint) : null;
+}
+
+/**
+ * Reorder `a` so that a[k] holds what a sort would put there, with nothing
+ * larger before it and nothing smaller after it (Hoare's selection).
+ */
+function selectRank(a, k) {
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    // The median of three as the pivot, so a sorted run is no worse case.
+    const [x, y, z] = [a[lo], a[mid], a[hi]];
+    const pivot = Math.max(Math.min(x, y), Math.min(Math.max(x, y), z));
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (a[i] < pivot) i++;
+      while (a[j] > pivot) j--;
+      if (i <= j) {
+        const t = a[i]; a[i] = a[j]; a[j] = t;
+        i++; j--;
+      }
+    }
+    // Now a[lo..j] <= pivot <= a[i..hi], and what lies between is the pivot.
+    if (k <= j) hi = j;
+    else if (k >= i) lo = i;
+    else return;
+  }
 }

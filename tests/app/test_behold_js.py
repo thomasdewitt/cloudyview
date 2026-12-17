@@ -80,8 +80,14 @@ def test_the_picture_is_image_pys():
         rng.uniform(0.0, 800.0, (200, 3)),          # sky and shade
         rng.uniform(800.0, 30000.0, (200, 3)),      # sunlit cloud, the shoulder
         np.zeros((1, 3)), np.full((1, 3), 1e7)])
+    radiance = np.concatenate([
+        radiance, rng.uniform(0.0, 1.0, (2000, 3)) ** 6 * 40000.0])
+    # A contrast below 1 never reaches black or white: bytes that are
+    # always or never reached.
     looks = [dict(exposure=4.0, gamma=1.66, whitePoint=15.0, contrast=1.0),
-             dict(exposure=1.3, gamma=2.2, whitePoint=6.0, contrast=1.4)]
+             dict(exposure=1.3, gamma=2.2, whitePoint=6.0, contrast=1.4),
+             dict(exposure=7.0, gamma=1.66, whitePoint=15.0, contrast=0.6),
+             dict(exposure=0.5, gamma=1.0, whitePoint=40.0, contrast=1.0)]
     got = run_node("""
         const { mean, looks } = INPUT;
         console.log(JSON.stringify(looks.map((look) =>
@@ -96,6 +102,39 @@ def test_the_picture_is_image_pys():
         # Rounded to nearest: within half a level, and a level apart only
         # where the value sits on a half.
         assert np.max(np.abs(rgba[:, :3] - want * 255)) <= 0.5 + 1e-9
+
+
+@pytest.mark.parametrize("brightness, shape", [
+    (4.0, (50, 80)),         # so bright the meter stops at its floor
+    (1.0, (90, 160)),        # a bright picture: the meter darkens it
+    (0.05, (73, 101)),       # a dim one: up to the cap
+    (0.25, (37, 61)),        # in between, and pixels not a multiple of 100
+    (1e-3, (1, 1)),          # one pixel
+])
+def test_the_exposure_is_image_pys(brightness, shape):
+    """The exposure the panel meters is image.auto_exposure's, on the same
+    float32 radiance behold's CLI meters."""
+    rng = np.random.default_rng(int(brightness * 1000) + shape[0])
+    radiance = (rng.uniform(0.0, 1.0, shape + (3,)) ** 4
+                * 30000.0 * brightness).astype(np.float32)
+    got = run_node("""
+        console.log(JSON.stringify(
+          B.beholdExposure(Float32Array.from(INPUT.mean), INPUT.whitePoint)));
+    """, {"mean": radiance.ravel().astype(float).tolist(), "whitePoint": 15.0})
+    want = image.auto_exposure(image.RadianceImage(radiance), 15.0)
+    assert got == pytest.approx(want, rel=1e-12, abs=0)
+
+
+def test_no_light_meters_nothing():
+    """image.auto_exposure raises on a picture with no light; the panel's
+    meter says there is nothing to meter."""
+    radiance = np.zeros((4, 5, 3), np.float32)
+    with pytest.raises(ValueError, match="no light"):
+        image.auto_exposure(image.RadianceImage(radiance))
+    got = run_node("""
+        console.log(JSON.stringify(B.beholdExposure(new Float32Array(60), 15)));
+    """, None)
+    assert got is None
 
 
 def test_the_saved_command_is_this_render(monkeypatch):
