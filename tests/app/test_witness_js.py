@@ -660,3 +660,59 @@ def test_the_page_says_which_floor():
     """, {"witnessing": (WEB / "viewer" / "witnessing.js").as_uri()})
     assert got[:3] == ["sea", "black", "sea"]
     assert got[3].startswith("refused") and "land" in got[3]
+
+
+def test_a_new_sun_is_lit_as_the_case_was():
+    """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
+    the sun and nothing else: the air, levels, photons, rounds, seed and the
+    sun's irradiance of the lighting held, the air made again by this page
+    and held to it. Without one, what cloudyview.witness's bake_volume
+    takes. The clear air about an untiled field follows the sun as
+    bake_volume sets it; a tiled one has none. A sun on or below the
+    horizon, and a lighting whose air this page makes differently, are
+    refused."""
+    from cloudyview import scene as cv_scene
+    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+    from cloudyview.radiance import SUN_IRRADIANCE
+
+    air = Air(haze_dry=7e-5, relative_humidity=0.6)
+    like_air = lb.air_description(air)
+    like = {"air": like_air, "levelDz": 125.0, "levels": 320,
+            "photons": 1 << 24, "rounds": 4, "seed": 3,
+            "sunIrradiance": [1500.0, 1800.0, 1900.0]}
+    bmax = [20475.0, 20475.0, 3875.0]
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        const tried = (args) => { try { return S.lightingRecipe(args); }
+                                  catch (e) { return `refused: ${e.message}`; } };
+        const sun = { azimuth: 250.0, elevation: 30.0 };
+        const off = { ...INPUT.like, air: { ...INPUT.like.air, haze: 1e-4 } };
+        console.log(JSON.stringify({
+          like: tried({ sun, periodic: true, bmax: INPUT.bmax, like: INPUT.like }),
+          open: tried({ sun, periodic: false, bmax: INPUT.bmax, like: INPUT.like }),
+          none: tried({ sun, periodic: true, bmax: INPUT.bmax }),
+          low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
+                       bmax: INPUT.bmax }),
+          off: tried({ sun, periodic: true, bmax: INPUT.bmax, like: off }),
+        }));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
+          "bmax": bmax})
+    r = got["like"]
+    assert (r["sunAzimuth"], r["sunElevation"]) == (250.0, 30.0)
+    assert r["air"] == like_air
+    assert r["margin"] == 0.0
+    for key in ("levelDz", "levels", "photons", "rounds", "seed", "sunIrradiance"):
+        assert r[key] == like[key], key
+    # bake_volume's margin: as far as the box's top casts its shadow.
+    assert got["open"]["margin"] == pytest.approx(
+        bmax[2] / math.tan(math.radians(30.0)), rel=1e-15)
+    n = got["none"]
+    assert n["air"] == lb.air_description(Air(
+        haze_dry=cv_scene.DEFAULT_HAZE,
+        relative_humidity=cv_scene.DEFAULT_RELATIVE_HUMIDITY))
+    assert (n["photons"], n["rounds"], n["seed"]) == (
+        DEFAULT_PHOTONS, DEFAULT_ROUNDS, 0)
+    assert (n["levelDz"], n["levels"]) == (lb.LEVEL_DZ, lb.LEVELS)
+    assert n["sunIrradiance"] == list(SUN_IRRADIANCE)
+    assert got["low"].startswith("refused") and "horizon" in got["low"]
+    assert got["off"].startswith("refused") and "air" in got["off"]

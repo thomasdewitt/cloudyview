@@ -72,7 +72,7 @@ export function parseLight(bytes) {
     cellVoxels: h.cell_voxels, cellDims: h.cell_dims, phase: h.phase,
     ice: h.ice, air: h.air, margin: h.margin, levelDz: h.level_dz, levels,
     airGridDims: h.grid.dims, airGridCell: h.grid.cell, airGridLo: h.grid.lo,
-    photons: h.photons, seed: h.seed,
+    photons: h.photons, rounds: h.rounds, seed: h.seed,
     flux: section(bytes, base, s.flux), j: section(bytes, base, s.j),
     grid: section(bytes, base, s.grid), profile: section(bytes, base, s.profile),
   };

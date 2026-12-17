@@ -4,7 +4,7 @@
 //
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
-//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--out DIR]
+//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -15,12 +15,23 @@
 // with the live loop held off, each draw fenced by onSubmittedWorkDone: the
 // median of SAMPLES draws after WARMUP. Headless Chrome cannot fence a frame
 // that touched the canvas, so the live loop's frames are not timed here.
-// Nor does headless Chrome hold the live loop back to the GPU's pace: the
-// loop submits a frame each animation frame and the GPU falls behind (on
-// congestus over the water, 97 s behind after 7 minutes). The loop's counts
-// printed beside the timing (frames submitted while moving, samples a pixel
-// at rest) are therefore the page's, not the GPU's; the pictures are read
-// from the canvas, which waits for the GPU to reach the frame.
+// Nor does headless Chrome hold the live loop back to the GPU's pace, as a
+// window's swap chain does: headless, the loop submits a frame each
+// animation frame and the GPU falls behind (on congestus over the water,
+// 97 s behind after 7 minutes). In a window the backlog does not happen (a
+// headed Chromium at 1560x888, high: a fence takes 2 to 3 frames; the
+// opening view flies at 34 frames a second, the water at 7.8), so soar needs
+// no cap of its own on the frames in flight. The loop's counts printed
+// beside the timing here (frames submitted while moving, samples a pixel at
+// rest) are headless Chrome's, not the GPU's, and the moving picture shows
+// less motion a frame than a window would; the pictures are read from the
+// canvas, which waits for the GPU to reach the frame.
+//
+// --sun changes witness's sun on the sun screen (viewer/sunscreen.js) before
+// the flight, as a hand would: a computation of the photon density for that
+// sun is started and cancelled part-way, which must put back the sun and
+// the lighting there were, then one runs to the end, timed (the walk alone,
+// and all of it up to witness drawing with the new lighting).
 //
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
@@ -47,6 +58,8 @@ const floor = option("--floor", "sea");
 const tier = option("--tier", "high");
 const outDir = option("--out", null);
 const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
+const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
+const CANCEL_AT = 0.25;
 const WARMUP = 3;
 const SAMPLES = 15;
 const REST_S = 8;
@@ -54,7 +67,7 @@ const MOVE_S = 3;
 if (!demosDir || !demo) {
   console.error("usage: node tools/witness_flight.mjs --web web --demos DIR " +
                 "--demo ID [--cdp 9333] [--size WxH] [--floor sea|black] " +
-                "[--tier high] [--out DIR]");
+                "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--out DIR]");
   process.exit(2);
 }
 if (outDir) mkdirSync(outDir, { recursive: true });
@@ -114,6 +127,65 @@ try {
   console.log(`witness up after ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
               `(${await tab.eval(`window.soar.renderer.rendererKind`)})`);
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
+  if (sunTo) {
+    const [az, el] = sunTo;
+    const cancelled = await tab.eval(`(async () => {
+      const s = window.soar;
+      const before = { kind: s.renderer.rendererKind, azimuth: s.sunAzimuth,
+                       elevation: s.sunElevation, screen: s.renderer.witness };
+      s.pause("main");
+      s.openSunScreen();
+      if (s.renderer.rendererKind !== "glimpse" || s.ui.panel !== "witnessSun") {
+        throw new Error("the sun screen did not open with glimpse drawing");
+      }
+      s.setSun({ azimuth: ${az}, elevation: ${el} });
+      const running = s.computeSunLighting();
+      for (;;) {
+        const c = s.sunScreen?.computing;
+        if (!c) throw new Error("the computation ended before it was cancelled: " +
+                                (s.sunScreen?.error ?? "no error"));
+        if (c.stage === "Computing photon density" && c.share >= ${CANCEL_AT}) break;
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+      const share = s.sunScreen.computing.share;
+      s.ui.open("main");                      // leaving the screen cancels
+      await running;
+      const back = s.sunScreen === null && s.renderer.rendererKind === before.kind &&
+        s.sunAzimuth === before.azimuth && s.sunElevation === before.elevation &&
+        s.renderer.witness === before.screen;
+      if (!back) {
+        throw new Error("cancelling did not put back the sun and the lighting: " +
+          JSON.stringify({ kind: s.renderer.rendererKind, azimuth: s.sunAzimuth,
+                           elevation: s.sunElevation,
+                           same: s.renderer.witness === before.screen }));
+      }
+      return share;
+    })()`, 900000);
+    console.log(`sun screen: cancelled at ${(100 * cancelled).toFixed(0)}% of the ` +
+                "photons; the sun and the lighting were put back");
+    const made = await tab.eval(`(async () => {
+      const s = window.soar;
+      s.openSunScreen();
+      s.setSun({ azimuth: ${az}, elevation: ${el} });
+      const t = performance.now();
+      await s.computeSunLighting();
+      const seconds = (performance.now() - t) / 1000;
+      if (s.sunScreen) throw new Error(s.sunScreen.error ?? "the sun screen is still open");
+      const w = s.renderer.witness;
+      if (!s.renderer.witnessActive || w.sunAzimuth !== ${az} || w.sunElevation !== ${el}) {
+        throw new Error("witness is not drawing with the new lighting");
+      }
+      s.resume({ capture: false });
+      const L = s.lastLighting;
+      return { seconds, walk: L.walkSeconds, photons: L.photons,
+               cut: L.stats.cut, violations: L.stats.violations,
+               dispatches: L.stats.dispatches };
+    })()`, 1800000);
+    console.log(`sun screen: photon density for the sun at ${az}, ${el} ` +
+                `(${made.photons.toLocaleString("en-US")} photons, ${made.cut} cut ` +
+                `short, ${made.dispatches} dispatches): the walk ${made.walk.toFixed(1)} s, ` +
+                `${made.seconds.toFixed(1)} s until witness drew with it`);
+  }
   if (cameraAt) {
     const [x, y, z, az, el] = cameraAt;
     await tab.eval(`(() => { const c = window.soar.camera;

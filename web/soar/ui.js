@@ -11,6 +11,7 @@ import * as K from "./constants.js";
 import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
+import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
 
 /** Where the mode lives between sessions. Shared with tutorial.js. */
 export const MODE_KEY = "soar.mode";
@@ -116,7 +117,8 @@ function sliderRow(label, { min, max, step, value, format, onInput }) {
 // edge instead of the centre — anything where one would want to SEE the view
 // while the panel is up. Navigation and questions stay
 // centred.
-const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track"]);
+const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track",
+                               ...SUN_SCREEN_PANELS]);
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,
@@ -409,7 +411,16 @@ export class UI {
     this._exposureRow?.setValue(value);
   }
 
+  /** Leaving the sun screen's panels for anything else leaves the sun
+   *  screen (viewer/sunscreen.js cancelSunScreen); `to` null is closing. */
+  _leaving(to) {
+    if (SUN_SCREEN_PANELS.includes(this.panel) && !SUN_SCREEN_PANELS.includes(to)) {
+      this.app.cancelSunScreen?.();
+    }
+  }
+
   close() {
+    this._leaving(null);
     // A behold render is the menu's: flying again stops it, keeping what
     // the last round made, so the picture is not held frozen behind the
     // flight.
@@ -439,6 +450,7 @@ export class UI {
   }
 
   open(name, context) {
+    this._leaving(name);
     this.panel = name;
     this.menu.hidden = false;
     // Panels whose controls change the picture dock to the bottom edge so
@@ -560,12 +572,14 @@ export class UI {
     const sunPreset = K.SUN_PRESETS.find(
       (p) => Math.abs(app.sunElevation - p.elevation) < 0.05
              && Math.abs((app.sunAzimuth - p.azimuth) % 360.0) < 0.05);
+    // Under witness the sun is its lighting's, and another sun is the sun
+    // screen's (viewer/sunscreen.js).
     add(appearance, "sun", item(
       "Time of day…",
       `Current: ${sunPreset
         ? sunPreset.name
         : `${app.sunZenith.toFixed(0)}° zenith, sun to the ${app.sunCompass}`}`,
-      () => this.open("sun")));
+      () => (app.renderer.witnessActive ? app.openSunScreen() : this.open("sun"))));
     // The tier's name and nothing else. The render scale, and whether the
     // machine chose the tier, are the quality panel's business.
     add(appearance, "quality", item(
@@ -879,10 +893,18 @@ export class UI {
   }
 
   _panel_sun() {
-    const app = this.app;
     const m = this.menu;
     m.append(this._header("time of day", "Sun"));
+    this._sunControls("sun");
+    m.append(el("div", "divider"));
+    m.append(this._backButton());
+  }
 
+  /** The sun's presets, its two sliders and the readout, moving the sun
+   *  (glimpse's) as they go; a preset re-opens `panel`. */
+  _sunControls(panel) {
+    const app = this.app;
+    const m = this.menu;
     m.append(segmented(
       K.SUN_PRESETS.map((p) => [
         p.name[0].toUpperCase() + p.name.slice(1), p.name]),
@@ -894,7 +916,7 @@ export class UI {
       (name) => {
         const p = K.SUN_PRESETS.find((q) => q.name === name);
         app.setSun({ azimuth: p.azimuth, elevation: p.elevation });
-        this.open("sun");
+        this.open(panel);
       }));
 
     m.append(el("div", "divider"));
@@ -917,8 +939,82 @@ export class UI {
     }));
     refresh();
     m.append(readout);
+  }
+
+  /**
+   * The sun screen (viewer/sunscreen.js): witness's sun is another lighting,
+   * a ready-made one of the case's or one computed for the sun aimed here.
+   * The picture is glimpse's while the panel is up, and the panel says so.
+   */
+  _panel_witnessSun() {
+    const app = this.app;
+    const m = this.menu;
+    const s = app.sunScreen;
+    m.append(this._header("witness", "Change the sun"));
+    m.append(el("div", "row note",
+                "The picture is glimpse's, to aim the sun by. witness's light " +
+                "is the photon density computed for the sun you choose."));
+    if (s?.error) m.append(el("div", "row note", `Not done: ${s.error}`));
+    const lightings = app.sceneLightings;
+    if (lightings.length) {
+      m.append(el("h3", null, "Ready-made"));
+      lightings.forEach((block, i) => {
+        const held = app.renderer.witness?.lightingIndex === i;
+        m.append(item(
+          `Elevation ${block.sun.elevation}°, azimuth ${block.sun.azimuth}°`,
+          held ? "The lighting you had" : "Ready at once",
+          () => app.useLighting(i)));
+      });
+      m.append(el("h3", null, "Another sun"));
+    }
+    this._sunControls("witnessSun");
+    let recipe = null;
+    let why = null;
+    try {
+      recipe = app.sunScreenRecipe();
+    } catch (err) {
+      why = err.message;
+    }
+    m.append(item("Compute photon density for this sun",
+                  recipe ? `${recipe.photons.toLocaleString("en-US")} photons`
+                         : why,
+                  () => app.computeSunLighting()));
     m.append(el("div", "divider"));
-    m.append(this._backButton());
+    m.append(item("Cancel", "Back to the sun and the lighting you had",
+                  () => this.open("main")));
+  }
+
+  /** The sun screen while the photon density is computed: how far it is,
+   *  and Cancel. refreshSunScreen keeps the bar. */
+  _panel_witnessComputing() {
+    const m = this.menu;
+    const c = this.app.sunScreen?.computing;
+    m.append(this._header("witness", "Computing photon density"));
+    if (c) {
+      m.append(el("div", "row note",
+                  `For the sun at elevation ${c.recipe.sunElevation.toFixed(1)}°, ` +
+                  `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°: ` +
+                  `${c.recipe.photons.toLocaleString("en-US")} photons. The ` +
+                  "picture is glimpse's until it is done."));
+    }
+    const stage = el("div", "row");
+    const bar = el("div", "progress-bar");
+    bar.append(el("span"));
+    m.append(stage, bar);
+    this._sunProgress = { stage, bar };
+    this.refreshSunScreen();
+    m.append(el("div", "divider"));
+    m.append(item("Cancel", "Back to the sun and the lighting you had",
+                  () => this.open("main")));
+  }
+
+  /** Bring the computing panel's stage and bar up to the sun screen's. */
+  refreshSunScreen() {
+    const c = this.app.sunScreen?.computing;
+    if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
+    const share = Math.max(0, Math.min(1, c.share ?? 0));
+    this._sunProgress.stage.textContent = `${c.stage} — ${(share * 100).toFixed(0)}%`;
+    this._sunProgress.bar.firstChild.style.width = `${share * 100}%`;
   }
 
   _panel_controls() {
@@ -963,6 +1059,9 @@ export class UI {
         : `minimap — ${app._minimapProblem ?? "not available for this field"}`],
       ["R", "record a flight track — R again to stop"],
       ["P", "capture a still"],
+      ["G", app.witnessUnavailable
+        ? `glimpse; witness — ${app.witnessUnavailable}`
+        : `glimpse or witness (now: ${app.renderer.rendererKind})`],
       ...(this.allows("quality")
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),

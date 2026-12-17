@@ -295,7 +295,8 @@ export function marchLightOf(light) {
     ice: light.ice, air: light.air, margin: light.margin,
     levelDz: light.levelDz, levels,
     airGridDims: light.airGridDims, airGridCell: light.airGridCell,
-    airGridLo: light.airGridLo, photons: light.photons, seed: light.stats.seed,
+    airGridLo: light.airGridLo, photons: light.photons.sun, rounds: light.stats.rounds,
+    seed: light.stats.seed,
     flux, j: halves(j), grid: halves(grid), profile: Float32Array.from(light.profile),
   };
 }
