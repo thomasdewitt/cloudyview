@@ -12,7 +12,12 @@
 // order, z fastest (the texture's (nz, ny, nx)), and phase.data the
 // package's rows, base64. `bake` is LightBaker.bake's options but for air
 // and phase, with hazeDry and relativeHumidity for the air; `views` is a
-// list of { view, march } (packUniforms' view, and render's options).
+// list of { view, march } (packUniforms' view, and render's options: a
+// windSpeed there draws the sea, whose wave tile is loaded from /soar/ocean
+// as the app loads it); and
+// lightFile, when given, a light file (cloudyview/soar/lightfile.py) of the
+// same field, gzipped and base64, which is read (web/soar/lightfile.js),
+// held to the light computed here, and drawn in the same views.
 // lights.json: { adapter, results: { label: { ... } }, errors }.
 //
 // Needs a Chrome started with --remote-debugging-port (tools/tint_check.mjs
@@ -39,13 +44,37 @@ async (input) => {
     return btoa(s);
   };
   const LB = await import("/soar/lightbake.js");
-  let LM = null;
-  try { LM = await import("/soar/lightmarch.js"); } catch (e) { LM = null; }
+  const LM = await import("/soar/lightmarch.js");
+  const LF = await import("/soar/lightfile.js");
+  const sameBytes = (a, b) => {
+    const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    return x.length === y.length && x.every((v, i) => v === y[i]);
+  };
+  const draw = async (march, views) => {
+    const out = [];
+    for (const v of views) {
+      const m = await march.render(v.view, v.march ?? {});
+      out.push({ radiance: toB64(m.radiance), depth: toB64(m.depth),
+                 params: toB64(m.params), uniforms: toB64(m.uniforms),
+                 seconds: m.seconds });
+    }
+    return out;
+  };
   const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
   const device = await acquireDevice(await acquireAdapter());
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
   const sources = await LB.loadWitnessSources(new URL("/soar/shader/", location.href));
+  const withSea = input.cases.some((c) => (c.views ?? []).some(
+    (v) => (v.march?.windSpeed ?? null) !== null));
+  let ocean = null;
+  if (withSea) {
+    const SC = await import("/soar/scene.js");
+    const K = await import("/soar/constants.js");
+    ocean = await SC.loadOceanTile(device, "/soar/ocean", null,
+                                   { schema: K.SURFACE_TILE_SCHEMAS.ocean });
+  }
   const phase = { meta: input.phase.meta,
                   data: new Float32Array(b64(input.phase.data).buffer) };
   const out = {};
@@ -67,6 +96,7 @@ async (input) => {
     const field = new LB.FieldOnDevice(device, {
       volumeView: vol.createView(), shape: c.shape, bmin: c.bmin, bmax: c.bmax,
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
+    if (ocean) field.setSea(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
     const { hazeDry, relativeHumidity, ...bakeOpts } = c.bake;
     const progress = [];
@@ -83,22 +113,31 @@ async (input) => {
       airGrid: toB64(light.airGrid), airGridSe: toB64(light.airGridSe),
       airGridDims: light.airGridDims, airGridCell: light.airGridCell,
       airGridLo: light.airGridLo, margin: light.margin, air: light.air,
-      ice: light.ice, stats: light.stats,
+      ice: light.ice, phase: light.phase, stats: light.stats,
       progress: { last: progress.at(-1), total: light.photons.sun,
                   rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
       views: [],
     };
-    if (LM && c.views?.length) {
-      const march = await LM.LightMarcher.create(baker, light, sources, phase,
-                                                 c.marcher ?? {});
+    if (c.views?.length) {
+      const here = LM.marchLightOf(light);
+      const march = await LM.LightMarcher.create(
+        field, here, sources, phase,
+        { ...(c.marcher ?? {}), majorantBuf: baker.majorantBuf });
       r.tau = toB64(await march.readTau());
-      for (const v of c.views) {
-        const m = await march.render(v.view, v.march ?? {});
-        r.views.push({ radiance: toB64(m.radiance), depth: toB64(m.depth),
-                       params: toB64(m.params), uniforms: toB64(m.uniforms),
-                       seconds: m.seconds });
-      }
+      r.views = await draw(march, c.views);
       march.destroy();
+      if (c.lightFile) {
+        const raw = await new Response(new Blob([b64(c.lightFile)]).stream()
+          .pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+        const read = LF.parseLight(new Uint8Array(raw));
+        r.fileSame = Object.fromEntries(["flux", "j", "grid", "profile"]
+          .map((k) => [k, sameBytes(here[k], read[k])]));
+        // The majorants built afresh, as for a light read in the app.
+        const fromFile = await LM.LightMarcher.create(field, read, sources,
+                                                      phase, c.marcher ?? {});
+        r.fileViews = await draw(fromFile, c.views);
+        fromFile.destroy();
+      }
     }
     out[c.label] = r;
     baker.destroy();
@@ -106,6 +145,7 @@ async (input) => {
     vol.destroy();
     ice?.destroy();
   }
+  ocean?.texture.destroy();
   return { results: out, errors };
 }`;
 

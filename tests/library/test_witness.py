@@ -94,7 +94,8 @@ def test_one_bake_gives_many_views_and_each_view_many_pictures(baked):
     assert (m["haze"], m["relative_humidity"]) == (
         scene.DEFAULT_HAZE, scene.DEFAULT_RELATIVE_HUMIDITY)
     assert m["ice"] == ["8 columns", "severe"]
-    assert m["ocean"] is False and m["periodic"] is False
+    assert (m["ocean"], m["wind_speed"]) == (True, scene.DEFAULT_WIND_SPEED)
+    assert m["periodic"] is False
     assert (m["photons"], m["seed"]) == (PHOTONS, 0)
     assert m["camera"]["azimuth"] == 30
 
@@ -147,6 +148,8 @@ def test_a_field_changed_in_place_is_its_old_self_until_release(baked):
     (dict(relative_humidity=0.5), "other air"),
     (dict(ice_habit="plate"), "baked with the ice"),
     (dict(ice_roughness="smooth"), "baked with the ice"),
+    (dict(wind_speed=9.0), "over the sea at 5.0 m/s"),
+    (dict(ocean=False), "asks for a black floor"),
     (dict(periodic=True), "does not tile"),
     (dict(photons=1 << 22), "photons is the bake's"),
     (dict(seed=3, margin=100.0), "margin, seed are the bake's"),
@@ -163,7 +166,7 @@ def test_a_light_given_its_own_values_is_taken(baked):
     view = cv.witness(field, light=light, size=SIZE, sun_azimuth=200.0,
                       sun_elevation=40.0, haze=light.air["haze_dry"],
                       relative_humidity=0.8, ice_habit="8 columns",
-                      periodic=False)
+                      ocean=True, wind_speed=5.0, periodic=False)
     assert view.metadata["sun"]["elevation"] == 40.0
 
 
@@ -193,11 +196,26 @@ def test_the_bake_refuses_a_humidity_field_and_a_sun_below_the_horizon():
         cv.bake(field, sun_elevation=0.0)
 
 
-def test_witness_has_no_nest_and_no_sea():
+@pytest.mark.gpu
+def test_the_sea_is_seen_and_lights_the_cloud_and_can_be_left_out(baked):
+    field, sea = baked
+    black = cv.bake(field, photons=PHOTONS, sun_azimuth=200.0,
+                    sun_elevation=40.0, ocean=False)
+    assert (sea.wind_speed, black.wind_speed) == (5.0, None)
+    assert black.sun.sum() < sea.sun.sum()
+    down = cv.Camera(position=(0, 0, 0.9), elevation=-60)
+    over_sea = cv.witness(field, down, light=sea, size=SIZE)
+    over_black = cv.witness(field, down, light=black, size=SIZE)
+    assert over_black.metadata["ocean"] is False
+    assert over_black.metadata["wind_speed"] is None
+    assert over_black.radiance.sum() < over_sea.radiance.sum()
+    with pytest.raises(ValueError, match="over a black floor"):
+        cv.witness(field, light=black, size=SIZE, ocean=True)
+
+
+def test_witness_has_no_nest():
     with pytest.raises(TypeError):
         cv.witness(small_cloud(), nest=small_cloud())
-    with pytest.raises(TypeError):
-        cv.witness(small_cloud(), ocean=True)
 
 
 # The command line.
@@ -212,7 +230,8 @@ def test_the_command_leaves_unset_flags_to_the_library(monkeypatch):
     assert asked["save_light"] is None and asked["size"] == (64, 48)
     assert asked["camera"]["azimuth"] == 90.0
     for name in ("sun_azimuth", "sun_elevation", "haze", "relative_humidity",
-                 "ice_habit", "ice_roughness", "periodic", "photons",
+                 "ice_habit", "ice_roughness", "ocean", "wind_speed",
+                 "periodic", "photons",
                  "margin", "air_grid_m", "seed"):
         assert asked[name] is None, name
 

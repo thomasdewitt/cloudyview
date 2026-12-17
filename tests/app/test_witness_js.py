@@ -80,12 +80,13 @@ def test_the_constants_are_pythons():
             "WORKGROUP", "ROW", "DEFAULT_LANES", "STEPS", "MAX_ROUND_PHOTONS",
             "PACK_SHARE", "PACK_FLOOR", "UNIT_HEADROOM", "UNIT_TARGET",
             "UNIT_CEILING", "LEVEL_DZ", "LEVELS", "LEVEL_COPIES",
-            "PROFILE_PIECES", "MU_BINS", "PHI_BINS", "LEVEL_TAIL",
+            "PROFILE_PIECES", "CUT_SHARE_MAX", "MU_BINS", "PHI_BINS",
+            "LEVEL_TAIL",
             "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
             "GRID_CLEAR_MIN"]
     march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
              "SUB", "CUTOFF", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
-             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES"]
+             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
     got = run_node("""
         console.log(JSON.stringify({
           bake: Object.fromEntries(INPUT.bake.map((k) => [k, LB[k]])),
@@ -138,6 +139,22 @@ def test_the_phase_tables_are_pythons(package, ice):
     assert base64.b64decode(got[1]) == want.tobytes()
 
 
+@pytest.mark.parametrize("ice", [False, True])
+def test_the_phase_is_named_as_python_names_it(package, ice):
+    """describePhase is lightbake.describe_phase: a lighting made by either
+    host is read by the other's march."""
+    got = run_node("""
+        const data = new Float32Array(
+          Buffer.from(INPUT.data, "base64").buffer.slice(0));
+        console.log(JSON.stringify(await LB.describePhase(
+          { meta: INPUT.meta, data }, INPUT.ice)));
+    """, {**package, "ice": ice})
+    liquid = scattering.liquid()
+    crystals = scattering.ice() if ice else None
+    assert got == lb.describe_phase(liquid, crystals,
+                                    pt.phase_buffer([liquid, crystals]))
+
+
 def test_a_missing_table_is_named(package):
     meta = dict(package["meta"])
     meta["tables"] = meta["tables"][:4]
@@ -155,6 +172,104 @@ def test_the_package_carries_the_asymmetry(package):
     meta = package["meta"]
     assert meta["liquid_asymmetry"] == scattering.liquid().asymmetry.tolist()
     assert meta["ice_asymmetry"] == scattering.ice().asymmetry.tolist()
+
+
+AIR_DESC = lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.85))
+
+
+@pytest.mark.parametrize("ice", [False, True])
+@pytest.mark.parametrize("air", [None, "profile", "grid"])
+@pytest.mark.parametrize("sea", [False, True])
+def test_the_march_parameters_are_pythons(ice, air, sea):
+    """marchParams against lightmarch.march_params, word for word, on the
+    same plain numbers (odd ones, so that no word is right by accident)."""
+    args = dict(
+        size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
+        cell_size=[61.7, 59.3, 47.1], cell_voxels=8, tau_divisor=2,
+        step_voxel=23.3, step_voxels=0.7, near_voxels=13.0, tau_steps=98765,
+        sun_irradiance=[1588.0, 1859.0, 1891.0], sun_half_angle_deg=0.2665,
+        sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
+        liquid_asymmetry=[0.86, 0.857, 0.853],
+        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None,
+        ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
+        through=2, sun_disc=False, direct_tau=True, beam_thinned=False,
+        even_gain=0.93, first_gain=1.07,
+        sea={"wind_speed": 6.3, "fov": 57.0} if sea else None,
+        air=None if air is None else {
+            "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
+            "air_dtau": 0.05, "air_dz": 250.0,
+            "grid": None if air == "profile" else {
+                "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
+                "dims": [23, 19, 31]}})
+    want = lm.march_params(**args)
+    js = {
+        "size": args["size"], "sub": 3, "seed": 12345,
+        "cellDims": args["cell_dims"], "cellSize": args["cell_size"],
+        "cellVoxels": 8, "tauDivisor": 2, "stepVoxel": 23.3,
+        "stepVoxels": 0.7, "nearVoxels": 13.0, "tauSteps": 98765,
+        "sunIrradiance": args["sun_irradiance"], "sunHalfAngleDeg": 0.2665,
+        "skyOn": True, "liquidCoalbedo": args["liquid_coalbedo"],
+        "liquidAsymmetry": args["liquid_asymmetry"],
+        "iceCoalbedo": args["ice_coalbedo"],
+        "iceAsymmetry": args["ice_asymmetry"], "hasIce": ice, "through": 2,
+        "sunDisc": False, "directTau": True, "beamThinned": False,
+        "evenGain": 0.93, "firstGain": 1.07,
+        "peakShare": scattering.PEAK_SHARE,
+        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0},
+        "air": None if air is None else {
+            "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
+            "airDtau": 0.05, "airDz": 250.0,
+            "grid": None if air == "profile" else {
+                "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
+                "dims": [23, 19, 31]}}}
+    got = run_node("""
+        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)) }));
+    """, js)
+    np.testing.assert_array_equal(unb64(got["p"], np.uint32),
+                                  want.view(np.uint32))
+
+
+@pytest.mark.parametrize("ice", [False, True])
+def test_the_bake_parameters_are_pythons(ice):
+    """bakeParams and roundParams against lightbake.bake_params and
+    round_params, word for word."""
+    air = {"desc": AIR_DESC, "margin": 4321.5, "period": [25600.0, 12800.0],
+           "domain_lo": [-500.25, 250.75], "level_dz": 125.0, "levels": 97,
+           "grid_cell": [312.5, 287.5], "grid_dims": [23, 19, 31]}
+    base = lb.bake_params(
+        cell_dims=[17, 13, 9], cell_size=[61.7, 59.3, 47.1], cells=1989,
+        cell_voxels=8, sun_irradiance=[1588.0, 1859.0, 1891.0],
+        liquid_coalbedo=[1e-4, 3e-4, 7e-4],
+        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None, has_ice=ice,
+        seed=4242, band0_only=False, weight_roulette=0.125,
+        sun_half_angle_deg=0.2665, sky_area=6.5536e8, sun_area=7.1e8,
+        air=air)
+    rounds = {k: lb.round_params(base, source=k, per_round=1 << 20,
+                                 first=3 << 20, unit=3.5e-6,
+                                 level_unit=1.25e-7, grid_unit=6.0e-8)
+              for k in lb.SOURCES}
+    got = run_node("""
+        const p = LB.bakeParams(INPUT.bake);
+        const rounds = INPUT.sources.map((source) => out(LB.roundParams(
+          p.slice(), { source, ...INPUT.round })));
+        console.log(JSON.stringify({ rounds }));
+    """, {"bake": {
+        "cellDims": [17, 13, 9], "cellSize": [61.7, 59.3, 47.1],
+        "cells": 1989, "cellVoxels": 8,
+        "sunIrradiance": [1588.0, 1859.0, 1891.0],
+        "liquidCoalbedo": [1e-4, 3e-4, 7e-4],
+        "iceCoalbedo": [2e-4, 5e-4, 9e-4] if ice else None, "hasIce": ice,
+        "seed": 4242, "weightRoulette": 0.125, "sunHalfAngleDeg": 0.2665,
+        "skyArea": 6.5536e8, "sunArea": 7.1e8, "air": AIR_DESC,
+        "margin": 4321.5, "period": [25600.0, 12800.0],
+        "domainLo": [-500.25, 250.75], "levelDz": 125.0, "levels": 97,
+        "gridCell": [312.5, 287.5], "gridDims": [23, 19, 31]},
+        "sources": list(range(len(lb.SOURCES))),
+        "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
+                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8}})
+    for k, words in zip(lb.SOURCES, got["rounds"]):
+        np.testing.assert_array_equal(unb64(words, np.uint32),
+                                      rounds[k].view(np.uint32), err_msg=k)
 
 
 @pytest.mark.parametrize("haze_dry, rh", [(5e-5, 0.8), (0.0, 0.0),
@@ -338,3 +453,266 @@ def test_the_cap_toward_the_sun_is_pythons(name, periodic):
                               light=SimpleNamespace(sun_elevation=3.0))
     assert got == [lm.LightMarcher._tau_steps(marcher, s)
                    for s in (0.5, 0.25, 1.0)]
+
+
+def stand_in_light(*, periodic=False, ice=True):
+    """A BakedLight of random numbers in air, as a bake would give one: for
+    the file's tests, which need no GPU."""
+    from cloudyview.soar.lightbake import BakedLight
+    rng = np.random.default_rng(5)
+    cells, levels, grid = (5, 4, 3), 7, (6, 5, 9)
+    return BakedLight(
+        sun=rng.uniform(0.0, 900.0, (*cells, 3)).astype(np.float32),
+        sun_se=np.zeros((*cells, 3), np.float32), sky=None, sky_se=None,
+        complete=np.ones(cells, bool), cell_voxels=4, shape=(20, 16, 12),
+        bmin=(0.0, -5.0, 25.0), bmax=(2000.0, 1595.0, 1225.0),
+        periodic=periodic, fingerprint="f" * 64, sun_azimuth=100.0,
+        sun_elevation=51.5, sun_half_angle_deg=0.2665,
+        sun_irradiance=(1800.0, 1900.0, 1700.0), sky_fingerprint=None,
+        phase="a" * 64, photons={"sun": 1 << 20},
+        stats={"sun": {"photons": 1 << 20, "rounds": 8}, "seed": 3},
+        ice=("plates", "rough") if ice else None,
+        air=lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.7)),
+        margin=None if periodic else 1500.0, level_dz=250.0,
+        profile=rng.uniform(0.0, 1500.0, (levels, 3)),
+        profile_se=np.zeros(levels),
+        profile_radiance=rng.uniform(0.0, 200.0, (levels, lb.MU_BINS,
+                                                  lb.PHI_BINS, 3)),
+        air_grid=rng.uniform(0.0, 1500.0, (*grid, 3)).astype(np.float32),
+        air_grid_se=np.zeros(grid, np.float32),
+        air_grid_cell=(1000.0, 1000.0), air_grid_lo=(-1500.0, -1505.0))
+
+
+DEMO = {"id": "stand-in",
+        "volume": {"file": "volume.bin.gz", "bytes": 1234,
+                   "bytes_uncompressed": 20 * 16 * 12 * 2,
+                   "crc32": 3735928559},
+        "ice": {"file": "ice.bin.gz", "bytes": 99,
+                "bytes_uncompressed": 20 * 16 * 12, "crc32": 12345}}
+
+
+def test_a_light_file_reads_back_in_both_hosts(tmp_path):
+    from cloudyview.soar import lightfile
+    light = stand_in_light()
+    block = lightfile.write_light(tmp_path / "light.bin.gz", light, demo=DEMO)
+    packed = (tmp_path / "light.bin.gz").read_bytes()
+    assert block["bytes"] == len(packed)
+    header, arrays = lightfile.read_light(tmp_path / "light.bin.gz")
+    want = lightfile.march_arrays(light)
+    for name, values in want.items():
+        np.testing.assert_array_equal(arrays[name], values)
+        assert arrays[name].dtype == values.dtype
+    got = run_node("""
+        import("node:zlib").then(({ gunzipSync }) => {
+          const raw = gunzipSync(Buffer.from(INPUT.packed, "base64"));
+          return import(INPUT.lightfile).then((LF) => {
+            const l = LF.parseLight(new Uint8Array(raw));
+            const { flux, j, grid, profile, header, ...rest } = l;
+            console.log(JSON.stringify({ rest, sections: {
+              flux: out(flux), j: out(j), grid: out(grid),
+              profile: out(profile) } }));
+          });
+        });
+    """, {"packed": base64.b64encode(packed).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri()})
+    for name, values in want.items():
+        dtype = np.uint16 if values.dtype == np.float16 else values.dtype
+        np.testing.assert_array_equal(
+            unb64(got["sections"][name], dtype),
+            values.reshape(-1).view(dtype))
+    rest = got["rest"]
+    assert rest["shape"] == list(light.shape)
+    assert rest["cellDims"] == list(light.sun.shape[:3])
+    assert rest["levels"] == light.profile.shape[0]
+    assert rest["airGridDims"] == list(light.air_grid.shape[:3])
+    assert rest["air"] == light.air
+    assert rest["floor"] == {"kind": "black"}
+    assert rest["hasIce"] is True
+    assert rest["demo"] == DEMO
+
+
+@pytest.mark.parametrize("change, why", [
+    (None, None),
+    (("volume", "bytes", 1235), "volume file"),
+    (("ice", None, None), "ice"),
+    (("trailer", "volume", 1), "volume CRC-32"),
+    (("periodic", None, True), "tiling"),
+    # A demo without the key tiles, as the app reads it.
+    (("periodic", None, "absent"), "tiling"),
+])
+def test_a_light_names_its_demo(tmp_path, change, why):
+    """requireDemo: the field and the demo's files, sizes and CRC-32s."""
+    from cloudyview.soar import lightfile
+    light = stand_in_light()
+    lightfile.write_light(tmp_path / "light.bin.gz", light, demo=DEMO)
+    meta = {"periodic": False,
+            "volume": {"shape_xyz": list(light.shape),
+                       "bmin": list(light.bmin), "bmax": list(light.bmax),
+                       **{k: DEMO["volume"][k] for k in
+                          ("file", "bytes", "bytes_uncompressed")}},
+            "ice": {k: DEMO["ice"][k] for k in
+                    ("file", "bytes", "bytes_uncompressed")}}
+    trailers = {"volume": {"bytes": 1234, "crc32": 3735928559},
+                "ice": None}
+    if change is not None:
+        key, field, value = change
+        if key == "trailer":
+            trailers["volume"]["crc32"] += value
+        elif key == "periodic" and value == "absent":
+            del meta["periodic"]
+        elif key == "periodic":
+            meta["periodic"] = value
+        elif field is None:
+            meta[key] = None
+        else:
+            meta[key][field] = value
+    got = run_node("""
+        import("node:zlib").then(({ gunzipSync }) => import(INPUT.lightfile)
+          .then((LF) => {
+            const l = LF.parseLight(new Uint8Array(gunzipSync(
+              Buffer.from(INPUT.packed, "base64"))));
+            try {
+              LF.requireDemo(l, INPUT.meta, INPUT.trailers);
+              console.log(JSON.stringify(null));
+            } catch (e) { console.log(JSON.stringify(e.message)); }
+          }));
+    """, {"packed": base64.b64encode(
+              (tmp_path / "light.bin.gz").read_bytes()).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri(), "meta": meta,
+          "trailers": trailers})
+    if why is None:
+        assert got is None
+    else:
+        assert got is not None and why in got and "another version" in got
+
+
+def test_a_gzip_files_trailer_is_read_off_the_wire(tmp_path):
+    """gzipTrailerTap sees what lightfile.gzip_trailer reads from the file's
+    end, with the bytes coming in pieces, and passes them on whole."""
+    import gzip
+    from cloudyview.soar import lightfile
+    raw = np.random.default_rng(3).integers(0, 40, 300_000, np.uint8).tobytes()
+    path = tmp_path / "volume.bin.gz"
+    path.write_bytes(gzip.compress(raw, mtime=0))
+    got = run_node("""
+        const LF = await import(INPUT.lightfile);
+        const file = new Uint8Array(bytes(INPUT.file));
+        const tap = LF.gzipTrailerTap();
+        let at = 0;
+        const source = new ReadableStream({ pull(c) {
+          if (at >= file.length) { c.close(); return; }
+          c.enqueue(file.slice(at, at + 7001)); at += 7001; } });
+        const inflated = new Uint8Array(await new Response(source
+          .pipeThrough(tap.stream).pipeThrough(new DecompressionStream("gzip")))
+          .arrayBuffer());
+        console.log(JSON.stringify({ length: inflated.length, trailer: tap.trailer() }));
+    """, {"file": base64.b64encode(path.read_bytes()).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri()})
+    assert got["length"] == len(raw)
+    assert got["trailer"] == lightfile.gzip_trailer(path)
+
+
+def test_a_demo_names_its_lightings(tmp_path):
+    """demoLights: write_light's block as meta.json's "lights" carries it,
+    none for a demo without, and a refusal for a format it does not read."""
+    from cloudyview.soar import lightfile
+    block = lightfile.write_light(tmp_path / "light.bin.gz", stand_in_light(),
+                                  demo=DEMO)
+    got = run_node("""
+        const LF = await import(INPUT.lightfile);
+        const tried = (meta) => {
+          try { return LF.demoLights(meta); } catch (e) { return e.message; } };
+        console.log(JSON.stringify([tried({}), tried({ lights: [INPUT.block] }),
+          tried({ lights: [{ ...INPUT.block, format: "cloudyview.witness.light.2" }] }),
+          tried({ lights: [{ ...INPUT.block, compression: "zstd" }] })]));
+    """, {"block": block, "lightfile": (WEB / "lightfile.js").as_uri()})
+    assert got[0] == [] and got[1] == [block]
+    assert "cloudyview.witness.light.2" in got[2] and "gzip" in got[3]
+
+
+def test_the_page_says_which_renderer():
+    """?renderer=glimpse|witness, else DEFAULT_RENDERER; anything else is
+    refused, not flown as one of them."""
+    got = run_node("""
+        const W = await import(INPUT.witnessing);
+        const K = await import(INPUT.constants);
+        const tried = (q) => { try { return W.wantedRenderer(q); }
+                               catch (e) { return `refused: ${e.message}`; } };
+        console.log(JSON.stringify([K.DEFAULT_RENDERER, tried(""),
+          tried("?renderer=witness"), tried("?renderer=glimpse"),
+          tried("?renderer=behold")]));
+    """, {"witnessing": (WEB / "viewer" / "witnessing.js").as_uri(),
+          "constants": (WEB / "constants.js").as_uri()})
+    default, *asked = got
+    assert default in ("glimpse", "witness")
+    assert asked[:3] == [default, "witness", "glimpse"]
+    assert asked[3].startswith("refused") and "behold" in asked[3]
+
+
+def test_the_page_says_which_floor():
+    """?witnessFloor=sea|black, else the sea; anything else is refused."""
+    got = run_node("""
+        const W = await import(INPUT.witnessing);
+        const tried = (q) => { try { return W.wantedWitnessFloor(q); }
+                               catch (e) { return `refused: ${e.message}`; } };
+        console.log(JSON.stringify([tried(""), tried("?witnessFloor=black"),
+          tried("?witnessFloor=sea"), tried("?witnessFloor=land")]));
+    """, {"witnessing": (WEB / "viewer" / "witnessing.js").as_uri()})
+    assert got[:3] == ["sea", "black", "sea"]
+    assert got[3].startswith("refused") and "land" in got[3]
+
+
+def test_a_new_sun_is_lit_as_the_case_was():
+    """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
+    the sun and nothing else: the air, levels, photons, rounds, seed and the
+    sun's irradiance of the lighting held, the air made again by this page
+    and held to it. Without one, what cloudyview.witness's bake_volume
+    takes. The clear air about an untiled field follows the sun as
+    bake_volume sets it; a tiled one has none. A sun on or below the
+    horizon, and a lighting whose air this page makes differently, are
+    refused."""
+    from cloudyview import scene as cv_scene
+    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+    from cloudyview.radiance import SUN_IRRADIANCE
+
+    air = Air(haze_dry=7e-5, relative_humidity=0.6)
+    like_air = lb.air_description(air)
+    like = {"air": like_air, "levelDz": 125.0, "levels": 320,
+            "photons": 1 << 24, "rounds": 4, "seed": 3,
+            "sunIrradiance": [1500.0, 1800.0, 1900.0]}
+    bmax = [20475.0, 20475.0, 3875.0]
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        const tried = (args) => { try { return S.lightingRecipe(args); }
+                                  catch (e) { return `refused: ${e.message}`; } };
+        const sun = { azimuth: 250.0, elevation: 30.0 };
+        const off = { ...INPUT.like, air: { ...INPUT.like.air, haze: 1e-4 } };
+        console.log(JSON.stringify({
+          like: tried({ sun, periodic: true, bmax: INPUT.bmax, like: INPUT.like }),
+          open: tried({ sun, periodic: false, bmax: INPUT.bmax, like: INPUT.like }),
+          none: tried({ sun, periodic: true, bmax: INPUT.bmax }),
+          low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
+                       bmax: INPUT.bmax }),
+          off: tried({ sun, periodic: true, bmax: INPUT.bmax, like: off }),
+        }));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
+          "bmax": bmax})
+    r = got["like"]
+    assert (r["sunAzimuth"], r["sunElevation"]) == (250.0, 30.0)
+    assert r["air"] == like_air
+    assert r["margin"] == 0.0
+    for key in ("levelDz", "levels", "photons", "rounds", "seed", "sunIrradiance"):
+        assert r[key] == like[key], key
+    # bake_volume's margin: as far as the box's top casts its shadow.
+    assert got["open"]["margin"] == pytest.approx(
+        bmax[2] / math.tan(math.radians(30.0)), rel=1e-15)
+    n = got["none"]
+    assert n["air"] == lb.air_description(Air(
+        haze_dry=cv_scene.DEFAULT_HAZE,
+        relative_humidity=cv_scene.DEFAULT_RELATIVE_HUMIDITY))
+    assert (n["photons"], n["rounds"], n["seed"]) == (
+        DEFAULT_PHOTONS, DEFAULT_ROUNDS, 0)
+    assert (n["levelDz"], n["levels"]) == (lb.LEVEL_DZ, lb.LEVELS)
+    assert n["sunIrradiance"] == list(SUN_IRRADIANCE)
+    assert got["low"].startswith("refused") and "horizon" in got["low"]
+    assert got["off"].startswith("refused") and "air" in got["off"]

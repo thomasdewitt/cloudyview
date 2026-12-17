@@ -80,7 +80,7 @@ function startCamera(start) {
   if (!ok) {
     throw new Error(
       "This field carries a start camera that cannot be read " +
-      `(${JSON.stringify(start)}). Re-bake it with tools/prebake_demos.py.`);
+      `(${JSON.stringify(start)}). Remake it with tools/prebake_demos.py.`);
   }
   return {
     position, azimuth, elevation,

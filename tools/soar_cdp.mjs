@@ -23,8 +23,14 @@ const TYPES = { ".js": "text/javascript", ".mjs": "text/javascript",
                 ".html": "text/html", ".css": "text/css",
                 ".webp": "image/webp", ".png": "image/png" };
 
-export async function serveTree(webDir) {
+/**
+ * Serve `webDir` on a fresh port. `mounts` serves another directory at a
+ * path prefix instead ({ "/soar/demos": dir }: a scratch demo set in place
+ * of the site's).
+ */
+export async function serveTree(webDir, { mounts = {} } = {}) {
   const root = resolve(webDir);
+  const mounted = Object.entries(mounts).map(([prefix, dir]) => [prefix, resolve(dir)]);
   const server = createServer(async (req, res) => {
     try {
       const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
@@ -35,8 +41,10 @@ export async function serveTree(webDir) {
         res.end("<!doctype html><title>soar</title>");
         return;
       }
-      let file = resolve(join(root, path));
-      if (file !== root && !file.startsWith(root + sep)) throw new Error("outside");
+      const mount = mounted.find(([prefix]) => path.startsWith(prefix + "/"));
+      const base = mount ? mount[1] : root;
+      let file = resolve(join(base, mount ? path.slice(mount[0].length) : path));
+      if (file !== base && !file.startsWith(base + sep)) throw new Error("outside");
       if (path.endsWith("/")) file = join(file, "index.html");
       // Symlinks are followed: web/soar/shader is one, into the
       // package, and web/soar/demos usually is too.
@@ -282,6 +290,9 @@ export async function openTab(cdpPort) {
     { expression, awaitPromise: true, returnByValue: true, userGesture: true });
   const tab = {
     send,
+    /** Call `f` with every event (a CDP message with a method); returns
+     *  the call that stops it. */
+    onEvent,
     /** One evaluate, within `timeoutMs` (EVAL_DEADLINE_MS unless the
      *  caller says otherwise): a page wedged mid-evaluate (a stuck GPU
      *  readback) does not hold the tool until the socket closes. */

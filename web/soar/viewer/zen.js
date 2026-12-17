@@ -32,6 +32,11 @@ export const zen = {
     // the menu's periodic switch tiles it. A field that is not periodic
     // shows a straight cloud edge where its two sides meet.
     const madePeriodic = !this.renderer.periodic;
+    if (madePeriodic && this.renderer.witnessActive) {
+      this.ui.say("Zen mode tiles the field, and witness's lighting for this " +
+                  "case is untiled. G switches to glimpse, which zen can fly.", 6);
+      return;
+    }
     if (madePeriodic) this._setPeriodic(true);
     this._zen = { flight, minimapMode: this.minimapMode, enteredFullscreen,
                   madePeriodic };

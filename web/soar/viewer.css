@@ -778,7 +778,7 @@ canvas.behold-preview {
   border: 1px solid var(--panel-line);
   border-radius: var(--control-radius);
 }
-.behold-bar {
+.behold-bar, .progress-bar {
   height: 3px;
   background: rgba(150, 175, 210, 0.16);
   border-radius: 2px;
@@ -786,7 +786,7 @@ canvas.behold-preview {
   overflow: hidden;
 }
 .behold-bar[hidden] { display: none; }
-.behold-bar span {
+.behold-bar span, .progress-bar span {
   display: block;
   height: 100%;
   width: 0;

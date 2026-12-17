@@ -24,6 +24,7 @@ import { checkBox, evenLevels, heightTable, heightTableDummy,
          heightTableTexture, stepVoxel, uneven } from "./levels.js";
 import { worldToRelative } from "./camera.js";
 import { fromHalf, HAS_F16, toHalf } from "./half.js";
+import { gzipTrailerTap } from "./lightfile.js";
 
 async function fetchBytes(url, onProgress, decompress = null) {
   const response = await fetch(url);
@@ -58,9 +59,11 @@ async function fetchBytes(url, onProgress, decompress = null) {
 /**
  * Open a URL as a stream of decompressed bytes, without ever buffering the
  * whole body. Progress counts bytes off the wire (compressed), for the same
- * reason as in fetchBytes above.
+ * reason as in fetchBytes above. `tap`, a TransformStream, sees those bytes
+ * before the decompressor (lightfile.js gzipTrailerTap).
  */
-async function fetchDecompressedStream(url, onProgress, decompress = null) {
+async function fetchDecompressedStream(url, onProgress, decompress = null,
+                                       tap = null) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Could not fetch ${url} (HTTP ${response.status}).`);
@@ -80,6 +83,7 @@ async function fetchDecompressedStream(url, onProgress, decompress = null) {
       },
     }));
   }
+  if (tap) stream = stream.pipeThrough(tap);
   return decompress
     ? stream.pipeThrough(new DecompressionStream(decompress))
     : stream;
@@ -747,8 +751,8 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
   // rather than rendering a subtly wrong field.
   if (meta.volume.padded_dims_xyz) {
     throw new Error(
-      `The '${meta.id}' demo was baked ghost-padded (schema ` +
-      `${meta.schema}); soar now uploads fields unpadded. Re-bake it with ` +
+      `The '${meta.id}' demo was made ghost-padded (schema ` +
+      `${meta.schema}); soar now uploads fields unpadded. Remake it with ` +
       "tools/prebake_demos.py --skip-still.");
   }
   const shape = meta.volume.shape_xyz;
@@ -770,13 +774,16 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     // a dumb static host works without any Content-Encoding negotiation.
     const volumeFile = meta.volume.file ?? "volume.bin";
     const gzipped = meta.volume.compression === "gzip";
+    // The gzip file's trailer: what a lighting of this demo names the
+    // field it was made for by (lightfile.js requireDemo).
+    const volumeTap = gzipped ? gzipTrailerTap() : null;
     try {
       await streamWholeVolume(
         device, volumeTexture,
         await fetchDecompressedStream(
           `${baseUrl}/${volumeFile}`,
           (f) => progress?.("Downloading the cloud field…", f * 0.9),
-          gzipped ? "gzip" : null),
+          gzipped ? "gzip" : null, volumeTap?.stream ?? null),
         shape);
     } catch (err) {
       // The browser's own message for a stream that dies is a bare
@@ -890,6 +897,13 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       // THIS field's relative frame here, where the box is known.
       startCamera: forcedSurface === "city"
         ? cityStartCamera(bmin, bmax) : (meta.still?.camera ?? null),
+      // What a lighting of this demo is checked against (lightfile.js
+      // requireDemo): its meta.json and where it is, and the trailers of
+      // the gzip files read so far (the ice's is added when it is read).
+      demoMeta: meta,
+      demoBase: baseUrl,
+      demoTrailers: { volume: volumeTap ? volumeTap.trailer() : null,
+                      ice: null },
     });
     progress?.("Ready.", 1);
     return scene;
@@ -914,22 +928,26 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
  * shape here is the SCENE's — if the file behind the URL disagrees,
  * streamWholeVolume says so rather than uploading a shifted field.
  */
-export async function loadDemoIceVolume(device, source, { progress } = {}) {
+export async function loadDemoIceVolume(device, source,
+                                        { progress, onTrailer = null } = {}) {
   if (source.format !== "r8unorm") {
     throw new Error(
-      `This demo's ice fraction is baked as '${source.format}'; the viewer ` +
-      "uploads r8unorm. Re-bake it with tools/prebake_demos.py --ice-only.");
+      `This demo's ice fraction is stored as '${source.format}'; the viewer ` +
+      "uploads r8unorm. Remake it with tools/prebake_demos.py --ice-only.");
   }
   progress?.("Downloading the ice fraction…", 0);
   const texture = await createVolumeTexture(
     device, source.shape, "the demo ice fraction", "r8unorm");
+  // `onTrailer` hears the gzip file's trailer, as loadDemoScene keeps the
+  // volume's.
+  const tap = onTrailer && source.compression === "gzip" ? gzipTrailerTap() : null;
   try {
     await streamWholeVolume(
       device, texture,
       await fetchDecompressedStream(
         source.url,
         (f) => progress?.("Downloading the ice fraction…", f * 0.9),
-        source.compression),
+        source.compression, tap?.stream ?? null),
       source.shape,
       (f) => progress?.("Uploading the ice fraction…", 0.9 + 0.1 * f),
       VOLUME_TEXEL_BYTES.r8unorm);
@@ -937,6 +955,7 @@ export async function loadDemoIceVolume(device, source, { progress } = {}) {
     texture.destroy();
     throw err;
   }
+  if (tap) onTrailer(tap.trailer());
   progress?.("Ready.", 1);
   return texture;
 }

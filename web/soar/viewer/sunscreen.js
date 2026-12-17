@@ -1,0 +1,193 @@
+// Viewer methods (sunscreen): the sun screen, where witness's sun is
+// changed. witness is lit by its lighting's sun, so another sun is another
+// lighting: one of the case's ready-made ones, held at once, or one whose
+// photon density is computed here (witnessscreen.js computeLighting) for a
+// sun aimed with glimpse's picture as the preview.
+//
+// The screen is two menu panels (ui.js): witnessSun, where the sun is aimed,
+// and witnessComputing, the progress with its Cancel. While either is up the
+// picture is glimpse's, and the panel says so. Nothing is computed unasked.
+// Leaving the screen any way but with a lighting (Cancel, Esc, Back, a
+// resume) puts back the sun, the renderer and the lighting there were; a
+// computation in flight stops after its batch.
+
+"use strict";
+
+import { computeLighting, lightingRecipe } from "../witnessscreen.js";
+
+/** The menu panels of the sun screen. */
+export const SUN_SCREEN_PANELS = Object.freeze(["witnessSun", "witnessComputing"]);
+
+export const sunscreen = {
+  /** The open sun screen, or null: { before: { kind, azimuth, elevation },
+   *  computing: null or { abort, stage, share, recipe }, error }. */
+  get sunScreen() { return this._sunScreen ?? null; },
+
+  /**
+   * Open the sun screen: glimpse draws from here on, as the preview, under
+   * the sun as it is. From flight, it pauses first (the panel needs the
+   * mouse).
+   */
+  openSunScreen() {
+    const why = this.witnessUnavailable;
+    if (why) {
+      this.ui.say(`witness cannot draw this case: ${why}`, 6);
+      return;
+    }
+    if (!this._sunScreen) {
+      this._sunScreen = {
+        before: { kind: this.renderer.rendererKind, azimuth: this.sunAzimuth,
+                  elevation: this.sunElevation },
+        computing: null, error: null,
+      };
+      if (this.renderer.witnessActive) this._showRenderer("glimpse");
+    }
+    if (this.paused) this.ui.open("witnessSun");
+    else this.pause("witnessSun");
+  },
+
+  /** What the screen would compute for the sun as it is now
+   *  (lightingRecipe): like the lighting held, where there is one. Throws
+   *  for a sun it cannot light. */
+  sunScreenRecipe() {
+    return lightingRecipe({
+      sun: { azimuth: this.sunAzimuth, elevation: this.sunElevation },
+      periodic: this.renderer.periodic, bmax: this.scene.bmax,
+      like: this.renderer.witness?.light ?? null });
+  },
+
+  /** Leave the sun screen with `screen`, a WitnessScreen of this scene lit
+   *  for the sun the viewer is under: witness draws with it. */
+  async _leaveSunScreenWith(screen) {
+    this._sunScreen = null;
+    await this._holdScreen(screen);
+    this._showRenderer("witness");
+    this.ui.open("main");
+  },
+
+  /** Take the case's ready-made lighting `index` (sceneLightings). */
+  async useLighting(index) {
+    const s = this._sunScreen;
+    if (!s || s.computing) return;
+    const scene = this.scene;
+    s.error = null;
+    const say = (message, share) => this.ui.say(
+      `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    let screen = null;
+    try {
+      if (this.renderer.witness?.lightingIndex === index) {
+        // The lighting held: nothing to load, and the sun goes back with it.
+        this.ui.open("main");
+        return;
+      }
+      screen = await this._readyMadeScreen(scene, index, say);
+      if (this._sunScreen !== s || this.scene !== scene) {
+        screen.destroy();
+        return;
+      }
+      if (screen.periodic !== this.renderer.periodic) {
+        throw new Error("this lighting is for the case " +
+                        `${screen.periodic ? "tiled" : "untiled"}; set the ` +
+                        "tiling back to take it");
+      }
+      // glimpse draws here, so the sun moves under it.
+      this.setSun({ azimuth: screen.sunAzimuth, elevation: screen.sunElevation });
+      const held = screen;
+      screen = null;
+      await this._leaveSunScreenWith(held);
+      this.ui.say(`witness, lit by the sun at azimuth ${held.sunAzimuth}°, ` +
+                  `elevation ${held.sunElevation}°.`, 5);
+    } catch (err) {
+      screen?.destroy();
+      if (this._sunScreen !== s) return;
+      console.error(err);
+      s.error = err.message;
+      this.ui.open("witnessSun");
+    }
+  },
+
+  /**
+   * Compute witness's lighting for the sun as it is now, with the same
+   * photons, air and levels as the lighting held (sunScreenRecipe), and
+   * fly witness with it. The progress panel says how far it is; its
+   * Cancel stops it.
+   */
+  async computeSunLighting() {
+    const s = this._sunScreen;
+    if (!s || s.computing) return;
+    const scene = this.scene;
+    s.error = null;
+    let recipe;
+    try {
+      recipe = this.sunScreenRecipe();
+    } catch (err) {
+      s.error = err.message;
+      this.ui.open("witnessSun");
+      return;
+    }
+    const abort = new AbortController();
+    s.computing = { abort, stage: "Computing photon density", share: 0, recipe };
+    this.ui.open("witnessComputing");
+    const progress = (stage, share) => {
+      if (this._sunScreen !== s || !s.computing) return;
+      s.computing.stage = stage;
+      s.computing.share = share;
+      this.ui.refreshSunScreen();
+    };
+    const t0 = performance.now();
+    let screen = null;
+    try {
+      if (scene.iceAvailable && !scene.iceTexture) {
+        await this.readIceFraction(scene, (message, share) => progress(message, share));
+      }
+      abort.signal.throwIfAborted();
+      progress("Computing photon density", 0);
+      const made = await computeLighting(this.device, scene, recipe, {
+        periodic: this.renderer.periodic, signal: abort.signal,
+        onProgress: (share) => progress("Computing photon density", share) });
+      abort.signal.throwIfAborted();
+      screen = await this._screenFor(scene, made.light, progress);
+      if (this._sunScreen !== s || this.scene !== scene) {
+        screen.destroy();
+        return;
+      }
+      // Kept for whoever asks how long it took (tools/witness_flight.mjs).
+      this.lastLighting = {
+        sun: { azimuth: recipe.sunAzimuth, elevation: recipe.sunElevation },
+        photons: recipe.photons, walkSeconds: made.seconds,
+        seconds: (performance.now() - t0) / 1000, stats: made.stats };
+      const held = screen;
+      screen = null;
+      await this._leaveSunScreenWith(held);
+      this.ui.say(`witness, lit by the sun at azimuth ${recipe.sunAzimuth}°, ` +
+                  `elevation ${recipe.sunElevation}°: photon density computed ` +
+                  `in ${made.seconds.toFixed(0)} s.`, 6);
+    } catch (err) {
+      screen?.destroy();
+      // Cancelled: the screen was left, and put everything back, already.
+      if (this._sunScreen !== s) return;
+      console.error(err);
+      s.computing = null;
+      s.error = err.message;
+      this.ui.open("witnessSun");
+    }
+  },
+
+  /**
+   * Leave the sun screen without a new lighting: stop what is being
+   * computed, put the sun back under glimpse, then witness with the
+   * lighting it had where it was drawing. Called by the UI whenever one of
+   * SUN_SCREEN_PANELS is left for anything else.
+   */
+  cancelSunScreen() {
+    const s = this._sunScreen;
+    if (!s) return;
+    this._sunScreen = null;
+    s.computing?.abort.abort(new DOMException(
+      "computing the photon density was stopped", "AbortError"));
+    this.setSun({ azimuth: s.before.azimuth, elevation: s.before.elevation });
+    if (s.before.kind === "witness" && this.renderer.witness) {
+      this._showRenderer("witness");
+    }
+  },
+};

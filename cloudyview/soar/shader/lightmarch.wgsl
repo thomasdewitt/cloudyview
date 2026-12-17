@@ -71,7 +71,18 @@
 // steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
 // is left behind at the top of the profile, past which its light is taken
 // in closed form, the beam and J as at the top, over the rest of the air's
-// optical depth. Nothing comes from beyond the air: there is no sky table.
+// optical depth. Nothing comes from beyond the air.
+//
+// Above the grid's top the air is the same in every column, and the cloud
+// shades none of it (the ray toward the sun from there leaves the box
+// behind). With air, lm.sky_on means that lm_sky holds the air above that
+// height by direction instead of a sky (lm_up_fill, which the host runs
+// once for the light): a ray rising through it is marched only that far,
+// and takes the rest from the table (lm_up_light). The table holds the
+// first scattering before its phase function, which is evaluated for each
+// ray, so the sun's glow is as sharp as when marched; and the rest of the
+// light on J's own azimuth nodes, between which it is as J is. Only its
+// rows, in the vertical cosine, are read between values.
 //
 // The sea. With lm.sea_on the floor is the sea, as the path tracer has it
 // (transport.wgsl's sea, which pathtrace.wgsl's pt_meet_sea calls too); the
@@ -202,7 +213,9 @@ struct LmParams {
 @group(2) @binding(3) var<storage, read> mc_phase: array<vec4<f32>>;
 // The bake's majorant grid: a cell's majorant, or minus its empty reach.
 @group(2) @binding(4) var<storage, read> lm_majorant: array<f32>;
-// The sky's radiance over the upper hemisphere, and its sampler.
+// The sky's radiance over the upper hemisphere, and its sampler; with air,
+// lm_up_fill's table of the air above the grid's top (the head of the
+// file) instead.
 @group(2) @binding(5) var lm_sky: texture_2d<f32>;
 @group(2) @binding(6) var lm_sky_samp: sampler;
 // One vec4 per pixel: radiance, and the rays' mean optical depth.
@@ -232,8 +245,10 @@ struct LmParams {
 @group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
-// lm_tau_to's, lm_air_segment's, and the view ray's in lm_ray.
+// lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
 @group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 4>;
+// lm_up_fill's output, bound as lm_sky by the march.
+@group(2) @binding(16) var lm_up_out: texture_storage_2d<rgba16float, write>;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
@@ -243,6 +258,10 @@ const LM_TAU_CAP: f32 = 256.0;
 // air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
 const LM_VIEW_STEPS: u32 = 1000000u;
 const LM_AIR_STEPS: u32 = 100000u;
+// lm_up_fill's steps, this many times finer than the march's through clear
+// air; and the transmittance at which it ends a ray.
+const LM_UP_FINE: f32 = 16.0;
+const LM_UP_SPENT: f32 = 1e-6;
 
 fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
     if (d.z <= 0.0) {
@@ -522,17 +541,29 @@ fn lm_tau_from_outside(p: vec3<f32>) -> f32 {
     return 0.0;
 }
 
+// The sun's azimuth, as a horizontal vector (x if the sun is overhead).
+fn lm_sun_azimuth() -> vec2<f32> {
+    let s = u.sun_dir.xy;
+    if (dot(s, s) < 1e-12) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    return s;
+}
+
+// The azimuth J is tabled by for a camera ray along dir: that of the
+// direction the scattered light travels (-dir) from the sun's, 0 to pi.
+fn lm_air_azimuth(dir: vec3<f32>) -> f32 {
+    let s = lm_sun_azimuth();
+    if (dot(dir.xy, dir.xy) <= 1e-12) {
+        return 0.0;
+    }
+    return atan2(abs(dir.x * s.y - dir.y * s.x), -dot(dir.xy, s));
+}
+
 // J at height z for a camera ray along dir (the scattered light travels
 // along -dir): block 0 the molecules', 1 the haze's.
 fn lm_air_scattered(z: f32, dir: vec3<f32>, block: u32) -> vec3<f32> {
-    var s = u.sun_dir.xy;
-    if (dot(s, s) < 1e-12) {
-        s = vec2<f32>(1.0, 0.0);
-    }
-    var a = 0.0;
-    if (dot(dir.xy, dir.xy) > 1e-12) {
-        a = atan2(abs(dir.x * s.y - dir.y * s.x), -dot(dir.xy, s));
-    }
+    let a = lm_air_azimuth(dir);
     let n = f32(lm.levels);
     let zf = clamp((z - u.surface_z) / lm.level_dz - 0.5, 0.0, n - 1.0);
     let nodes = vec2<f32>(textureDimensions(lm_air_tex, 0).xy);
@@ -568,12 +599,16 @@ fn lm_air_ratio(p: vec3<f32>) -> vec3<f32> {
 
 // What a ray carries along: its radiance and its transmittances (the
 // similarity-scaled cloud's, the thinned cloud's and the exact one, each
-// times the air's).
+// times the air's); and, with MOTION_GUIDE, the motion guide of what the
+// camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
+// GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
+// floor's.
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
     thinned: vec3<f32>,
     exact: vec3<f32>,
+    guide: vec3<f32>,
 };
 
 // The air's light per unit length at height z toward the camera, along a
@@ -651,6 +686,108 @@ fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
     return true;
 }
 
+// What a ray rising through the grid's top meets from there on (the head
+// of the file), from lm_up_fill's table in lm_sky: the air's light added
+// through the scaled transmittance, as lm_air_segment adds it, and every
+// transmittance dimmed by the air's optical depth to space.
+fn lm_up_light(dir: vec3<f32>, carry: ptr<function, LmCarry>) {
+    let dims = vec2<f32>(textureDimensions(lm_sky, 0));
+    let v = (sqrt(clamp(dir.z, 0.0, 1.0)) * (dims.y - 1.0) + 0.5) / dims.y;
+    let nodes = f32(textureDimensions(lm_air_tex, 0).x);
+    let column = 3.5 + lm_air_azimuth(dir) / MC_PI * (nodes - 1.0);
+    let through = textureSampleLevel(lm_sky, lm_sky_samp,
+                                     vec2<f32>(0.5 / dims.x, v), 0.0).rgb;
+    let molecules = textureSampleLevel(lm_sky, lm_sky_samp,
+                                       vec2<f32>(1.5 / dims.x, v), 0.0).rgb;
+    let haze = textureSampleLevel(lm_sky, lm_sky_samp,
+                                  vec2<f32>(2.5 / dims.x, v), 0.0).rgb;
+    let rest = textureSampleLevel(lm_sky, lm_sky_samp,
+                                  vec2<f32>(column / dims.x, v), 0.0).rgb;
+    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);
+    let first = (molecules * mc_rayleigh(mu) + haze * mc_hg(mu, lm.haze_g))
+              * lm.sun_irradiance;
+    (*carry).radiance = (*carry).radiance + (*carry).scaled
+        * (lm.first_gain * first + lm.even_gain * rest);
+    (*carry).scaled = (*carry).scaled * through;
+    (*carry).thinned = (*carry).thinned * through;
+    (*carry).exact = (*carry).exact * through;
+}
+
+// lm_up_light's table, one row and one of J's azimuth nodes an invocation.
+// Row i of n is the vertical cosine (i / (n - 1))^2. Along that direction
+// from the grid's top: column 0 the air's transmittance to space; 1 and 2
+// the molecules' and the haze's first scattering of the beam, per unit of
+// the sun's irradiance and before the phase function; 3 + the node the rest
+// of the air's light, J's, toward the camera. The air is marched as
+// lm_air_segment marches it above the grid, in steps LM_UP_FINE times
+// finer, each read at its middle, and past the profile's top in closed
+// form as there.
+@compute @workgroup_size(64)
+fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = textureDimensions(lm_up_out);
+    let nodes = textureDimensions(lm_air_tex, 0).x;
+    let row = gid.x / nodes;
+    let node = gid.x % nodes;
+    if (row >= dims.y) {
+        return;
+    }
+    let r = f32(row) / f32(dims.y - 1u);
+    let mu = r * r;
+    // The direction whose lm_air_azimuth is the node's.
+    let s = normalize(lm_sun_azimuth());
+    let a = MC_PI * f32(node) / f32(nodes - 1u);
+    let side = sqrt(max(1.0 - mu * mu, 0.0));
+    let dir = vec3<f32>(side * (sin(a) * vec2<f32>(-s.y, s.x) - cos(a) * s),
+                        mu);
+    let top = u.surface_z + lm.level_dz * f32(lm.levels);
+    var z = u.surface_z + lm.grid_top;
+    var through = vec3<f32>(1.0);
+    var molecules = vec3<f32>(0.0);
+    var haze = vec3<f32>(0.0);
+    var rest = vec3<f32>(0.0);
+    var n = 0u;
+    for (; n < LM_AIR_STEPS; n = n + 1u) {
+        let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
+        let past = z >= top;
+        var h = 0.0;
+        var tau: vec3<f32>;
+        var held: vec3<f32>;
+        if (past) {
+            tau = lm_air_tau(z, mu, MC_FAR);
+            held = (1.0 - exp(-tau)) / max(k, vec3<f32>(1e-30));
+        } else {
+            let most = max(max(k.x, k.y), k.z);
+            h = min(lm.air_dtau / max(most, 1e-12),
+                    lm.air_dz / max(mu, 1e-6)) / LM_UP_FINE;
+            tau = lm_air_tau(z, mu, h);
+            held = lm_held(tau / h, h);
+        }
+        let zp = z + 0.5 * h * mu;
+        let w = through * held;
+        let m = lm_molecules(zp);
+        let hz = lm_haze(zp) * lm.haze_albedo;
+        let sun = lm_air_sun(zp);
+        molecules = molecules + w * m * sun;
+        haze = haze + w * hz * sun;
+        rest = rest + w * (m * lm_air_scattered(zp, dir, 0u)
+                           + hz * lm_air_scattered(zp, dir, 1u));
+        through = through * exp(-tau);
+        if (past || max(max(through.x, through.y), through.z) < LM_UP_SPENT) {
+            break;
+        }
+        z = z + h * mu;
+    }
+    if (n == LM_AIR_STEPS) {
+        atomicAdd(&lm_capped[3], 1u);
+    }
+    if (node == 0u) {
+        textureStore(lm_up_out, vec2<u32>(0u, row), vec4<f32>(through, 1.0));
+        textureStore(lm_up_out, vec2<u32>(1u, row), vec4<f32>(molecules, 1.0));
+        textureStore(lm_up_out, vec2<u32>(2u, row), vec4<f32>(haze, 1.0));
+    }
+    textureStore(lm_up_out, vec2<u32>(3u + node, row), vec4<f32>(rest, 1.0));
+}
+
 // (1 - exp(-k dt)) / k, per channel, without cancellation for small k dt.
 fn lm_held(k: vec3<f32>, dt: f32) -> vec3<f32> {
     let x = k * dt;
@@ -726,10 +863,17 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let air = lm.air_on != 0u;
     let sea = lm.sea_on != 0u;
     // Where the ray leaves the air: the floor, or (up) wherever the
-    // segment finds the air spent.
+    // segment finds the air spent, or the grid's top (below).
     var t_end = MC_FAR;
     if ((air || sea) && dir.z < 0.0) {
         t_end = max((u.surface_z - origin.z) / dir.z, 0.0);
+    }
+    // With the table of the air above the grid's top, a ray rising through
+    // that height is marched only up to it (lm_up_light).
+    let base = u.surface_z + lm.grid_top;
+    let up = air && lm.sky_on != 0u && dir.z > 0.0 && origin.z < base;
+    if (up) {
+        t_end = (base - origin.z) / dir.z;
     }
     var going = true;
     let span = lm_span(origin, dir);
@@ -857,6 +1001,13 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             carry.scaled = carry.scaled * exp(-k * dt);
             carry.thinned = carry.thinned * exp(-(sigma * c + k_air) * dt);
             carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
+            if (MOTION_GUIDE && camera) {
+                // The step's opacity, the cloud's alone, at its sample's
+                // distance.
+                let w = exp(-depth) - exp(-(depth + sigma * dt));
+                let rho = guide_rho(t);
+                carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
+            }
             depth = depth + sigma * dt;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
@@ -869,14 +1020,23 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     if (air && going) {
         going = lm_air_segment(origin, dir, t_done, t_end, jitter, false,
                                &carry);
+        if (going && up) {
+            lm_up_light(dir, &carry);
+        }
     }
-    if (lm.sky_on != 0u) {
+    if (lm.sky_on != 0u && !air) {
         carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
     }
     if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
+    }
+    if (MOTION_GUIDE && camera && going && t_end < MC_FAR) {
+        // The floor, the sea's or the black one, takes what the cloud left.
+        let w = exp(-depth);
+        let rho = guide_rho(t_end);
+        carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
     }
     *held_carry = carry;
     // Where the ray met the sea, or -1.
@@ -932,7 +1092,7 @@ struct LmSample {
 
 fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
     var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                        vec3<f32>(1.0));
+                        vec3<f32>(1.0), vec3<f32>(0.0));
     var depth = 0.0;
     var origin = u.cam_origin;
     var d = dir;
@@ -974,4 +1134,35 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         sum = sum + vec4<f32>(s.carry.radiance, s.depth);
     }
     lm_out[pixel] = sum / f32(n * n);
+}
+
+// --- witness on screen ----------------------------------------------------------
+//
+// The sample of soar's frame (web/soar/witnessscreen.js), in place of
+// glimpse's march (march.wgsl fs_main) and into the same targets: one ray
+// through the pixel as camera_ray aims it, sub-pixel jitter included, drawn
+// from a stream of its own for each frame of the accumulation. The colour is
+// the radiance relative to the sun's, radiance x pi over the sun's
+// irradiance per channel, as cloudyview/image.py shows a picture; tone-mapped
+// as glimpse's is, or linear without TONE_MAP (the exposure meter). The
+// guide (MOTION_GUIDE) is the camera leg's (LmCarry).
+@fragment
+fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
+    let cr = camera_ray(frag_pos);
+    let px = vec2<u32>(frag_pos.xy);
+    var rng = mc_stream(px.y * u32(u.image_width) + px.x, cr.frame_index,
+                        lm.seed);
+    let s = lm_sample(cr.dir, &rng);
+    let relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
+    var out: MarchOut;
+    out.guide = vec4<f32>(0.0);
+    if (MOTION_GUIDE) {
+        out.guide = vec4<f32>(s.carry.guide, 0.0);
+    }
+    if (!TONE_MAP) {
+        out.color = vec4<f32>(relative, 1.0);
+        return out;
+    }
+    out.color = vec4<f32>(tone_map(relative, u.exposure, u.gamma), 1.0);
+    return out;
 }
