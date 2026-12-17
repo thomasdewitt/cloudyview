@@ -1822,7 +1822,10 @@ export class Renderer {
     // witness's block is its field's (the floor at z = 0, nothing of
     // glimpse's surfaces), under the same view; its sun must be the
     // lighting's.
-    if (witness) witness.requireSun(view);
+    if (witness) {
+      witness.requireSun(view);
+      witness.prepare({ ...view, renderSize });
+    }
     const u = witness
       ? packUniforms(witness.sceneState(), {
         ...view, outputSize, renderSize, filterFootprint })
@@ -2916,6 +2919,7 @@ export class Renderer {
           return null;
         }
         witness.requireSun(view);
+        witness.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
         const u = packUniforms(witness.sceneState(), {
           ...view, outputSize, renderSize: [mw, mh],
           subpixel: false, jitterScale: 1.0,

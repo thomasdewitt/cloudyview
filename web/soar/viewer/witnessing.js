@@ -12,7 +12,7 @@
 import * as K from "../constants.js";
 import { mod360 } from "../spectral.js";
 import { demoLights, fetchLight, requireDemo } from "../lightfile.js";
-import { WitnessScreen, witnessProblem } from "../witnessscreen.js";
+import { WITNESS_FLOORS, WitnessScreen, witnessProblem } from "../witnessscreen.js";
 
 /** The renderer the page asks for: ?renderer=glimpse|witness, else
  *  DEFAULT_RENDERER. */
@@ -21,6 +21,17 @@ export function wantedRenderer(search = location.search) {
   if (asked === null) return K.DEFAULT_RENDERER;
   if (!K.RENDERERS.includes(asked)) {
     throw new Error(`?renderer=${asked}: expected ${K.RENDERERS.join(" or ")}.`);
+  }
+  return asked;
+}
+
+/** What witness draws below the field: ?witnessFloor=sea|black, else the
+ *  sea. Black is for tests. */
+export function wantedWitnessFloor(search = location.search) {
+  const asked = new URLSearchParams(search).get("witnessFloor");
+  if (asked === null) return "sea";
+  if (!WITNESS_FLOORS.includes(asked)) {
+    throw new Error(`?witnessFloor=${asked}: expected ${WITNESS_FLOORS.join(" or ")}.`);
   }
   return asked;
 }
@@ -74,7 +85,8 @@ export const witnessing = {
       // Tiled as the lighting was made: the case's own tiling, which
       // requireDemo held it to.
       const screen = await WitnessScreen.create(this.device, scene, light,
-                                                { periodic: light.periodic });
+                                                { periodic: light.periodic,
+                                                  floor: wantedWitnessFloor() });
       if (this.scene !== scene) {
         screen.destroy();
         return;

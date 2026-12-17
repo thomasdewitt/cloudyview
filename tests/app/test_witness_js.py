@@ -630,3 +630,16 @@ def test_the_page_says_which_renderer():
     assert default in ("glimpse", "witness")
     assert asked[:3] == [default, "witness", "glimpse"]
     assert asked[3].startswith("refused") and "behold" in asked[3]
+
+
+def test_the_page_says_which_floor():
+    """?witnessFloor=sea|black, else the sea; anything else is refused."""
+    got = run_node("""
+        const W = await import(INPUT.witnessing);
+        const tried = (q) => { try { return W.wantedWitnessFloor(q); }
+                               catch (e) { return `refused: ${e.message}`; } };
+        console.log(JSON.stringify([tried(""), tried("?witnessFloor=black"),
+          tried("?witnessFloor=sea"), tried("?witnessFloor=land")]));
+    """, {"witnessing": (WEB / "viewer" / "witnessing.js").as_uri()})
+    assert got[:3] == ["sea", "black", "sea"]
+    assert got[3].startswith("refused") and "land" in got[3]

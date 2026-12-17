@@ -25,7 +25,7 @@ import { specializeShader } from "./shader.js";
 import { fromHalf, makeHalfWriter } from "./half.js";
 import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
-import { BUDGET_S, COX_MUNK, LUM, phaseBufferOf } from "./pathtracer.js";
+import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, dot3 } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
@@ -512,11 +512,25 @@ export class LightMarcher {
                  through = "thinned", sunDisc = true, directTau = false,
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
-                 grid = true } = {}) {
+                 grid = true, windSpeed = null, fov = null } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
       throw new Error(`through is one of ${THROUGH.join(", ")}; got ${through}`);
+    }
+    // The floor is black unless windSpeed (m/s, at 12.5 m) is given: then it
+    // is the sea, the path tracer's, seen by the march but not by the light.
+    let sea = null;
+    if (windSpeed !== null) {
+      const [lo, hi] = WIND_RANGE_M_S;
+      if (!(windSpeed >= lo && windSpeed <= hi)) {
+        throw new Error(`the sea needs a wind speed from ${lo.toFixed(2)} to ` +
+                        `${hi} m/s (WIND_RANGE_M_S); got ${windSpeed}`);
+      }
+      if (!(fov > 0)) {
+        throw new Error(`the sea needs the view's field of view; got ${fov}`);
+      }
+      sea = { windSpeed, fov };
     }
     const b = this.geom;
     let air = null;
@@ -545,7 +559,7 @@ export class LightMarcher {
       iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
-      peakShare: this.meta.peak_share, sea: null, air,
+      peakShare: this.meta.peak_share, sea, air,
     });
   }
 
@@ -683,14 +697,14 @@ export class LightMarcher {
 
   /** The scene group for `view` (packUniforms' view, whose sun must be the
    *  light's): writes the uniform block and returns [group, words]. */
-  sceneFor(view) {
+  sceneFor(view, { sea = false } = {}) {
     const light = this.light;
     if (Math.abs(view.sunAzimuth - light.sunAzimuth) > 1e-6 ||
         Math.abs(view.sunElevation - light.sunElevation) > 1e-6) {
       throw new Error("the view's sun is not the lighting's");
     }
     const words = this.field.writeUniforms(light.sunAzimuth, light.sunElevation, view);
-    return [this.field.sceneGroup(this.tauTex.createView()), words];
+    return [this.field.sceneGroup(this.tauTex.createView(), undefined, { sea }), words];
   }
 
   /**
@@ -703,11 +717,13 @@ export class LightMarcher {
     const { budgetS = BUDGET_S, ...marchOpts } = opts;
     const d = this.device;
     const [w, h] = view.outputSize;
-    const [scene, uniforms] = this.sceneFor(view);
+    const sea = (marchOpts.windSpeed ?? null) !== null;
+    const [scene, uniforms] = this.sceneFor(view, { sea });
     const out = d.createBuffer({ label: "witness-out", size: w * h * 16,
                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     const group = this.pixelGroup(out, marchOpts);
-    const params = this.params([w, h], marchOpts);
+    const params = this.params([w, h], { ...marchOpts,
+                                         fov: sea ? view.camera.fov : null });
     const ints = new Uint32Array(params.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     const t0 = performance.now();
@@ -853,10 +869,11 @@ export class LightMarcher {
         { binding: 15, resource: { buffer: this.cappedBuf } }] });
   }
 
-  /** LmParams for lm_screen: params' (render's options), one ray a pixel.
-   *  The image's size is the uniform block's there (camera_ray). */
-  screenParams(opts = {}) {
-    return this.params([1, 1], { ...opts, sub: 1 });
+  /** LmParams for lm_screen: params' (render's options), one ray a pixel,
+   *  for a picture `width` pixels wide (the sea's pixel angle reads it; the
+   *  image's size is otherwise the uniform block's there, camera_ray). */
+  screenParams(width, opts = {}) {
+    return this.params([width, 1], { ...opts, sub: 1 });
   }
 
   /** How many times each loop has reached its cap (CAPPED's order) since

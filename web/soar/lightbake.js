@@ -573,6 +573,12 @@ export class FieldOnDevice {
     this.wrapSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "repeat",
       addressModeW: "repeat", ...linear });
+    // The sea's wave tile (setSea) and its sampler, bound at 3 and 4 when
+    // the march's floor is the sea.
+    this.seaSampler = d.createSampler({
+      addressModeU: "repeat", addressModeV: "repeat", ...linear,
+      mipmapFilter: "linear" });
+    this.seaView = null;
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     this.dummy3d = d.createTexture({ label: "witness-dummy-3d", size: [1, 1, 1],
                                      dimension: "3d", format: "r16float", usage });
@@ -621,15 +627,28 @@ export class FieldOnDevice {
   /** Group 0: the uniform block (this field's own, or `uniformBuf`), the
    *  field, the ice, and the optical depth toward the sun at binding 7 when
    *  given. */
-  sceneGroup(lightTauView = null, uniformBuf = this.uniformBuf) {
+  /** The sea's wave tile (scene.js loadOceanTile's view), which the march
+   *  reads where its floor is the sea. */
+  setSea(view) {
+    this.seaView = view;
+  }
+
+  /** Group 0 (FieldOnDevice.scene_group): the uniform block, the field, the
+   *  ice, the optical depth toward the sun at binding 7 when given, and the
+   *  sea's wave tile at binding 3 with `sea`. */
+  sceneGroup(lightTauView = null, uniformBuf = this.uniformBuf, { sea = false } = {}) {
+    if (sea && !this.seaView) {
+      throw new Error("the floor is the sea, and the field holds no wave tile " +
+                      "(setSea)");
+    }
     return this.device.createBindGroup({
       label: "witness-scene", layout: this.layouts.scene,
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
         { binding: 1, resource: this.volumeView },
         { binding: 2, resource: this.clampSampler },
-        { binding: 3, resource: this.dummy2d.createView() },
-        { binding: 4, resource: this.clampSampler },
+        { binding: 3, resource: sea ? this.seaView : this.dummy2d.createView() },
+        { binding: 4, resource: sea ? this.seaSampler : this.clampSampler },
         { binding: 5, resource: this.dummy3d.createView() },
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: lightTauView ?? this.dummy3d.createView() },

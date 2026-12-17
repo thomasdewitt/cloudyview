@@ -78,7 +78,10 @@ def cases():
         views=[dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2)),
                dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
-                    size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
+                    size=(32, 32), march=dict(sub=1, near_voxels=0.0)),
+               # The sea, looking down toward the sun's glint past the cloud.
+               dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
+                    size=(48, 32), march=dict(seed=7, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
     # with ice, and few lanes, so that the lanes are packed.
     shape = (32, 32, 24)
@@ -96,7 +99,9 @@ def cases():
         bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192),
         browser=dict(lanes=8192),
         views=[dict(camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0),
-                    size=(40, 40), march=dict(seed=5, step_voxels=0.25))]))
+                    size=(40, 40), march=dict(seed=5, step_voxels=0.25)),
+               dict(camera=([1600.0, 1600.0, 3000.0], 250.0, -40.0, 70.0),
+                    size=(32, 32), march=dict(seed=9, wind_speed=9.0))]))
     return out
 
 
@@ -125,7 +130,8 @@ def browser_case(c, light_file=None) -> dict:
             for v in c["views"]])
 
 
-CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels"}
+CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
+         "wind_speed": "windSpeed"}
 
 
 def view_of(c, v) -> ViewState:

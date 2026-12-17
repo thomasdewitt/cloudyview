@@ -12,7 +12,9 @@
 // order, z fastest (the texture's (nz, ny, nx)), and phase.data the
 // package's rows, base64. `bake` is LightBaker.bake's options but for air
 // and phase, with hazeDry and relativeHumidity for the air; `views` is a
-// list of { view, march } (packUniforms' view, and render's options); and
+// list of { view, march } (packUniforms' view, and render's options: a
+// windSpeed there draws the sea, whose wave tile is loaded from /soar/ocean
+// as the app loads it); and
 // lightFile, when given, a light file (cloudyview/soar/lightfile.py) of the
 // same field, gzipped and base64, which is read (web/soar/lightfile.js),
 // held to the light computed here, and drawn in the same views.
@@ -64,6 +66,15 @@ async (input) => {
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
   const sources = await LB.loadWitnessSources(new URL("/soar/shader/", location.href));
+  const withSea = input.cases.some((c) => (c.views ?? []).some(
+    (v) => (v.march?.windSpeed ?? null) !== null));
+  let ocean = null;
+  if (withSea) {
+    const SC = await import("/soar/scene.js");
+    const K = await import("/soar/constants.js");
+    ocean = await SC.loadOceanTile(device, "/soar/ocean", null,
+                                   { schema: K.SURFACE_TILE_SCHEMAS.ocean });
+  }
   const phase = { meta: input.phase.meta,
                   data: new Float32Array(b64(input.phase.data).buffer) };
   const out = {};
@@ -85,6 +96,7 @@ async (input) => {
     const field = new LB.FieldOnDevice(device, {
       volumeView: vol.createView(), shape: c.shape, bmin: c.bmin, bmax: c.bmax,
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
+    if (ocean) field.setSea(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
     const { hazeDry, relativeHumidity, ...bakeOpts } = c.bake;
     const progress = [];
@@ -133,6 +145,7 @@ async (input) => {
     vol.destroy();
     ice?.destroy();
   }
+  ocean?.texture.destroy();
   return { results: out, errors };
 }`;
 

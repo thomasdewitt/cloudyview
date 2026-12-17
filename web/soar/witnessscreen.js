@@ -8,7 +8,10 @@
 // depth toward the sun and the even term's flux (LightMarcher.create), which
 // are not shipped in the lighting's file.
 //
-// The floor is black, and there is no land: the night city stays glimpse's.
+// The floor is the sea, the path tracer's, in a wind of behold's default
+// speed; or black, for tests (WITNESS_FLOORS). The light itself is made over
+// a black floor, so the sea's light does not reach the clouds. There is no
+// land: the night city stays glimpse's.
 
 "use strict";
 
@@ -16,11 +19,15 @@ import * as K from "./constants.js";
 import { FieldOnDevice, loadWitnessSources } from "./lightbake.js";
 import { CAPPED, LightMarcher, TAU_DIVISOR } from "./lightmarch.js";
 import { loadPhasePackage } from "./pathtracer.js";
+import { DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
 export const CAPPED_CHECK_FRAMES = 120;
+
+/** What witness's march draws below the field: the sea, or black. */
+export const WITNESS_FLOORS = ["sea", "black"];
 
 /** Why witness cannot draw `scene`, or null when it can. */
 export function witnessProblem(scene) {
@@ -36,12 +43,20 @@ export function witnessProblem(scene) {
 export class WitnessScreen {
   /**
    * witness on `scene` (a Scene) lit by `light` (lightfile.js parseLight's,
-   * or lightmarch.js marchLightOf's), tiled as `periodic`. The ice
-   * fraction must be on the scene already where the light has ice.
+   * or lightmarch.js marchLightOf's), tiled as `periodic`, over `floor`
+   * (WITNESS_FLOORS). The ice fraction must be on the scene already where
+   * the light has ice.
    */
-  static async create(device, scene, light, { periodic }) {
+  static async create(device, scene, light, { periodic, floor = "sea" }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
+    if (!WITNESS_FLOORS.includes(floor)) {
+      throw new Error(`witness's floor is one of ${WITNESS_FLOORS.join(", ")}; ` +
+                      `got ${floor}`);
+    }
+    if (floor === "sea" && !scene.oceanView) {
+      throw new Error("the floor is the sea, and the scene holds no wave tile");
+    }
     if (light.hasIce && !scene.iceTexture) {
       throw new Error("this lighting has ice, and the scene's ice fraction " +
                       "has not been read");
@@ -54,6 +69,9 @@ export class WitnessScreen {
       volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
       bmax: scene.bmax, periodic, zLevels: scene.zLevels,
       iceView: light.hasIce ? scene.iceView : null });
+    w.floor = floor;
+    w.windSpeed = floor === "sea" ? DEFAULT_WIND_SPEED : null;
+    if (floor === "sea") w.field.setSea(scene.oceanView);
     try {
       const base = new URL("./shader/", import.meta.url);
       const [sources, phase] = await Promise.all([
@@ -73,12 +91,19 @@ export class WitnessScreen {
     w.frameUniformBuf = uniform("witness-frame-uniforms");
     w.meterUniformBuf = uniform("witness-meter-uniforms");
     const tau = w.marcher.tauTex.createView();
-    w.frameScene = w.field.sceneGroup(tau, w.frameUniformBuf);
-    w.meterScene = w.field.sceneGroup(tau, w.meterUniformBuf);
-    w.paramsBuf = device.createBuffer({
-      label: "witness-screen-params", size: w.marcher.paramsBuf.size,
+    const sea = { sea: floor === "sea" };
+    w.frameScene = w.field.sceneGroup(tau, w.frameUniformBuf, sea);
+    w.meterScene = w.field.sceneGroup(tau, w.meterUniformBuf, sea);
+    // The frame's parameters and the meter's: the sea's pixel angle is the
+    // picture's, and the meter's picture is smaller.
+    const params = (label) => device.createBuffer({
+      label, size: w.marcher.paramsBuf.size,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    w.paramsBuf = params("witness-screen-params");
+    w.meterParamsBuf = params("witness-meter-params");
     w.group = w.marcher.screenGroup(w.paramsBuf);
+    w.meterGroup = w.marcher.screenGroup(w.meterParamsBuf);
+    w._written = { frame: null, meter: null };
     w.settings = null;
     w.frames = 0;
     return w;
@@ -88,7 +113,8 @@ export class WitnessScreen {
   get sunElevation() { return this.light.sunElevation; }
   get periodic() { return this.field.periodic; }
 
-  /** The uniform block's field rows: the floor at z = 0, no sea drawn. */
+  /** The uniform block's field rows: the floor at z = 0, and none of
+   *  glimpse's surfaces (the march's sea is its own, LmParams sea_on). */
   sceneState() { return this.field.sceneState(); }
 
   /**
@@ -101,9 +127,27 @@ export class WitnessScreen {
     if (this.settings && this.settingsKey === key) return false;
     this.settings = { ...settings };
     this.settingsKey = key;
-    this.device.queue.writeBuffer(this.paramsBuf, 0, this.marcher.screenParams({
-      stepVoxels: settings.stepVoxels, nearVoxels: settings.nearVoxels }));
+    this._written = { frame: null, meter: null };
     return true;
+  }
+
+  /** Write the march's parameters for `view` (packUniforms' view: its
+   *  camera's fov and its renderSize), the frame's or the meter's, where
+   *  they are not written already. Before each encode. */
+  prepare(view, { meter = false } = {}) {
+    if (!this.settings) throw new Error("witness has no settings yet: setSettings first");
+    const width = view.renderSize[0];
+    const fov = view.camera.fov;
+    const key = `${this.settingsKey}|${width}|${fov}`;
+    const which = meter ? "meter" : "frame";
+    if (this._written[which] === key) return;
+    const sea = this.windSpeed !== null;
+    this.device.queue.writeBuffer(
+      meter ? this.meterParamsBuf : this.paramsBuf, 0,
+      this.marcher.screenParams(width, {
+        stepVoxels: this.settings.stepVoxels, nearVoxels: this.settings.nearVoxels,
+        windSpeed: this.windSpeed, fov: sea ? fov : null }));
+    this._written[which] = key;
   }
 
   /** Raise unless `view`'s sun is the lighting's: the sun is changed by
@@ -126,12 +170,14 @@ export class WitnessScreen {
   /** Draw the sample into `colorAttachments` with `pipeline`, reading the
    *  frame's uniform block, or the meter's when `meter`. */
   encode(encoder, colorAttachments, pipeline, { meter = false } = {}) {
-    if (!this.settings) throw new Error("witness has no settings yet: setSettings first");
+    if (!this._written[meter ? "meter" : "frame"]) {
+      throw new Error("witness's parameters are not written: prepare first");
+    }
     const pass = encoder.beginRenderPass({ label: "witness", colorAttachments });
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, meter ? this.meterScene : this.frameScene);
     pass.setBindGroup(1, this.field.layouts.emptyGroup);
-    pass.setBindGroup(2, this.group);
+    pass.setBindGroup(2, meter ? this.meterGroup : this.group);
     pass.draw(3);
     pass.end();
   }
@@ -154,6 +200,6 @@ export class WitnessScreen {
     this.marcher.destroy();
     this.field.destroy();
     retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
-                             this.paramsBuf);
+                             this.paramsBuf, this.meterParamsBuf);
   }
 }
