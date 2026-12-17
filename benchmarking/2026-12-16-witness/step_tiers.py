@@ -13,8 +13,9 @@ share of the extinction alone, demos with ice only; past 3 the march's
 cutoff can stop one march and not the other) and all: the share off
 by more than 2 and 5 %, the 99th percentile of the size of the difference,
 the sums. Beside each, the noise: step 0.5's first half of the seeds
-against its second, the same measures. The means and depths are saved
-(steps_VIEW.npz).
+against its second, the same measures; and each step's noise in one frame
+by class (the median over its pixels of the seeds' standard deviation over
+their mean). The means and depths are saved (steps_VIEW.npz).
 
 --phase times --step S: in a process of its own (several settings timed
 in one process are slower than each alone, 2026-12-17), the light saved by
@@ -105,12 +106,13 @@ def main():
     if args.phase == "errors":
         margin = None if periodic else bmax[2] / np.tan(
             np.radians(sun["elevation"]))
-        light = baker.bake(
+        bake = dict(
             sun_azimuth=sun["azimuth"], sun_elevation=sun["elevation"],
             sun_irradiance=sa.E, liquid=liquid, ice=ice,
             air=Air(haze_dry=sa.DEFAULT_HAZE,
                     relative_humidity=sa.DEFAULT_RELATIVE_HUMIDITY),
-            margin=margin, photons=1 << 26, seed=0, wind_speed=WIND)
+            margin=margin, seed=0, wind_speed=WIND)
+        light = baker.bake(photons=1 << 26, **bake)
         light.save(path)
     else:
         light = BakedLight.load(path)
@@ -129,13 +131,16 @@ def main():
         icy = None
         if share is not None:
             # The ice's share of the extinction alone, for the depth of ice
-            # along each camera ray (its march's light is not looked at).
-            icy = LightMarcher(LightBaker(FieldOnDevice(
+            # along each camera ray: a light of its own (a march takes only
+            # the light of its field), small, as only the depth is read.
+            icy_baker = LightBaker(FieldOnDevice(
                 sigma * share, bmin=bmin, bmax=bmax, periodic=periodic,
-                ice_fraction=np.ones_like(share))), light, liquid=liquid,
-                ice=ice)
+                ice_fraction=np.ones_like(share)))
+            icy = LightMarcher(icy_baker,
+                               icy_baker.bake(photons=1 << 20, **bake),
+                               liquid=liquid, ice=ice)
         for name, view in views.items():
-            means, halves, depth = {}, None, None
+            means, halves, depth, spread = {}, None, None, {}
             for step in STEPS:
                 acc = []
                 for s in range(args.seeds):
@@ -144,6 +149,8 @@ def main():
                     if depth is None:
                         depth = r.depth
                 means[step] = np.mean(acc, axis=0)
+                spread[step] = (np.std(acc, axis=0, ddof=1)
+                                / np.maximum(means[step], 1e-30))
                 if halves is None:
                     h = args.seeds // 2
                     halves = (np.mean(acc[:h], axis=0),
@@ -158,6 +165,15 @@ def main():
                      **({} if ice_depth is None else {"ice_depth": ice_depth}),
                      **{f"step {k:g}": v for k, v in means.items()})
             out[f"{name}, noise"] = against(halves[0], halves[1], masks)
+            out[f"{name}, frame noise"] = {
+                f"step {k:g}": {kind: float(np.median(v[m]))
+                                for kind, m in masks.items() if m.any()}
+                for k, v in spread.items()}
+            print(f"  {args.demo} {name}, one frame's noise (median): "
+                  + "; ".join(f"step {k:g}: " + ", ".join(
+                      f"{kind} {v:.3f}" for kind, v in d.items())
+                      for k, d in zip(STEPS, out[f"{name}, frame noise"]
+                                      .values())), flush=True)
             for step in STEPS[1:]:
                 key = f"{name}, step {step:g}"
                 out[key] = against(means[step], means[STEPS[0]], masks)
