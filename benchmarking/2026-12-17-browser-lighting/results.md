@@ -156,3 +156,54 @@ What the browser shows: test_witness_browser's "few lanes" case packs
 are sized by their own timings. So equality there holds for those cases,
 not in general, and the timings above are of a walk whose result moved a
 little with the change of rule.
+
+## 2026-12-17 (Opus 5.5) — The water view's frame: the march is all of it, and the field of view is why it is dear
+
+Marigold, in a Helium window at 1560 x 888, High, one ray, the card
+otherwise idle: the opening view flies at 37.7 frames a second, the water
+view (camera at 0, 0, 300 m, azimuth 90°, elevation −30°, W held) at
+13.3, 78 ms a frame. Cirrus's table had the march at 43 ms for congestus
+30° down at 1920 x 1080.
+
+`frame_parts.mjs` (this folder) flies each view in headless Chrome with W
+held through the live loop, reads the march's words the flying frame
+writes, then with the loop held times, each draw fenced on an idle queue
+(median of 15 after 4): witness's march alone, the march with the motion
+guide, and the whole frame (drawFrame as the live loop calls it, into an
+offscreen target of the canvas's format, the camera moved 3 m a frame).
+`py_views.py` times the march in Python (wgpu) at the same views and
+settings: High's (step 0.5 voxel, the ray on 2.0, no near march, one ray),
+the sea at 5 m/s, and render()'s own seconds, which include reading the
+picture back. Congestus, the sun at 100°/51.5°, 1560 x 888 unless said.
+
+| view | fov | march alone | with the guide | whole frame | Python's march |
+|---|---|---|---|---|---|
+| water (0, 0, 300 m, az 90°, el −30°) | 100° | 64.6 ms* | 65.5–65.7 | 65.5 | 85.1 |
+| water | 60° | 41.3 | 41.4 | 41.5 | 35.5 |
+| down30 (the middle, 300 m, toward the sun, −30°) | 100° | 64.5* | 66.3–66.4 | 66.6–66.8 | 90.6 |
+| down30 | 60° | 43.3 | 43.3 | 43.3 | 38.9 |
+| down30 at 1920 x 1080 | 60° | | | | 45.8 (Cirrus: 43) |
+| opening | 100° | 20.2 | 20.2 | 21.3 | |
+
+\* The first series after a flight is bimodal on some runs (63 or 82 ms
+in one series; a second run gave medians of 81): the march-with-guide
+series after it, which costs at most a millisecond more, gave 65 to 66 ms
+every time. Two runs.
+
+- The flying frame writes the step as 5 m and the ray on as 20 m (the
+  voxel is 10 m): the ray on at four times the step reaches the frame that
+  flies, as well as the still. Near 0, the sea and the air on.
+- The march is the frame: the guide and everything after the march (the
+  reprojection, the present) cost about a millisecond together.
+- The app flies at a field of view of 100° (DEFAULT_CAMERA, and congestus's
+  meta.json); time_one.py timed 60°. At 60° the page's march is 11 to 16 %
+  slower than Python's, view for view; the 43 ms is not this page's
+  frame because the frame is a wider view. At 100° and 30° down the
+  picture's top row looks about 4° above the horizon, and the rows near it
+  cross the field along it: 1.5 to 1.6 times the march at 60° in the page,
+  2.3 to 2.4 times in Python.
+- Scaling 43 ms at 1920 x 1080 by the pixels gives 29 ms at 1560 x 888;
+  measured in Python it is 39: the march does not go as the pixels.
+- Headless, the whole water frame is 65.5 ms; Marigold's window gives 78
+  ms. What is left, about 12 ms a frame, is outside what headless Chrome
+  can fence (the swap chain, the compositor, Helium itself).
