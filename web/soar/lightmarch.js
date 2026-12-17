@@ -32,7 +32,7 @@ import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
          requireFloor } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
-export const PARAMS_NBYTES = 272;
+export const PARAMS_NBYTES = 288;
 export const STEP_VOXELS = 0.5;
 export const TAU_DIVISOR = 2;
 export const NEAR_VOXELS = 16.0;
@@ -228,7 +228,9 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
  * or array. ints[2] and ints[67], the first row (or plane) and the first
  * column of a dispatch, are left for the host to set before each one.
  * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
- * `sea` is null for the black floor, or { windSpeed, fov } (m/s; degrees);
+ * `onStepVoxels` the ray on from the sea's step (null: stepVoxels's).
+ * `sea` is null for the black floor, or { windSpeed, fov, down } (m/s;
+ * degrees; in air, seaDown's light into the water, else null);
  * `air` null, or { desc, levelDz, levels, airDtau, airDz, gridTop, grid }:
  * gridTop the top of the air's grid above the floor (m), whether or not the
  * march reads the grid, and `grid` null or the air grid's { lo, cell, dims }.
@@ -240,7 +242,7 @@ export function marchParams({
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
-  air = null,
+  air = null, onStepVoxels = null,
 }) {
   const p = new Float32Array(PARAMS_NBYTES / 4);
   const ints = new Uint32Array(p.buffer);
@@ -250,6 +252,7 @@ export function marchParams({
   ints[7] = seed;
   p.set(cellSize, 8);
   p[11] = stepVoxels * stepVoxel;
+  p[71] = (onStepVoxels === null ? stepVoxels : onStepVoxels) * stepVoxel;
   p.set(sunIrradiance, 12);
   p[15] = dot3(sunIrradiance, LUM);
   p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
@@ -278,6 +281,11 @@ export function marchParams({
     p[42] = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
     p[43] = 2.0 * Math.tan(0.5 * radians(sea.fov)) / size[0];
     ints[59] = 1;
+    if (sea.down === undefined) throw new Error("the sea's light into the water: give sea.down");
+    if ((sea.down === null) !== (air === null)) {
+      throw new Error("the sea's light into the water comes with air, and only then");
+    }
+    if (sea.down !== null) p.set(sea.down, 68);
   }
   if (air !== null) {
     const desc = air.desc;
@@ -317,6 +325,83 @@ export function floorWind(floor) {
   if (floor?.kind === "sea" && Number.isFinite(floor.wind_speed)) return floor.wind_speed;
   throw new Error(`this lighting was made over ${JSON.stringify(floor)}, which ` +
                   "witness does not know");
+}
+
+// The water's refractive index (transport.wgsl's MC_WATER_N), and the
+// points per bin of the vertical cosine in seaDown's integral.
+export const WATER_N = 1.34;
+export const SEA_DOWN_POINTS = 64;
+
+/** transport.wgsl's mc_fresnel in float64, lightmarch.fresnel's twin: the
+ *  share of unpolarised light a facet reflects, met at the angle whose
+ *  cosine is c, from air into index n. */
+export function fresnel(c, n = WATER_N) {
+  c = Math.min(Math.max(c, 0.0), 1.0);
+  const t = Math.sqrt(Math.max(1.0 - (1.0 - c * c) / (n * n), 0.0));
+  const s = (c - n * t) / (c + n * t);
+  const p = (n * c - t) / (n * c + t);
+  return 0.5 * (s * s + p * p);
+}
+
+/** numpy's sum of a row of up to 128 float64 values (its pairwise sum's
+ *  base case: eight running sums, then added in pairs). */
+function rowSum(a) {
+  if (a.length > 128) throw new Error("rowSum: at most 128 values");
+  if (a.length < 8) return a.reduce((t, v) => t + v, 0.0);
+  const r = Array.from(a.subarray(0, 8));
+  const whole = a.length - (a.length % 8);
+  for (let i = 8; i < whole; i += 8) {
+    for (let j = 0; j < 8; j++) r[j] += a[i + j];
+  }
+  let s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+  for (let i = whole; i < a.length; i++) s += a[i];
+  return s;
+}
+
+/** seaDown's weight per bin of the vertical cosine (a Float64Array of
+ *  `muBins`), lightmarch.sea_down_weights' twin: the share the surface lets
+ *  through, 1 - fresnel, times the cosine, for light travelling down (none
+ *  for light going up), each averaged over SEA_DOWN_POINTS points evenly
+ *  within its bin of [-1, 1]. */
+export function seaDownWeights(muBins) {
+  // numpy's linspace(-1, 1, muBins + 1).
+  const step = 2.0 / muBins;
+  const edge = (i) => (i === muBins ? 1.0 : i * step + -1.0);
+  const w = new Float64Array(muBins);
+  const row = new Float64Array(SEA_DOWN_POINTS);
+  for (let i = 0; i < muBins; i++) {
+    const lo = edge(i);
+    const width = edge(i + 1) - lo;
+    for (let k = 0; k < SEA_DOWN_POINTS; k++) {
+      const mu = lo + width * ((k + 0.5) / SEA_DOWN_POINTS);
+      row[k] = mu < 0.0 ? (1.0 - fresnel(-mu)) * -mu : 0.0;
+    }
+    w[i] = rowSum(row) / SEA_DOWN_POINTS;
+  }
+  return w;
+}
+
+/**
+ * The diffuse light that goes into the water, per channel ([r, g, b], in
+ * float64), lightmarch.sea_down's twin: the bake's profile by direction at
+ * its lowest level (`radiance`, as airScattered takes it) times
+ * seaDownWeights, summed over the bins, each of solid angle
+ * 4 pi / (MU_BINS x PHI_BINS) (lightmarch.wgsl's LmParams.sea_down). The
+ * profile holds no unscattered beam: the sun's is lm_meet_sea's own.
+ */
+export function seaDown(radiance) {
+  const nm = MU_BINS;
+  const nf = PHI_BINS;
+  const w = seaDownWeights(nm);
+  const solid = 4.0 * Math.PI / (nm * nf);
+  const out = [0.0, 0.0, 0.0];
+  for (let m = 0; m < nm; m++) {
+    for (let f = 0; f < nf; f++) {
+      const at = (m * nf + f) * 3;
+      for (let c = 0; c < 3; c++) out[c] += radiance[at + c] * w[m];
+    }
+  }
+  return out.map((v) => v * solid);
 }
 
 /** Halves (a Uint16Array) of `values`, as numpy's astype(float16). */
@@ -366,7 +451,7 @@ export function marchLightOf(light) {
     levelDz: light.levelDz, levels,
     airGridDims: light.airGridDims, airGridCell: light.airGridCell,
     airGridLo: light.airGridLo, photons: light.photons.sun, rounds: light.stats.rounds,
-    seed: light.stats.seed,
+    seed: light.stats.seed, seaDown: seaDown(light.profileRadiance),
     flux, j: halves(j), grid: halves(grid), profile: Float32Array.from(light.profile),
   };
 }
@@ -544,6 +629,9 @@ export class LightMarcher {
     if (light.air && m.gridTop >= light.levelDz * levels) {
       throw new Error("the air's grid reaches the profile's top");
     }
+    if (light.air && !(light.seaDown?.length === 3)) {
+      throw new Error("this light has no light into the water (seaDown)");
+    }
     m.airSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
       addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
@@ -629,7 +717,8 @@ export class LightMarcher {
                  through = "thinned", sunDisc = true, directTau = false,
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
-                 grid = true, up = true, windSpeed = null, fov = null } = {}) {
+                 grid = true, up = true, windSpeed = null, fov = null,
+                 onStepVoxels = null } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -647,7 +736,7 @@ export class LightMarcher {
       if (!(fov > 0)) {
         throw new Error(`the sea needs the view's field of view; got ${fov}`);
       }
-      sea = { windSpeed, fov };
+      sea = { windSpeed, fov, down: light.air ? light.seaDown : null };
     }
     const b = this.geom;
     let air = null;
@@ -678,7 +767,7 @@ export class LightMarcher {
       iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
-      peakShare: this.meta.peak_share, sea, air,
+      peakShare: this.meta.peak_share, sea, air, onStepVoxels,
     });
   }
 

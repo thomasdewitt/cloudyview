@@ -182,7 +182,10 @@ AIR_DESC = lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.85))
 @pytest.mark.parametrize("sea", [False, True])
 def test_the_march_parameters_are_pythons(ice, air, sea):
     """marchParams against lightmarch.march_params, word for word, on the
-    same plain numbers (odd ones, so that no word is right by accident)."""
+    same plain numbers (odd ones, so that no word is right by accident).
+    Over the sea, the light into the water comes with air and only then, in
+    both; the ray on from the sea has a step of its own there."""
+    down = None if air is None else [0.0123, 0.04567, 0.0789]
     args = dict(
         size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
         cell_size=[61.7, 59.3, 47.1], cell_voxels=8, tau_divisor=2,
@@ -194,7 +197,8 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
         through=2, sun_disc=False, direct_tau=True, beam_thinned=False,
         even_gain=0.93, first_gain=1.07,
-        sea={"wind_speed": 6.3, "fov": 57.0} if sea else None,
+        sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
+        on_step_voxels=2.9 if sea else None,
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
@@ -215,7 +219,9 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "sunDisc": False, "directTau": True, "beamThinned": False,
         "evenGain": 0.93, "firstGain": 1.07,
         "peakShare": scattering.PEAK_SHARE,
-        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0},
+        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0,
+                                     "down": down},
+        "onStepVoxels": 2.9 if sea else None,
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,
@@ -223,10 +229,21 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
                 "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
                 "dims": [23, 19, 31]}}}
     got = run_node("""
-        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)) }));
+        const tried = (args) => { try { LM.marchParams(args); return "drawn"; }
+                                  catch (e) { return `refused: ${e.message}`; } };
+        const wrong = INPUT.sea && { ...INPUT,
+          sea: { ...INPUT.sea, down: INPUT.air ? null : [1, 2, 3] } };
+        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)),
+                                     wrong: wrong ? tried(wrong) : null }));
     """, js)
     np.testing.assert_array_equal(unb64(got["p"], np.uint32),
                                   want.view(np.uint32))
+    if sea:
+        with pytest.raises(ValueError, match="light into the water"):
+            lm.march_params(**{**args, "sea": {
+                **args["sea"], "down": None if air else [1.0, 2.0, 3.0]}})
+        assert got["wrong"].startswith("refused") and \
+            "light into the water" in got["wrong"]
 
 
 @pytest.mark.parametrize("ice", [False, True])
@@ -495,6 +512,32 @@ DEMO = {"id": "stand-in",
                 "bytes_uncompressed": 20 * 16 * 12, "crc32": 12345}}
 
 
+def test_the_light_into_the_water_is_pythons():
+    """lightmarch.js fresnel, seaDownWeights and seaDown against
+    lightmarch.py's: the weights to 1e-14, and the words the march gets
+    (float32) to the bit."""
+    rng = np.random.default_rng(5)
+    radiance = rng.uniform(0.0, 3.0, (6, lb.MU_BINS, lb.PHI_BINS, 3))
+    cosines = np.r_[-0.5, 0.0, 1e-9, rng.uniform(0.0, 1.0, 37), 1.0, 1.5]
+    got = run_node("""
+        console.log(JSON.stringify({
+          fresnel: out(Float64Array.from(INPUT.cosines, (c) => LM.fresnel(c))),
+          weights: out(LM.seaDownWeights(INPUT.muBins)),
+          down: LM.seaDown(b64(INPUT.radiance)) }));
+    """, {"radiance": b64(radiance), "cosines": cosines.tolist(),
+          "muBins": lb.MU_BINS})
+    np.testing.assert_allclose(unb64(got["fresnel"], np.float64),
+                               lm.fresnel(cosines), rtol=1e-14, atol=0)
+    np.testing.assert_allclose(unb64(got["weights"], np.float64),
+                               lm.sea_down_weights(lb.MU_BINS), rtol=1e-14,
+                               atol=0)
+    want = lm.sea_down(radiance)
+    np.testing.assert_allclose(got["down"], want, rtol=1e-14, atol=0)
+    np.testing.assert_array_equal(
+        np.asarray(got["down"], np.float32).view(np.uint32),
+        want.astype(np.float32).view(np.uint32))
+
+
 @pytest.mark.parametrize("wind_speed", [None, 5.0])
 def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     """The arrays to the bit, and what the light was made for, its floor
@@ -536,6 +579,9 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     assert rest["floor"] == ({"kind": "black"} if wind_speed is None else
                              {"kind": "sea", "wind_speed": wind_speed})
     assert header["floor"] == rest["floor"]
+    # The light into the water, which the file cannot make again: float64.
+    assert rest["seaDown"] == header["sea_down"] == [
+        float(v) for v in lm.sea_down(light.profile_radiance)]
     assert (rest["photons"], rest["rounds"], rest["seed"]) == (1 << 20, 8, 3)
     assert rest["hasIce"] is True
     assert rest["demo"] == DEMO

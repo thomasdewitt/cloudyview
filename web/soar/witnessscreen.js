@@ -316,12 +316,18 @@ export class WitnessScreen {
   sceneState() { return this.field.sceneState(); }
 
   /**
-   * The march's settings, a tier's QUALITY_PRESETS[tier].witness:
-   * { stepVoxels, nearVoxels }. Returns whether they changed, which is a
-   * change of the picture.
+   * The march's settings, a tier's QUALITY_PRESETS[tier].witness or
+   * K.WITNESS_STILL: { stepVoxels, nearVoxels, onStepVoxels }, onStepVoxels
+   * the ray on from the sea's step. Returns whether they changed, which is
+   * a change of the picture.
    */
   setSettings(settings) {
-    const key = `${settings.stepVoxels}|${settings.nearVoxels}`;
+    for (const k of ["stepVoxels", "nearVoxels", "onStepVoxels"]) {
+      if (!(settings[k] >= 0)) {
+        throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
+      }
+    }
+    const key = `${settings.stepVoxels}|${settings.nearVoxels}|${settings.onStepVoxels}`;
     if (this.settings && this.settingsKey === key) return false;
     this.settings = { ...settings };
     this.settingsKey = key;
@@ -344,6 +350,7 @@ export class WitnessScreen {
       meter ? this.meterParamsBuf : this.paramsBuf, 0,
       this.marcher.screenParams(width, {
         stepVoxels: this.settings.stepVoxels, nearVoxels: this.settings.nearVoxels,
+        onStepVoxels: this.settings.onStepVoxels,
         windSpeed: this.windSpeed, fov: sea ? fov : null }));
     this._written[which] = key;
   }

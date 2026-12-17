@@ -610,6 +610,9 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // before reading the grid of the optical depth toward the sun (0: the grid
 // alone). GUESSES, not measured: the tiers' costs and look are still to be
 // set against glimpse's (Max's nearVoxels is lightmarch.py's NEAR_VOXELS).
+// onStepVoxels is the ray on from the sea's step: four times the view's in
+// flight, as measured over the sea on congestus and DYCOMS
+// (benchmarking/2026-12-16-witness/sea_settings.py).
 // The render scale and the samples a frame are the tier's, as for glimpse.
 export const QUALITY_PRESETS = {
   max: {
@@ -621,7 +624,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { stepVoxels: 0.5, nearVoxels: 16 },
+    witness: { stepVoxels: 0.5, nearVoxels: 16, onStepVoxels: 2.0 },
   },
   high: {
     name: "high", label: "High",
@@ -632,7 +635,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { stepVoxels: 0.5, nearVoxels: 0 },
+    witness: { stepVoxels: 0.5, nearVoxels: 0, onStepVoxels: 2.0 },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -643,7 +646,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { stepVoxels: 1.0, nearVoxels: 0 },
+    witness: { stepVoxels: 1.0, nearVoxels: 0, onStepVoxels: 4.0 },
   },
   low: {
     name: "low", label: "Low",
@@ -655,7 +658,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { stepVoxels: 1.5, nearVoxels: 0 },
+    witness: { stepVoxels: 1.5, nearVoxels: 0, onStepVoxels: 6.0 },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -672,7 +675,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { stepVoxels: 2.0, nearVoxels: 0 },
+    witness: { stepVoxels: 2.0, nearVoxels: 0, onStepVoxels: 8.0 },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
@@ -781,8 +784,10 @@ export const DEFAULT_QUALITY_TIER = "high";
 // witness's stills (the capture panel): its march with the near march on,
 // Max's settings, and rays a pixel beyond the live view's (a held High view
 // settles at QUALITY_PRESETS.high.parkedFrames, one ray a frame). The rays
-// are the still's to choose, from WITNESS_STILL_RAYS.
-export const WITNESS_STILL = Object.freeze({ stepVoxels: 0.5, nearVoxels: 16 });
+// are the still's to choose, from WITNESS_STILL_RAYS. The ray on from the
+// sea steps as the view does, as in cloudyview.witness.
+export const WITNESS_STILL = Object.freeze({ stepVoxels: 0.5, nearVoxels: 16,
+                                             onStepVoxels: 0.5 });
 export const WITNESS_STILL_RAYS = Object.freeze([64, 256, 1024]);
 export const DEFAULT_WITNESS_STILL_RAYS = 256;
 // The tier auto quality gives witness, unmeasured. The probe and the governor

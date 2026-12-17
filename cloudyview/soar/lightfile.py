@@ -24,7 +24,9 @@ better for a smooth field. web/soar/lightfile.js reads it.
 The header names the field the light was made for, and for a soar demo the
 files the field was read from (demo_files): the browser cannot hash a
 volume of gigabytes as it loads, but it sees each gzip file's last eight
-bytes, the CRC-32 and length of what it holds.
+bytes, the CRC-32 and length of what it holds. It also holds "sea_down",
+the light into the water (lightmarch.sea_down) in float64, which comes from
+the profile by direction, a thing the file does not keep.
 """
 
 import gzip
@@ -36,7 +38,7 @@ from typing import Optional
 import numpy as np
 
 from .lightbake import LUM, BakedLight
-from .lightmarch import air_scattered
+from .lightmarch import air_scattered, sea_down
 
 SCHEMA = "cloudyview.witness.light"
 FORMAT = 1
@@ -152,6 +154,7 @@ def header_of(light: BakedLight, *, z_levels=None,
                  "lo": [float(v) for v in light.air_grid_lo]},
         "photons": int(stats["photons"]), "rounds": int(stats["rounds"]),
         "seed": int(light.stats["seed"]),
+        "sea_down": [float(v) for v in sea_down(light.profile_radiance)],
     }
 
 
