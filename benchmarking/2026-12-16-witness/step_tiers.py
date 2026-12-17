@@ -5,9 +5,16 @@ sea at 5 m/s with the ray on at 4 times the step (flight's).
 --phase errors: one light per demo (67 million photons, 1 km grid), baked
 and saved in --out; the opening and under views at --width, one ray a
 pixel, the mean of --seeds renders per step (the same seeds for every
-step, so that the difference is the step's); against step 0.5, over cloud
-pixels (optical depth over 1) and over all: the share off by more than 2
-and 5 %, the 99th percentile of the size of the difference, the sums.
+step, so that the difference is the step's); against step 0.5, by class of
+pixel: cloud (optical depth along the camera's leg over 1), thin (0.05 to
+1), edge (over 0.05 with a neighbour of 0.05 or less), ice (0.05 to 3,
+at least half of it the ice's: the same light marched through the ice's
+share of the extinction alone, demos with ice only; past 3 the march's
+cutoff can stop one march and not the other) and all: the share off
+by more than 2 and 5 %, the 99th percentile of the size of the difference,
+the sums. Beside each, the noise: step 0.5's first half of the seeds
+against its second, the same measures. The means and depths are saved
+(steps_VIEW.npz).
 
 --phase times --step S: in a process of its own (several settings timed
 in one process are slower than each alone, 2026-12-17), the light saved by
@@ -36,18 +43,38 @@ from cloudyview.soar.lightmarch import LightMarcher            # noqa: E402
 WIND = 5.0
 STEPS = (0.5, 1.0, 1.5, 2.0)
 ON = 4.0
+THIN = 0.05
 
 
-def against(a, b, depth):
-    """a's luminance against b's (the reference), over cloud and all."""
+def classes(depth, ice_depth):
+    """The masks of the pixel classes (the head of the file)."""
+    seen = depth > THIN
+    clear = np.pad(~seen, 1, constant_values=False)
+    near_clear = np.zeros_like(seen)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            near_clear |= clear[1 + dy:1 + dy + seen.shape[0],
+                                1 + dx:1 + dx + seen.shape[1]]
+    out = {"cloud": depth > 1.0, "thin": seen & (depth <= 1.0),
+           "edge": seen & near_clear}
+    if ice_depth is not None:
+        out["ice"] = seen & (depth <= 3.0) & (ice_depth >= 0.5 * depth)
+    out["all"] = np.ones(depth.shape, bool)
+    return out
+
+
+def against(a, b, masks):
+    """a's luminance against b's (the reference), by class."""
     out = {}
-    for kind, mask in (("cloud", depth > 1.0),
-                       ("all", np.ones(depth.shape, bool))):
+    for kind, mask in masks.items():
+        if not mask.any():
+            continue
         rel = np.abs(a[mask] / np.maximum(b[mask], 1e-30) - 1)
         out[kind] = {"over_2pc": float(np.mean(rel > 0.02)),
                      "over_5pc": float(np.mean(rel > 0.05)),
                      "p99": float(np.quantile(rel, 0.99)),
-                     "sum": float(a[mask].sum() / b[mask].sum())}
+                     "sum": float(a[mask].sum() / b[mask].sum()),
+                     "pixels": int(mask.sum())}
     return out
 
 
@@ -99,26 +126,48 @@ def main():
                         seed=seed, wind_speed=WIND, on_step_voxels=ON * step)
 
     if args.phase == "errors":
+        icy = None
+        if share is not None:
+            # The ice's share of the extinction alone, for the depth of ice
+            # along each camera ray (its march's light is not looked at).
+            icy = LightMarcher(LightBaker(FieldOnDevice(
+                sigma * share, bmin=bmin, bmax=bmax, periodic=periodic,
+                ice_fraction=np.ones_like(share))), light, liquid=liquid,
+                ice=ice)
         for name, view in views.items():
-            means, depth = {}, None
+            means, halves, depth = {}, None, None
             for step in STEPS:
-                acc = 0.0
+                acc = []
                 for s in range(args.seeds):
                     r = render(view, step, s)
-                    acc = acc + r.radiance.astype(np.float64) @ LUM
+                    acc.append(r.radiance.astype(np.float64) @ LUM)
                     if depth is None:
                         depth = r.depth
-                means[step] = acc / args.seeds
+                means[step] = np.mean(acc, axis=0)
+                if halves is None:
+                    h = args.seeds // 2
+                    halves = (np.mean(acc[:h], axis=0),
+                              np.mean(acc[h:], axis=0))
+            ice_depth = None
+            if icy is not None:
+                ice_depth = icy.render(view, sub=1, step_voxels=STEPS[0],
+                                       near_voxels=0.0, seed=0,
+                                       wind_speed=WIND).depth
+            masks = classes(depth, ice_depth)
+            np.savez(args.out / f"steps_{name}.npz", depth=depth,
+                     **({} if ice_depth is None else {"ice_depth": ice_depth}),
+                     **{f"step {k:g}": v for k, v in means.items()})
+            out[f"{name}, noise"] = against(halves[0], halves[1], masks)
             for step in STEPS[1:]:
                 key = f"{name}, step {step:g}"
-                out[key] = against(means[step], means[STEPS[0]], depth)
+                out[key] = against(means[step], means[STEPS[0]], masks)
                 numbers.write_text(json.dumps(out, indent=1))
-                c = out[key]["cloud"]
-                print(f"  {args.demo} {key}: cloud off by over 2 % "
-                      f"{100 * c['over_2pc']:.2f} %, over 5 % "
-                      f"{100 * c['over_5pc']:.2f} %, p99 {c['p99']:.4f}, "
-                      f"sum {c['sum']:.4f}; all sum "
-                      f"{out[key]['all']['sum']:.4f}", flush=True)
+            for key in [f"{name}, noise"] + [f"{name}, step {k:g}"
+                                             for k in STEPS[1:]]:
+                print(f"  {args.demo} {key}: " + "; ".join(
+                    f"{kind} ({v['pixels']}) >2% {100 * v['over_2pc']:.2f} %,"
+                    f" p99 {v['p99']:.4f}, sum {v['sum']:.4f}"
+                    for kind, v in out[key].items()), flush=True)
     else:
         for name, view in views.items():
             for k in range(20):
