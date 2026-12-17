@@ -818,52 +818,63 @@ def test_the_sun_screen_offers_one_ten_and_a_hundred_million_photons():
 
 def test_the_wait_is_never_promised_short():
     """witnessscreen.js lightingWait, the sun screen's wait for a count of
-    photons from the case's computations here. None: nothing said. One:
-    that count's own time, "about"; fewer photons, "at most" that time;
-    more, the time outside the walk held fixed and the rest scaled, which
-    is never less than a + b photons with a at least the time outside the
-    walk. Two counts or more: a + b photons fitted through them, a not
-    below zero. Times that are not a computation's are refused."""
-    runs = {
+    photons from the case's computations here. None: nothing said. A count
+    computed: its mean time, "about". One count only: its time for fewer
+    photons, and for more its time outside the walk with the walk scaled,
+    "at most". Between two counts: the lesser of those, "at most". Beyond
+    them: the line through the two nearest, "about", never under the time
+    outside the walk. The times measured on congestus
+    (benchmarking/2026-12-17-browser-lighting/results.md) are never
+    promised short. Times that are not a computation's, or that fall with
+    more photons where a line is wanted, are refused."""
+    # congestus over the sea, sun 200/40: photons, seconds in all, the walk's.
+    measured = {1_000_000: (3.74, 2.20), 10_000_000: (8.43, 6.48),
+                100_000_000: (40.78, 39.02)}
+    counts = list(measured)
+    run = lambda n, t, w: {"photons": n, "seconds": t, "walkSeconds": w}
+    sets = {name: [run(n, *measured[n]) for n in ns] for name, ns in {
+        "1": [counts[0]], "10": [counts[1]], "100": [counts[2]],
+        "1+10": counts[:2], "1+100": [counts[0], counts[2]],
+        "10+100": counts[1:]}.items()}
+    cases = {f"congestus {k}": (v, counts) for k, v in sets.items()}
+    cases.update({
         "none": ([], [1_000_000]),
-        "one": ([{"photons": 10_000_000, "seconds": 11.0, "walkSeconds": 9.0}],
-                [1_000_000, 10_000_000, 100_000_000]),
-        # Exactly 2 s + 0.5 s a million, at two counts and one twice.
-        "line": ([{"photons": 1_000_000, "seconds": 2.5, "walkSeconds": 1.0},
-                  {"photons": 10_000_000, "seconds": 7.0, "walkSeconds": 5.0},
-                  {"photons": 10_000_000, "seconds": 7.0, "walkSeconds": 5.0}],
-                 [1_000_000, 100_000_000]),
-        # A fit through these would start below zero.
-        "steep": ([{"photons": 1_000_000, "seconds": 1.0, "walkSeconds": 0.5},
-                   {"photons": 2_000_000, "seconds": 3.0, "walkSeconds": 2.5}],
-                  [4_000_000]),
-        "bad": ([{"photons": 1_000_000, "seconds": 1.0, "walkSeconds": 2.0}],
-                [1_000_000]),
-        "flat": ([{"photons": 1_000_000, "seconds": 3.0, "walkSeconds": 2.0},
-                  {"photons": 2_000_000, "seconds": 2.0, "walkSeconds": 1.0}],
+        # Exactly 2 s + 0.5 s a million beyond 10 M; 10 M twice.
+        "line": ([run(1_000_000, 2.5, 1.0), run(10_000_000, 7.0, 5.0),
+                  run(10_000_000, 7.0, 5.0)], [100_000_000]),
+        # The line through these falls to -1 s at a million: the time
+        # outside the walk, 2 s, is the least said.
+        "floor": ([run(10_000_000, 8.0, 6.0), run(100_000_000, 98.0, 96.0)],
+                  [1_000_000]),
+        "bad": ([run(1_000_000, 1.0, 2.0)], [1_000_000]),
+        "flat": ([run(1_000_000, 3.0, 2.0), run(2_000_000, 2.0, 1.0)],
                  [4_000_000]),
-    }
+    })
     got = run_node("""
         const S = await import(INPUT.screen);
         const tried = (runs, n) => { try { return S.lightingWait(runs, n); }
                                      catch (e) { return `refused: ${e.message}`; } };
         const waits = {};
-        for (const [k, [runs, counts]] of Object.entries(INPUT.runs)) {
+        for (const [k, [runs, counts]] of Object.entries(INPUT.cases)) {
           waits[k] = counts.map((n) => tried(runs, n));
         }
         console.log(JSON.stringify(waits));
-    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "runs": runs})
+    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "cases": cases})
+    # Never short of what congestus took, whatever was computed before.
+    for name in sets:
+        for n, wait in zip(counts, got[f"congestus {name}"]):
+            assert wait["seconds"] >= measured[n][0] - 1e-12, (name, n, wait)
+    assert got["congestus 10"] == [
+        {"seconds": 8.43, "kind": "at most"}, {"seconds": 8.43, "kind": "about"},
+        {"seconds": pytest.approx(1.95 + 6.48 * 10, rel=1e-12), "kind": "at most"}]
+    # Between a million and a hundred million: the million's walk scaled.
+    assert got["congestus 1+100"][1] == {
+        "seconds": pytest.approx(1.54 + 2.20 * 10, rel=1e-12), "kind": "at most"}
     assert got["none"] == [None]
-    lo, same, hi = got["one"]
-    assert same == {"seconds": 11.0, "kind": "about"}
-    assert lo == {"seconds": 11.0, "kind": "at most"}
-    assert hi["kind"] == "about"
-    assert hi["seconds"] == pytest.approx(2.0 + 9.0 * 10, rel=1e-14)
-    assert [w["kind"] for w in got["line"]] == ["about", "about"]
-    assert [w["seconds"] for w in got["line"]] == pytest.approx(
-        [2.5, 52.0], rel=1e-12)
-    # Through the origin: b = sum(n t) / sum(n^2) = 7 / 5 s a million.
-    assert got["steep"][0]["seconds"] == pytest.approx(4 * 7 / 5, rel=1e-12)
+    assert got["line"] == [{"seconds": pytest.approx(52.0, rel=1e-12),
+                            "kind": "about"}]
+    assert got["floor"] == [{"seconds": pytest.approx(2.0, rel=1e-12),
+                             "kind": "about"}]
     for key in ("bad", "flat"):
         assert got[key][0].startswith("refused"), key
 

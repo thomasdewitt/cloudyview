@@ -124,15 +124,19 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, like =
  * How long a lighting of `photons` takes on this machine, from `runs`, the
  * case's computations here ({ photons, seconds, walkSeconds }: Compute to
  * witness drawing, and the walk's part of it): { seconds, kind }, kind
- * "about" or "at most", or null with no run to go by. The time is taken as
- * a + b photons.
+ * "about" or "at most", or null with no run to go by.
  *
- * From two counts or more, a and b are fitted through every run. From one,
- * b is that count's time less a fixed part, over its photons: toward more
- * photons the fixed part is what the runs spent outside the walk (the walk
- * holds some too, so it is the least the fixed part can be, and the wait
- * is never promised short); toward fewer, the time measured is what it
- * cannot exceed.
+ * A count computed before: the mean of its times. Otherwise the time is
+ * taken to grow with the photons, ever more slowly toward a + b photons:
+ * the walk's time per photon falls as more of them fill the card (on
+ * congestus, 2.2 s for a million and 39 s for a hundred million;
+ * benchmarking/2026-12-17-browser-lighting/results.md). So beyond the
+ * counts computed, the line through the two nearest, which can only
+ * promise more than it delivers: "about", and never under the time
+ * outside the walk. Below the only count computed, its time; above it,
+ * its time outside the walk held and its walk scaled with the photons;
+ * between two counts, the lesser of those two: each "at most", as a line
+ * between two counts would promise less than it delivers.
  */
 export function lightingWait(runs, photons) {
   if (!(Number.isInteger(photons) && photons > 0)) {
@@ -145,32 +149,31 @@ export function lightingWait(runs, photons) {
     }
   }
   if (!runs.length) return null;
-  const mean = (f, rs) => rs.reduce((t, r) => t + f(r), 0) / rs.length;
-  const counts = new Set(runs.map((r) => r.photons));
-  if (counts.size === 1) {
-    const [n1] = counts;
-    const t1 = mean((r) => r.seconds, runs);
-    if (photons === n1) return { seconds: t1, kind: "about" };
-    if (photons < n1) return { seconds: t1, kind: "at most" };
-    const outside = mean((r) => r.seconds - r.walkSeconds, runs);
-    return { seconds: outside + (t1 - outside) * photons / n1, kind: "about" };
+  const byCount = new Map();
+  for (const r of runs) byCount.set(r.photons, [...(byCount.get(r.photons) ?? []), r]);
+  const mean = (n, f) => byCount.get(n).reduce((t, r) => t + f(r), 0) / byCount.get(n).length;
+  const time = (n) => mean(n, (r) => r.seconds);
+  const outside = (n) => mean(n, (r) => r.seconds - r.walkSeconds);
+  const scaledFrom = (n) => outside(n) + mean(n, (r) => r.walkSeconds) * photons / n;
+  if (byCount.has(photons)) return { seconds: time(photons), kind: "about" };
+  const counts = [...byCount.keys()].sort((a, b) => a - b);
+  const below = counts.filter((n) => n < photons);
+  const above = counts.filter((n) => n > photons);
+  if (below.length && above.length) {
+    return { seconds: Math.min(time(above[0]), scaledFrom(below.at(-1))), kind: "at most" };
   }
-  // Least squares, a and b.
-  const n = mean((r) => r.photons, runs);
-  const t = mean((r) => r.seconds, runs);
-  const snn = mean((r) => (r.photons - n) ** 2, runs);
-  const snt = mean((r) => (r.photons - n) * (r.seconds - t), runs);
-  let b = snt / snn;
-  let a = t - b * n;
-  if (a < 0) {
-    a = 0;
-    b = mean((r) => r.photons * r.seconds, runs) / mean((r) => r.photons ** 2, runs);
+  if (counts.length === 1) {
+    return { seconds: above.length ? time(above[0]) : scaledFrom(below[0]),
+             kind: "at most" };
   }
+  const [n1, n2] = above.length ? above.slice(0, 2) : below.slice(-2);
+  const b = (time(n2) - time(n1)) / (n2 - n1);
   if (!(b > 0)) {
     throw new Error("lightingWait: this case's computations took no longer for " +
                     `more photons: ${JSON.stringify(runs)}`);
   }
-  return { seconds: a + b * photons, kind: "about" };
+  return { seconds: Math.max(time(n1) + b * (photons - n1), outside(counts[0])),
+           kind: "about" };
 }
 
 /**
