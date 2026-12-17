@@ -27,7 +27,7 @@
 //     covers; the slopes it does not resolve are a Beckmann distribution of
 //     facets, of total mean square slope pp.sea_alpha2 (Cox and Munk's for
 //     the wind, the host's) less what the tile's normal already shows. Each
-//     facet reflects by Fresnel's law for water (PT_WATER_N); what enters
+//     facet reflects by Fresnel's law for water (MC_WATER_N); what enters
 //     the water, 1 - R of it, comes back out of the body of the water
 //     diffusely, of reflectance u.water_reflectance at normal incidence and
 //     dimmed by 1 - R again on the way out. Without the sea, or past
@@ -674,100 +674,25 @@ fn pt_scatter_in_air(ln: ptr<function, Lane>,
 
 // --- the sea --------------------------------------------------------------------
 
-// Water's refractive index across the visible, one for every channel: 1.34,
-// sea water's at 20 C (Mobley 1994, Light and Water), which changes by under
-// 1% from 450 to 650 nm. Its reflectance at normal incidence,
-// ((n - 1) / (n + 1))^2. The slope variance of the whole wave tile
-// (ocean.wgsl's fif_slope_variance at its last level).
-const PT_WATER_N: f32 = 1.34;
-const PT_SEA_F0: f32 = 0.0211118;
-const PT_SEA_TILE_VARIANCE: f32 = 0.009703;
-// The share of paths that go on from the sea by reflection off a facet; the
-// rest go on from the water below it.
-const PT_SEA_REFLECT_SHARE: f32 = 0.9;
-
-// What the body of the water sends back, per channel, of light that crosses
-// the surface on the way in at cosine c_in to the vertical and on the way out
-// at c_out: u.water_reflectance at normal incidence, and less toward grazing
-// by what the surface reflects instead, each way. Over pi it is the body's
-// BRDF. Its light crosses the mean surface, so the cosines are to the
-// vertical and not to the wave tile's normal.
-fn pt_sea_body(c_in: f32, c_out: f32) -> vec3<f32> {
-    return u.water_reflectance * (1.0 - mc_fresnel(c_in, PT_WATER_N))
-         * (1.0 - mc_fresnel(c_out, PT_WATER_N)) / (1.0 - PT_SEA_F0);
-}
-
-// The path's ray meets the sea, t_sea along it. One shadow ray to the sun,
-// lighting the facets that face halfway between it and the viewer and the
-// water's body; then the path goes on off a facet drawn from the slopes'
-// distribution, or out of the water.
+// The path's ray meets the sea (transport.wgsl's), t_sea along it. One
+// shadow ray to the sun, lighting the facets that face halfway between it and
+// the viewer and the water's body; then the path goes on off a facet drawn
+// from the slopes' distribution, or out of the water.
 fn pt_meet_sea(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
                t_sea: f32) {
     let at_sea = (*ln).o + (*ln).d * t_sea;
     let sun = pt_sun_direction(rng);
-    // The mean normal of the ray's footprint: a camera ray's is its
-    // pixel's; any later ray's is taken wide, the whole tile, the same
-    // anywhere. A camera ray's own origin may have been moved (pt_aim,
-    // pt_path), so where it meets the sea, and how far that is, are
-    // reckoned from the camera, as the march reckons them.
-    var lod = u.tile_max_lod;
-    var tile_xy = at_sea.xy;
-    if ((*ln).depth == 0u) {
-        let t_camera = (u.surface_z - u.cam_origin.z) / (*ln).d.z;
-        tile_xy = u.cam_origin.xy + (*ln).d.xy * t_camera;
-        lod = clamp(log2(max(t_camera * pp.pixel_angle / u.tile_cell, 1.0)),
-                    0.0, u.tile_max_lod);
-    }
     let toward = -(*ln).d;
-    var normal = ocean_wave_normal_mipped(tile_xy, lod);
-    if (dot(normal, toward) <= 1e-3) {
-        normal = vec3<f32>(0.0, 0.0, 1.0);
-    }
-    let alpha2 = max(pp.sea_alpha2 - (PT_SEA_TILE_VARIANCE
-                                      - fif_slope_variance_removed(lod)), 1e-4);
-    let n_out = max(dot(normal, toward), 1e-3);
-    let seen = mc_facets_visible(n_out, alpha2);
-    let up_out = max(toward.z, 0.0);
-    let up_sun = max(sun.z, 0.0);
-    var lit = pt_sea_body(up_sun, up_out) / MC_PI * up_sun;
-    let n_sun = dot(normal, sun);
-    if (n_sun > 0.0) {
-        // @domain: the sum of two unit vectors less than 180 degrees apart (both above the surface)
-        let half = normalize(toward + sun);
-        let n_half = max(dot(normal, half), 1e-4);
-        lit = lit + vec3<f32>(mc_fresnel(dot(toward, half), PT_WATER_N)
-                              * mc_beckmann(n_half, alpha2) * seen
-                              * mc_facets_visible(n_sun, alpha2)
-                              / (4.0 * n_out));
-    }
+    let sea = mc_sea_surface(at_sea, (*ln).d, (*ln).depth == 0u,
+                             pp.pixel_angle, pp.sea_alpha2);
+    let lit = mc_sea_sunlit(u.water_reflectance, sea.xyz, toward, sun, sea.w);
     let gain = (*ln).thr * pp.sun_irradiance * lit
              * pt_air_to_sun(at_sea, sun);
-    var d_next = vec3<f32>(0.0);
-    if (mc_rand(rng) < PT_SEA_REFLECT_SHARE) {
-        let facet = mc_beckmann_sample(normal, alpha2, rng);
-        let out_facet = dot(toward, facet);
-        let onward = 2.0 * out_facet * facet - toward;
-        let n_on = dot(normal, onward);
-        if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
-            (*ln).thr = (*ln).thr
-                * (mc_fresnel(out_facet, PT_WATER_N) * seen
-                   * mc_facets_visible(n_on, alpha2) * out_facet
-                   / (n_out * max(dot(normal, facet), 1e-4)
-                      * PT_SEA_REFLECT_SHARE));
-            // @domain: the reflection of a unit vector in a unit facet normal
-            d_next = normalize(onward);
-        }
-    } else {
-        // Out of the water, cosine-weighted about the vertical: the body's
-        // value over pi, times the cosine, over the density cos / pi.
-        d_next = mc_about(vec3<f32>(0.0, 0.0, 1.0),
-                          1.0 - sqrt(max(mc_rand(rng), 0.0)),
-                          MC_TWO_PI * mc_rand(rng));
-        (*ln).thr = (*ln).thr * pt_sea_body(d_next.z, up_out)
-                  / (1.0 - PT_SEA_REFLECT_SHARE);
-    }
+    let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
+                           (*ln).thr, rng);
+    (*ln).thr = on.thr;
     (*ln).depth = (*ln).depth + 1u;
-    pt_shadow(ln, rng, at_sea, sun, gain, d_next);
+    pt_shadow(ln, rng, at_sea, sun, gain, on.dir);
 }
 
 // Add a 64-bit amount, as two words, to the film's sum at word `at`.

@@ -21,9 +21,7 @@ from .. import atmosphere, levels, radiance, scattering
 from . import shader
 from .bricks import BrickBuilder, brick_dims
 from .renderer import write_r16_volume
-from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
-                       SURFACE_TILE_SCHEMAS, decode_surface_level,
-                       surface_level_files)
+from .surfaces import ocean_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # Bytes of the shader's Lane and PathParams structs, and the film's words
@@ -79,7 +77,7 @@ LUM = np.array((0.2126, 0.7152, 0.0722))
 # The sea's unresolved slopes, by Cox and Munk (1954)'s fit for a clean
 # surface: total mean square slope 0.003 + 0.00512 W, W the wind speed at
 # 12.5 m (m/s). The wave tile already has the slopes of the lightest wind
-# (SEA_TILE_SLOPE_VARIANCE, pathtrace.wgsl's PT_SEA_TILE_VARIANCE), so the
+# (SEA_TILE_SLOPE_VARIANCE, transport.wgsl's MC_SEA_TILE_VARIANCE), so the
 # wind is at least the one whose slopes exceed it by the shader's least
 # facet variance, and at most the strongest Cox and Munk measured.
 COX_MUNK = (0.003, 0.00512)
@@ -694,37 +692,11 @@ class PathTracer:
     # -- rendering ----------------------------------------------------------
 
     def _ocean_tile(self):
-        """The ocean's wave normals, mips and all, as SoarRenderer loads
-        them (its _load_surface_tile)."""
-        if self._ocean_tex is not None:
-            return self._ocean_tex
-        import gzip
-        import json
-        wgpu = self.wgpu
-        tile_dir = SURFACE_DIRS["ocean"]
-        meta = json.loads((tile_dir / "meta.json").read_text())
-        if meta.get("schema") != SURFACE_TILE_SCHEMAS["ocean"]:
-            raise RuntimeError(
-                f"{tile_dir}/meta.json is schema {meta.get('schema')!r}, not "
-                f"{SURFACE_TILE_SCHEMAS['ocean']!r}")
-        n, mips = int(meta["n"]), int(meta["mips"])
-        fmt = meta.get("format", "rgba16float")
-        texel_bytes = SURFACE_FORMAT_CHANNELS[fmt] * 2
-        tex = self.device.create_texture(
-            size=(n, n, 1), dimension="2d", format=fmt, mip_level_count=mips,
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-        for level, name in enumerate(surface_level_files(meta)):
-            side = max(1, n >> level)
-            raw = (tile_dir / name).read_bytes()
-            if meta.get("compression") == "gzip":
-                raw = gzip.decompress(raw)
-            self.device.queue.write_texture(
-                {"texture": tex, "mip_level": level},
-                decode_surface_level(raw, side, meta),
-                {"bytes_per_row": side * texel_bytes, "rows_per_image": side},
-                (side, side, 1))
-        self._ocean_tex = tex
-        return tex
+        """The ocean's wave normals (surfaces.ocean_tile_texture), loaded
+        once."""
+        if self._ocean_tex is None:
+            self._ocean_tex = ocean_tile_texture(self.device, self.wgpu)
+        return self._ocean_tex
 
     def _scene_group(self):
         """Group 0 as the tracer binds it: the uniform block, the field

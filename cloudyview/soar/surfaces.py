@@ -151,6 +151,38 @@ def decode_surface_level(raw: bytes, side: int, meta: dict) -> bytes:
     return np.ascontiguousarray(b.transpose(2, 0, 1)).tobytes()
 
 
+def ocean_tile_texture(device, wgpu):
+    """The ocean's wave normals as a texture on `device`, mips and all, as
+    SoarRenderer loads them (its _load_surface_tile): for the Monte Carlo
+    programs, the path tracer and witness's march, which bind it at binding 3
+    when the scene has the sea."""
+    import gzip
+    import json
+    tile_dir = SURFACE_DIRS["ocean"]
+    meta = json.loads((tile_dir / "meta.json").read_text())
+    if meta.get("schema") != SURFACE_TILE_SCHEMAS["ocean"]:
+        raise RuntimeError(
+            f"{tile_dir}/meta.json is schema {meta.get('schema')!r}, not "
+            f"{SURFACE_TILE_SCHEMAS['ocean']!r}")
+    n, mips = int(meta["n"]), int(meta["mips"])
+    fmt = meta.get("format", "rgba16float")
+    texel_bytes = SURFACE_FORMAT_CHANNELS[fmt] * 2
+    tex = device.create_texture(
+        size=(n, n, 1), dimension="2d", format=fmt, mip_level_count=mips,
+        usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+    for level, name in enumerate(surface_level_files(meta)):
+        side = max(1, n >> level)
+        raw = (tile_dir / name).read_bytes()
+        if meta.get("compression") == "gzip":
+            raw = gzip.decompress(raw)
+        device.queue.write_texture(
+            {"texture": tex, "mip_level": level},
+            decode_surface_level(raw, side, meta),
+            {"bytes_per_row": side * texel_bytes, "rows_per_image": side},
+            (side, side, 1))
+    return tex
+
+
 def encode_surface_level(level: np.ndarray) -> bytes:
     """(side, side, channels) -> planar, byte-shuffled float16 bytes: the
     "planar-byte-shuffle" encoding decode_surface_level undoes. Used by

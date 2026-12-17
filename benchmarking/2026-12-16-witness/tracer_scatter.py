@@ -50,6 +50,8 @@ def main():
     ap.add_argument("--seeds", type=int, default=8)
     ap.add_argument("--spp", type=int, default=2048)
     ap.add_argument("--open", action="store_true")
+    ap.add_argument("--wind", type=float, default=None,
+                    help="m/s: the floor is the sea (score_air.py --wind)")
     args = ap.parse_args()
 
     sigma, share, bmin, bmax, periodic, spec, step = sa.load(
@@ -63,7 +65,8 @@ def main():
     pt.upload_volume(sigma, ice_fraction=share)
     pt.set_phase(liquid, ice, peak_share=scattering.PEAK_SHARE)
     state = SceneState(bmin=bmin, bmax=bmax, dt_view=step, dt_light=step,
-                       periodic=periodic, ocean_enabled=False)
+                       periodic=periodic,
+                       ocean_enabled=args.wind is not None)
     out = {}
     for name in args.view:
         view = sa.view_of(name, spec, sigma, bmin, bmax, args.width)
@@ -83,7 +86,8 @@ def main():
         film = {k: [] for k in sa.KINDS}
         for seed in range(1, args.seeds + 1):
             r = pt.render(state, view, spp=args.spp, air=air,
-                          sun_irradiance=sa.E, seed=seed)
+                          sun_irradiance=sa.E, seed=seed,
+                          wind_speed=args.wind)
             if not r.complete or r.violations:
                 raise SystemExit(f"the tracer did not finish cleanly: "
                                  f"{r.violations} violations")

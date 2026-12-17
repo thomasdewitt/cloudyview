@@ -86,10 +86,10 @@ def test_the_sea_tile_variance_is_one_number_everywhere():
     """The host's bound on the wind and the shader's facets both take the
     wave tile's slope variance from ocean.wgsl's last level."""
     from cloudyview.soar import pathtracer, shader
-    text = (shader.SHADER_DIR / "pathtrace.wgsl").read_text()
+    text = (shader.SHADER_DIR / "transport.wgsl").read_text()
     ocean = (shader.SHADER_DIR / "ocean.wgsl").read_text()
     in_shader = float(re.search(
-        r"PT_SEA_TILE_VARIANCE: f32 = ([0-9.e-]+);", text).group(1))
+        r"MC_SEA_TILE_VARIANCE: f32 = ([0-9.e-]+);", text).group(1))
     last = float(re.search(r"default: \{ return ([0-9.]+); \}",
                            ocean).group(1))
     assert in_shader == last == pathtracer.SEA_TILE_SLOPE_VARIANCE

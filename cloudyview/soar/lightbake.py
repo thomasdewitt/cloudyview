@@ -44,6 +44,7 @@ from .. import atmosphere, levels, scattering
 from . import shader
 from .bricks import BrickBuilder
 from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
+from .surfaces import ocean_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # The tally's cell, in voxels a side (the majorant grid's brick).
@@ -222,6 +223,12 @@ class FieldOnDevice:
         self.wrap_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="repeat",
             address_mode_w="repeat", **linear)
+        # The sea's wave tile, loaded when a view first has the sea, and its
+        # sampler (bindings 3 and 4).
+        self.sea_tile = None
+        self.sea_sampler = d.create_sampler(
+            address_mode_u="repeat", address_mode_v="repeat",
+            mipmap_filter="linear", **linear)
         self.dummy_3d = self.texture((1, 1, 1), "3d", "r16float",
                                      np.zeros(1, np.float16), 2)
         self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
@@ -306,9 +313,15 @@ class FieldOnDevice:
             self.uniform_buf, 0,
             pack_uniforms(self.scene_state(), view).tobytes())
 
-    def scene_group(self, light_tau=None):
-        """Group 0: the uniform block, the field, the ice, and the optical
-        depth toward the sun at binding 7 when given."""
+    def scene_group(self, light_tau=None, sea: bool = False):
+        """Group 0: the uniform block, the field, the ice, the optical
+        depth toward the sun at binding 7 when given, and the sea's wave
+        tile at binding 3 with `sea`."""
+        tile, tile_sampler = self.dummy_2d, self.clamp_sampler
+        if sea:
+            if self.sea_tile is None:
+                self.sea_tile = ocean_tile_texture(self.device, self.wgpu)
+            tile, tile_sampler = self.sea_tile, self.sea_sampler
         return self.device.create_bind_group(
             layout=self.scene_layout, entries=[
                 {"binding": 0, "resource": {"buffer": self.uniform_buf,
@@ -316,8 +329,8 @@ class FieldOnDevice:
                                             "size": UNIFORM_NBYTES}},
                 {"binding": 1, "resource": self.vol_tex.create_view()},
                 {"binding": 2, "resource": self.clamp_sampler},
-                {"binding": 3, "resource": self.dummy_2d.create_view()},
-                {"binding": 4, "resource": self.clamp_sampler},
+                {"binding": 3, "resource": tile.create_view()},
+                {"binding": 4, "resource": tile_sampler},
                 {"binding": 5, "resource": self.dummy_3d.create_view()},
                 {"binding": 6, "resource": self.wrap_sampler},
                 {"binding": 7, "resource": (light_tau or self.dummy_3d

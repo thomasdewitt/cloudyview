@@ -26,7 +26,7 @@ from .. import levels, scattering
 from . import shader
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised)
-from .pathtracer import phase_buffer
+from .pathtracer import COX_MUNK, WIND_RANGE_M_S, phase_buffer
 from .uniforms import ViewState
 
 PARAMS_NBYTES = 272
@@ -317,10 +317,14 @@ class LightMarcher:
             address_mode_u=wrap, address_mode_v=wrap,
             address_mode_w="clamp-to-edge", mag_filter="linear",
             min_filter="linear")
+        # The march's tables (lightmarch.wgsl's mc_phase): the functions
+        # averaged over the sun's disc, then their rests without the peak.
         self.phase_tables = phase_buffer([
             disc_averaged(liquid, light.sun_half_angle_deg),
             None if ice is None else disc_averaged(ice,
-                                                   light.sun_half_angle_deg)])
+                                                   light.sun_half_angle_deg),
+            liquid.without_peak(scattering.PEAK_SHARE),
+            None if ice is None else ice.without_peak(scattering.PEAK_SHARE)])
         self.phase_buf = d.create_buffer_with_data(
             data=self.phase_tables, usage=wgpu.BufferUsage.STORAGE)
         if baker.cell_voxels % tau_divisor:
@@ -476,7 +480,8 @@ class LightMarcher:
                 sun_disc=True, direct_tau=False, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
-                air_dz=AIR_DZ, grid=True) -> np.ndarray:
+                air_dz=AIR_DZ, grid=True, wind_speed=None,
+                fov=None) -> np.ndarray:
         """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
         f, light = self.field, self.light
         p = np.zeros(PARAMS_NBYTES // 4, np.float32)
@@ -510,6 +515,11 @@ class LightMarcher:
         ints[66] = self.baker.cell_voxels
         p[40] = near_voxels * f.step_voxel
         ints[41] = self._tau_steps(step_voxels)
+        if wind_speed is not None:
+            # The sea, as the path tracer takes it (pathtracer.path_params).
+            p[42] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
+            p[43] = 2.0 * math.tan(0.5 * math.radians(fov)) / size[0]
+            ints[59] = 1
         air = light.air
         if air is not None:
             p[44:47] = air["rayleigh"]
@@ -537,8 +547,13 @@ class LightMarcher:
                sun_disc: bool = True, direct_tau: bool = False,
                near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
                first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
-               air_dz: float = AIR_DZ, grid: bool = True) -> MarchResult:
+               air_dz: float = AIR_DZ, grid: bool = True,
+               wind_speed: Optional[float] = None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
+
+        The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
+        then it is the sea, the path tracer's (its render's wind_speed and
+        WIND_RANGE_M_S), seen by the march but not by the bake.
 
         The defaults are witness's. The rest are for measuring what each
         choice costs: `through` is what the first scattering is seen
@@ -555,6 +570,12 @@ class LightMarcher:
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
             raise ValueError(f"through is one of {modes}; got {through!r}")
+        if wind_speed is not None:
+            lo, hi = WIND_RANGE_M_S
+            if not lo <= wind_speed <= hi:
+                raise ValueError(
+                    f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
+                    f"(WIND_RANGE_M_S); got {wind_speed}")
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
         if (abs(view.sun_azimuth - light.sun_azimuth) > 1e-6
@@ -562,7 +583,8 @@ class LightMarcher:
             raise ValueError("the view's sun is not the bake's")
         w, h = (int(v) for v in view.output_size)
         f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view)
-        scene = f.scene_group(light_tau=self.tau_tex)
+        scene = f.scene_group(light_tau=self.tau_tex,
+                              sea=wind_speed is not None)
         out = d.create_buffer(size=w * h * 16,
                               usage=(wgpu.BufferUsage.STORAGE
                                      | wgpu.BufferUsage.COPY_SRC))
@@ -597,7 +619,7 @@ class LightMarcher:
             direct_tau=direct_tau, even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
-            grid=grid)
+            grid=grid, wind_speed=wind_speed, fov=view.fov)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         rows, y0 = 8, 0
