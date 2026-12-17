@@ -998,7 +998,9 @@ export class UI {
     const million = (n) => `${(n / 1e6).toLocaleString("en-US")} million`;
     m.append(el("h3", null, "Photons"));
     m.append(segmented(
-      PHOTON_CHOICES.map((n) => [million(n), String(n)]),
+      // "1 M", not "1 million": three words a chip wrap the row in a
+      // narrow panel or a wider face. The note below spells them out.
+      PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
       (v) => Number(v) === app.lightingPhotons,
       (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
     const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
