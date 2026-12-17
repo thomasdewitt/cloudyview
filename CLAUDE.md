@@ -17,7 +17,12 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 ## What is here
 
 - `peek <file.nc>`: quick 2D visual-albedo top view (matplotlib).
-- `witness <file.nc>`: volumetric ray-marched render on the GPU, through wgpu.
+- `glimpse <file.nc>`: Soar's own picture as a still: ray-marched on the GPU,
+  through wgpu.
+- `witness <file.nc>`: bakes the light with photons from the sun
+  (`soar/lightbake.py`), then marches each view through it
+  (`soar/lightmarch.py`). One bake serves any number of views
+  (`--save-light`, `--light`).
 - `behold <file.nc> [--spp N] [--radiance]`: path-traced render on the GPU
   (`soar/pathtracer.py`), with air, haze, ice and sea, in colour.
 - `develop view.npz`: another picture from a saved radiance image.
@@ -26,19 +31,20 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 - Soar itself, the real-time fly-through, is a browser app under `web/soar/`:
   WebGPU, no build step, no Python at run time.
 
-witness and soar are one renderer: the WGSL under `cloudyview/soar/shader/`
+glimpse and soar are one renderer: the WGSL under `cloudyview/soar/shader/`
 (`web/soar/shader` is a symlink to it), compiled by a Python host
 (`cloudyview/soar/renderer.py`) and a JavaScript host
 (`web/soar/renderer.js`). A change to the shader or to the uniform block is
 a change to both.
 
 Library API: `cv.load()` gives a `CloudField`; `cv.Camera`;
-`cv.peek` and `cv.witness` return arrays, `cv.behold` a `RadianceImage`, which
-`cv.to_image` makes pictures of. Examples in the README.
+`cv.peek` and `cv.glimpse` return arrays; `cv.witness` (with a light from
+`cv.bake`) and `cv.behold` return a `RadianceImage`, which `cv.to_image` makes
+pictures of. Examples in the README.
 
 ## Geometry is exact; lighting is tuned
 
-In witness and soar, where things are and what occludes what comes straight
+In glimpse and soar, where things are and what occludes what comes straight
 from the field, the camera and the sun. Do not trade that for speed or looks.
 Brightness and colour are approximations tuned by eye, and are fair game.
 
@@ -71,8 +77,8 @@ For a change to the shader or a host that should not move pixels:
 - `node tools/pinned_still.mjs`: stills from the browser with every input
   pinned, for a before/after hash.
 
-`tests/reference_images/soar_witness` holds golden images for witness/soar
-(eight views). They must be baked on real GPU hardware; the generator,
+`tests/reference_images/soar_witness` holds golden images for glimpse/soar
+(eight views; the folder keeps glimpse's old name). They must be baked on real GPU hardware; the generator,
 `tests/generate_references.py`, refuses a software rasterizer. Re-bake only
 when the look is meant to have changed. behold has no golden images: it is
 held to exact solutions (`tests/renderer/test_slab.py`).
