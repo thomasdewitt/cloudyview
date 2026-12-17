@@ -227,15 +227,18 @@ fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(lm_sky, lm_sky_samp, uv, 0.0).rgb;
 }
 
-// The stretch of a ray inside the field's box (pathtrace.wgsl's pt_span).
+// The stretch of a ray inside the field's box. Tiled, the box is the slab
+// between the field's floor and top, out to PERIODIC_MAX_RANGE_M from the
+// ray's origin; a ray that would meet the slab only past that misses it
+// (an empty stretch). Not from where the ray enters, as pathtrace.wgsl's
+// pt_span: a ray just off level met the slab's face thousands of km out,
+// where a float32 t is coarser than a step, and its march stood still.
 fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let inv = safe_inv_dir(dir);
     if (PERIODIC_DOMAIN) {
         let a = (u.bmin.z - origin.z) * inv.z;
         let b = (u.bmax.z - origin.z) * inv.z;
-        let near = min(a, b);
-        return vec2<f32>(near, min(max(a, b),
-                                   max(near, 0.0) + PERIODIC_MAX_RANGE_M));
+        return vec2<f32>(min(a, b), min(max(a, b), PERIODIC_MAX_RANGE_M));
     }
     return ray_box(origin, inv);
 }
