@@ -750,7 +750,7 @@ export class UI {
       row.append(`${label}: `, b);
       return row;
     };
-    m.append(boolRow("Light march cache",
+    m.append(boolRow("Stored sun shadows",
                      () => app.lightCacheOn, (v) => app.setLightCache(v)));
 
     m.append(el("div", "divider"));
@@ -964,7 +964,7 @@ export class UI {
       ["R", "record a flight track — R again to stop"],
       ["P", "capture a still"],
       ...(this.allows("quality")
-        ? [["K", "light cache on/off (goes Custom; a preset resets)"]]
+        ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),
       // Like B and M above: a field that cannot carry the mode owes the
       // reason, and the first press is a load, which is worth saying before

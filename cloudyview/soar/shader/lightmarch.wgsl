@@ -179,13 +179,14 @@ struct LmParams {
     // The air's grid: its low corner and extent in x and y (m, the
     // period's), its top above the floor (m), whether there is one. The
     // flux grid's cells' side in levels (the bake's cell_voxels), which on
-    // uneven levels says where they are in height. A spare.
+    // uneven levels says where they are in height. The first column of
+    // this dispatch (lm_pixel).
     grid_lo: vec2<f32>,
     grid_extent: vec2<f32>,
     grid_top: f32,
     grid_on: u32,
     cell_voxels: u32,
-    spare5: u32,
+    col_base: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -208,10 +209,14 @@ struct LmParams {
 @group(2) @binding(7) var<storage, read_write> lm_out: array<vec4<f32>>;
 // lm_even's output: the flux the even term reads, laid out as lm_flux.
 @group(2) @binding(8) var lm_even_out: texture_storage_3d<rgba16float, write>;
-// lm_tau's output: the optical depth toward the sun (red) on a grid laid
-// out as the field's texture, (nz, ny, nx) texels, texel i at box fraction
-// (i + 0.5) / n, which is where volume.wgsl's sample_light_cache reads it.
-@group(2) @binding(9) var lm_tau_out: texture_storage_3d<rgba16float, write>;
+// lm_tau's output: the optical depth toward the sun on a grid laid out as
+// the field's texture (lm_tau_dims), texel i at box fraction (i + 0.5) / n,
+// which is where volume.wgsl's sample_light_cache reads it. Two texels to a
+// word in half precision, each row of nz padded to 256 bytes, a slab of
+// field-x planes from lm.row_base: the host copies each slab into the
+// r16float texture it then binds as light_tau (core WebGPU cannot store
+// r16float from a compute shader).
+@group(2) @binding(9) var<storage, read_write> lm_tau_out: array<u32>;
 // The bake's profile of the air: per level (lm.level_dz from the floor), the
 // flux averaged over the period, in the sun's units.
 @group(2) @binding(10) var<storage, read> lm_profile: array<vec4<f32>>;
@@ -322,7 +327,7 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 }
 
 // The optical depth from p along d to where d leaves the field (its top,
-// when tiled), by the midpoint rule on steps of lm_step_at, jumping past
+// when tiled), by the midpoint rule on steps of lm_step_along, jumping past
 // empty cells: the field is linear between voxel centres, so a step that
 // does not cross a centre's plane is exact, and one that does nearly so. No
 // limit but the cap on the depth itself (a far cloud shades as a near one
@@ -341,6 +346,29 @@ fn lm_step_at(p: vec3<f32>) -> f32 {
         return lm.step;
     }
     return lm.step * level_steps_at(p).x / u.dt_view;
+}
+
+// The march's step at p along d, toward the sun: as many voxels (lm.step
+// over the side it is reckoned on, FieldOnDevice.step_voxel) of the
+// shortest stretch of d between two faces of a voxel, each side over d's
+// component across it, the vertical one on uneven levels the levels'
+// spacing at p. Where d crosses the thin side slowly, the steps are longer
+// than lm_step_at's: twice on DYCOMS's 5 x 5 x 2.5 m voxels for a sun 30
+// degrees up. On the four demos no cloud pixel moves by more than 0.3 %.
+// The view ray keeps lm_step_at: there what occludes what is exact, and
+// this step moves its optical depth by more than lm_step_at's own error.
+fn lm_step_along(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+    var side = min(min(voxel.x, voxel.y), voxel.z);
+    var tall = voxel.z;
+    if (UNEVEN_LEVELS) {
+        side = min(voxel.x, voxel.y);
+        tall = table_spacing(level_z, textureDimensions(vol, 0).x,
+                             level_coord_z(wrap_to_domain(p).z).x);
+    }
+    let a = max(abs(d), vec3<f32>(1e-9));
+    let cross = min(min(voxel.x / a.x, voxel.y / a.y), tall / a.z);
+    return lm.step * cross / side;
 }
 
 // lm_tau_toward, stopping after `limit` (m) along d.
@@ -371,7 +399,7 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
             t = t + max(run, max(1e-4 * lm.step, 4.8e-7 * big));
             continue;
         }
-        let h = min(lm_step_at(p + d * t), t1 - t);
+        let h = min(lm_step_along(p + d * t, d), t1 - t);
         tau = tau + sample_sigma(p + d * (t + 0.5 * h)) * h;
         t = t + h;
     }
@@ -393,24 +421,39 @@ fn lm_tau_sun(p: vec3<f32>) -> f32 {
     return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;
 }
 
-// The grid of the optical depth toward the sun: one texel per thread over
-// (z, y) and the field-x planes from lm.row_base.
+// The grid's texels, (nz, ny, nx) as the field's texture: one per
+// lm.cell_voxels / lm.tau_per_cell voxels a side, rounded up.
+fn lm_tau_dims() -> vec3<u32> {
+    let k = lm.cell_voxels / lm.tau_per_cell;
+    return (textureDimensions(vol, 0) + vec3<u32>(k - 1u)) / k;
+}
+
+// The grid of the optical depth toward the sun: two texels along z per
+// thread, over (z, y) and the slab's field-x planes. Half precision ends at
+// 65504, where exp(-tau) is long since 0.
 @compute @workgroup_size(8, 8, 1)
 fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let tex = textureDimensions(lm_tau_out);
+    let tex = lm_tau_dims();
     let x = gid.z + lm.row_base;
-    if (gid.x >= tex.x || gid.y >= tex.y || x >= tex.z) {
+    let z0 = 2u * gid.x;
+    if (z0 >= tex.x || gid.y >= tex.y || x >= tex.z) {
         return;
     }
     let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
-    let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
-    var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
-    if (UNEVEN_LEVELS) {
-        // Texels even in level index, as sample_light_cache reads them.
-        p.z = level_frac_height((g.z + 0.5) / dims.z);
+    var pair = vec2<f32>(0.0);
+    for (var k = 0u; k < 2u; k = k + 1u) {
+        if (z0 + k < tex.x) {
+            let g = vec3<f32>(f32(x), f32(gid.y), f32(z0 + k));
+            var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+            if (UNEVEN_LEVELS) {
+                // Texels even in level index, as sample_light_cache reads them.
+                p.z = level_frac_height((g.z + 0.5) / dims.z);
+            }
+            pair[k] = min(lm_tau_toward(p, u.sun_dir), 65504.0);
+        }
     }
-    textureStore(lm_tau_out, vec3<u32>(gid.x, gid.y, x),
-                 vec4<f32>(lm_tau_toward(p, u.sun_dir), 0.0, 0.0, 0.0));
+    let pitch = (tex.x + 127u) / 128u * 64u;
+    lm_tau_out[(gid.z * tex.y + gid.y) * pitch + gid.x] = pack2x16float(pair);
 }
 
 // --- the air -----------------------------------------------------------------------
@@ -525,12 +568,16 @@ fn lm_air_ratio(p: vec3<f32>) -> vec3<f32> {
 
 // What a ray carries along: its radiance and its transmittances (the
 // similarity-scaled cloud's, the thinned cloud's and the exact one, each
-// times the air's).
+// times the air's); and, with MOTION_GUIDE, the motion guide of what the
+// camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
+// GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
+// floor's.
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
     thinned: vec3<f32>,
     exact: vec3<f32>,
+    guide: vec3<f32>,
 };
 
 // The air's light per unit length at height z toward the camera, along a
@@ -814,6 +861,13 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             carry.scaled = carry.scaled * exp(-k * dt);
             carry.thinned = carry.thinned * exp(-(sigma * c + k_air) * dt);
             carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
+            if (MOTION_GUIDE && camera) {
+                // The step's opacity, the cloud's alone, at its sample's
+                // distance.
+                let w = exp(-depth) - exp(-(depth + sigma * dt));
+                let rho = guide_rho(t);
+                carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
+            }
             depth = depth + sigma * dt;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
@@ -834,6 +888,12 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
+    }
+    if (MOTION_GUIDE && camera && going && t_end < MC_FAR) {
+        // The floor, the sea's or the black one, takes what the cloud left.
+        let w = exp(-depth);
+        let rho = guide_rho(t_end);
+        carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
     }
     *held_carry = carry;
     // Where the ray met the sea, or -1.
@@ -878,9 +938,41 @@ fn lm_camera_ray(at: vec2<f32>) -> vec3<f32> {
     return normalize(u.cam_forward + ndc_x * u.cam_right + ndc_y * u.cam_up);
 }
 
+// One sample of the picture along the camera's ray `dir`: the camera's leg
+// and, if it meets the sea, the one ray on from it (upward, so it cannot
+// meet the sea again). Its carry, and the optical depth of the cloud along
+// the camera's leg.
+struct LmSample {
+    carry: LmCarry,
+    depth: f32,
+};
+
+fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
+    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
+                        vec3<f32>(1.0), vec3<f32>(0.0));
+    var depth = 0.0;
+    var origin = u.cam_origin;
+    var d = dir;
+    for (var leg = 0u; leg < 2u; leg = leg + 1u) {
+        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, &carry);
+        if (leg == 0u) {
+            depth = met.x;
+        }
+        if (met.y < 0.0) {
+            break;
+        }
+        origin = origin + d * met.y;
+        d = lm_meet_sea(origin, d, &carry, rng);
+        if (all(d == vec3<f32>(0.0))) {
+            break;
+        }
+    }
+    return LmSample(carry, depth);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
+    let x = gid.x + lm.col_base;
     let y = gid.y + lm.row_base;
     if (x >= lm.image_size.x || y >= lm.image_size.y) {
         return;
@@ -895,28 +987,39 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cell = vec2<f32>(f32(j % n), f32(j / n));
         let at = vec2<f32>(f32(x), f32(y))
                + (cell + vec2<f32>(mc_rand(&rng), mc_rand(&rng))) / f32(n);
-        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                            vec3<f32>(1.0));
-        var origin = u.cam_origin;
-        var dir = lm_camera_ray(at);
-        var depth = 0.0;
-        // The camera's ray and, if it meets the sea, the one ray on from it
-        // (upward, so it cannot meet the sea again).
-        for (var leg = 0u; leg < 2u; leg = leg + 1u) {
-            let met = lm_ray(origin, dir, mc_rand(&rng), leg == 0u, &carry);
-            if (leg == 0u) {
-                depth = met.x;
-            }
-            if (met.y < 0.0) {
-                break;
-            }
-            origin = origin + dir * met.y;
-            dir = lm_meet_sea(origin, dir, &carry, &rng);
-            if (all(dir == vec3<f32>(0.0))) {
-                break;
-            }
-        }
-        sum = sum + vec4<f32>(carry.radiance, depth);
+        let s = lm_sample(lm_camera_ray(at), &rng);
+        sum = sum + vec4<f32>(s.carry.radiance, s.depth);
     }
     lm_out[pixel] = sum / f32(n * n);
+}
+
+// --- witness on screen ----------------------------------------------------------
+//
+// The sample of soar's frame (web/soar/witnessscreen.js), in place of
+// glimpse's march (march.wgsl fs_main) and into the same targets: one ray
+// through the pixel as camera_ray aims it, sub-pixel jitter included, drawn
+// from a stream of its own for each frame of the accumulation. The colour is
+// the radiance relative to the sun's, radiance x pi over the sun's
+// irradiance per channel, as cloudyview/image.py shows a picture; tone-mapped
+// as glimpse's is, or linear without TONE_MAP (the exposure meter). The
+// guide (MOTION_GUIDE) is the camera leg's (LmCarry).
+@fragment
+fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
+    let cr = camera_ray(frag_pos);
+    let px = vec2<u32>(frag_pos.xy);
+    var rng = mc_stream(px.y * u32(u.image_width) + px.x, cr.frame_index,
+                        lm.seed);
+    let s = lm_sample(cr.dir, &rng);
+    let relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
+    var out: MarchOut;
+    out.guide = vec4<f32>(0.0);
+    if (MOTION_GUIDE) {
+        out.guide = vec4<f32>(s.carry.guide, 0.0);
+    }
+    if (!TONE_MAP) {
+        out.color = vec4<f32>(relative, 1.0);
+        return out;
+    }
+    out.color = vec4<f32>(tone_map(relative, u.exposure, u.gamma), 1.0);
+    return out;
 }

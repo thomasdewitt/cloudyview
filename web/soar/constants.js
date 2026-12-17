@@ -604,6 +604,13 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 //
 // `haze` is the aerosol coordinate; the comment gives its sea-level
 // e-folding length.
+//
+// `witness` is how witness's march (witnessscreen.js) samples at the tier:
+// its view step in voxels, and how far (voxels) it marches toward the sun
+// before reading the grid of the optical depth toward the sun (0: the grid
+// alone). GUESSES, not measured: the tiers' costs and look are still to be
+// set against glimpse's (Max's nearVoxels is lightmarch.py's NEAR_VOXELS).
+// The render scale and the samples a frame are the tier's, as for glimpse.
 export const QUALITY_PRESETS = {
   max: {
     name: "max", label: "Max",
@@ -614,6 +621,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
+    witness: { stepVoxels: 0.5, nearVoxels: 16 },
   },
   high: {
     name: "high", label: "High",
@@ -624,6 +632,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
+    witness: { stepVoxels: 0.5, nearVoxels: 0 },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -634,6 +643,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
+    witness: { stepVoxels: 1.0, nearVoxels: 0 },
   },
   low: {
     name: "low", label: "Low",
@@ -645,6 +655,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
+    witness: { stepVoxels: 1.5, nearVoxels: 0 },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -661,9 +672,16 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
+    witness: { stepVoxels: 2.0, nearVoxels: 0 },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
+
+// Which renderer a scene opens with where it can: "glimpse", or "witness"
+// where the scene has a lighting (meta.json's "lights") and no land.
+// ?renderer=glimpse|witness overrides it. glimpse until witness flies well.
+export const DEFAULT_RENDERER = "glimpse";
+export const RENDERERS = ["glimpse", "witness"];
 
 // --- the even ladder (?ladder=even): a candidate, not the default ----------
 //

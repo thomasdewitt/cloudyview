@@ -38,6 +38,8 @@ STEP_VOXELS = 0.5
 # depth itself before reading the grid (shader: lm_tau_sun).
 TAU_DIVISOR = 2
 NEAR_VOXELS = 16.0
+# The most the buffer lm_tau writes a slab of that grid into may hold (bytes).
+TAU_SLAB_BYTES = 64 << 20
 # Rays per pixel side.
 SUB = 2
 # A ray stops when every transmittance is below this, and nothing behind it is
@@ -163,6 +165,89 @@ def disc_averaged(p: "scattering.PhaseFunction",
         np.interp(x, x_nodes, p.values[:, c]) @ weights for c in range(3)],
         axis=1)
     return scattering.PhaseFunction(np.degrees(theta), values, p.coalbedo)
+
+
+def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
+                 cell_voxels: int, tau_divisor: int, step_voxel: float,
+                 step_voxels: float, near_voxels: float, tau_steps: int,
+                 sun_irradiance, sun_half_angle_deg: float, sky_on: bool,
+                 liquid_coalbedo, liquid_asymmetry, ice_coalbedo,
+                 ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
+                 direct_tau: bool, beam_thinned: bool, even_gain: float,
+                 first_gain: float, sea: Optional[dict] = None,
+                 air: Optional[dict] = None) -> np.ndarray:
+    """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
+    plain numbers alone, so that another host can be held to it word for
+    word. ints[2] and ints[67], the first row (or plane) and the first
+    column of a dispatch, are left for the host to set before each one.
+
+    `size` is the image's (width, height); `step_voxel` the field's voxel a
+    march step is measured in (FieldOnDevice.step_voxel), `step_voxels` and
+    `near_voxels` the step and the near march in those; `tau_steps` the cap
+    on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
+    `ice_asymmetry` are None without an ice phase function. `through` is an
+    index into LightMarcher.render's modes. `sea` is None for the black
+    floor, or {"wind_speed", "fov"} (m/s; the view's field of view, degrees).
+    `air` is None, or the light's air: its description under "desc", and
+    level_dz, levels, air_dtau, air_dz, and "grid": None, or the air grid's
+    lo (x, y), cell (x, y) and dims (nx, ny, nz).
+    """
+    p = np.zeros(PARAMS_NBYTES // 4, np.float32)
+    ints = p.view(np.uint32)
+    ints[0:2] = size
+    ints[3] = sub
+    ints[4:7] = cell_dims
+    ints[7] = seed
+    p[8:11] = cell_size
+    p[11] = step_voxels * step_voxel
+    p[12:15] = sun_irradiance
+    p[15] = float(np.asarray(sun_irradiance) @ LUM)
+    p[16:19] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
+    ints[19] = 1 if has_ice else 0
+    if ice_coalbedo is not None:
+        p[20:23] = 1.0 - np.asarray(ice_coalbedo, np.float64)
+        p[28:31] = ice_asymmetry
+    ints[23] = through
+    p[24:27] = liquid_asymmetry
+    ints[27] = 1 if sun_disc else 0
+    ints[31] = 1 if sky_on else 0
+    p[32] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    p[33] = CUTOFF
+    p[34] = even_gain
+    p[35] = first_gain
+    ints[36] = 1 if direct_tau else 0
+    ints[37] = 1 if beam_thinned else 0
+    p[38] = scattering.PEAK_SHARE
+    ints[39] = cell_voxels // tau_divisor
+    ints[66] = cell_voxels
+    p[40] = near_voxels * step_voxel
+    ints[41] = tau_steps
+    if sea is not None:
+        # The sea, as the path tracer takes it (pathtracer.path_params).
+        p[42] = COX_MUNK[0] + COX_MUNK[1] * sea["wind_speed"]
+        p[43] = 2.0 * math.tan(0.5 * math.radians(sea["fov"])) / size[0]
+        ints[59] = 1
+    if air is not None:
+        desc = air["desc"]
+        p[44:47] = desc["rayleigh"]
+        p[47] = desc["rayleigh_height"]
+        p[48:51] = desc["haze_albedo"]
+        p[51] = desc["haze"]
+        p[52] = desc["haze_height"]
+        p[53] = desc["haze_g"]
+        ints[54] = 1
+        p[55] = air["level_dz"]
+        ints[56] = air["levels"]
+        p[57] = air["air_dtau"]
+        p[58] = air["air_dz"]
+        grid = air["grid"]
+        if grid is not None:
+            cell = np.asarray(grid["cell"], np.float64)
+            p[60:62] = grid["lo"]
+            p[62:64] = cell * np.asarray(grid["dims"][:2])
+            p[64] = air["level_dz"] * grid["dims"][2]
+            ints[65] = 1
+    return p
 
 
 @dataclass
@@ -336,9 +421,7 @@ class LightMarcher:
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
-            {"binding": 9, "visibility": vis, "storage_texture": {
-                "access": "write-only", "format": "rgba16float",
-                "view_dimension": "3d"}},
+            {"binding": 9, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.tau_pipeline = d.create_compute_pipeline(
@@ -374,18 +457,25 @@ class LightMarcher:
 
     def _sun_tau(self):
         """The grid of the optical depth toward the sun's centre (lm_tau),
-        a texel every tau_divisor voxels, as a texture the march binds as
-        light_tau. Returns (texture, seconds)."""
+        a texel every tau_divisor voxels, as the r16float texture the march
+        binds as light_tau. lm_tau writes a slab of field-x planes at a time
+        into a buffer in half precision, each copied on into the texture.
+        Returns (texture, seconds)."""
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
         if f.periodic and light.sun_elevation <= 0:
             raise ValueError("a tiled field needs the sun above the horizon")
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
         tex = d.create_texture(
-            size=(cz, cy, cx), dimension="3d", format="rgba16float",
-            usage=(wgpu.TextureUsage.STORAGE_BINDING
-                   | wgpu.TextureUsage.TEXTURE_BINDING
+            size=(cz, cy, cx), dimension="3d", format="r16float",
+            usage=(wgpu.TextureUsage.TEXTURE_BINDING
+                   | wgpu.TextureUsage.COPY_DST
                    | wgpu.TextureUsage.COPY_SRC))
+        pitch = -(-cz * 2 // 256) * 256              # bytes a row, as lm_tau
+        slab = max(1, min(cx, TAU_SLAB_BYTES // (pitch * cy)))
+        stage = d.create_buffer(size=slab * pitch * cy,
+                                usage=(wgpu.BufferUsage.STORAGE
+                                       | wgpu.BufferUsage.COPY_SRC))
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
         scene = f.scene_group()
         group = d.create_bind_group(layout=self.tau_layout, entries=[
@@ -394,7 +484,8 @@ class LightMarcher:
             {"binding": 4, "resource": {
                 "buffer": self.baker.majorant_buf, "offset": 0,
                 "size": self.baker.majorant_buf.size}},
-            {"binding": 9, "resource": tex.create_view()},
+            {"binding": 9, "resource": {"buffer": stage, "offset": 0,
+                                        "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
                                          "offset": 0, "size": 16}}])
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
@@ -402,7 +493,7 @@ class LightMarcher:
         t0 = time.perf_counter()
         planes, x0 = 1, 0
         while x0 < cx:
-            n = min(planes, cx - x0)
+            n = min(planes, slab, cx - x0)
             p.view(np.uint32)[2] = x0
             d.queue.write_buffer(self.params_buf, 0, p.tobytes())
             t1 = time.perf_counter()
@@ -412,8 +503,13 @@ class LightMarcher:
             cp.set_bind_group(0, scene)
             cp.set_bind_group(1, f.empty_group)
             cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
+            cp.dispatch_workgroups(math.ceil(cz / 16), math.ceil(cy / 8), n)
             cp.end()
+            enc.copy_buffer_to_texture(
+                {"buffer": stage, "offset": 0, "bytes_per_row": pitch,
+                 "rows_per_image": cy},
+                {"texture": tex, "mip_level": 0, "origin": (0, 0, x0)},
+                (cz, cy, n))
             d.queue.submit([enc.finish()])
             self.baker._wait()
             took = time.perf_counter() - t1
@@ -421,6 +517,7 @@ class LightMarcher:
             planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
                              1024))
         seconds = time.perf_counter() - t0
+        stage.destroy()
         self._check_capped("the grid of the optical depth toward the sun")
         return tex, seconds
 
@@ -459,7 +556,7 @@ class LightMarcher:
         float32."""
         d = self.device
         cz, cy, cx = self.tau_tex.size
-        row = -(-cz * 8 // 256) * 256
+        row = -(-cz * 2 // 256) * 256
         buf = d.create_buffer(size=row * cy * cx,
                               usage=(self.wgpu.BufferUsage.COPY_DST
                                      | self.wgpu.BufferUsage.COPY_SRC))
@@ -472,9 +569,9 @@ class LightMarcher:
         d.queue.submit([enc.finish()])
         raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
         buf.destroy()
-        texels = raw.reshape(cx, cy, row)[:, :, :cz * 8].copy().view(
-            np.float16).reshape(cx, cy, cz, 4)
-        return texels[..., 0].astype(np.float32)
+        texels = raw.reshape(cx, cy, row)[:, :, :cz * 2].copy().view(
+            np.float16).reshape(cx, cy, cz)
+        return texels.astype(np.float32)
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
@@ -482,64 +579,37 @@ class LightMarcher:
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, wind_speed=None,
                 fov=None) -> np.ndarray:
-        """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
+        """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
-        p = np.zeros(PARAMS_NBYTES // 4, np.float32)
-        ints = p.view(np.uint32)
-        ints[0:2] = size
-        ints[3] = sub
-        ints[4:7] = self.baker.cell_dims
-        ints[7] = seed
-        p[8:11] = self.baker.cell_size
-        p[11] = step_voxels * f.step_voxel
-        p[12:15] = light.sun_irradiance
-        p[15] = self.flux_scale
-        p[16:19] = 1.0 - np.asarray(self.liquid.coalbedo, np.float64)
-        ints[19] = 1 if f.ice_tex is not None else 0
-        if self.ice is not None:
-            p[20:23] = 1.0 - np.asarray(self.ice.coalbedo, np.float64)
-            p[28:31] = self.ice.asymmetry
-        ints[23] = through
-        p[24:27] = self.liquid.asymmetry
-        ints[27] = 1 if sun_disc else 0
-        ints[31] = 1 if self.sky_on else 0
-        p[32] = 2.0 * math.sin(0.5 * math.radians(
-            light.sun_half_angle_deg)) ** 2
-        p[33] = CUTOFF
-        p[34] = even_gain
-        p[35] = first_gain
-        ints[36] = 1 if direct_tau else 0
-        ints[37] = 1 if beam_thinned else 0
-        p[38] = scattering.PEAK_SHARE
-        ints[39] = self.baker.cell_voxels // self.tau_divisor
-        ints[66] = self.baker.cell_voxels
-        p[40] = near_voxels * f.step_voxel
-        ints[41] = self._tau_steps(step_voxels)
-        if wind_speed is not None:
-            # The sea, as the path tracer takes it (pathtracer.path_params).
-            p[42] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
-            p[43] = 2.0 * math.tan(0.5 * math.radians(fov)) / size[0]
-            ints[59] = 1
-        air = light.air
-        if air is not None:
-            p[44:47] = air["rayleigh"]
-            p[47] = air["rayleigh_height"]
-            p[48:51] = air["haze_albedo"]
-            p[51] = air["haze"]
-            p[52] = air["haze_height"]
-            p[53] = air["haze_g"]
-            ints[54] = 1
-            p[55] = light.level_dz
-            ints[56] = light.profile.shape[0]
-            p[57] = air_dtau
-            p[58] = air_dz
+        air = None
+        if light.air is not None:
+            air = {"desc": light.air, "level_dz": light.level_dz,
+                   "levels": light.profile.shape[0], "air_dtau": air_dtau,
+                   "air_dz": air_dz, "grid": None}
             if grid:
-                cell = np.asarray(light.air_grid_cell, np.float64)
-                p[60:62] = light.air_grid_lo
-                p[62:64] = cell * light.air_grid.shape[:2]
-                p[64] = light.level_dz * light.air_grid.shape[2]
-                ints[65] = 1
-        return p
+                air["grid"] = {"lo": light.air_grid_lo,
+                               "cell": light.air_grid_cell,
+                               "dims": light.air_grid.shape[:3]}
+        ice = self.ice
+        return march_params(
+            size=size, sub=sub, seed=seed, cell_dims=self.baker.cell_dims,
+            cell_size=self.baker.cell_size,
+            cell_voxels=self.baker.cell_voxels, tau_divisor=self.tau_divisor,
+            step_voxel=f.step_voxel, step_voxels=step_voxels,
+            near_voxels=near_voxels, tau_steps=self._tau_steps(step_voxels),
+            sun_irradiance=light.sun_irradiance,
+            sun_half_angle_deg=light.sun_half_angle_deg, sky_on=self.sky_on,
+            liquid_coalbedo=self.liquid.coalbedo,
+            liquid_asymmetry=self.liquid.asymmetry,
+            ice_coalbedo=ice.coalbedo if ice is not None else None,
+            ice_asymmetry=ice.asymmetry if ice is not None else None,
+            has_ice=f.ice_tex is not None, through=through,
+            sun_disc=sun_disc, direct_tau=direct_tau,
+            beam_thinned=beam_thinned, even_gain=even_gain,
+            first_gain=first_gain,
+            sea=(None if wind_speed is None
+                 else {"wind_speed": wind_speed, "fov": fov}),
+            air=air)
 
     def render(self, view: ViewState, *, sub: int = SUB,
                step_voxels: float = STEP_VOXELS, seed: int = 0,
@@ -622,26 +692,38 @@ class LightMarcher:
             grid=grid, wind_speed=wind_speed, fov=view.fov)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
-        rows, y0 = 8, 0
+        # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
+        # SUBMIT_BUDGET_S: whole rows while 8 of them fit it, else columns
+        # of 8 rows (a dispatch too long to yield loses the device's
+        # context).
+        ints = params.view(np.uint32)
+        rows, cols, y0 = 8, w, 0
         while y0 < h:
             n = min(rows, h - y0)
-            params.view(np.uint32)[2] = y0
-            d.queue.write_buffer(self.params_buf, 0, params.tobytes())
-            t1 = time.perf_counter()
-            enc = d.create_command_encoder()
-            cp = enc.begin_compute_pass()
-            cp.set_pipeline(self.pipeline)
-            cp.set_bind_group(0, scene)
-            cp.set_bind_group(1, f.empty_group)
-            cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(w / 8), math.ceil(n / 8), 1)
-            cp.end()
-            d.queue.submit([enc.finish()])
-            self.baker._wait()
-            took = time.perf_counter() - t1
+            x0 = 0
+            while x0 < w:
+                c = min(cols, w - x0)
+                ints[2], ints[67] = y0, x0
+                d.queue.write_buffer(self.params_buf, 0, params.tobytes())
+                t1 = time.perf_counter()
+                enc = d.create_command_encoder()
+                cp = enc.begin_compute_pass()
+                cp.set_pipeline(self.pipeline)
+                cp.set_bind_group(0, scene)
+                cp.set_bind_group(1, f.empty_group)
+                cp.set_bind_group(2, group)
+                cp.dispatch_workgroups(math.ceil(c / 8), math.ceil(n / 8), 1)
+                cp.end()
+                d.queue.submit([enc.finish()])
+                self.baker._wait()
+                took = time.perf_counter() - t1
+                x0 += c
+                fit = n * c * SUBMIT_BUDGET_S / max(took, 1e-4)   # pixels
+                if fit >= 8 * w:
+                    rows, cols = -(-int(min(fit / w, h)) // 8) * 8, w
+                else:
+                    rows, cols = 8, max(8, int(fit) // 64 * 8)
             y0 += n
-            rows = int(min(max(8, n * SUBMIT_BUDGET_S / max(took, 1e-4)), h))
-            rows = -(-rows // 8) * 8
         seconds = time.perf_counter() - t0
         pix = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
             h, w, 4)

@@ -69,7 +69,7 @@ from cloudyview.soar.lightmarch import LightMarcher                # noqa: E402
 from cloudyview.soar.pathtracer import SUN_HALF_ANGLE_DEG          # noqa: E402
 from cloudyview.soar.uniforms import (SceneState, ViewState,       # noqa: E402
                                       camera_basis, camera_world_origin)
-from cloudyview.witness import (EXTINCTION_MULTIPLIER,             # noqa: E402
+from cloudyview.glimpse import (EXTINCTION_MULTIPLIER,             # noqa: E402
                                 RE_LIQUID_UM, _field_level, _x_slabs)
 
 E = (1.0, 1.0, 1.0)

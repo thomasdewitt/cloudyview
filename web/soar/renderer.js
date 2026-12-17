@@ -15,6 +15,7 @@ import { specializeShader, shaderVariantKey } from "./shader.js";
 import { GUIDE_FORMAT, HISTORY_AUX_FORMAT, RESOLVE_UNIFORM_FLOATS,
          resolveShader, cameraDelta, defaultReprojection,
          packResolveUniforms } from "./reproject.js";
+import { CAPPED_CHECK_FRAMES } from "./witnessscreen.js";
 
 // Frame-index spacing between the samples of one frame. The index seeds the
 // jitter and the dither, and the viewer's own index steps by 1 per frame, so
@@ -300,6 +301,14 @@ export class Renderer {
     // Each surface's module source (shader.js loadShaders).
     this.shaders = shaders;
     this.scene = scene;
+    // Which march makes the frame's sample: glimpse's, or witness's from a
+    // lighting (witnessscreen.js) once one is held and chosen (setWitness,
+    // setRendererKind). Set before the tier, whose rungs carry witness's
+    // settings.
+    this.witness = null;
+    this._rendererKind = "glimpse";
+    // Told what the checks of witness's capped loops find: (message).
+    this.onWitnessProblem = null;
     this.canvasFormat = canvasFormat;
     this.periodic = true;
     this.qualityTier = K.DEFAULT_QUALITY_TIER;
@@ -786,6 +795,7 @@ export class Renderer {
       scale: this._flightRenderScale,
       stepFactor: preset.stepFactor,
       lightStepFactor: preset.lightStepFactor,
+      witness: preset.witness,
       costRatio: 1.0,
     }];
     const steps = [
@@ -811,10 +821,13 @@ export class Renderer {
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
           `tier '${step.sampling}'.`);
       }
+      // The cost gate below is glimpse's, under witness too: witness's
+      // tiers are not measured yet.
       rungs.push({
         scale: step.scale,
         stepFactor: sampling.stepFactor,
         lightStepFactor: sampling.lightStepFactor,
+        witness: sampling.witness,
         // What this rung is expected to cost relative to the one below it.
         // Pixels go as the square of the scale. The view march takes a step
         // every stepFactor voxels, so halving the step factor doubles the
@@ -854,9 +867,12 @@ export class Renderer {
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
+    const witnessMoved = this.witness?.setSettings(rung.witness) ?? false;
     // A new rung is the same view sampled differently: the count starts
     // again, and a reprojected history is kept to begin from.
-    if (changed) this._resetAccumulation({ keepHistory: true });
+    if (changed || (witnessMoved && this.witnessActive)) {
+      this._resetAccumulation({ keepHistory: true });
+    }
   }
 
   /**
@@ -973,11 +989,90 @@ export class Renderer {
   setPeriodic(periodic) {
     periodic = Boolean(periodic);
     if (periodic === this.periodic) return;
+    if (this.witnessActive) {
+      throw new Error("witness's lighting is for this case " +
+                      `${this.witness.periodic ? "tiled" : "untiled"}; ` +
+                      "switch to glimpse to change the tiling");
+    }
     this.periodic = periodic;
     // Nothing to re-upload: the wrap is a sampler and a shader branch, not
     // texels. Accumulation resets by itself — u.periodic_flag is in the
     // scene-identity key — and the specialized module is picked per frame.
     this.prefetchPipelines();
+  }
+
+  // --- which march makes the sample ---------------------------------------
+
+  /** "glimpse", or "witness" once a lighting is held and chosen. */
+  get rendererKind() { return this._rendererKind; }
+  get witnessActive() { return this._rendererKind === "witness"; }
+
+  /**
+   * Hold `screen`, a WitnessScreen of this scene, giving back the one held
+   * before; null holds none, which only glimpse may do.
+   */
+  setWitness(screen) {
+    if (screen === this.witness) return;
+    if (screen && screen.scene !== this.scene) {
+      throw new Error("this witness is another scene's");
+    }
+    if (!screen && this.witnessActive) {
+      throw new Error("witness is drawing: switch to glimpse before letting " +
+                      "its lighting go");
+    }
+    this.witness?.destroy();
+    this.witness = screen;
+    screen?.setSettings(this._holdLadder[this._holdRung].witness);
+    if (this.witnessActive) this._resetAccumulation();
+  }
+
+  /** Make the sample with `kind`'s march: "glimpse", or "witness" where a
+   *  lighting is held for this scene as it tiles now. */
+  setRendererKind(kind) {
+    if (!K.RENDERERS.includes(kind)) {
+      throw new Error(`unknown renderer '${kind}': ${K.RENDERERS.join(", ")}`);
+    }
+    if (kind === this._rendererKind) return;
+    if (kind === "witness") {
+      if (!this.witness) throw new Error("witness has no lighting for this scene");
+      if (this.witness.periodic !== this.periodic) {
+        throw new Error("witness's lighting is for this case " +
+                        `${this.witness.periodic ? "tiled" : "untiled"}, ` +
+                        `and it is drawn ${this.periodic ? "tiled" : "untiled"}`);
+      }
+    }
+    this._rendererKind = kind;
+    this._resetAccumulation();
+  }
+
+  /** witness's pipeline for the frame's sample as the frame asks for it. */
+  _witnessPipeline(witness) {
+    return witness.pipeline({
+      toneMap: true, guide: this.reproject.on,
+      formats: this.reproject.on ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
+  }
+
+  /** Compile what witness draws with, before it is chosen: the frame's
+   *  pipeline and the meter's. */
+  async prepareWitness() {
+    const w = this.witness;
+    if (!w) throw new Error("witness has no lighting for this scene");
+    await Promise.all([this._witnessPipeline(w),
+                       w.pipeline({ toneMap: false, guide: false,
+                                    formats: [ACCUM_FORMAT] })]);
+  }
+
+  /** Read witness's capped loops, without holding up the frame; whatever
+   *  reached its cap goes to onWitnessProblem. */
+  _checkWitnessCapped(witness) {
+    witness.takeCapped().then((capped) => {
+      const names = Object.entries(capped).map(([name, n]) => `${n} x ${name}`);
+      if (!names.length) return;
+      const message = "witness's march reached a loop's cap " +
+        `(${names.join("; ")}): those pixels are wrong.`;
+      console.error(`soar: ${message}`);
+      this.onWitnessProblem?.(message);
+    }, (err) => console.error(`soar: reading witness's capped loops: ${err?.message || err}`));
   }
 
   // The view march's step and the light march's are separate numbers; see
@@ -1652,11 +1747,16 @@ export class Renderer {
     let steamPipeline = null;
     let renderSize;
     let targets;
+    // witness's march, where it makes the sample: no surface stages (it has
+    // no land), and its own pipeline.
+    let witness;
     for (;;) {
       lighting = this.lighting;
-      const p = this._rayPipeline(SAMPLE_FORMAT, lighting);
-      const entries = this._stageEntries();
-      const sps = this._stagePipelines(lighting);
+      witness = this.witnessActive ? this.witness : null;
+      const p = witness ? this._witnessPipeline(witness)
+        : this._rayPipeline(SAMPLE_FORMAT, lighting);
+      const entries = witness ? [] : this._stageEntries();
+      const sps = witness ? [] : this._stagePipelines(lighting);
       const lp = lens ? this._lensPipeline(lighting) : null;
       const stp = steamLive ? this._steamPipeline(lighting) : null;
       const pending = [p, ...sps, lp, stp].filter((q) => q && isPending(q));
@@ -1678,7 +1778,9 @@ export class Renderer {
       if (steamLive) await this._ensureLiveTarget(targets);
       const lightingNow = this.lighting;
       const sizeNow = renderTargetSize(outputSize, this.renderScale);
+      const witnessNow = this.witnessActive ? this.witness : null;
       if (lightingNow.lightCache === lighting.lightCache
+          && witnessNow === witness
           && shaderVariantKey(this._shaderSpec({ lighting })) === variant
           && sizeNow[0] === renderSize[0] && sizeNow[1] === renderSize[1]) {
         rayPipeline = p;
@@ -1717,13 +1819,23 @@ export class Renderer {
     // march's. A held view's average is on the march's own grid.
     const filterFootprint = historyOn && this._cameraMoving
       ? renderSize[0] / this.historySize(outputSize, renderSize)[0] : 1.0;
-    const u = packUniforms(state, {
-      ...view, outputSize, renderSize,
-      ...lighting,
-      iceMode: this.iceModeActive,
-      liveSteam: steamLive,
-      filterFootprint,
-    });
+    // witness's block is its field's (the floor at z = 0, nothing of
+    // glimpse's surfaces), under the same view; its sun must be the
+    // lighting's.
+    if (witness) {
+      witness.requireSun(view);
+      witness.prepare({ ...view, renderSize });
+    }
+    const u = witness
+      ? packUniforms(witness.sceneState(), {
+        ...view, outputSize, renderSize, filterFootprint })
+      : packUniforms(state, {
+        ...view, outputSize, renderSize,
+        ...lighting,
+        iceMode: this.iceModeActive,
+        liveSteam: steamLive,
+        filterFootprint,
+      });
     // A change of lighting method under a parked camera restarts the
     // average instead of blending into it. Any scene-key change with a
     // still camera takes the one-frame motion blend (_accumulationPlan),
@@ -1733,8 +1845,8 @@ export class Renderer {
     // ~42% ghost of the old one for a frame before the average restarted.
     // In flight the key changes every frame anyway, and the motion blend is
     // the point, so a moving camera is left to it.
-    const methodKey = `${lighting.lightCache}|${lighting.aheadMarch}`
-      + `|${lighting.fineGradient}`;
+    const methodKey = witness ? `witness|${witness.settingsKey}`
+      : `${lighting.lightCache}|${lighting.aheadMarch}|${lighting.fineGradient}`;
     if (this._accumMethod !== undefined && methodKey !== this._accumMethod
         && !this._cameraMoving) {
       this._resetAccumulation();
@@ -1771,7 +1883,13 @@ export class Renderer {
     // else of this frame but the camera. Written after the plan, like the
     // sampling flags, so it is never part of the scene key.
     u[SLOT.LENS_DT] = lens ? lens.dt : 0.0;
-    this.device.queue.writeBuffer(this.uniformBuf, 0, u);
+    // witness's march reads its own copy of the block; the passes after it
+    // (the lens's state) read the renderer's.
+    const writeU = () => {
+      this.device.queue.writeBuffer(this.uniformBuf, 0, u);
+      if (witness) this.device.queue.writeBuffer(witness.frameUniformBuf, 0, u);
+    };
+    writeU();
 
     const encoder = this.device.createCommandEncoder();
 
@@ -1797,7 +1915,7 @@ export class Renderer {
         u[SLOT.FRAME_INDEX] = sampleIndex;
         u[SLOT.SUBPIXEL_JITTER] = step.subpixel ? 1.0 : 0.0;
         u[SLOT.JITTER_SCALE] = step.jitterScale;
-        this.device.queue.writeBuffer(this.uniformBuf, 0, u);
+        writeU();
       }
       // One scratch array for the blend weights, refilled rather than rebuilt.
       // writeBuffer copies out of it synchronously, so reusing it is safe.
@@ -1815,8 +1933,12 @@ export class Renderer {
 
       // The surface pass runs per SAMPLE, after this sample's uniform
       // rewrite: its ray is this sample's ray.
-      this._encodeMarch(enc, targets, this.rayBindGroup, rayPipeline,
-                        surfacePipelines, this.reproject.on);
+      if (witness) {
+        this._encodeWitness(enc, targets, witness, rayPipeline, this.reproject.on);
+      } else {
+        this._encodeMarch(enc, targets, this.rayBindGroup, rayPipeline,
+                          surfacePipelines, this.reproject.on);
+      }
 
       // The in-place average, wherever it is what the picture is or is
       // becoming: without a history, and for a held view.
@@ -1880,6 +2002,9 @@ export class Renderer {
 
       this._accumIndex = 1 - this._accumIndex;
       this._accumCount = step.nextCount;
+      if (witness && ++witness.frames % CAPPED_CHECK_FRAMES === 0) {
+        this._checkWitnessCapped(witness);
+      }
     }
     this._lastPresented = outTex;
     this._lastSteamLive = steamLive;
@@ -1994,6 +2119,8 @@ export class Renderer {
     this.lightCacheMode = saved.lightCacheMode;
     this.parkedSppOverride = saved.parkedSppOverride;
     this.resetAccumulation();
+    // Every still is checked for witness's capped loops.
+    if (this.witnessActive) this._checkWitnessCapped(this.witness);
   }
 
   /**
@@ -2080,6 +2207,22 @@ export class Renderer {
     p.setBindGroup(1, marchGroup);
     p.draw(3);
     p.end();
+  }
+
+  /** witness's sample into `targets.sample`, and with `guide` its motion
+   *  guide into `targets.guide`: what _encodeMarch writes for glimpse. */
+  _encodeWitness(encoder, targets, witness, pipeline, guide) {
+    const colorAttachments = [{
+      view: targets.sample.createView(), loadOp: "clear", storeOp: "store",
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+    }];
+    if (guide) {
+      colorAttachments.push({
+        view: targets.guide.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 0 },
+      });
+    }
+    witness.encode(encoder, colorAttachments, pipeline);
   }
 
   /**
@@ -2586,7 +2729,8 @@ export class Renderer {
 
   startLightBake(view) {
     if (!this._lightTauTex || !this._lightCacheDims) {
-      throw new Error("allocateLightCache() must succeed before a bake.");
+      throw new Error("allocateLightCache() must succeed before the sun's " +
+                      "shadows are stored.");
     }
     const { cx, cy, cz } = this._lightCacheDims;
     this._lightCacheReady = false;
@@ -2765,6 +2909,34 @@ export class Renderer {
       // specialization, pipelines and uniforms below all describe one moment.
       this._meterTargets ??= { w: mw, h: mh, sample: this._meterTex };
       await this._ensureSurfaceTarget(this._meterTargets);
+      const witness = this.witnessActive ? this.witness : null;
+      if (witness) {
+        // witness's linear radiance, one unjittered ray a meter pixel.
+        const pipeline = witness.pipeline({ toneMap: false, guide: false,
+                                            formats: [ACCUM_FORMAT] });
+        if (isPending(pipeline)) {
+          pipeline.catch(() => {});
+          return null;
+        }
+        witness.requireSun(view);
+        witness.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
+        const u = packUniforms(witness.sceneState(), {
+          ...view, outputSize, renderSize: [mw, mh],
+          subpixel: false, jitterScale: 1.0,
+        });
+        this.device.queue.writeBuffer(witness.meterUniformBuf, 0, u);
+        const encoder = this.device.createCommandEncoder();
+        witness.encode(encoder, [{
+          view: this._meterTex.createView(), loadOp: "clear", storeOp: "store",
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        }], pipeline, { meter: true });
+        encoder.copyTextureToBuffer(
+          { texture: this._meterTex },
+          { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
+          [mw, mh]);
+        this.device.queue.submit([encoder.finish()]);
+        return await this._meterReading(mw, mh);
+      }
       const lighting = { lightCache: false };
       const spec = this._shaderSpec({ toneMap: false, lighting,
                                       motionGuide: false });
@@ -2799,28 +2971,7 @@ export class Renderer {
         { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
         [mw, mh]);
       this.device.queue.submit([encoder.finish()]);
-
-      await this._meterReadBuf.mapAsync(GPUMapMode.READ);
-      const data = new Float32Array(this._meterReadBuf.getMappedRange());
-      const lums = new Float32Array(mw * mh);
-      const rowFloats = this._meterRowBytes / 4;
-      for (let y = 0; y < mh; y++) {
-        for (let x = 0; x < mw; x++) {
-          const t = y * rowFloats + x * 4;
-          lums[y * mw + x] = 0.2126 * data[t] + 0.7152 * data[t + 1]
-                           + 0.0722 * data[t + 2];
-        }
-      }
-      this._meterReadBuf.unmap();
-      lums.sort();
-      // The highlight statistic: mean of everything above the rank. See
-      // AUTO_EXPOSURE_PERCENTILE for why the mean and not the percentile.
-      const rank = Math.min(
-        lums.length - 1,
-        Math.floor(K.AUTO_EXPOSURE_PERCENTILE * lums.length));
-      let sum = 0.0;
-      for (let i = rank; i < lums.length; i++) sum += lums[i];
-      return sum / (lums.length - rank);
+      return await this._meterReading(mw, mh);
     } finally {
       // Errors are the caller's: null means only "not now" (a reading in
       // flight, or its pipelines compiling — both end). A failed meter that
@@ -2828,6 +2979,31 @@ export class Renderer {
       // asking again forever.
       this._meterBusy = false;
     }
+  }
+
+  /** The meter's highlight statistic from its target, once read back. */
+  async _meterReading(mw, mh) {
+    await this._meterReadBuf.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(this._meterReadBuf.getMappedRange());
+    const lums = new Float32Array(mw * mh);
+    const rowFloats = this._meterRowBytes / 4;
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        const t = y * rowFloats + x * 4;
+        lums[y * mw + x] = 0.2126 * data[t] + 0.7152 * data[t + 1]
+                         + 0.0722 * data[t + 2];
+      }
+    }
+    this._meterReadBuf.unmap();
+    lums.sort();
+    // The highlight statistic: mean of everything above the rank. See
+    // AUTO_EXPOSURE_PERCENTILE for why the mean and not the percentile.
+    const rank = Math.min(
+      lums.length - 1,
+      Math.floor(K.AUTO_EXPOSURE_PERCENTILE * lums.length));
+    let sum = 0.0;
+    for (let i = rank; i < lums.length; i++) sum += lums[i];
+    return sum / (lums.length - rank);
   }
 
   /** The meter's size-bound resources: its target, surface set, readback. */
@@ -2874,6 +3050,9 @@ export class Renderer {
     this._lightTauTex = this._lightTauDummy = this._bakeUniformBuf = null;
     this._lightBake = null;
     this._lightCacheReady = false;
+    this.witness?.destroy();
+    this.witness = null;
+    this._rendererKind = "glimpse";
   }
 
   _sceneState() {
