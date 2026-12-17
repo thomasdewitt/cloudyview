@@ -5,7 +5,7 @@
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
 //       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--retile]
-//       [--stills] [--out DIR]
+//       [--stills] [--ice] [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -46,6 +46,10 @@
 // PNG's metadata must name the march that made it; with --out both PNGs are
 // written there.
 //
+// --ice presses I under witness, as a hand does: glimpse must draw the
+// false colour with the readout, and I again must give witness back. Then
+// I and G: G to witness must turn ice detection off. The demo must have ice.
+//
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
 // --tier) and moving.png (W held for MOVE_S, taken while still moving): the
@@ -74,6 +78,7 @@ const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
 const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
 const retile = argv.includes("--retile");
 const stills = argv.includes("--stills");
+const iceCheck = argv.includes("--ice");
 const STILL_RAYS = 64;
 const STILL_SIZE = [1280, 720];
 const CANCEL_AT = 0.25;
@@ -85,7 +90,7 @@ if (!demosDir || !demo) {
   console.error("usage: node tools/witness_flight.mjs --web web --demos DIR " +
                 "--demo ID [--cdp 9333] [--size WxH] [--floor sea|black] " +
                 "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--retile] " +
-                "[--stills] [--out DIR]");
+                "[--stills] [--ice] [--out DIR]");
   process.exit(2);
 }
 if (outDir) mkdirSync(outDir, { recursive: true });
@@ -317,6 +322,60 @@ try {
       window.soar._wake("witness_flight"); return true; })()`);
   }
   await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
+
+  if (iceCheck) {
+    const got = await tab.eval(`(async () => {
+      const s = window.soar;
+      const toast = () => document.getElementById("toast").textContent;
+      const until = async (ok, what) => {
+        const t = performance.now();
+        while (!ok()) {
+          if (performance.now() - t > 120000) throw new Error("waiting for " + what + "; " + toast());
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      };
+      const key = (k) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
+      const state = () => ({ kind: s.renderer.rendererKind, ice: s.iceModeOn,
+                             drawn: s.renderer.iceModeActive, said: toast() });
+      if (s.ui.isOpen) s.resume({ capture: false });   // keys reach the flight
+      const out = { start: state() };
+      key("i");
+      await until(() => s.iceModeOn, "ice detection on");
+      out.on = state();
+      await new Promise((r) => setTimeout(r, 1500));
+      const c = document.querySelector("canvas");
+      out.picture = c.toDataURL("image/png");
+      key("i");
+      await until(() => s.renderer.rendererKind === "witness", "witness back");
+      out.off = state();
+      key("i");
+      await until(() => s.iceModeOn, "ice detection on again");
+      key("g");
+      await until(() => s.renderer.rendererKind === "witness" && /^witness,/.test(toast()),
+                  "witness after G");
+      out.g = state();
+      return out;
+    })()`, 300000);
+    const line = (name, st) => console.log(`ice ${name}: drawing ${st.kind}, ice ${st.ice}, ` +
+      `false colour ${st.drawn}; "${st.said.replace(/\n+/g, " / ")}"`);
+    line("at start", got.start);
+    line("after I", got.on);
+    line("after I again", got.off);
+    line("after I then G", got.g);
+    if (outDir) {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "ice.png"),
+                    Buffer.from(got.picture.split(",")[1], "base64"));
+    }
+    const ok = got.start.kind === "witness" && !got.start.ice &&
+      got.on.kind === "glimpse" && got.on.ice && got.on.drawn &&
+      got.off.kind === "witness" && !got.off.ice && !got.off.drawn &&
+      got.g.kind === "witness" && !got.g.ice && /Ice detection is off/.test(got.g.said);
+    if (!ok) {
+      console.log("ice: wrong");
+      await done(1);
+    }
+  }
 
   if (stills) {
     for (const kind of ["witness", "glimpse"]) {

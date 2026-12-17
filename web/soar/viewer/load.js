@@ -187,6 +187,7 @@ export const load = {
     // field's fraction has not been read — that is the point of reading it on
     // demand — so the mode starts off and the next I pays for it.
     this.iceModeOn = false;
+    this._iceLentByWitness = false;
     // Any read still in flight is for the scene it names, not for this one,
     // and toggleIceMode's guard compares against the scene rather than being
     // cleared here.

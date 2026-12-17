@@ -136,6 +136,9 @@ export class Viewer {
     // dart-tip condensate readout. Off on every load, and its volume is not
     // read until the first activation — see toggleIceMode.
     this.iceModeOn = false;
+    // Whether witness drew when ice detection came on: glimpse draws the
+    // false colour, and witness comes back when it goes off (viewer/ice.js).
+    this._iceLentByWitness = false;
     // The scene whose ice read is in flight, or null. A scene rather than a
     // flag: the read outlives the field it was started for, and a bare
     // boolean cleared by whichever of the two finished first let a second
