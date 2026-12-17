@@ -53,7 +53,11 @@ AIR_DZ = 250.0
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The loops the shader counts when they reach their caps (lm_capped).
 CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
-          "the air", "lm_ray's along the view ray")
+          "the air", "lm_ray's along the view ray", "lm_up_fill's through "
+          "the air above the grid")
+# The rows of the table of the air above the air's grid (lightmarch.wgsl's
+# lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
+UP_ROWS = 256
 # Points per side of each of the profile's bins in the integral of a phase
 # function over it (air_scattered), and the directions J is found for: so
 # many even in the vertical cosine from -1 to 1 and in the azimuth from the
@@ -189,8 +193,11 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     index into LightMarcher.render's modes. `sea` is None for the black
     floor, or {"wind_speed", "fov"} (m/s; the view's field of view, degrees).
     `air` is None, or the light's air: its description under "desc", and
-    level_dz, levels, air_dtau, air_dz, and "grid": None, or the air grid's
-    lo (x, y), cell (x, y) and dims (nx, ny, nz).
+    level_dz, levels, air_dtau, air_dz, grid_top (the top of the air's grid
+    above the floor, m, whether or not the march reads the grid), and
+    "grid": None, or the air grid's lo (x, y), cell (x, y) and dims (nx, ny,
+    nz). With air, `sky_on` says that lm_sky holds the table of the air
+    above the grid's top (lm_up_fill) instead of a sky.
     """
     p = np.zeros(PARAMS_NBYTES // 4, np.float32)
     ints = p.view(np.uint32)
@@ -240,12 +247,12 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
         ints[56] = air["levels"]
         p[57] = air["air_dtau"]
         p[58] = air["air_dz"]
+        p[64] = air["grid_top"]
         grid = air["grid"]
         if grid is not None:
             cell = np.asarray(grid["cell"], np.float64)
             p[60:62] = grid["lo"]
             p[62:64] = cell * np.asarray(grid["dims"][:2])
-            p[64] = air["level_dz"] * grid["dims"][2]
             ints[65] = 1
     return p
 
@@ -369,7 +376,13 @@ class LightMarcher:
             mag_filter="linear", min_filter="linear")
         profile = np.zeros((1, 4), np.float32)
         self.air_tex = self.grid_tex = f.dummy_3d
+        self.grid_top = 0.0
         if light.air is not None:
+            # The top of the air's grid above the floor, where the table of
+            # the air above it begins (lm_up_fill).
+            self.grid_top = light.level_dz * light.air_grid.shape[2]
+            if self.grid_top >= light.level_dz * light.profile.shape[0]:
+                raise ValueError("the air's grid reaches the profile's top")
             profile = np.zeros((light.profile.shape[0], 4), np.float32)
             profile[:, :3] = light.profile
             self.air_j = air_scattered(light.profile_radiance,
@@ -454,6 +467,61 @@ class LightMarcher:
         d.queue.submit([enc.finish()])
         baker._wait()
         self.even_seconds = time.perf_counter() - t0
+        self.up_seconds = 0.0
+        if light.air is not None:
+            self.sky_tex, self.up_seconds = self._up_table()
+
+    def _up_table(self):
+        """The table of the air above the air's grid by direction
+        (lm_up_fill), which the march reads at lm_sky. Returns (texture,
+        seconds)."""
+        f, d, wgpu = self.field, self.device, self.wgpu
+        light = self.light
+        vis = wgpu.ShaderStage.COMPUTE
+        layout = d.create_bind_group_layout(entries=[
+            {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 12, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
+            {"binding": 16, "visibility": vis, "storage_texture": {
+                "access": "write-only", "format": "rgba16float",
+                "view_dimension": "2d"}},
+        ])
+        pipeline = d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, layout]),
+            compute={"module": self.module, "entry_point": "lm_up_fill"})
+        tex = d.create_texture(
+            size=(3 + J_PHI_NODES, UP_ROWS, 1), dimension="2d",
+            format="rgba16float",
+            usage=(wgpu.TextureUsage.STORAGE_BINDING
+                   | wgpu.TextureUsage.TEXTURE_BINDING))
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation)
+        d.queue.write_buffer(self.params_buf, 0, self._params(
+            (1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0).tobytes())
+        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
+        t0 = time.perf_counter()
+        enc = d.create_command_encoder()
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(pipeline)
+        cp.set_bind_group(0, f.scene_group())
+        cp.set_bind_group(1, f.empty_group)
+        cp.set_bind_group(2, d.create_bind_group(layout=layout, entries=[
+            {"binding": 0, "resource": {"buffer": self.params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 11, "resource": self.air_tex.create_view()},
+            {"binding": 12, "resource": self.air_sampler},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}},
+            {"binding": 16, "resource": tex.create_view()}]))
+        cp.dispatch_workgroups(math.ceil(UP_ROWS * J_PHI_NODES / 64))
+        cp.end()
+        d.queue.submit([enc.finish()])
+        self.baker._wait()
+        seconds = time.perf_counter() - t0
+        self._check_capped("the table of the air above the grid")
+        return tex, seconds
 
     def _sun_tau(self):
         """The grid of the optical depth toward the sun's centre (lm_tau),
@@ -577,7 +645,7 @@ class LightMarcher:
                 sun_disc=True, direct_tau=False, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
-                air_dz=AIR_DZ, grid=True, wind_speed=None,
+                air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
                 fov=None) -> np.ndarray:
         """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
@@ -585,7 +653,8 @@ class LightMarcher:
         if light.air is not None:
             air = {"desc": light.air, "level_dz": light.level_dz,
                    "levels": light.profile.shape[0], "air_dtau": air_dtau,
-                   "air_dz": air_dz, "grid": None}
+                   "air_dz": air_dz, "grid_top": self.grid_top,
+                   "grid": None}
             if grid:
                 air["grid"] = {"lo": light.air_grid_lo,
                                "cell": light.air_grid_cell,
@@ -598,7 +667,8 @@ class LightMarcher:
             step_voxel=f.step_voxel, step_voxels=step_voxels,
             near_voxels=near_voxels, tau_steps=self._tau_steps(step_voxels),
             sun_irradiance=light.sun_irradiance,
-            sun_half_angle_deg=light.sun_half_angle_deg, sky_on=self.sky_on,
+            sun_half_angle_deg=light.sun_half_angle_deg,
+            sky_on=self.sky_on or (light.air is not None and up),
             liquid_coalbedo=self.liquid.coalbedo,
             liquid_asymmetry=self.liquid.asymmetry,
             ice_coalbedo=ice.coalbedo if ice is not None else None,
@@ -617,7 +687,7 @@ class LightMarcher:
                sun_disc: bool = True, direct_tau: bool = False,
                near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
                first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
-               air_dz: float = AIR_DZ, grid: bool = True,
+               air_dz: float = AIR_DZ, grid: bool = True, up: bool = True,
                wind_speed: Optional[float] = None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
@@ -637,7 +707,8 @@ class LightMarcher:
         the gains scale the even and the first terms (the air's too);
         `air_dtau` and `air_dz` are the largest steps through clear air;
         `grid` False takes the air's light from the profile alone, without
-        the air's grid.
+        the air's grid; `up` False marches the air above the grid's top
+        too, instead of reading it from its table (lm_up_fill).
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -692,7 +763,7 @@ class LightMarcher:
             direct_tau=direct_tau, even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
-            grid=grid, wind_speed=wind_speed, fov=view.fov)
+            grid=grid, up=up, wind_speed=wind_speed, fov=view.fov)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
