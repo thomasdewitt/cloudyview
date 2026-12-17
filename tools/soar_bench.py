@@ -4,6 +4,7 @@
     uv run python tools/soar_bench.py
     uv run python tools/soar_bench.py --scenes day --tiers low,medium --repeats 5
     uv run python tools/soar_bench.py --demo web/soar/demos/twpice
+    uv run python tools/soar_bench.py --scenes day --levels even
 
 Each tier is rendered as it flies: its own step factors, render scale,
 lighting method, haze and level-of-detail angles, read from
@@ -21,6 +22,12 @@ Reading the numbers:
   difference between two is worth believing.
 - Below about 100,000 pixels (Minimal and Low at 1280x720) a frame's cost
   is mostly the fixed work of submitting it, not the march.
+- `--levels` says where the field's levels are drawn: `own`, each at its
+  own height, as the app reads a file (cloudyview/levels.py), or `even`,
+  spread evenly over the same box, as it read every file before uneven
+  levels. On a field whose levels are even the two are the same render. A
+  demo baked before its levels' heights were written is drawn even either
+  way, and says so.
 
 The default output size is small enough not to tie up a laptop. A sweep of
 every tier at 2560x1440 holds the GPU for minutes, and on a Mac that is the
@@ -43,7 +50,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "tools"))
 
 from conftest import build_soar_level                         # noqa: E402
-from cloudyview.soar.renderer import SoarRenderer             # noqa: E402
+from cloudyview.soar.renderer import SoarRenderer, step_voxel # noqa: E402
 from cloudyview.soar.surfaces import (surface_cell_m,         # noqa: E402
                                       surface_clock_period_s,
                                       surface_period_m)
@@ -91,10 +98,12 @@ def level_from_demo(demo_dir: Path) -> NestedLevel:
     nx, ny, nz = vol["shape_xyz"]
     # C-order (nx, ny, nz), z fastest: the layout upload_volume takes.
     sigma = np.frombuffer(raw, dtype=np.float16).reshape(nx, ny, nz)
+    z = vol.get("z_levels")
     return NestedLevel(sigma=sigma,
                        bmin=np.asarray(vol["bmin"], dtype=np.float64),
                        bmax=np.asarray(vol["bmax"], dtype=np.float64),
-                       name=meta["id"])
+                       name=meta["id"],
+                       z=None if z is None else np.asarray(z, np.float64))
 
 
 def scene_views(scene: str, level) -> dict:
@@ -128,6 +137,10 @@ def main():
                     help="timings per view; the fastest is reported")
     ap.add_argument("--demo", type=Path, default=None,
                     help="a baked demo directory instead of the test field")
+    ap.add_argument("--levels", choices=("own", "even"), default="own",
+                    help="each level at its own height (the app's reading) "
+                         "or spread evenly over the box (the reading before "
+                         "uneven levels)")
     ap.add_argument("--json", action="store_true",
                     help="one JSON object per line instead of the table")
     args = ap.parse_args()
@@ -135,18 +148,24 @@ def main():
     presets = flight_presets()
     out_w, out_h = (int(v) for v in args.output.lower().split("x"))
     level = level_from_demo(args.demo) if args.demo else build_soar_level()
-    voxel = float(min(level.dx))
+    if level.z is None:
+        print(f"{level.name} carries no level heights: drawn even")
+    uneven = args.levels == "own" and level.uneven
+    z_levels = [float(v) for v in level.z] if uneven else None
+    voxel = step_voxel(level.bmax - level.bmin, level.sigma.shape, uneven)
     if not args.json:
         rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO,
                              capture_output=True, text=True).stdout.strip()
-        print(f"soar bench at {rev}: field {level.name}, window {out_w}x{out_h}, "
+        print(f"soar bench at {rev}: field {level.name}, "
+              f"{'uneven' if uneven else 'even'} levels, window {out_w}x{out_h}, "
               f"fastest of {args.repeats} x {args.frames} frames\n")
         print(f"{'scene':6s}{'tier':9s}{'view':15s}{'render size':>12s}"
               f"{'ms/frame':>10s}{'fps':>8s}")
 
     for scene in args.scenes.split(","):
         surface = {"day": "ocean", "city": "city"}[scene]
-        renderer = SoarRenderer(periodic=True, nested=False, surface=surface)
+        renderer = SoarRenderer(periodic=True, nested=False, surface=surface,
+                                uneven_levels=uneven)
         renderer.upload_volume(level.sigma)
         meta = renderer.surface_meta
         views = scene_views(scene, level)
@@ -163,7 +182,8 @@ def main():
                 ocean_tile_extent=float(meta["tile_extent_m"]),
                 ocean_max_lod=int(meta["mips"]) - 1,
                 surface_period_m=surface_period_m(surface, meta),
-                clock_period_s=surface_clock_period_s(surface, meta))
+                clock_period_s=surface_clock_period_s(surface, meta),
+                z_levels=z_levels)
 
         for tier in sorted(args.tiers.split(","), key=TIER_ORDER.index):
             p = presets[tier]
@@ -197,6 +217,7 @@ def main():
                     ms = min(ms, 1e3 * (time.perf_counter() - t0) / args.frames)
                 if args.json:
                     print(json.dumps(dict(scene=scene, tier=tier, view=name,
+                                          levels="uneven" if uneven else "even",
                                           size=list(size), ms=round(ms, 2))),
                           flush=True)
                 else:

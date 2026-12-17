@@ -490,8 +490,12 @@ fn light_march_tau(p: vec3<f32>, sun: vec3<f32>, dt_floor: f32,
     // The phase is sized by the outer level's step, the only one known
     // here. A shadow ray that starts inside the nest is offset by more than
     // one of its own steps, which still decorrelates it and still
-    // integrates the same range.
-    let dt_fine = u.dt_light;
+    // integrates the same range. Under UNEVEN_LEVELS it is the step where
+    // the ray starts, which depends on height.
+    var dt_fine = u.dt_light;
+    if (UNEVEN_LEVELS) {
+        dt_fine = level_steps_at(p + t_start * sun).y;
+    }
     let dt_nominal = max(dt_fine, dt_floor);
     let lod_fade = clamp(
         (dt_floor / max(dt_fine, 1e-6) - 1.0) / (LIGHT_JITTER_LOD_FULL - 1.0),
@@ -596,7 +600,10 @@ fn sky_probe_tau(p: vec3<f32>) -> f32 {
 fn premarch_tau_ahead(origin: vec3<f32>, dir: vec3<f32>,
                       t0: f32, t1: f32, jit: f32) -> f32 {
     var tau = 0.0;
-    let dt_base = u.dt_view * AHEAD_STEP_SCALE;
+    var dt_base = u.dt_view * AHEAD_STEP_SCALE;
+    if (UNEVEN_LEVELS) {
+        dt_base = level_steps_at(origin + t0 * dir).x * AHEAD_STEP_SCALE;
+    }
     var t = t0 + clamp(jit, 0.0, 1.0) * dt_base;
     for (var i: i32 = 0; i < AHEAD_MAX_STEPS; i = i + 1) {
         if (t >= t1 || tau > AHEAD_TAU_CAP) {

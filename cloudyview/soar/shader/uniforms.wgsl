@@ -22,8 +22,13 @@
 //                                   stencil with the distance-sized one
 //                                   (volume.wgsl sigma_gradient); without it
 //                                   the distance-sized one alone
+//     const UNEVEN_LEVELS: bool     a level's heights are uneven: heights
+//                                   become data coordinates through its
+//                                   height table (bindings 9 and 10;
+//                                   volume.wgsl level_coord_z), not along
+//                                   a straight line through the box
 //
-// An eighth switch, CITY (the surface under the clouds is the night city, not
+// A ninth switch, CITY (the surface under the clouds is the night city, not
 // the sea), comes with the surface: city/layout.wgsl declares it true and
 // the stand-in city/absent.wgsl declares it false.
 //
@@ -33,7 +38,8 @@
 // Conventions:
 // - World space is absolute metres, +x east, +y north, +z up.
 // - The volume's box is cell-edge aligned (half a cell beyond the outermost
-//   cell centres).
+//   cell centres). Along z a cell is a level's layer, half-way to its
+//   neighbours, and the levels may be unevenly spaced (UNEVEN_LEVELS).
 // - The field is extinction sigma (m^-1); tau is optical depth; radiance is
 //   linear RGB until tone_map.
 // - The field of view is horizontal; pixel row 0 is the top of the image.
@@ -218,6 +224,13 @@ struct Uniforms {
 // 1x1x1 zero texture when the field has no ice variable. Read only in
 // ice-detection mode (u.ice_mode).
 @group(0) @binding(8) var ice_frac: texture_3d<f32>;
+// The heights of the levels, where they are uneven: the outer level's
+// height table and the nest's (cloudyview/levels.py height_table says what
+// they hold; volume.wgsl level_coord_z reads them). rgba32float, read with
+// textureLoad. Always bound: 1x1 stand-ins, never read, without
+// UNEVEN_LEVELS.
+@group(0) @binding(9) var level_z: texture_2d<f32>;
+@group(0) @binding(10) var nest_level_z: texture_2d<f32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;

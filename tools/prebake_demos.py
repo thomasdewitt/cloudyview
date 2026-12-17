@@ -49,7 +49,7 @@ from netCDF4 import Dataset
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cloudyview as cv
-from cloudyview import optical_depth
+from cloudyview import levels, optical_depth
 from cloudyview.field import CloudField
 from cloudyview.coarsen import (axis_mean, band_of_peaks, block_mean,
                                 extinction_peaks, grow_band,
@@ -811,6 +811,9 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
     (out / "map.bin").write_bytes(albedo.tobytes())
 
     bmin, bmax = _volume_aabb(field)
+    # Each level at its own height (cloudyview/levels.py): the browser reads
+    # them from here, and a bake without them is drawn on even levels.
+    z_levels = levels.check_box(field.z, bmin[2], bmax[2], nz)
     return {
         "schema": "cloudyview.web.demo.v5",
         "id": spec["id"],
@@ -840,6 +843,7 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
             "bytes_uncompressed": int(len(raw)),
             "bmin": [float(v) for v in bmin],
             "bmax": [float(v) for v in bmax],
+            "z_levels": [float(v) for v in z_levels],
         },
         "map": {"shape_yx": [int(albedo.shape[0]), int(albedo.shape[1])]},
         "sun": spec["sun"],
@@ -979,10 +983,15 @@ def baked_level(spec: dict, out: Path) -> NestedLevel:
     sigma = np.frombuffer(raw, dtype=np.float16).reshape(shape)
     print(f"    rendering from the baked volume: {shape}, "
           f"{len(raw)/1e6:.0f} MB fp16")
+    # A bake from before the levels' heights were written has none, and is
+    # rendered on even levels as the browser draws it.
+    z_levels = volume.get("z_levels")
     return NestedLevel(sigma=sigma.astype(np.float64),
                        bmin=np.asarray(volume["bmin"], np.float64),
                        bmax=np.asarray(volume["bmax"], np.float64),
-                       name=spec["id"])
+                       name=spec["id"],
+                       z=None if z_levels is None
+                       else np.asarray(z_levels, np.float64))
 
 
 def march(spec: dict, subject, *, position, azimuth, elevation, fov, size,

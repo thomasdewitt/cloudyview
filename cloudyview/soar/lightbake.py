@@ -166,6 +166,11 @@ class FieldOnDevice:
                                      np.zeros(1, np.float16), 2)
         self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
                                      np.zeros(4, np.float16), 8)
+        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): read
+        # only under UNEVEN_LEVELS, which these programs are not compiled
+        # with yet, so 1x1 stand-ins.
+        self.dummy_table = self.texture((1, 1, 1), "2d", "rgba32float",
+                                        np.zeros(4, np.float32), 16)
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
         # Group 0 as uniforms.wgsl declares it.
@@ -180,6 +185,12 @@ class FieldOnDevice:
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "texture": tex3d},
             {"binding": 8, "visibility": vis, "texture": tex3d},
+            {"binding": 9, "visibility": vis,
+             "texture": {"sample_type": "unfilterable-float",
+                         "view_dimension": "2d"}},
+            {"binding": 10, "visibility": vis,
+             "texture": {"sample_type": "unfilterable-float",
+                         "view_dimension": "2d"}},
         ])
         self.empty_layout = d.create_bind_group_layout(entries=[])
         self.empty_group = d.create_bind_group(layout=self.empty_layout,
@@ -236,6 +247,8 @@ class FieldOnDevice:
                                             ).create_view()},
                 {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
                                             ).create_view()},
+                {"binding": 9, "resource": self.dummy_table.create_view()},
+                {"binding": 10, "resource": self.dummy_table.create_view()},
             ])
 
 

@@ -258,7 +258,16 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // sampled nearly the same shells of constant t, and cloud seen from high
     // above broke into flat terraces with hard edges, worst on a single
     // moving frame.
-    let entry_dt = max(u.dt_view, t_near * u.view_lod_tan);
+    // Under UNEVEN_LEVELS the step depends on height, and the jitter spans
+    // the one the march starts with: a span of the uniform dt_view, longer
+    // than the steps of the closer levels, would leave each height's
+    // samples a phase that depends on how many steps the ray has taken to
+    // get there, and the accumulated picture banded level by level.
+    var entry_step = u.dt_view;
+    if (UNEVEN_LEVELS) {
+        entry_step = level_steps_at(u.cam_origin + t_near * dir).x;
+    }
+    let entry_dt = max(entry_step, t_near * u.view_lod_tan);
     var t = t_near + jitter_on * jitter * jitter_scale * entry_dt;
 
     var transmittance = 1.0;
@@ -365,7 +374,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                                          STRAT_STREAM_NEST_SEAM,
                                          STRAT_ALPHA_10);
                 let skip = jitter_on * seam_jitter * jitter_scale
-                           * max(u.dt_view, t * u.view_lod_tan);
+                           * max(level.dt_view, t * u.view_lod_tan);
                 if (skip > 0.0) {
                     t = t + skip;
                     continue;

@@ -29,7 +29,8 @@ cloudyview/               the Python package
   track.py                `soar TRACK.json`: a recorded flight, to video
   scattering.py           phase functions and albedos of droplets and ice
   atmosphere.py           the molecules and haze behold traces
-  levels.py               uneven model levels, put onto even cells
+  levels.py               model levels: the table that reads each at its
+                          own height (web/soar/levels.js is its twin)
   radiance.py             RadianceImage: what a renderer measured
   image.py                radiance -> picture; saving; a soar still's metadata
   develop.py              `develop view.npz`: a picture from saved radiance
@@ -206,6 +207,12 @@ commands it prints.
   the sparseness of cloud fields is used.
 - The volume is uploaded as a half-float 3D texture with width = z, height =
   y, depth = x, so a C-order `(nx, ny, nz)` array uploads as it lies.
+- Levels may be **uneven** in z, as LES grids often are. Each is read at
+  its own height and nothing is resampled: the host hands the shader a table
+  from height to level (`levels.py`, `levels.js`), and one function in
+  `volume.wgsl`, `level_coord_z`, reads it. The table is compiled in only
+  under `UNEVEN_LEVELS`, so an even field runs the code it ran before. x and
+  y stay even.
 - A field can be **periodic** in x and y (LES output usually is): the
   texture wraps in hardware and rays never leave sideways.
 - One finer field can be **nested** inside a coarser one. The finer one wins

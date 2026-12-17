@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from .. import levels
 from . import shader
 from .tiers import LIGHT_CACHE_DIVISOR, QUALITY_PRESETS
 from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS, SURFACE_STAGES,
@@ -107,6 +108,20 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 """
 
 
+def scene_uneven(state: SceneState) -> bool:
+    """Whether `state`'s levels need the height tables (UNEVEN_LEVELS)."""
+    return (levels.uneven(state.z_levels)
+            or (bool(state.nested) and levels.uneven(state.nest_z_levels)))
+
+
+def step_voxel(box, dims, uneven: bool) -> float:
+    """The voxel the march's steps are sized by: the smallest side, or on
+    uneven levels the smaller horizontal one, which the shader shortens
+    where a layer is thinner (volume.wgsl sample_level_at)."""
+    voxel = np.asarray(box, np.float64) / np.asarray(dims, np.float64)
+    return float(np.min(voxel[:2] if uneven else voxel))
+
+
 def write_r16_volume(device, tex, sigma: np.ndarray,
                      slab_texels: int = 1 << 24) -> None:
     """Write (nx, ny, nz) `sigma` into r16float texture `tex` (nz, ny, nx),
@@ -132,7 +147,8 @@ class SoarRenderer:
 
     def __init__(self, *, periodic: bool = True, nested: bool = False,
                  tone_map: bool = True, surface: str = "ocean", device=None,
-                 shader_source: Optional[str] = None):
+                 shader_source: Optional[str] = None,
+                 uneven_levels: bool = False):
         """`surface` is what the world stands on: "ocean" or the night "city".
         Each has its own shader module and its own tile at binding 3, both
         fixed here, so the surface belongs to the renderer and not to a
@@ -141,6 +157,9 @@ class SoarRenderer:
 
         `tone_map=False` compiles the tone map out, and render() then returns
         linear radiance.
+
+        `uneven_levels` compiles in the height tables (UNEVEN_LEVELS): for a
+        scene whose z_levels or nest_z_levels are uneven, and only for one.
 
         `shader_source` replaces the shader files for `surface`
         (shader.assemble(surface), without the switch header). It is how
@@ -155,6 +174,7 @@ class SoarRenderer:
         self.device = device
         self.periodic = bool(periodic)
         self.nested = bool(nested)
+        self.uneven_levels = bool(uneven_levels)
         self.tone_map = bool(tone_map)
         self.surface = check_surface(surface)
 
@@ -200,6 +220,12 @@ class SoarRenderer:
         # Binding 8 is the browser's ice-detection mode. It is never read
         # here (u.ice_mode stays 0), but the layout requires it.
         self._ice_frac_tex = self._dummy_volume()
+        # Bindings 9 and 10, the height tables of the outer level and the
+        # nest: stand-ins until a scene with uneven levels is rendered
+        # (_set_levels; _levels_key says which levels they hold).
+        self._level_z_tex = self._dummy_table()
+        self._nest_level_z_tex = self._dummy_table()
+        self._levels_key = None
         # Group 1's stand-ins: what the march reads there over a surface
         # with no stages.
         self._surface_dummy = self.device.create_texture(
@@ -230,6 +256,54 @@ class SoarRenderer:
             {"texture": tex}, np.zeros(1, np.float16).tobytes(),
             {"bytes_per_row": 2, "rows_per_image": 1}, (1, 1, 1))
         return tex
+
+    def _dummy_table(self):
+        """A 1x1 height table, bound where there is none to read."""
+        return self._table_texture(np.zeros((1, 1, 4), np.float32))
+
+    def _table_texture(self, table: np.ndarray):
+        """A height table (levels.height_table) as an rgba32float texture."""
+        wgpu = self.wgpu
+        rows, width = table.shape[:2]
+        tex = self.device.create_texture(
+            size=(width, rows, 1), dimension="2d", format="rgba32float",
+            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        self.device.queue.write_texture(
+            {"texture": tex}, np.ascontiguousarray(table, np.float32).tobytes(),
+            {"bytes_per_row": width * 16, "rows_per_image": rows},
+            (width, rows, 1))
+        return tex
+
+    def _set_levels(self, state: SceneState) -> None:
+        """Bind the height tables of `state`'s levels (under UNEVEN_LEVELS;
+        otherwise the stand-ins stay). A level whose heights are even, or
+        not given, gets the table of its even levels."""
+        if not self.uneven_levels:
+            return
+        key = (None if state.z_levels is None else tuple(state.z_levels),
+               None if state.nest_z_levels is None
+               else tuple(state.nest_z_levels),
+               tuple(state.bmin), tuple(state.bmax),
+               None if state.nest_bmin is None else tuple(state.nest_bmin),
+               None if state.nest_bmax is None else tuple(state.nest_bmax))
+        if key == self._levels_key:
+            return
+        nz = self._vol_tex.size[0]
+        z = (levels.even_levels(nz, state.bmin[2], state.bmax[2])
+             if state.z_levels is None else state.z_levels)
+        self._level_z_tex.destroy()
+        self._level_z_tex = self._table_texture(levels.height_table(z))
+        if self.nested:
+            nest_nz = self._nest_tex.size[0]
+            nest_z = (levels.even_levels(nest_nz, state.nest_bmin[2],
+                                         state.nest_bmax[2])
+                      if state.nest_z_levels is None else state.nest_z_levels)
+            self._nest_level_z_tex.destroy()
+            self._nest_level_z_tex = self._table_texture(
+                levels.height_table(nest_z))
+        self._levels_key = key
+        self._bind_group = None
+        self._light_cache_key = None
 
     def _load_surface_tile(self):
         """The tile bound at binding 3: pre-built mips, level by level.
@@ -351,6 +425,7 @@ class SoarRenderer:
         wgpu = self.wgpu
         d = self.device
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
+        table = {"sample_type": "unfilterable-float", "view_dimension": "2d"}
         vis = wgpu.ShaderStage.FRAGMENT
         self._ray_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis,
@@ -367,6 +442,8 @@ class SoarRenderer:
              "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "texture": tex3d},
             {"binding": 8, "visibility": vis, "texture": tex3d},
+            {"binding": 9, "visibility": vis, "texture": table},
+            {"binding": 10, "visibility": vis, "texture": table},
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
@@ -448,6 +525,7 @@ class SoarRenderer:
         construction can never be served a module compiled for the old
         value."""
         return dict(periodic=self.periodic, nested=self.nested,
+                    uneven_levels=self.uneven_levels,
                     tone_map=self.tone_map,
                     light_cache=bool(light_cache),
                     ahead_march=bool(ahead_march),
@@ -608,6 +686,9 @@ class SoarRenderer:
                 {"binding": 6, "resource": self._vol_wrap_sampler},
                 {"binding": 7, "resource": self._light_tau_tex.create_view()},
                 {"binding": 8, "resource": self._ice_frac_tex.create_view()},
+                {"binding": 9, "resource": self._level_z_tex.create_view()},
+                {"binding": 10,
+                 "resource": self._nest_level_z_tex.create_view()},
             ])
         return self._bind_group
 
@@ -635,6 +716,22 @@ class SoarRenderer:
                 f"nested={self.nested}, but the scene says "
                 f"periodic={bool(state.periodic)}, nested={bool(state.nested)}. "
                 "Build a renderer for the scene you mean to render.")
+        # The levels' heights likewise (UNEVEN_LEVELS), and they must be the
+        # field's: as many as it has, with the box half a layer beyond them.
+        if self._vol_tex is not None and state.z_levels is not None:
+            levels.check_box(state.z_levels, state.bmin[2], state.bmax[2],
+                             self._vol_tex.size[0])
+        if state.nested and state.nest_z_levels is not None:
+            levels.check_box(state.nest_z_levels, state.nest_bmin[2],
+                             state.nest_bmax[2], self._nest_tex.size[0])
+        uneven = scene_uneven(state)
+        if uneven != self.uneven_levels:
+            raise RuntimeError(
+                f"This renderer was compiled with uneven_levels="
+                f"{self.uneven_levels}, but the scene's levels are "
+                f"{'uneven' if uneven else 'even'}. Build a renderer for the "
+                "scene you mean to render.")
+        self._set_levels(state)
 
     # -- the light cache -----------------------------------------------------
 
@@ -648,6 +745,8 @@ class SoarRenderer:
                 bool(state.periodic),
                 tuple(float(v) for v in state.bmin),
                 tuple(float(v) for v in state.bmax),
+                None if state.z_levels is None
+                else tuple(float(v) for v in state.z_levels),
                 bool(state.nested)
                 and (tuple(float(v) for v in state.nest_bmin),
                      tuple(float(v) for v in state.nest_bmax)))
@@ -704,12 +803,13 @@ class SoarRenderer:
         light_step = QUALITY_PRESETS["high"]["light_step_factor"]
         box = np.subtract(state.bmax, state.bmin)
         bake_state = dataclasses.replace(
-            state, dt_light=float(np.min(box / (vx, vy, vz))) * light_step)
+            state, dt_light=step_voxel(box, (vx, vy, vz),
+                                       self.uneven_levels) * light_step)
         if state.nested:
             nz, ny, nx = self._nest_tex.size
             nest_box = np.subtract(state.nest_bmax, state.nest_bmin)
-            bake_state.dt_light_nest = (
-                float(np.min(nest_box / (nx, ny, nz))) * light_step)
+            bake_state.dt_light_nest = step_voxel(
+                nest_box, (nx, ny, nz), self.uneven_levels) * light_step
         base = pack_uniforms(bake_state, view)
         bake_pipeline = self._bake_pipeline()
         for ix in range(cx):

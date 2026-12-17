@@ -13,7 +13,7 @@ import {
   Scene, createVolumeTexture, writeVolumeSlab, createNestDummy,
   UPLOAD_DRAIN_BYTES,
 } from "../scene.js";
-import { volumeAABB, minVoxelSize, domainExtent, nestablePairs } from "../field.js";
+import { volumeAABB, domainExtent, nestablePairs } from "../field.js";
 import { SPEC_FLOOR_TEXTURE_3D, retireAfterSubmittedWork } from "../gpu.js";
 import { T } from "./strings.js";
 
@@ -679,7 +679,9 @@ export async function loadFileScene(
       volumeView: outer.receiver.state.texture.createView(),
       shape: outerShape,
       bmin, bmax,
-      minVoxelM: minVoxelSize(outerShape, bmin, bmax),
+      // Each level at its own height (levels.js): the cropped coordinates,
+      // which the reader delivers ascending.
+      zLevels: outer.receiver.state.volume.coords.z,
       oceanView: oceanTile.view,
       oceanFifDx: oceanTile.dx,
       oceanTileExtent: oceanTile.tileExtent,
@@ -764,8 +766,9 @@ export async function loadFileScene(
       // taper IS how it blends out into the coarse field around it.
       const report = scene.attachNest({
         texture: inner.receiver.state.texture,
+        shape: innerShape,
         bmin: box.bmin, bmax: box.bmax,
-        minVoxelM: minVoxelSize(innerShape, box.bmin, box.bmax),
+        zLevels: inner.receiver.state.volume.coords.z,
         name: inner.level.path,
       });
       if (report.clipped) console.warn(`cloudyview: ${report.clipped}`);

@@ -26,7 +26,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from cloudyview import scattering
+from cloudyview import levels, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import SceneState, ViewState, pack_uniforms
@@ -45,7 +45,7 @@ def _cdp_reachable() -> bool:
 
 
 def clouds(shape, seed):
-    """Lumps of cloud in clear air, on even levels, with empty bricks."""
+    """Lumps of cloud in clear air, with empty bricks."""
     rng = np.random.default_rng(seed)
     nx, ny, nz = shape
     x, y, z = np.meshgrid(*(np.arange(n) + 0.5 for n in shape), indexing="ij")
@@ -105,6 +105,29 @@ def scenes():
         sigma=clouds(shape, 3), ice=None, state=state, view=view,
         peak_share=0.0, spp=32, air=Air.none(),
         render=dict(wind_speed=12.0, seed=5, sun_roulette=0.0), browser={}))
+    # Uneven levels, 20 m apart at the bottom and 160 m at the top: the
+    # height tables, the bricks' uneven planes, the guide, and the ice and
+    # the haze read on the levels.
+    shape = (32, 32, 24)
+    z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
+    bottom = z[0] - 0.5 * (z[1] - z[0])
+    top = z[-1] + 0.5 * (z[-1] - z[-2])
+    rng = np.random.default_rng(4)
+    state = SceneState(bmin=[0.0, 0.0, bottom], bmax=[3200.0, 3200.0, top],
+                       dt_view=100.0, dt_light=100.0, periodic=True,
+                       ocean_enabled=True, z_levels=z.tolist())
+    view = ViewState(camera_position=[600.0, -400.0, 250.0], azimuth=30.0,
+                     elevation=15.0, fov=75.0, output_size=(40, 32),
+                     render_size=(40, 32), sun_azimuth=110.0,
+                     sun_elevation=35.0)
+    out.append(dict(
+        label="uneven levels, tiled, ice, humid haze, the sea",
+        periodic=True, shape=shape, sigma=clouds(shape, 4),
+        ice=rng.uniform(0.0, 1.0, shape).astype(np.float32), state=state,
+        view=view, peak_share=scattering.PEAK_SHARE, spp=24,
+        air=Air(haze_dry=4e-5, relative_humidity=rng.uniform(
+            0.4, 0.97, shape)),
+        render=dict(wind_speed=4.0, seed=8), browser={}))
     return out
 
 
@@ -133,8 +156,10 @@ def b64(array) -> str:
 
 def browser_case(c) -> dict:
     nz = c["shape"][2]
-    z = c["state"].bmin[2] + (np.arange(nz) + 0.5) * (
-        c["state"].bmax[2] - c["state"].bmin[2]) / nz
+    z = c["state"].z_levels
+    if z is None:
+        z = (c["state"].bmin[2] + (np.arange(nz) + 0.5) * (
+            c["state"].bmax[2] - c["state"].bmin[2]) / nz).tolist()
     camel = {"wind_speed": "windSpeed", "sun_roulette": "sunRoulette"}
     trace = {camel.get(k, k): v for k, v in c["render"].items()}
     trace["air"] = pt.air_numbers(c["air"])
@@ -149,14 +174,16 @@ def browser_case(c) -> dict:
         sigma=b64(c["sigma"].astype(np.float16)),
         ice=None if c["ice"] is None else b64(
             np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
-        zLevels=z.tolist(), brick=4, sea=c["state"].ocean_enabled,
+        zLevels=list(z), unevenLevels=levels.uneven(z), brick=4,
+        sea=c["state"].ocean_enabled,
         state=js_state(c["state"]), view=js_view(c["view"]),
         peakShare=c["peak_share"], spp=c["spp"], trace=trace,
         checkpoints=bool(c["browser"].get("checkpoints")))
 
 
 def python_render(c):
-    tracer = pt.PathTracer(periodic=c["periodic"])
+    tracer = pt.PathTracer(periodic=c["periodic"],
+                           uneven_levels=levels.uneven(c["state"].z_levels))
     tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4)
     tracer.set_phase(scattering.liquid(),
                      scattering.ice() if c["ice"] is not None else None,
@@ -229,7 +256,9 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
         weight_roulette=0.1, aim=0.0,
         sun_roulette=c["render"].get("sun_roulette", 0.3),
         seed=c["render"]["seed"], steps=64, walk=4, sea_range_m=None,
-        air_unshadowed=False)
+        air_unshadowed=False,
+        z_levels=(c["state"].z_levels
+                  if levels.uneven(c["state"].z_levels) else None))
     theirs = words(b["params"])
     keep = np.ones(params.size, bool)
     keep[[3, 7, 24]] = False          # steps, tickets, sample_base

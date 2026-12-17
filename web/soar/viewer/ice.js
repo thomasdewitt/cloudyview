@@ -8,6 +8,7 @@ import { loadDemoIceVolume } from "../scene.js";
 import { retireAfterSubmittedWork } from "../gpu.js";
 import { rhoAirAt } from "../optical.js";
 import { fromHalf } from "../half.js";
+import { coordZ, uneven } from "../levels.js";
 
 export const ice = {
   /**
@@ -124,8 +125,8 @@ export const ice = {
    * Rate-limited dart-tip probe: two texels — extinction and ice fraction —
    * read back from the resident volumes at the flyer's position and inverted
    * through the extinction prefactors to mixing ratios. Nearest voxel, on
-   * the shader's own linear world-to-grid map (a stretched vertical grid is
-   * probed as the march renders it, not as the file stores it).
+   * the shader's own world-to-grid map: along z, the level nearest the
+   * flyer at the levels' own heights where they are uneven (levels.js).
    */
   _iceTick(now) {
     if (!this.iceModeOn || this._iceProbePending || this._capturing) return;
@@ -151,9 +152,14 @@ export const ice = {
 
     const ix = Math.min(nx - 1, Math.floor(gx * nx));
     const iy = Math.min(ny - 1, Math.floor(gy * ny));
-    const iz = Math.min(nz - 1, Math.floor(gz * nz));
+    let iz = Math.min(nz - 1, Math.floor(gz * nz));
+    let zCentre = bmin[2] + (iz + 0.5) * (bmax[2] - bmin[2]) / nz;
+    if (uneven(scene.zLevels)) {
+      iz = Math.min(nz - 1, Math.max(0, Math.round(
+        coordZ(scene.zLevels, p[2]))));
+      zCentre = scene.zLevels[iz];
+    }
     const iz0 = Math.min(iz, nz - 2);   // 4-byte copy alignment wants 2 texels
-    const zCentre = bmin[2] + (iz + 0.5) * (bmax[2] - bmin[2]) / nz;
 
     this._iceProbeBuf ??= this.device.createBuffer({
       label: "soar-ice-probe",

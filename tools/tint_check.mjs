@@ -78,14 +78,14 @@ const setup = `(async () => {
     for (const nested of onOff) for (const periodic of onOff)
     for (const toneMap of onOff) for (const lightCache of onOff)
     for (const motionGuide of onOff) for (const aheadMarch of onOff)
-    for (const fineGradient of onOff) {
+    for (const fineGradient of onOff) for (const unevenLevels of onOff) {
       // The fine stencil is only ever left out with the pre-march (Minimal).
       if (!fineGradient && aheadMarch) continue;
       // The guide is only ever compiled into a tone-mapped march (the
       // meter's linear one leaves it out).
       if (motionGuide && !toneMap) continue;
       const spec = { periodic, nested, toneMap, lightCache, motionGuide,
-                     aheadMarch, fineGradient };
+                     aheadMarch, fineGradient, unevenLevels };
       jobs.push({
         label: surface + " " + Object.entries(spec)
           .filter(([, on]) => on).map(([k]) => k).join("+"),
@@ -103,12 +103,13 @@ const setup = `(async () => {
   jobs.push({ label: "resolve + shader/math.wgsl",
               code: () => P.resolveShader(loaded.math) });
   // The path tracer's two compute programs, joined as pathtracer.js joins
-  // them, for a boxed and a tiled field.
+  // them, for a boxed and a tiled field, on even levels and uneven.
   const T = await import(base + "pathtracer.js");
   const tracer = await T.loadTracerSources(new URL("shader/", base));
-  for (const periodic of onOff) {
-    const spec = { periodic, nested: false, lightCache: false };
-    const tag = periodic ? " periodic" : "";
+  for (const periodic of onOff) for (const unevenLevels of onOff) {
+    const spec = { periodic, nested: false, lightCache: false, unevenLevels };
+    const tag = (periodic ? " periodic" : "")
+      + (unevenLevels ? " unevenLevels" : "");
     jobs.push({ label: "pathtrace" + tag,
                 code: () => S.specializeShader(tracer.tracer, spec) });
     jobs.push({ label: "bricks" + tag,

@@ -383,6 +383,11 @@ export class Renderer {
           texture: { sampleType: "float", viewDimension: "3d" } },
         { binding: 8, visibility: rayVis,
           texture: { sampleType: "float", viewDimension: "3d" } },
+        // The levels' height tables (uniforms.wgsl), read with textureLoad.
+        { binding: 9, visibility: rayVis,
+          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
+        { binding: 10, visibility: rayVis,
+          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
       ],
     });
     // Group 1: the surface pre-pass's targets — the final surface, which
@@ -660,6 +665,7 @@ export class Renderer {
    */
   _rayGroup(label, uniformBuf) {
     const scene = this.scene;
+    const [levelZ, nestLevelZ] = scene.levelTableViews();
     return this.device.createBindGroup({
       label,
       layout: this.rayLayout,
@@ -675,6 +681,8 @@ export class Renderer {
             (this._lightTauTex ?? this._lightTauDummy).createView() },
         { binding: 8, resource:
             scene.iceView ?? this._iceDummy.createView() },
+        { binding: 9, resource: levelZ },
+        { binding: 10, resource: nestLevelZ },
       ],
     });
   }
@@ -1000,6 +1008,7 @@ export class Renderer {
     return {
       periodic: this.periodic,
       nested: Boolean(this.scene.nested),
+      unevenLevels: this.scene.unevenLevels,
       toneMap,
       surface: this.scene.city ? "city" : "ocean",
       lightCache: lighting.lightCache,
