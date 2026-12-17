@@ -403,11 +403,17 @@ export function cellFlux(sums, { rounds, eRef, area, perRound, volumes }) {
   const flux = new Float32Array(n * 3);
   const se = new Float32Array(n);
   const [r, g, b, sq] = sums;
+  const [l0, l1, l2] = LUM;
+  const energy = eRef * area;
+  // Per cell, with nothing made per cell: this runs over every cell of the
+  // box (some 25 M over congestus).
   for (let i = 0; i < n; i++) {
-    const conv = eRef * area / (perRound * volumes[i]);
-    const rgb = [r[i], g[i], b[i]];
-    for (let c = 0; c < 3; c++) flux[3 * i + c] = rgb[c] / rounds * conv;
-    const lum = (rgb[0] * LUM[0] + rgb[1] * LUM[1] + rgb[2] * LUM[2]) / rounds;
+    const conv = energy / (perRound * volumes[i]);
+    const ri = r[i], gi = g[i], bi = b[i];
+    flux[3 * i] = ri / rounds * conv;
+    flux[3 * i + 1] = gi / rounds * conv;
+    flux[3 * i + 2] = bi / rounds * conv;
+    const lum = (ri * l0 + gi * l1 + bi * l2) / rounds;
     const variance = Math.max(sq[i] / rounds - lum * lum, 0.0) *
                      rounds / (rounds - 1);
     se[i] = Math.sqrt(variance / rounds) * conv;
@@ -532,17 +538,21 @@ export function gridFlux(gridSum, gridSq, { rounds, clear, gridCell, levelDz,
   const gz = gridDims[2];
   const grid = new Float32Array(cells * 3);
   const gridSe = new Float32Array(cells);
+  const [l0, l1, l2] = LUM;
+  const least = GRID_CLEAR_MIN * full;
   for (let i = 0; i < cells; i++) {
-    const seen = clear[i] >= GRID_CLEAR_MIN * full;
+    const seen = clear[i] >= least;
     const conv = seen ? perWeight / Math.max(clear[i], 1.0) : 0.0;
-    const mean = [0, 1, 2].map((c) => gridSum[3 * i + c] / rounds);
-    const lum = mean[0] * LUM[0] + mean[1] * LUM[1] + mean[2] * LUM[2];
+    const m0 = gridSum[3 * i] / rounds;
+    const m1 = gridSum[3 * i + 1] / rounds;
+    const m2 = gridSum[3 * i + 2] / rounds;
+    const lum = m0 * l0 + m1 * l1 + m2 * l2;
     const variance = Math.max(gridSq[i] / rounds - lum * lum, 0.0) *
                      rounds / (rounds - 1);
     const z = i % gz;
-    for (let c = 0; c < 3; c++) {
-      grid[3 * i + c] = seen ? mean[c] * conv : profile[3 * z + c];
-    }
+    grid[3 * i] = seen ? m0 * conv : profile[3 * z];
+    grid[3 * i + 1] = seen ? m1 * conv : profile[3 * z + 1];
+    grid[3 * i + 2] = seen ? m2 * conv : profile[3 * z + 2];
     gridSe[i] = Math.sqrt(variance / rounds) * conv;
   }
   return { grid, gridSe };
@@ -1189,6 +1199,11 @@ export class LightBaker {
       const majorants = await this.majorants();
       const { flux, se } = cellFlux(sumWords, { rounds, eRef, area, perRound,
                                                 volumes });
+      // Which cells the walk read the cloud of (a majorant set). A loop: a
+      // mapped Uint8Array.from over the box's cells (some 25 M over
+      // congestus) takes seconds.
+      const complete = new Uint8Array(majorants.length);
+      for (let i = 0; i < majorants.length; i++) complete[i] = majorants[i] >= 0 ? 1 : 0;
       const perWeight = eRef * area / perRound;
       const prof = profileOf(levelRows, { levels, levelDz, perWeight,
                                           period: col.period });
@@ -1200,7 +1215,7 @@ export class LightBaker {
         profile: prof.profile, gridDims: col.gridDims });
       return new BakedLight({
         sun: flux, sunSe: se,
-        complete: Uint8Array.from(majorants, (v) => (v >= 0 ? 1 : 0)),
+        complete,
         cellVoxels: this.cellVoxels, cellDims: [...this.cellDims],
         shape: [...f.shape], bmin: [...f.bmin], bmax: [...f.bmax],
         periodic: f.periodic, field: f, sunAzimuth, sunElevation,

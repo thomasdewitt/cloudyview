@@ -24,7 +24,7 @@
 
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
-import { fromHalf, makeHalfWriter } from "./half.js";
+import { fromHalf, toHalves } from "./half.js";
 import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
@@ -80,6 +80,87 @@ function direction(mu, phi) {
   return [r * Math.cos(phi), r * Math.sin(phi), mu];
 }
 
+// airKernel's tables, by phase function and points a bin: each is the
+// same for every light, and a next sun for a case asks for the same ones.
+const AIR_KERNELS = new Map();
+
+/**
+ * airScattered's kernel for one phase function: "molecules" (Rayleigh's),
+ * or the haze's Henyey-Greenstein of asymmetry `phase`. For each of
+ * airNodes' directions out and each of the profile's direction bins in,
+ * the mean of the phase function over the bin's points x 2 sides x points
+ * (Python's order), times the bin's solid angle; Float64Array of
+ * (J_MU_NODES x J_PHI_NODES) x (MU_BINS x PHI_BINS). Kept once made.
+ * Every sum is taken in lightmarch.air_scattered's order, so the kernel is
+ * the same to the bit whichever call made it.
+ */
+function airKernel(phase, points) {
+  const key = `${phase}|${points}`;
+  const kept = AIR_KERNELS.get(key);
+  if (kept) return kept;
+  const nm = MU_BINS;
+  const nf = PHI_BINS;
+  const bins = nm * nf;
+  const perBin = points * 2 * points;
+  // Each bin's points as (x, y, z) triples, in Python's order.
+  const inward = new Float64Array(bins * perBin * 3);
+  let at = 0;
+  for (let i = 0; i < nm; i++) {
+    for (let j = 0; j < nf; j++) {
+      for (let a = 0; a < points; a++) {
+        const mu = (i + (a + 0.5) / points) * 2.0 / nm - 1.0;
+        for (const side of [1.0, -1.0]) {
+          for (let b = 0; b < points; b++) {
+            const phi = side * ((j + (b + 0.5) / points) * Math.PI / nf);
+            const [x, y, z] = direction(mu, phi);
+            inward[at++] = x;
+            inward[at++] = y;
+            inward[at++] = z;
+          }
+        }
+      }
+    }
+  }
+  const { mu: outMu, phi: outPhi } = airNodes();
+  const outs = [];
+  for (const m of outMu) for (const f of outPhi) outs.push(direction(m, f));
+  const solid = 4.0 * Math.PI / (nm * nf);
+  const kernel = new Float64Array(outs.length * bins);
+  // The phase functions with their constant parts taken once: the same
+  // operations in the same order as written out per point.
+  const rayleigh = 3.0 / (16.0 * Math.PI);
+  const g = phase;
+  const hgTop = 1.0 - g * g;
+  const hgOne = 1.0 + g * g;
+  const hgTwo = 2.0 * g;
+  const hgFour = 4.0 * Math.PI;
+  const molecules = phase === "molecules";
+  if (!molecules && !Number.isFinite(g)) {
+    throw new Error(`airKernel: the haze's asymmetry is ${phase}`);
+  }
+  outs.forEach(([w0, w1, w2], o) => {
+    for (let b = 0; b < bins; b++) {
+      let s = 0;
+      const first = b * perBin * 3;
+      const last = first + perBin * 3;
+      if (molecules) {
+        for (let k = first; k < last; k += 3) {
+          const c = inward[k] * w0 + inward[k + 1] * w1 + inward[k + 2] * w2;
+          s += rayleigh * (1.0 + c * c);
+        }
+      } else {
+        for (let k = first; k < last; k += 3) {
+          const c = inward[k] * w0 + inward[k + 1] * w1 + inward[k + 2] * w2;
+          s += hgTop / (hgFour * Math.max(hgOne - hgTwo * c, 1e-12) ** 1.5);
+        }
+      }
+      kernel[o * bins + b] = s / perBin * solid;
+    }
+  });
+  AIR_KERNELS.set(key, kernel);
+  return kernel;
+}
+
 /**
  * J, the light the air scatters per unit of its extinction, from the bake's
  * profile by direction (`radiance`, levels x MU_BINS x PHI_BINS x 3): the
@@ -93,45 +174,10 @@ export function airScattered(radiance, levels, hazeG, points = BIN_POINTS) {
     throw new Error(`the profile's radiance is (levels, ${nm}, ${nf}, 3); got ` +
                     `${radiance.length} values for ${levels} levels`);
   }
-  const { mu: outMu, phi: outPhi } = airNodes();
-  const outs = [];
-  for (const m of outMu) for (const f of outPhi) outs.push(direction(m, f));
-  // Each bin's points: points x 2 sides x points of (mu, phi), as Python
-  // orders them.
-  const inward = [];
-  for (let i = 0; i < nm; i++) {
-    for (let j = 0; j < nf; j++) {
-      const pts = [];
-      for (let a = 0; a < points; a++) {
-        const mu = (i + (a + 0.5) / points) * 2.0 / nm - 1.0;
-        for (const side of [1.0, -1.0]) {
-          for (let b = 0; b < points; b++) {
-            const phi = side * ((j + (b + 0.5) / points) * Math.PI / nf);
-            pts.push(direction(mu, phi));
-          }
-        }
-      }
-      inward.push(pts);
-    }
-  }
-  const solid = 4.0 * Math.PI / (nm * nf);
   const bins = nm * nf;
-  const nOut = outs.length;
+  const nOut = J_MU_NODES * J_PHI_NODES;
   const tables = [];
-  for (const phase of ["molecules", "haze"]) {
-    const g = hazeG;
-    const p = phase === "molecules"
-      ? (c) => 3.0 / (16.0 * Math.PI) * (1.0 + c * c)
-      : (c) => (1.0 - g * g) /
-               (4.0 * Math.PI * Math.max(1.0 + g * g - 2.0 * g * c, 1e-12) ** 1.5);
-    const kernel = new Float64Array(nOut * bins);
-    outs.forEach((w, o) => {
-      for (let b = 0; b < bins; b++) {
-        let s = 0;
-        for (const v of inward[b]) s += p(v[0] * w[0] + v[1] * w[1] + v[2] * w[2]);
-        kernel[o * bins + b] = s / inward[b].length * solid;
-      }
-    });
+  for (const kernel of [airKernel("molecules", points), airKernel(hazeG, points)]) {
     const j = new Float64Array(levels * nOut * 3);
     for (let l = 0; l < levels; l++) {
       for (let o = 0; o < nOut; o++) {
@@ -274,11 +320,7 @@ export function floorWind(floor) {
 }
 
 /** Halves (a Uint16Array) of `values`, as numpy's astype(float16). */
-function halves(values) {
-  const h = makeHalfWriter(values.length);
-  for (let i = 0; i < values.length; i++) h.set(i, values[i]);
-  return Uint16Array.from(h.bytes());
-}
+const halves = toHalves;
 
 /**
  * The march's light (the head of this file) of a light computed in the
@@ -290,7 +332,10 @@ export function marchLightOf(light) {
   const levels = light.profile.length / 3;
   const scale32 = Math.fround(dot3(light.sunIrradiance, LUM));
   // In the sun's own precision, as numpy divides it, then to halves.
-  const flux = halves(light.total().map((v) => v / scale32));
+  const sun = light.total();
+  const perSun = new Float32Array(sun.length);
+  for (let i = 0; i < sun.length; i++) perSun[i] = sun[i] / scale32;
+  const flux = halves(perSun);
   const [jm, jh] = airScattered(light.profileRadiance, levels, light.air.haze_g);
   const j = new Float64Array(jm.length + jh.length);
   j.set(jm, 0);

@@ -1035,10 +1035,17 @@ export class UI {
     m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
   }
 
-  /** Bring the computing panel's stage and bar up to the sun screen's. */
+  /** Bring the computing panel's stage and bar up to the sun screen's. A
+   *  stage with no share (null: the photons are done, and what is left is
+   *  not counted) is its line alone over a full bar. */
   refreshSunScreen() {
     const c = this.app.sunScreen?.computing;
     if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
+    if (c.share === null) {
+      this._sunProgress.stage.textContent = c.stage;
+      this._sunProgress.bar.firstChild.style.width = "100%";
+      return;
+    }
     const share = Math.max(0, Math.min(1, c.share ?? 0));
     this._sunProgress.stage.textContent = `${c.stage} — ${(share * 100).toFixed(0)}%`;
     this._sunProgress.bar.firstChild.style.width = `${share * 100}%`;
