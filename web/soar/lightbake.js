@@ -28,7 +28,7 @@
 "use strict";
 
 import { BrickBuilder, brickDims } from "./bricks.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
+import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
@@ -837,11 +837,14 @@ export class LightBaker {
       magFilter: "linear", minFilter: "linear" });
     b.storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
                      GPUBufferUsage.COPY_DST;
-    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
-                                     size: b.cells * 4, usage: b.storageUsage });
     const bricks = await BrickBuilder.create(d, sources.bricks,
                                              { periodic: field.periodic });
+    openAllocations(d);
+    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
+                                     size: b.cells * 4, usage: b.storageUsage });
     bricks.build(field.volumeView, field.shape, b.cellVoxels, b.majorantBuf);
+    await closeAllocations(d, "the photon walk's majorant grid", b.cells * 4 * 3,
+                           [b.paramsBuf, b.majorantBuf]);
     b._majorants = null;
     return b;
   }
@@ -1006,7 +1009,10 @@ export class LightBaker {
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
     const lanes = Math.max(WORKGROUP, Math.min(lanesWanted, most32,
                                                65535 * WORKGROUP));
+    // The walk's buffers, from here to its groups: what fails to fit ends
+    // the walk (closeAllocations) before a batch is sent.
     const temporary = [];
+    openAllocations(d);
     const make = (label, size, usage = this.storageUsage) => {
       const buf = d.createBuffer({ label, size, usage });
       temporary.push(buf);
@@ -1034,6 +1040,8 @@ export class LightBaker {
     const foldGroup = this._group("lb_fold", {
       0: { buffer: this.paramsBuf }, 3: status, 4: tally[0], 5: tally[1],
       6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3] });
+    await closeAllocations(d, "the photon walk's buffers",
+                           temporary.reduce((t, buf) => t + buf.size, 0), temporary);
 
     const readStatus = async () => {
       await statusRead.mapAsync(GPUMapMode.READ);

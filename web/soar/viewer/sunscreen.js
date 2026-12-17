@@ -221,9 +221,15 @@ export const sunscreen = {
         periodic: this.renderer.periodic, signal: abort.signal,
         // From the last batch on, what is left is the lighting's
         // preparation, a few seconds' worth: said rather than a bar at 100 %.
-        onProgress: (share) => (share < 1
-          ? progress("Computing photon density", share)
-          : progress("Preparing the lighting…", null)) });
+        // A page that has stopped on a failure of the GPU (main.js) stops
+        // the walk too.
+        onProgress: (share) => {
+          if (this.stop) {
+            abort.abort(new Error("the page stopped on a failure of the graphics card"));
+          }
+          return share < 1 ? progress("Computing photon density", share)
+                           : progress("Preparing the lighting…", null);
+        } });
       abort.signal.throwIfAborted();
       screen = await this._screenFor(scene, made.light, progress);
       if (this._sunScreen !== s || this.scene !== scene) {

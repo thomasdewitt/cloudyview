@@ -22,7 +22,7 @@
 
 "use strict";
 
-import { retireAfterSubmittedWork } from "./gpu.js";
+import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { fromHalf, toHalves } from "./half.js";
 import { thinnest } from "./levels.js";
@@ -511,9 +511,22 @@ export class LightMarcher {
    * `majorantBuf`, the field's majorants at the light's cells when they are
    * on the GPU already (a LightBaker's), else they are built here.
    */
-  static async create(field, light, sources, phase,
-                      { tauDivisor = TAU_DIVISOR, majorantBuf = null } = {}) {
+  static async create(field, light, sources, phase, opts = {}) {
     const m = new LightMarcher();
+    try {
+      return await m._make(field, light, sources, phase, opts);
+    } catch (err) {
+      // What was made before the failure, the graphics card's memory above
+      // all, is let go now rather than at the garbage collector's leisure.
+      m.destroy();
+      throw err;
+    }
+  }
+
+  /** create's work, on a marcher of its own. */
+  async _make(field, light, sources, phase,
+              { tauDivisor = TAU_DIVISOR, majorantBuf = null } = {}) {
+    const m = this;
     const f = field;
     const d = f.device;
     m.field = f;
@@ -547,12 +560,15 @@ export class LightMarcher {
     m.meta = meta;
     m.ownsMajorants = majorantBuf === null;
     if (m.ownsMajorants) {
+      const bricks = await BrickBuilder.create(d, sources.bricks,
+                                               { periodic: f.periodic });
+      openAllocations(d);
       majorantBuf = d.createBuffer({
         label: "witness-majorants", size: geom.cells * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-      const bricks = await BrickBuilder.create(d, sources.bricks,
-                                               { periodic: f.periodic });
       bricks.build(f.volumeView, f.shape, geom.cellVoxels, majorantBuf);
+      await closeAllocations(d, "witness's majorant grid", geom.cells * 4 * 3,
+                             majorantBuf);
     }
     m.majorantBuf = majorantBuf;
     const module = d.createShaderModule({
@@ -592,6 +608,19 @@ export class LightMarcher {
     [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline] = await Promise.all([
       pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
       pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout)]);
+    // The top of the air's grid above the floor, where the table of the air
+    // above it begins (lm_up_fill).
+    m.gridTop = light.air ? light.levelDz * light.airGridDims[2] : 0.0;
+    if (light.air && m.gridTop >= light.levelDz * light.levels) {
+      throw new Error("the air's grid reaches the profile's top");
+    }
+    if (light.air && !(light.seaDown?.length === 3)) {
+      throw new Error("this light has no light into the water (seaDown)");
+    }
+    // The light on the graphics card, from here to the phase tables: what
+    // fails to fit ends the march's making (closeAllocations) before
+    // anything reads it.
+    openAllocations(d);
     m.paramsBuf = d.createBuffer({
       label: "lightmarch-params", size: PARAMS_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -623,15 +652,6 @@ export class LightMarcher {
                            [J_PHI_NODES, J_MU_NODES, 2 * levels]);
     const [gx, gy, gz] = light.airGridDims;
     m.gridTex = halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
-    // The top of the air's grid above the floor, where the table of the air
-    // above it begins (lm_up_fill).
-    m.gridTop = light.air ? light.levelDz * gz : 0.0;
-    if (light.air && m.gridTop >= light.levelDz * levels) {
-      throw new Error("the air's grid reaches the profile's top");
-    }
-    if (light.air && !(light.seaDown?.length === 3)) {
-      throw new Error("this light has no light into the water (seaDown)");
-    }
     m.airSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
       addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
@@ -646,7 +666,11 @@ export class LightMarcher {
     m.phaseBuf = d.createBuffer({ label: "witness-march-phase", size: tables.byteLength,
                                   usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(m.phaseBuf, 0, tables);
+    await closeAllocations(d, "witness's lighting", light.flux.byteLength * 4 / 3, [
+      m.paramsBuf, m.cappedBuf, m.fluxTex, m.profileBuf, m.airTex, m.gridTex,
+      m.phaseBuf]);
     m.tauTex = await m._sunTau();
+    openAllocations(d);
     m.evenTex = d.createTexture({
       label: "witness-even", size: [cz, cy, cx], dimension: "3d",
       format: "rgba16float",
@@ -665,6 +689,7 @@ export class LightMarcher {
     cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
     cp.end();
     d.queue.submit([enc.finish()]);
+    await closeAllocations(d, "witness's even light", cx * cy * cz * 8, m.evenTex);
     await d.queue.onSubmittedWorkDone();
     m.upTex = light.air ? await m._upTable() : null;
     m.group = null;
@@ -678,6 +703,7 @@ export class LightMarcher {
     const f = this.field;
     const d = this.device;
     const light = this.light;
+    openAllocations(d);
     const tex = d.createTexture({
       label: "witness-up", size: [3 + J_PHI_NODES, UP_ROWS], dimension: "2d",
       format: "rgba16float",
@@ -698,6 +724,8 @@ export class LightMarcher {
       { binding: 16, resource: tex.createView() }] }));
     cp.dispatchWorkgroups(Math.ceil(UP_ROWS * J_PHI_NODES / 64));
     cp.end();
+    // The pass is submitted below; what it is made of is checked first.
+    await closeAllocations(d, "the table of the air above the grid", null, tex);
     d.queue.submit([enc.finish()]);
     await this._checkCapped("the table of the air above the grid");
     return tex;
@@ -781,6 +809,7 @@ export class LightMarcher {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / this.tauDivisor));
+    openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST |
@@ -797,6 +826,8 @@ export class LightMarcher {
       { binding: 4, resource: { buffer: this.majorantBuf } },
       { binding: 9, resource: { buffer: stage } },
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
+    await closeAllocations(d, "the grid of the optical depth toward the sun",
+                           cx * cy * cz * TAU_TEXEL_BYTES, [tex, stage]);
     const p = this.params([1, 1], { sub: 1 });
     const ints = new Uint32Array(p.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));

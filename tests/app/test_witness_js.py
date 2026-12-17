@@ -879,6 +879,55 @@ def test_the_wait_is_never_promised_short():
         assert got[key][0].startswith("refused"), key
 
 
+def test_a_block_of_allocations_that_fails_is_let_go_and_said():
+    """gpu.js openAllocations and closeAllocations, on a stand-in device:
+    the scopes are pushed and popped in pairs; an out-of-memory error or a
+    rejection destroys what the block made and throws AllocationFailed,
+    naming it; with neither, what was made is returned whole."""
+    got = run_node("""
+        const G = await import(INPUT.gpu);
+        const device = (validation, oom) => {
+          const stack = [];
+          return { stack, pushErrorScope: (kind) => stack.push(kind),
+                   popErrorScope: async () => {
+                     const kind = stack.pop();
+                     return kind === "validation" ? validation
+                          : kind === "out-of-memory" ? oom : "unbalanced"; } };
+        };
+        const made = () => [0, 1].map(() => ({ gone: false,
+                                               destroy() { this.gone = true; } }));
+        const run = async (validation, oom) => {
+          const d = device(validation, oom);
+          const things = made();
+          G.openAllocations(d);
+          const pushed = [...d.stack];
+          try {
+            const back = await G.closeAllocations(d, "the test's buffers", 2e9, things);
+            return { pushed, left: d.stack.length, back: back === things,
+                     gone: things.map((t) => t.gone) };
+          } catch (e) {
+            return { pushed, left: d.stack.length, failed: e.name, message: e.message,
+                     isAllocationFailed: e instanceof G.AllocationFailed,
+                     gone: things.map((t) => t.gone) };
+          }
+        };
+        console.log(JSON.stringify({
+          fine: await run(null, null),
+          oom: await run(null, { message: "no memory" }),
+          rejected: await run({ message: "bad size" }, null) }));
+    """, {"gpu": (WEB / "gpu.js").as_uri()})
+    for case in got.values():
+        assert case["pushed"] == ["out-of-memory", "validation"]
+        assert case["left"] == 0
+    assert got["fine"]["back"] and got["fine"]["gone"] == [False, False]
+    for key, words in (("oom", "out of memory"), ("rejected", "rejected")):
+        case = got[key]
+        assert case["isAllocationFailed"], key
+        assert words in case["message"] and "the test's buffers" in case["message"]
+        assert case["gone"] == [True, True], key
+    assert "2.00 GB" in got["oom"]["message"]
+
+
 def test_a_lighting_is_drawn_only_over_its_own_floor():
     """lightbake.js requireFloor, BakedLight.require_floor's twin: a black
     floor's lighting over black, the sea's over the sea at its own wind, and
