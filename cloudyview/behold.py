@@ -160,7 +160,15 @@ def behold(
     Returns
     -------
     RadianceImage
-        Radiance per pixel and colour channel, with its standard error.
+        Radiance per pixel and colour channel, with the standard error of
+        each pixel's luminance (PathTraceResult.luminance_se). Over many
+        renders it is the error, but one render's can be too small where a
+        rare bright path (a forward-peak firefly, the sun's glint) has not
+        been drawn yet, and the fewer the samples, the more often: on
+        TWP-ICE's default view, 1.8 % of pixels lay beyond three of their
+        errors at 64 samples, 0.76 % at 256 and 0.37 % at 4096, where a
+        normal error puts 0.27 %. Where that matters, the error is the
+        scatter over renders with different seeds.
     """
     from .soar.pathtracer import PathTracer
 

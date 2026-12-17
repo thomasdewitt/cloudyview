@@ -270,7 +270,7 @@ def test_the_films_agree(both, label):
     c, _, r, b = both[label]
     assert b["complete"] and r.complete
     assert b["violations"] == 0 and r.violations == 0
-    assert b["spp"] == c["spp"] and (r.film[..., 8] == c["spp"]).all()
+    assert b["spp"] == c["spp"] and (r.film[..., 9] == c["spp"]).all()
     assert np.all(r.mean @ pt.LUM >= 0) and np.mean(r.mean @ pt.LUM) > 0
     assert b["progress"]["rising"]
     assert b["progress"]["last"] == b["progress"]["total"]
@@ -282,37 +282,21 @@ def test_the_films_agree(both, label):
     if same.all():
         return
     # Not the same film: the same picture, to the noise.
-    resolved = pt_resolve(theirs, max(pt.radiance.SUN_IRRADIANCE))
+    resolved = pt.resolve_film(theirs, max(pt.radiance.SUN_IRRADIANCE))
     lum_py = r.mean @ pt.LUM
     lum_js = resolved["mean"] @ pt.LUM
     z = (lum_js - lum_py) / np.sqrt(r.luminance_se ** 2
-                                    + resolved["se"] ** 2 + 1e-30)
+                                    + resolved["luminance_se"] ** 2 + 1e-30)
     assert np.mean(np.abs(z) > 4) < 0.002, np.sort(np.abs(z).ravel())[-10:]
     se_mean = np.sqrt((r.luminance_se ** 2).sum()) / lum_py.size
     assert abs(lum_js.mean() - lum_py.mean()) < 4 * np.sqrt(2) * se_mean
-
-
-def pt_resolve(film, scale):
-    """The browser's film read as the Python host reads its own: the mean
-    radiance and the standard error of its luminance, per pixel."""
-    w = film.astype(np.uint64)
-
-    def wide(k):
-        return (w[..., k] + (w[..., k + 1] << np.uint64(32))).astype(
-            np.float64)
-    n = w[..., 8].astype(np.float64)
-    mean = np.stack([wide(0), wide(2), wide(4)], -1) / pt.RADIANCE_UNITS \
-        / n[..., None]
-    lum = mean @ pt.LUM
-    var = np.maximum(wide(6) / pt.SQUARE_UNITS / n - lum ** 2, 0) * n / (n - 1)
-    return {"mean": mean * scale, "se": np.sqrt(var / n) * scale}
 
 
 def test_a_stop_keeps_the_last_round_and_resumes(both):
     """Stopped in its second round, a trace gives the film at its first
     round's end; carried on from there, or from a checkpoint, it fills the
     film the unbroken trace fills; and a checkpoint will not carry on a
-    trace with another seed."""
+    trace with another seed, nor one from a film laid out otherwise."""
     label = "tiled, ice, humid haze, small rounds and lanes"
     c, _, _, b = both[label]
     assert b["resumed"]["same"]
@@ -320,3 +304,4 @@ def test_a_stop_keeps_the_last_round_and_resumes(both):
     assert not s["complete"] and s["spp"] == c["browser"]["roundSpp"]
     assert s["atCheckpoint"] and s["restSame"]
     assert "another scene" in s["refused"]
+    assert "16 words a pixel" in s["refusedOld"], s["refusedOld"]

@@ -39,7 +39,7 @@ import { UNIFORM_NBYTES } from "./constants.js";
 // pathtracer.py's constants, pinned to them by test.
 export const LANE_NBYTES = 128;
 export const PARAMS_NBYTES = 208;
-export const PIXEL_WORDS = 16;
+export const PIXEL_WORDS = 17;
 export const RADIANCE_UNITS = 2 ** 28;
 export const SQUARE_UNITS = 2 ** 30;
 export const STATUS_WORDS = 7;
@@ -525,9 +525,10 @@ export class PathTracer {
    *   budgetS — a batch's time on the GPU (BUDGET_S);
    *   onProgress({ samples, total, seconds }) — after every batch;
    *   signal — an AbortSignal: stops after the batch in flight;
-   *   onCheckpoint({ film, base, spp, key }) — at each round's end but the
-   *     last: the film's words, the samples each pixel has (base), and what
-   *     the trace must match to carry it on; resume — one of those, or a
+   *   onCheckpoint({ film, pixelWords, base, spp, key }) — at each round's
+   *     end but the last: the film's words and how many a pixel has
+   *     (PIXEL_WORDS), the samples each pixel has (base), and what the
+   *     trace must match to carry it on; resume — one of those, or a
    *     stopped result's checkpoint, to carry on from.
    * Returns what pathtracer.py's PathTraceResult holds, flat arrays in
    * pixel order, and `film`, the film's words. `spp` is the samples each
@@ -654,6 +655,14 @@ export class PathTracer {
     const key = checkpointKey(uniforms, params);
     let base = 0;
     if (resume) {
+      // A film laid out otherwise would be read wrong; a checkpoint from
+      // before the squared luminance took three words says no pixelWords.
+      if (resume.pixelWords !== PIXEL_WORDS) {
+        throw new Error(
+          `the checkpoint's film has ${resume.pixelWords ?? 16} words a ` +
+          `pixel and this tracer's has ${PIXEL_WORDS}, so it cannot be ` +
+          "carried on: start the render again");
+      }
       if (resume.key !== key) {
         throw new Error("the checkpoint is of another scene, view or set of " +
                         "parameters than this trace");
@@ -789,8 +798,8 @@ export class PathTracer {
       base += thisRound;
       keep();
       if (onCheckpoint && base < spp) {
-        onCheckpoint({ film: new Uint32Array(await this._read(film)), base,
-                       spp, key });
+        onCheckpoint({ film: new Uint32Array(await this._read(film)),
+                       pixelWords: PIXEL_WORDS, base, spp, key });
       }
     }
     const seconds = (performance.now() - tStart) / 1000;
@@ -804,7 +813,8 @@ export class PathTracer {
       ...(words ? resolveFilm(words, pixels, scale) : {}),
       film: words, spp: base, complete, width: w, height: h, scale, violation,
       seconds, dispatches, steps: totalSteps, lanes, uniforms, params,
-      checkpoint: !complete && words ? { film: words, base, spp, key } : null,
+      checkpoint: !complete && words
+        ? { film: words, pixelWords: PIXEL_WORDS, base, spp, key } : null,
     };
   }
 
@@ -834,7 +844,9 @@ export function checkpointKey(uniforms, params) {
 /**
  * The film's words as pathtracer.py reads them: per pixel the mean radiance
  * (three channels, times `scale`), the samples, the standard error of the
- * mean luminance, and the counts. Flat arrays in pixel order.
+ * mean luminance, and the counts. Flat arrays in pixel order. The standard
+ * error can be too small in one render at few samples (pathtracer.py's
+ * PathTraceResult says where it holds), and nothing in the app shows it.
  */
 export function resolveFilm(words, pixels, scale) {
   const mean = new Float64Array(pixels * 3);
@@ -847,7 +859,7 @@ export function resolveFilm(words, pixels, scale) {
   for (let p = 0; p < pixels; p++) {
     const o = p * PIXEL_WORDS;
     const wide = (k) => words[o + k] + words[o + k + 1] * 2 ** 32;
-    const n = words[o + 8];
+    const n = words[o + 9];
     samples[p] = n;
     let lum = 0;
     for (let c = 0; c < 3; c++) {
@@ -855,13 +867,15 @@ export function resolveFilm(words, pixels, scale) {
       mean[3 * p + c] = m * scale;
       lum += m * LUM[c];
     }
-    const variance = Math.max(wide(6) / SQUARE_UNITS / n - lum * lum, 0.0) *
+    // The squares are 96 bits: the third word counts 2^64.
+    const squares = (wide(6) + words[o + 8] * 2 ** 64) / SQUARE_UNITS;
+    const variance = Math.max(squares / n - lum * lum, 0.0) *
                      n / Math.max(n - 1, 1);
     luminanceSe[p] = Math.sqrt(variance / n) * scale;
-    scatterings[p] = wide(9);
-    pathTentatives[p] = wide(11);
-    shadowTentatives[p] = wide(13);
-    violations += words[o + 15];
+    scatterings[p] = wide(10);
+    pathTentatives[p] = wide(12);
+    shadowTentatives[p] = wide(14);
+    violations += words[o + 16];
   }
   return { mean, samples, luminanceSe, scatterings, pathTentatives,
            shadowTentatives, violations };
