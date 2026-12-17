@@ -6,8 +6,9 @@ rests, from cloudyview/phase_tables.npz (pathtracer.phase_package).
     uv run python tools/phase_package.py [--out web/soar/phase] \\
         [--habit "8 columns"] [--roughness severe] [--name default]
 
-Writes NAME.json and NAME.bin.gz. They are made, not kept: web/soar/phase/
-is not in git.
+Writes NAME.json and NAME.bin.gz. The default package is in git, as the ocean
+tile is, so a checkout runs as it stands; tests/app/test_pathtracer_js.py
+holds it to phase_tables.npz. Run this again after the tables change.
 """
 
 import argparse

@@ -1,0 +1,49 @@
+{
+ "schema": "cloudyview-phase-package-1",
+ "rows": 18600,
+ "phase_bins": 1024,
+ "peak_share": 0.5,
+ "tables": [
+  {
+   "name": "liquid",
+   "row": 0,
+   "nodes": 2101,
+   "rows": 6250
+  },
+  {
+   "name": "ice",
+   "row": 6250,
+   "nodes": 498,
+   "rows": 3044
+  },
+  {
+   "name": "liquid_rest",
+   "row": 9294,
+   "nodes": 2104,
+   "rows": 6256
+  },
+  {
+   "name": "ice_rest",
+   "row": 15550,
+   "nodes": 501,
+   "rows": 3050
+  }
+ ],
+ "liquid_coalbedo": [
+  3.2714967651559235e-06,
+  4.781428677436139e-07,
+  2.8119633632694985e-07
+ ],
+ "ice_coalbedo": [
+  2.639482789506464e-08,
+  2.1129380644870578e-09,
+  0.0
+ ],
+ "file": "default.bin.gz",
+ "compression": "gzip",
+ "sha256": "7b389319fc7ff77992ebf8bfa6d3c2872f2407feb1ea347a9fbd5cd1445a6cb3",
+ "ice": {
+  "habit": "8 columns",
+  "roughness": "severe"
+ }
+}

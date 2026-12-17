@@ -576,7 +576,7 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // The city's frame is its three surface passes, whose cost goes with the
 // pixels marched, and its history is the whole output at every tier, so it
 // can march far fewer pixels than the day scene for the same picture.
-// Measured (tools/flight_quality.mjs --demo cyberpunk, RMS error in flight
+// Measured (tools/flight_quality --demo cyberpunk, RMS error in flight
 // against the converged picture, cruise / strafe / pan, and ms a frame on an
 // RTX 5080 at 1920x1080):
 //   High    as before (1.0, no history)  9.1 / 10.5 / 13.8   19.6 ms

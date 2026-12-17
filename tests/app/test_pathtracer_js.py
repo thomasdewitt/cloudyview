@@ -240,3 +240,20 @@ def test_levels_are_required():
     """, None)
     assert "zLevels" in got[0]
     assert got[1] == levels.EVEN_TOLERANCE
+
+
+def test_the_shipped_phase_package_is_the_tables():
+    """web/soar/phase/default is what tools/phase_package.py makes from
+    phase_tables.npz today."""
+    import gzip
+    import json
+
+    from cloudyview import scattering
+    from cloudyview.soar.pathtracer import phase_package
+    from tests.conftest import REPO
+    folder = REPO / "web/soar/phase"
+    data, meta = phase_package(scattering.liquid(), scattering.ice(),
+                               scattering.PEAK_SHARE)
+    shipped = json.loads((folder / "default.json").read_text())
+    assert {k: shipped[k] for k in meta} == meta
+    assert gzip.decompress((folder / shipped["file"]).read_bytes()) == data.tobytes()
