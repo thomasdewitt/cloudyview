@@ -59,7 +59,7 @@ from cloudyview.soar.uniforms import (APP_LIGHT_MARCH_LOD_DEGREES,  # noqa: E402
                                       DEFAULT_OCEAN_REFLECTANCE,
                                       SceneState, ViewState,
                                       camera_world_origin)
-from cloudyview.witness import NestedLevel                    # noqa: E402
+from cloudyview.glimpse import NestedLevel                    # noqa: E402
 from night_city_harness import (CITY_VIEWS, MOON_AZIMUTH,     # noqa: E402
                                 MOON_ELEVATION, NIGHT_EXPOSURE)
 

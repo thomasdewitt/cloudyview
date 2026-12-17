@@ -1,6 +1,6 @@
 # soar: the browser app
 
-Fly through a 3D cloud field in a browser tab. It is the witness renderer
+Fly through a 3D cloud field in a browser tab. It is the glimpse renderer
 under WebGPU with a JavaScript host: no build step, no server-side code, no
 Python at run time. `docs/architecture.md` describes the renderer.
 

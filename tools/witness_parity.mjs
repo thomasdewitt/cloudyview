@@ -1,0 +1,140 @@
+// Run witness's bake and march in a real Chrome (web/soar/lightbake.js,
+// web/soar/lightmarch.js) on fields given as data, and write back what they
+// make: the browser's half of tests/renderer/test_witness_browser.py, which
+// bakes and marches the same fields with the Python hosts and compares.
+//
+//   node tools/witness_parity.mjs --web web --cdp 9333 \
+//       --input cases.json --output lights.json
+//
+// cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
+// bmin, bmax, zLevels, sigma, ice, bake, views } ] }, with sigma the field's
+// halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
+// order, z fastest (the texture's (nz, ny, nx)), and phase.data the
+// package's rows, base64. `bake` is LightBaker.bake's options but for air
+// and phase, with hazeDry and relativeHumidity for the air; `views` is a
+// list of { view, march } (packUniforms' view, and render's options).
+// lights.json: { adapter, results: { label: { ... } }, errors }.
+//
+// Needs a Chrome started with --remote-debugging-port (tools/tint_check.mjs
+// gives the command). Exit code 2: it could not run (no Chrome, a software
+// adapter); 1: a case failed.
+
+import { readFile, writeFile } from "node:fs/promises";
+import { openTab, requireHardwareAdapter, serveTree } from "./soar_cdp.mjs";
+
+function arg(name, fallback) {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : fallback;
+}
+
+const PAGE = String.raw`
+async (input) => {
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const toB64 = (a) => {
+    const u8 = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    let s = "";
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  };
+  const LB = await import("/soar/lightbake.js");
+  let LM = null;
+  try { LM = await import("/soar/lightmarch.js"); } catch (e) { LM = null; }
+  const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
+  const device = await acquireDevice(await acquireAdapter());
+  const errors = [];
+  device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
+  const sources = await LB.loadWitnessSources(new URL("/soar/shader/", location.href));
+  const phase = { meta: input.phase.meta,
+                  data: new Float32Array(b64(input.phase.data).buffer) };
+  const out = {};
+  for (const c of input.cases) {
+    const [nx, ny, nz] = c.shape;
+    const vol = device.createTexture({
+      size: [nz, ny, nx], dimension: "3d", format: "r16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    device.queue.writeTexture({ texture: vol }, b64(c.sigma),
+                              { bytesPerRow: nz * 2, rowsPerImage: ny }, [nz, ny, nx]);
+    let ice = null;
+    if (c.ice) {
+      ice = device.createTexture({
+        size: [nz, ny, nx], dimension: "3d", format: "r8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+      device.queue.writeTexture({ texture: ice }, b64(c.ice),
+                                { bytesPerRow: nz, rowsPerImage: ny }, [nz, ny, nx]);
+    }
+    const field = new LB.FieldOnDevice(device, {
+      volumeView: vol.createView(), shape: c.shape, bmin: c.bmin, bmax: c.bmax,
+      periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
+    const baker = await LB.LightBaker.create(field, sources);
+    const { hazeDry, relativeHumidity, ...bakeOpts } = c.bake;
+    const progress = [];
+    const light = await baker.bake({
+      ...bakeOpts, air: LB.witnessAir({ hazeDry, relativeHumidity }), phase,
+      onProgress: (p) => progress.push(p.photons) });
+    const r = {
+      params: toB64(light.params), uniforms: toB64(light.uniforms),
+      majorants: toB64(await baker.majorants()),
+      sun: toB64(light.sun), sunSe: toB64(light.sunSe),
+      complete: toB64(light.complete),
+      profile: toB64(light.profile), profileSe: toB64(light.profileSe),
+      profileRadiance: toB64(light.profileRadiance),
+      airGrid: toB64(light.airGrid), airGridSe: toB64(light.airGridSe),
+      airGridDims: light.airGridDims, airGridCell: light.airGridCell,
+      airGridLo: light.airGridLo, margin: light.margin, air: light.air,
+      ice: light.ice, stats: light.stats,
+      progress: { last: progress.at(-1), total: light.photons.sun,
+                  rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
+      views: [],
+    };
+    if (LM && c.views?.length) {
+      const march = await LM.LightMarcher.create(baker, light, sources, phase,
+                                                 c.marcher ?? {});
+      r.tau = toB64(await march.readTau());
+      for (const v of c.views) {
+        const m = await march.render(v.view, v.march ?? {});
+        r.views.push({ radiance: toB64(m.radiance), depth: toB64(m.depth),
+                       params: toB64(m.params), uniforms: toB64(m.uniforms),
+                       seconds: m.seconds });
+      }
+      march.destroy();
+    }
+    out[c.label] = r;
+    baker.destroy();
+    field.destroy();
+    vol.destroy();
+    ice?.destroy();
+  }
+  return { results: out, errors };
+}`;
+
+async function main() {
+  const web = arg("web", "web");
+  const cdp = arg("cdp", "9333");
+  const input = JSON.parse(await readFile(arg("input"), "utf8"));
+  const server = await serveTree(web);
+  let tab;
+  try {
+    tab = await openTab(cdp);
+    // WebGPU is only in a secure context: the served tree, not about:blank.
+    await tab.goto(`${server.base}/`);
+    const adapter = await requireHardwareAdapter(tab);
+    const got = await tab.eval(`(${PAGE})(${JSON.stringify(input)})`);
+    await writeFile(arg("output"), JSON.stringify({ adapter, ...got }));
+    console.log(`${Object.keys(got.results).length} fields on ${adapter}; ` +
+                `${got.errors.length} device errors`);
+    if (got.errors.length) {
+      console.error(got.errors.join("\n"));
+      process.exitCode = 1;
+    }
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = err.code === 2 ? 2 : 1;
+  } finally {
+    await tab?.close();
+    server.close();
+  }
+}
+
+main();

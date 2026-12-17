@@ -1,0 +1,653 @@
+// witness's march in the browser: the twin of cloudyview/soar/lightmarch.py.
+// The shader is the same file (shader/lightmarch.wgsl, whose head says what
+// each point gives off); this host hands it the same flux, tables and
+// parameters as the Python host does for the same light and view.
+// tests/app/test_witness_js.py holds the parameters and tables to Python's,
+// and tests/renderer/test_witness_browser.py runs the two side by side.
+//
+// One LightMarcher serves every view of its light: building it uploads the
+// light and computes the grid of the optical depth toward the sun and the
+// even term's flux, which take longer than a view. As in the bake, the work
+// is cut into submissions short enough for the page to stay alive, and
+// none of that changes a pixel.
+//
+// The floor is black: the sea in the march is not built here yet.
+
+"use strict";
+
+import { retireAfterSubmittedWork } from "./gpu.js";
+import { specializeShader } from "./shader.js";
+import { makeHalfWriter } from "./half.js";
+import { thinnest } from "./levels.js";
+import { BUDGET_S, LUM, phaseBufferOf } from "./pathtracer.js";
+import { MU_BINS, PHI_BINS, dot3 } from "./lightbake.js";
+
+// lightmarch.py's constants, pinned to them by test.
+export const PARAMS_NBYTES = 272;
+export const STEP_VOXELS = 0.5;
+export const TAU_DIVISOR = 2;
+export const NEAR_VOXELS = 16.0;
+export const SUB = 2;
+export const CUTOFF = 3e-3;
+export const AIR_DTAU = 0.05;
+export const AIR_DZ = 250.0;
+export const PERIODIC_MAX_RANGE_M = 4.0e5;
+export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
+                       "through the air", "lm_ray's along the view ray"];
+export const BIN_POINTS = 8;
+export const J_MU_NODES = MU_BINS + 1;
+export const J_PHI_NODES = PHI_BINS + 1;
+// The format of the grid of the optical depth toward the sun, as lm_tau
+// writes it (lightmarch.wgsl lm_tau_out): the one place this host says it.
+export const TAU_FORMAT = "rgba16float";
+const TAU_TEXEL_BYTES = 8;
+const THROUGH = ["thinned", "scaled", "exact"];
+
+/** CPython's math.radians: the degrees times one constant, rounded once. */
+const radians = (deg) => deg * (Math.PI / 180.0);
+
+/** The directions of airScattered's table (lightmarch.air_nodes): the
+ *  vertical cosines (J_MU_NODES) and the azimuths from the sun's
+ *  (J_PHI_NODES). */
+export function airNodes() {
+  const mu = Array.from({ length: J_MU_NODES },
+                        (_, i) => -1.0 + i * (2.0 / (J_MU_NODES - 1)));
+  const phi = Array.from({ length: J_PHI_NODES },
+                         (_, i) => i * (Math.PI / (J_PHI_NODES - 1)));
+  mu[J_MU_NODES - 1] = 1.0;
+  phi[J_PHI_NODES - 1] = Math.PI;
+  return { mu, phi };
+}
+
+function direction(mu, phi) {
+  const r = Math.sqrt(Math.max(1.0 - mu * mu, 0.0));
+  return [r * Math.cos(phi), r * Math.sin(phi), mu];
+}
+
+/**
+ * J, the light the air scatters per unit of its extinction, from the bake's
+ * profile by direction (`radiance`, levels x MU_BINS x PHI_BINS x 3): the
+ * twin of lightmarch.air_scattered. Returns [molecules, haze], each a
+ * Float64Array of levels x J_MU_NODES x J_PHI_NODES x 3.
+ */
+export function airScattered(radiance, levels, hazeG, points = BIN_POINTS) {
+  const nm = MU_BINS;
+  const nf = PHI_BINS;
+  if (radiance.length !== levels * nm * nf * 3) {
+    throw new Error(`the profile's radiance is (levels, ${nm}, ${nf}, 3); got ` +
+                    `${radiance.length} values for ${levels} levels`);
+  }
+  const { mu: outMu, phi: outPhi } = airNodes();
+  const outs = [];
+  for (const m of outMu) for (const f of outPhi) outs.push(direction(m, f));
+  // Each bin's points: points x 2 sides x points of (mu, phi), as Python
+  // orders them.
+  const inward = [];
+  for (let i = 0; i < nm; i++) {
+    for (let j = 0; j < nf; j++) {
+      const pts = [];
+      for (let a = 0; a < points; a++) {
+        const mu = (i + (a + 0.5) / points) * 2.0 / nm - 1.0;
+        for (const side of [1.0, -1.0]) {
+          for (let b = 0; b < points; b++) {
+            const phi = side * ((j + (b + 0.5) / points) * Math.PI / nf);
+            pts.push(direction(mu, phi));
+          }
+        }
+      }
+      inward.push(pts);
+    }
+  }
+  const solid = 4.0 * Math.PI / (nm * nf);
+  const bins = nm * nf;
+  const nOut = outs.length;
+  const tables = [];
+  for (const phase of ["molecules", "haze"]) {
+    const g = hazeG;
+    const p = phase === "molecules"
+      ? (c) => 3.0 / (16.0 * Math.PI) * (1.0 + c * c)
+      : (c) => (1.0 - g * g) /
+               (4.0 * Math.PI * Math.max(1.0 + g * g - 2.0 * g * c, 1e-12) ** 1.5);
+    const kernel = new Float64Array(nOut * bins);
+    outs.forEach((w, o) => {
+      for (let b = 0; b < bins; b++) {
+        let s = 0;
+        for (const v of inward[b]) s += p(v[0] * w[0] + v[1] * w[1] + v[2] * w[2]);
+        kernel[o * bins + b] = s / inward[b].length * solid;
+      }
+    });
+    const j = new Float64Array(levels * nOut * 3);
+    for (let l = 0; l < levels; l++) {
+      for (let o = 0; o < nOut; o++) {
+        let r = 0, gr = 0, bl = 0;
+        for (let b = 0; b < bins; b++) {
+          const k = kernel[o * bins + b];
+          const at = (l * bins + b) * 3;
+          r += k * radiance[at];
+          gr += k * radiance[at + 1];
+          bl += k * radiance[at + 2];
+        }
+        const out = (l * nOut + o) * 3;
+        j[out] = r;
+        j[out + 1] = gr;
+        j[out + 2] = bl;
+      }
+    }
+    tables.push(j);
+  }
+  return tables;
+}
+
+/** lm_tau_to's cap (LightMarcher._tau_steps): more steps than the longest
+ *  path toward the sun in the field needs. */
+export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
+                           stepVoxels, cellSize, cellVoxels, zLevels = null }) {
+  const ext = [0, 1, 2].map((k) => bmax[k] - bmin[k]);
+  let path;
+  if (periodic) {
+    const mu = Math.sin(radians(sunElevation));
+    path = mu * PERIODIC_MAX_RANGE_M <= ext[2] ? PERIODIC_MAX_RANGE_M : ext[2] / mu;
+  } else {
+    path = Math.sqrt(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);
+  }
+  let step = stepVoxels * stepVoxel;
+  let cell = Math.min(...cellSize);
+  if (zLevels) {
+    const thin = thinnest(zLevels);
+    step *= Math.min(1.0, thin / stepVoxel);
+    cell = Math.min(cell, cellVoxels * thin);
+  }
+  return Math.ceil(path / step) + 3 * Math.ceil(path / cell) + 64;
+}
+
+/**
+ * LmParams (the head of shader/lightmarch.wgsl), the twin of
+ * LightMarcher._params: every argument a plain number or array.
+ */
+export function marchParams({
+  size, sub, cellDims, seed, cellSize, stepM, sunIrradiance, fluxScale,
+  liquidCoalbedo, hasIce, iceCoalbedo, liquidG, iceG, through = 0,
+  sunDisc = true, skyOn = false, sunHalfAngleDeg, evenGain = 1.0,
+  firstGain = 1.0, directTau = false, beamThinned = true, peakShare,
+  tauPerCell, cellVoxels, nearM, tauStepsCap, air, levelDz, levels,
+  airDtau = AIR_DTAU, airDz = AIR_DZ, grid = true, gridLo, gridCell,
+  gridDims,
+}) {
+  const p = new Float32Array(PARAMS_NBYTES / 4);
+  const ints = new Uint32Array(p.buffer);
+  ints.set(size, 0);
+  ints[3] = sub;
+  ints.set(cellDims, 4);
+  ints[7] = seed;
+  p.set(cellSize, 8);
+  p[11] = stepM;
+  p.set(sunIrradiance, 12);
+  p[15] = fluxScale;
+  p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
+  ints[19] = hasIce ? 1 : 0;
+  if (iceCoalbedo) {
+    p.set(Array.from(iceCoalbedo, (c) => 1.0 - c), 20);
+    p.set(iceG, 28);
+  }
+  ints[23] = through;
+  p.set(liquidG, 24);
+  ints[27] = sunDisc ? 1 : 0;
+  ints[31] = skyOn ? 1 : 0;
+  p[32] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  p[33] = CUTOFF;
+  p[34] = evenGain;
+  p[35] = firstGain;
+  ints[36] = directTau ? 1 : 0;
+  ints[37] = beamThinned ? 1 : 0;
+  p[38] = peakShare;
+  ints[39] = tauPerCell;
+  ints[66] = cellVoxels;
+  p[40] = nearM;
+  ints[41] = tauStepsCap;
+  if (air) {
+    p.set(air.rayleigh, 44);
+    p[47] = air.rayleigh_height;
+    p.set(air.haze_albedo, 48);
+    p[51] = air.haze;
+    p[52] = air.haze_height;
+    p[53] = air.haze_g;
+    ints[54] = 1;
+    p[55] = levelDz;
+    ints[56] = levels;
+    p[57] = airDtau;
+    p[58] = airDz;
+    if (grid) {
+      p.set(gridLo, 60);
+      p[62] = gridCell[0] * gridDims[0];
+      p[63] = gridCell[1] * gridDims[1];
+      p[64] = levelDz * gridDims[2];
+      ints[65] = 1;
+    }
+  }
+  return p;
+}
+
+/** A 3D rgba16float texture of `values` (Float32/64Array, three a texel in
+ *  the order given), laid out with width `w`, height `h`, depth `depth`. */
+function halfTexture(device, label, values, [w, h, depth]) {
+  const n = w * h * depth;
+  const half = makeHalfWriter(4 * n);
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 3; c++) {
+      const v = values[3 * i + c];
+      half.set(4 * i + c, v);
+    }
+  }
+  const bytes = half.bytes();
+  for (let i = 0; i < bytes.length; i++) {
+    if ((bytes[i] & 0x7c00) === 0x7c00) {
+      throw new Error(`${label} overflows half precision`);
+    }
+  }
+  const tex = device.createTexture({
+    label, size: [w, h, depth], dimension: "3d", format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+  device.queue.writeTexture({ texture: tex }, bytes,
+                            { bytesPerRow: w * 8, rowsPerImage: h },
+                            [w, h, depth]);
+  return tex;
+}
+
+export class LightMarcher {
+  /**
+   * The march's pipelines for one light (a BakedLight of `baker`), its
+   * flux and air on the GPU, and its grids. `sources` is
+   * loadWitnessSources'; `phase` the phase package the light was baked
+   * with, whose disc averages must be for the light's sun.
+   * `tauDivisor` is voxels per texel side of the grid of the optical depth
+   * toward the sun.
+   */
+  static async create(baker, light, sources, phase, { tauDivisor = TAU_DIVISOR } = {}) {
+    const m = new LightMarcher();
+    const f = baker.field;
+    const d = f.device;
+    m.baker = baker;
+    m.field = f;
+    m.light = light;
+    m.device = d;
+    light.require(f, light.sunAzimuth, light.sunElevation);
+    if (!light.air) throw new Error("this light was baked without air");
+    if (light.cellVoxels !== baker.cellVoxels) {
+      throw new Error("the bake's cells are not the baker's");
+    }
+    const meta = phase.meta;
+    if ((meta.sha256 ?? null) !== light.phase) {
+      throw new Error("this phase package is not the one the light was baked with");
+    }
+    if (meta.sun_half_angle_deg !== light.sunHalfAngleDeg) {
+      throw new Error(`the phase package's disc averages are for a sun of ` +
+                      `${meta.sun_half_angle_deg} deg, and this light's sun ` +
+                      `is ${light.sunHalfAngleDeg} deg`);
+    }
+    if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
+        baker.cellVoxels % tauDivisor) {
+      throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
+                      `must tile the cells (${baker.cellVoxels})`);
+    }
+    m.tauDivisor = tauDivisor;
+    m.hasIce = f.iceView !== null;
+    m.meta = meta;
+    const module = d.createShaderModule({
+      label: "lightmarch",
+      code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
+                                              lightCache: false,
+                                              unevenLevels: f.uneven }),
+    });
+    const vis = GPUShaderStage.COMPUTE;
+    const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
+    const uni = { buffer: { type: "uniform" } };
+    const ro = { buffer: { type: "read-only-storage" } };
+    const rw = { buffer: { type: "storage" } };
+    const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const samp = { sampler: { type: "filtering" } };
+    const store = { storageTexture: { access: "write-only", format: "rgba16float",
+                                      viewDimension: "3d" } };
+    const tauStore = { storageTexture: { access: "write-only", format: TAU_FORMAT,
+                                         viewDimension: "3d" } };
+    m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
+      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, ro),
+      entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
+      entry(6, samp), entry(7, rw), entry(10, ro), entry(11, tex3d),
+      entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)] });
+    m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
+      entry(0, uni), entry(1, tex3d), entry(8, store)] });
+    m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
+      entry(0, uni), entry(4, ro), entry(9, tauStore), entry(15, rw)] });
+    const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
+      label: entryPoint,
+      layout: d.createPipelineLayout({
+        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, lay] }),
+      compute: { module, entryPoint },
+    });
+    [m.pipeline, m.evenPipeline, m.tauPipeline] = await Promise.all([
+      pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
+      pipeline("lm_tau", m.tauLayout)]);
+    m.paramsBuf = d.createBuffer({
+      label: "lightmarch-params", size: PARAMS_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    m.cappedBuf = d.createBuffer({
+      label: "lightmarch-capped", size: 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+
+    // The flux over the sun's luminance, in float32 as numpy divides it.
+    m.fluxScale = dot3(light.sunIrradiance, LUM);
+    const scale32 = Math.fround(m.fluxScale);
+    const total = light.total().map((v) => v / scale32);
+    const [cx, cy, cz] = light.cellDims;
+    m.fluxTex = halfTexture(d, "witness-flux", total, [cz, cy, cx]);
+    const wrap = f.periodic ? "repeat" : "clamp-to-edge";
+    m.fluxSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: wrap, addressModeW: wrap,
+      magFilter: "linear", minFilter: "linear" });
+    m.skySampler = d.createSampler({
+      addressModeU: "repeat", addressModeV: "clamp-to-edge",
+      magFilter: "linear", minFilter: "linear" });
+    const levels = light.profile.length / 3;
+    const profile = new Float32Array(levels * 4);
+    for (let l = 0; l < levels; l++) {
+      for (let c = 0; c < 3; c++) profile[4 * l + c] = light.profile[3 * l + c];
+    }
+    m.profileBuf = d.createBuffer({ label: "witness-profile",
+                                    size: profile.byteLength,
+                                    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(m.profileBuf, 0, profile);
+    // J's texels: the molecules' levels, then the haze's; (z, mu, phi).
+    const [jm, jh] = airScattered(light.profileRadiance, levels, light.air.haze_g);
+    const j = new Float64Array(jm.length + jh.length);
+    j.set(jm, 0);
+    j.set(jh, jm.length);
+    m.airTex = halfTexture(d, "the air's light", j, [J_PHI_NODES, J_MU_NODES, 2 * levels]);
+    // The grid as (level, y, x) texels.
+    const [gx, gy, gz] = light.airGridDims;
+    const grid = new Float32Array(gx * gy * gz * 3);
+    for (let x = 0; x < gx; x++) {
+      for (let y = 0; y < gy; y++) {
+        for (let z = 0; z < gz; z++) {
+          const from = ((x * gy + y) * gz + z) * 3;
+          const to = ((z * gy + y) * gx + x) * 3;
+          grid[to] = light.airGrid[from];
+          grid[to + 1] = light.airGrid[from + 1];
+          grid[to + 2] = light.airGrid[from + 2];
+        }
+      }
+    }
+    m.gridTex = halfTexture(d, "the air's grid", grid, [gx, gy, gz]);
+    m.airSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
+    m.gridSampler = d.createSampler({
+      addressModeU: wrap, addressModeV: wrap, addressModeW: "clamp-to-edge",
+      magFilter: "linear", minFilter: "linear" });
+    // The march's tables: the functions averaged over the sun's disc, then
+    // their rests without the peak.
+    const tables = phaseBufferOf(phase, [
+      "liquid_disc", m.hasIce ? "ice_disc" : null, "liquid_rest",
+      m.hasIce ? "ice_rest" : null]);
+    m.phaseBuf = d.createBuffer({ label: "witness-march-phase", size: tables.byteLength,
+                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(m.phaseBuf, 0, tables);
+    m.tauTex = await m._sunTau();
+    m.evenTex = d.createTexture({
+      label: "witness-even", size: [cz, cy, cx], dimension: "3d",
+      format: "rgba16float",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+    f.writeUniforms(light.sunAzimuth, light.sunElevation);
+    d.queue.writeBuffer(m.paramsBuf, 0, m.params([1, 1], { sub: 1 }));
+    const enc = d.createCommandEncoder({ label: "lm_even" });
+    const cp = enc.beginComputePass();
+    cp.setPipeline(m.evenPipeline);
+    cp.setBindGroup(0, f.sceneGroup(m.tauTex.createView()));
+    cp.setBindGroup(1, f.layouts.emptyGroup);
+    cp.setBindGroup(2, d.createBindGroup({ layout: m.evenLayout, entries: [
+      { binding: 0, resource: { buffer: m.paramsBuf } },
+      { binding: 1, resource: m.fluxTex.createView() },
+      { binding: 8, resource: m.evenTex.createView() }] }));
+    cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
+    cp.end();
+    d.queue.submit([enc.finish()]);
+    await d.queue.onSubmittedWorkDone();
+    m.group = null;
+    return m;
+  }
+
+  /**
+   * LmParams for an image of `size`, the twin of LightMarcher._params: the
+   * render options as render() takes them.
+   */
+  params(size, { sub = SUB, stepVoxels = STEP_VOXELS, seed = 0,
+                 through = "thinned", sunDisc = true, directTau = false,
+                 evenGain = 1.0, firstGain = 1.0, beamThinned = true,
+                 nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
+                 grid = true } = {}) {
+    const f = this.field;
+    const light = this.light;
+    const b = this.baker;
+    if (!THROUGH.includes(through)) {
+      throw new Error(`through is one of ${THROUGH.join(", ")}; got ${through}`);
+    }
+    return marchParams({
+      size, sub, cellDims: b.cellDims, seed, cellSize: b.cellSize,
+      stepM: stepVoxels * f.stepVoxel, sunIrradiance: light.sunIrradiance,
+      fluxScale: this.fluxScale, liquidCoalbedo: this.meta.liquid_coalbedo,
+      hasIce: this.hasIce,
+      iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
+      liquidG: this.meta.liquid_asymmetry,
+      iceG: this.hasIce ? this.meta.ice_asymmetry : null,
+      through: THROUGH.indexOf(through), sunDisc, skyOn: false,
+      sunHalfAngleDeg: light.sunHalfAngleDeg, evenGain, firstGain, directTau,
+      beamThinned, peakShare: this.meta.peak_share,
+      tauPerCell: b.cellVoxels / this.tauDivisor, cellVoxels: b.cellVoxels,
+      nearM: nearVoxels * f.stepVoxel,
+      tauStepsCap: tauSteps({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
+                              sunElevation: light.sunElevation,
+                              stepVoxel: f.stepVoxel, stepVoxels,
+                              cellSize: b.cellSize, cellVoxels: b.cellVoxels,
+                              zLevels: f.zLevels }),
+      air: light.air, levelDz: light.levelDz, levels: light.profile.length / 3,
+      airDtau, airDz, grid, gridLo: light.airGridLo, gridCell: light.airGridCell,
+      gridDims: light.airGridDims,
+    });
+  }
+
+  /** The grid of the optical depth toward the sun's centre (lm_tau), a
+   *  texel every tauDivisor voxels, in planes along x sized to the budget. */
+  async _sunTau(budgetS = BUDGET_S) {
+    const f = this.field;
+    const d = this.device;
+    const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / this.tauDivisor));
+    const tex = d.createTexture({
+      label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING |
+             GPUTextureUsage.COPY_SRC });
+    f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
+    const scene = f.sceneGroup();
+    const group = d.createBindGroup({ layout: this.tauLayout, entries: [
+      { binding: 0, resource: { buffer: this.paramsBuf } },
+      { binding: 4, resource: { buffer: this.baker.majorantBuf } },
+      { binding: 9, resource: tex.createView() },
+      { binding: 15, resource: { buffer: this.cappedBuf } }] });
+    const p = this.params([1, 1], { sub: 1 });
+    const ints = new Uint32Array(p.buffer);
+    d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
+    let planes = 1;
+    let x0 = 0;
+    const t0 = performance.now();
+    while (x0 < cx) {
+      const n = Math.min(planes, cx - x0);
+      ints[2] = x0;
+      d.queue.writeBuffer(this.paramsBuf, 0, p);
+      const t1 = performance.now();
+      const enc = d.createCommandEncoder({ label: "lm_tau" });
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.tauPipeline);
+      cp.setBindGroup(0, scene);
+      cp.setBindGroup(1, f.layouts.emptyGroup);
+      cp.setBindGroup(2, group);
+      cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), n);
+      cp.end();
+      d.queue.submit([enc.finish()]);
+      await d.queue.onSubmittedWorkDone();
+      const took = (performance.now() - t1) / 1000;
+      x0 += n;
+      planes = Math.floor(Math.min(Math.max(n * budgetS / Math.max(took, 1e-4), 1), 1024));
+    }
+    this.tauSeconds = (performance.now() - t0) / 1000;
+    await this._checkCapped("the grid of the optical depth toward the sun");
+    return tex;
+  }
+
+  async _read(buffer, size = buffer.size) {
+    const d = this.device;
+    const staging = d.createBuffer({
+      size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = d.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, 0, staging, 0, size);
+    d.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const copy = staging.getMappedRange().slice(0);
+    staging.unmap();
+    staging.destroy();
+    return copy;
+  }
+
+  async _checkCapped(what) {
+    const counts = new Uint32Array(await this._read(this.cappedBuf));
+    const hit = CAPPED.map((name, k) => (counts[k] ? `${counts[k]} x ${name}` : null))
+      .filter(Boolean);
+    if (hit.length) {
+      throw new Error(`${what}: loops reached their caps (${hit.join("; ")}); ` +
+                      "the result is void");
+    }
+  }
+
+  /** The grid of the optical depth toward the sun, (cx, cy, cz) in cell
+   *  order, float32 (LightMarcher.read_tau). */
+  async readTau() {
+    const d = this.device;
+    const [cz, cy, cx] = [this.tauTex.width, this.tauTex.height,
+                          this.tauTex.depthOrArrayLayers];
+    const row = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;
+    const buf = d.createBuffer({ size: row * cy * cx,
+                                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    const enc = d.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: this.tauTex },
+                            { buffer: buf, bytesPerRow: row, rowsPerImage: cy },
+                            [cz, cy, cx]);
+    d.queue.submit([enc.finish()]);
+    const raw = new Uint8Array(await this._read(buf));
+    buf.destroy();
+    const half = makeHalfWriter(1);
+    const out = new Float32Array(cx * cy * cz);
+    const u16 = new Uint16Array(raw.buffer);
+    for (let x = 0; x < cx; x++) {
+      for (let y = 0; y < cy; y++) {
+        for (let z = 0; z < cz; z++) {
+          const at = ((x * cy + y) * row + z * TAU_TEXEL_BYTES) / 2;
+          half.store[0] = 0;
+          new Uint16Array(half.store.buffer)[0] = u16[at];
+          out[(x * cy + y) * cz + z] = half.store[0];
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
+   *  pixel). */
+  pixelGroup(out, { beamThinned = true } = {}) {
+    return this.device.createBindGroup({ label: "lm_pixel", layout: this.layout, entries: [
+      { binding: 0, resource: { buffer: this.paramsBuf } },
+      { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
+      { binding: 2, resource: this.fluxSampler },
+      { binding: 3, resource: { buffer: this.phaseBuf } },
+      { binding: 4, resource: { buffer: this.baker.majorantBuf } },
+      { binding: 5, resource: this.field.dummy2d.createView() },
+      { binding: 6, resource: this.skySampler },
+      { binding: 7, resource: { buffer: out } },
+      { binding: 10, resource: { buffer: this.profileBuf } },
+      { binding: 11, resource: this.airTex.createView() },
+      { binding: 12, resource: this.airSampler },
+      { binding: 13, resource: this.gridTex.createView() },
+      { binding: 14, resource: this.gridSampler },
+      { binding: 15, resource: { buffer: this.cappedBuf } }] });
+  }
+
+  /** The scene group for `view` (packUniforms' view, whose sun must be the
+   *  light's): writes the uniform block and returns [group, words]. */
+  sceneFor(view) {
+    const light = this.light;
+    if (Math.abs(view.sunAzimuth - light.sunAzimuth) > 1e-6 ||
+        Math.abs(view.sunElevation - light.sunElevation) > 1e-6) {
+      throw new Error("the view's sun is not the bake's");
+    }
+    const words = this.field.writeUniforms(light.sunAzimuth, light.sunElevation, view);
+    return [this.field.sceneGroup(this.tauTex.createView()), words];
+  }
+
+  /**
+   * The image `view` sees (packUniforms' view: its outputSize), in linear
+   * radiance: { radiance (h w 3, pixel order), depth (h w), seconds,
+   * params, uniforms }. `opts` are LightMarcher.render's (camelCase), and
+   * budgetS, a submission's time on the GPU.
+   */
+  async render(view, opts = {}) {
+    const { budgetS = BUDGET_S, ...marchOpts } = opts;
+    const d = this.device;
+    const [w, h] = view.outputSize;
+    const [scene, uniforms] = this.sceneFor(view);
+    const out = d.createBuffer({ label: "witness-out", size: w * h * 16,
+                                 usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const group = this.pixelGroup(out, marchOpts);
+    const params = this.params([w, h], marchOpts);
+    const ints = new Uint32Array(params.buffer);
+    d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
+    const t0 = performance.now();
+    let rows = 8;
+    let y0 = 0;
+    while (y0 < h) {
+      const n = Math.min(rows, h - y0);
+      ints[2] = y0;
+      d.queue.writeBuffer(this.paramsBuf, 0, params);
+      const t1 = performance.now();
+      const enc = d.createCommandEncoder({ label: "lm_pixel" });
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.pipeline);
+      cp.setBindGroup(0, scene);
+      cp.setBindGroup(1, this.field.layouts.emptyGroup);
+      cp.setBindGroup(2, group);
+      cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(n / 8), 1);
+      cp.end();
+      d.queue.submit([enc.finish()]);
+      await d.queue.onSubmittedWorkDone();
+      const took = (performance.now() - t1) / 1000;
+      y0 += n;
+      rows = Math.floor(Math.min(Math.max(8, n * budgetS / Math.max(took, 1e-4)), h));
+      rows = Math.ceil(rows / 8) * 8;
+    }
+    const seconds = (performance.now() - t0) / 1000;
+    const pix = new Float32Array(await this._read(out));
+    retireAfterSubmittedWork(d, out);
+    await this._checkCapped("the march");
+    const radiance = new Float32Array(w * h * 3);
+    const depth = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) {
+      radiance[3 * i] = pix[4 * i];
+      radiance[3 * i + 1] = pix[4 * i + 1];
+      radiance[3 * i + 2] = pix[4 * i + 2];
+      depth[i] = pix[4 * i + 3];
+    }
+    params.fill(0, 2, 3);
+    return { radiance, depth, seconds, params, uniforms, width: w, height: h };
+  }
+
+  destroy() {
+    retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf,
+                             this.fluxTex, this.profileBuf, this.airTex,
+                             this.gridTex, this.phaseBuf, this.tauTex, this.evenTex);
+  }
+}

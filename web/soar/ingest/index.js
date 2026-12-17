@@ -709,7 +709,7 @@ export async function loadFileScene(
       // The rest of the resolved selection — which storage dimension and
       // which coordinate variable each axis came from, the timestep, the
       // units the user supplied, the attached ice file. Carried out so
-      // witnessCommand/beholdCommand can emit it as CLI flags: a terminal
+      // glimpseCommand/beholdCommand can emit it as CLI flags: a terminal
       // render must place the field where this one did, whatever was
       // inferred or answered along the way.
       dimNames: outer.level.dimNames ?? null,

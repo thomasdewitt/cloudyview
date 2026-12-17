@@ -9,7 +9,7 @@ grid read as if its levels were even, which is a different cloud, and what
 every renderer drew before uneven levels were read.
 
 The path tracer is exact for any field it reads, so there the two grids
-must agree within noise. witness's march is not: its lighting is tuned, and
+must agree within noise. glimpse's march is not: its lighting is tuned, and
 its light and gradient stencils follow each grid's own levels. There the
 stretched grid must be far closer to the fine one than the control is.
 """
@@ -20,7 +20,7 @@ import pytest
 from cloudyview import levels
 from cloudyview.atmosphere import Air
 from cloudyview.soar.uniforms import SceneState, ViewState
-from cloudyview.witness import NestedLevel, render_nested
+from cloudyview.glimpse import NestedLevel, render_nested
 from tests.conftest import soar_gpu_adapter
 
 pytestmark = pytest.mark.skipif(soar_gpu_adapter() is None,
@@ -126,7 +126,7 @@ def test_the_path_tracer_sees_the_stretched_grid_as_the_fine_one():
     assert z_control.max() > 20, z_control.max()
 
 
-def test_witness_sees_the_stretched_grid_as_the_fine_one():
+def test_glimpse_sees_the_stretched_grid_as_the_fine_one():
     fine, stretched = clouds()
 
     def render(sigma, z):

@@ -74,7 +74,7 @@ OCEAN_BAKED_WITH = "0.14.0"
 
 
 def _volume_aabb(field: CloudField):
-    """Absolute-meter AABB with half-cell padding (matches witness())."""
+    """Absolute-meter AABB with half-cell padding (matches glimpse())."""
     x = np.asarray(field.x, dtype=np.float64)
     y = np.asarray(field.y, dtype=np.float64)
     z = np.asarray(field.z, dtype=np.float64)

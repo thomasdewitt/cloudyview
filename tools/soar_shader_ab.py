@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Hold two versions of the soar shader against each other, in raw float.
 
-The golden images (tests/renderer/test_soar_witness_renders.py) compare 8-bit PNGs
+The golden images (tests/renderer/test_soar_glimpse_renders.py) compare 8-bit PNGs
 with a tolerance, so they cannot tell a 3 percent exposure nudge from a
 sampling difference. This renders a fixed set of views to the float32
 accumulator and compares them exactly. It is the check for a change that
@@ -96,7 +96,7 @@ def synthetic_nest(level):
     given a mild multiplicative texture so it is not the parent's own values.
     Only its code paths are under test, not its look."""
     from scipy.ndimage import zoom
-    from cloudyview.witness import NestedLevel
+    from cloudyview.glimpse import NestedLevel
 
     sigma = np.asarray(level.sigma, dtype=np.float64)
     n = np.array(sigma.shape)

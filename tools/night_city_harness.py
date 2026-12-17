@@ -7,8 +7,8 @@ cloud field, so a change to the night look can be looked at rather than
 argued about. It is not a test — nothing here asserts an image; it writes
 PNGs and prints what each one cost.
 
-The field pipeline is witness's, reused rather than re-derived
-(`cloudyview.witness._field_level`): condensate to extinction, witness's
+The field pipeline is glimpse's, reused rather than re-derived
+(`cloudyview.glimpse._field_level`): condensate to extinction, glimpse's
 extinction multiplier, the absolute-metre AABB, and the empty-sky z crop. A
 harness that built its sigma its own way would be rendering a different scene
 from the app and would not know it.
@@ -78,9 +78,9 @@ DAY_EXPOSURE = 4.0
 
 
 def build_level(nc_path: Path, verbose: bool = True):
-    """witness's own field preparation, called rather than copied."""
+    """glimpse's own field preparation, called rather than copied."""
     import cloudyview as cv
-    from cloudyview.witness import _field_level
+    from cloudyview.glimpse import _field_level
 
     field = cv.load(str(nc_path))
     return _field_level(field, nc_path.stem, verbose=verbose)
@@ -177,7 +177,7 @@ def main(argv=None) -> int:
     parser.add_argument("--time", type=float, default=0.0,
                         help="the scene clock in seconds (the city's "
                              "steam; refused over the ocean, which has "
-                             "none): what `witness --time` and a track's "
+                             "none): what `glimpse --time` and a track's "
                              "samples set (default: %(default)s)")
     parser.add_argument("--haze", type=float, default=None,
                         help="aerosol, the app's one haze number "
@@ -357,7 +357,7 @@ def main(argv=None) -> int:
         # renderer.render IS the accumulation: `frames` passes averaged in a
         # float32 target, pass 0 unjittered in subpixel, the rest jittered.
         # Averaging returned frames here instead would be a second, different
-        # accumulator — witness does not, so neither does this.
+        # accumulator — glimpse does not, so neither does this.
         image = renderer.render(state, view, frames=args.frames)
         elapsed = time.perf_counter() - t0
         out = outdir / f"{name}.png"

@@ -82,10 +82,26 @@ const radians = (deg) => deg * (Math.PI / 180.0);
  * Float32Array of rows of four.
  */
 export function phaseBuffer(pkg, { ice, rests }) {
+  return phaseBufferOf(pkg, ["liquid", ice ? "ice" : null,
+                             rests ? "liquid_rest" : null,
+                             ice && rests ? "ice_rest" : null]);
+}
+
+/**
+ * pathtracer.phase_buffer of the package's tables named in `wanted`, table k
+ * at place k of the directory, null for one absent. Raises for a name the
+ * package does not have.
+ */
+export function phaseBufferOf(pkg, wanted) {
   const { meta, data } = pkg;
-  const wanted = ["liquid", ice ? "ice" : null, rests ? "liquid_rest" : null,
-                  ice && rests ? "ice_rest" : null];
   const byName = Object.fromEntries(meta.tables.map((t) => [t.name, t]));
+  for (const name of wanted) {
+    if (name && !byName[name]) {
+      throw new Error(`the phase package has no table "${name}": it was made ` +
+                      "before that table was added; make it again " +
+                      "(tools/phase_package.py)");
+    }
+  }
   const headRows = 1 + wanted.length;
   let rows = headRows;
   for (const name of wanted) if (name) rows += byName[name].rows;
@@ -228,9 +244,13 @@ export function pathParams({
   return { params, scale };
 }
 
-/** The texts the tracer's two programs are joined from, under `shaderBase`
- *  (soar's shader/ folder, deployed or not). */
-export async function loadTracerSources(shaderBase) {
+/**
+ * The texts of Monte Carlo programs, under `shaderBase` (soar's shader/
+ * folder, deployed or not): for each file of `programs` the ocean's module,
+ * transport.wgsl, then that file, as shader.assemble_transport joins them;
+ * and the majorant grid's program, as `bricks`.
+ */
+export async function loadTransportSources(shaderBase, programs) {
   const shaders = await loadShaders(shaderBase);
   const manifest = await (await fetch(new URL("manifest.json", shaderBase),
                                       { cache: "no-cache" })).json();
@@ -240,12 +260,20 @@ export async function loadTracerSources(shaderBase) {
     if (!r.ok) throw new Error(`could not load shader/${name}: HTTP ${r.status}`);
     return r.text();
   };
-  const [transport, pathtrace, bricks] = await Promise.all(
-    ["transport.wgsl", "pathtrace.wgsl", BRICKS_FILE].map(get));
-  return {
-    tracer: [shaders.modules.ocean, transport, pathtrace].join("\n"),
-    bricks: assembleBricks(shaders.modules.ocean, bricks),
-  };
+  const [transport, bricks, ...texts] = await Promise.all(
+    ["transport.wgsl", BRICKS_FILE, ...programs].map(get));
+  const out = { bricks: assembleBricks(shaders.modules.ocean, bricks) };
+  programs.forEach((name, k) => {
+    out[name] = [shaders.modules.ocean, transport, texts[k]].join("\n");
+  });
+  return out;
+}
+
+/** The texts the tracer's two programs are joined from, under `shaderBase`
+ *  (soar's shader/ folder, deployed or not). */
+export async function loadTracerSources(shaderBase) {
+  const s = await loadTransportSources(shaderBase, ["pathtrace.wgsl"]);
+  return { tracer: s["pathtrace.wgsl"], bricks: s.bricks };
 }
 
 export class PathTracer {

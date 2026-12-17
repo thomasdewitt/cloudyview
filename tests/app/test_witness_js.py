@@ -1,0 +1,340 @@
+"""web/soar/lightbake.js and lightmarch.js against cloudyview/soar/
+lightbake.py and lightmarch.py, under node.
+
+The browser's bake and march run the same shaders as the Python hosts;
+what can drift is what each host hands them and what it makes of what they
+give back. So this holds, without a GPU or a browser, the constants the
+hosts share, the phase tables, the air, and the arithmetic each host does on
+the CPU: the cells' volumes, the air's column and grid, its clear volumes,
+the profile, the light the air scatters (J), and the cap on the march
+toward the sun. test_witness_browser.py runs the two side by side on a GPU.
+Skips without node.
+"""
+
+import base64
+import json
+import math
+import os
+import shutil
+import subprocess
+import textwrap
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from cloudyview import scattering
+from cloudyview.atmosphere import Air
+from cloudyview.soar import lightbake as lb
+from cloudyview.soar import lightmarch as lm
+from cloudyview.soar import pathtracer as pt
+
+from tests.conftest import REPO
+
+WEB = REPO / "web" / "soar"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None,
+                                reason="needs node")
+
+
+def run_node(body: str, payload) -> dict:
+    """Run `body` as an ES module under node, with lightbake.js as LB,
+    lightmarch.js as LM, pathtracer.js as PT and `payload` as INPUT."""
+    js = (f'import * as LB from "{(WEB / "lightbake.js").as_uri()}";\n'
+          f'import * as LM from "{(WEB / "lightmarch.js").as_uri()}";\n'
+          f'import * as PT from "{(WEB / "pathtracer.js").as_uri()}";\n'
+          'import { readFileSync } from "node:fs";\n'
+          'const INPUT = JSON.parse(readFileSync(process.env.INPUT_FILE, '
+          '"utf8"));\n'
+          # A small Buffer is a view into node's shared pool: copy its own
+          # bytes out.
+          'const bytes = (s) => { const b = Buffer.from(s, "base64"); '
+          'return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };\n'
+          'const b64 = (s) => new Float64Array(bytes(s));\n'
+          'const out = (a) => Buffer.from(a.buffer, a.byteOffset, '
+          'a.byteLength).toString("base64");\n' + textwrap.dedent(body))
+    path = REPO / "temp" / f"witness_js_{os.getpid()}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(payload))
+    try:
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js], capture_output=True,
+            text=True, cwd=REPO, env={**os.environ, "INPUT_FILE": str(path)})
+    finally:
+        path.unlink()
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    return json.loads(proc.stdout)
+
+
+def b64(array) -> str:
+    return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode()
+
+
+def unb64(text, dtype):
+    return np.frombuffer(base64.b64decode(text), dtype)
+
+
+def test_the_constants_are_pythons():
+    bake = ["CELL_VOXELS", "LANE_NBYTES", "PARAMS_NBYTES", "STATUS_NBYTES",
+            "WORKGROUP", "ROW", "DEFAULT_LANES", "STEPS", "MAX_ROUND_PHOTONS",
+            "PACK_SHARE", "PACK_FLOOR", "UNIT_HEADROOM", "UNIT_TARGET",
+            "UNIT_CEILING", "LEVEL_DZ", "LEVELS", "LEVEL_COPIES",
+            "PROFILE_PIECES", "MU_BINS", "PHI_BINS", "LEVEL_TAIL",
+            "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
+            "GRID_CLEAR_MIN"]
+    march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
+             "SUB", "CUTOFF", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
+             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES"]
+    got = run_node("""
+        console.log(JSON.stringify({
+          bake: Object.fromEntries(INPUT.bake.map((k) => [k, LB[k]])),
+          march: Object.fromEntries(INPUT.march.map((k) => [k, LM[k]])),
+          defaults: [LB.DEFAULT_PHOTONS, LB.DEFAULT_ROUNDS] }));
+    """, {"bake": bake, "march": march})
+    for module, names in ((lb, "bake"), (lm, "march")):
+        for name, value in got[names].items():
+            want = getattr(module, name)
+            if isinstance(want, tuple):
+                want = list(want)
+            assert value == want, name
+    import importlib
+    witness = importlib.import_module("cloudyview.witness")
+    assert got["defaults"] == [witness.DEFAULT_PHOTONS, witness.DEFAULT_ROUNDS]
+
+
+@pytest.fixture(scope="module")
+def package():
+    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
+                                  scattering.PEAK_SHARE)
+    return {"data": base64.b64encode(data.tobytes()).decode(), "meta": meta}
+
+
+@pytest.mark.parametrize("ice", [False, True])
+def test_the_phase_tables_are_pythons(package, ice):
+    """The bake's tables, and the march's: the droplets' and the ice's
+    averaged over the sun's disc, then their rests."""
+    got = run_node("""
+        const data = new Float32Array(
+          Buffer.from(INPUT.data, "base64").buffer.slice(0));
+        const pkg = { meta: INPUT.meta, data };
+        const ice = INPUT.ice;
+        console.log(JSON.stringify([
+          out(PT.phaseBufferOf(pkg, ["liquid", ice ? "ice" : null])),
+          out(PT.phaseBufferOf(pkg, ["liquid_disc", ice ? "ice_disc" : null,
+                                     "liquid_rest", ice ? "ice_rest" : null]))]));
+    """, {**package, "ice": ice})
+    liquid = scattering.liquid()
+    crystals = scattering.ice() if ice else None
+    half = package["meta"]["sun_half_angle_deg"]
+    assert half == pt.SUN_HALF_ANGLE_DEG
+    assert base64.b64decode(got[0]) == pt.phase_buffer([liquid, crystals]).tobytes()
+    want = pt.phase_buffer([
+        lm.disc_averaged(liquid, half),
+        None if crystals is None else lm.disc_averaged(crystals, half),
+        liquid.without_peak(scattering.PEAK_SHARE),
+        None if crystals is None else crystals.without_peak(
+            scattering.PEAK_SHARE)])
+    assert base64.b64decode(got[1]) == want.tobytes()
+
+
+def test_a_missing_table_is_named(package):
+    meta = dict(package["meta"])
+    meta["tables"] = meta["tables"][:4]
+    got = run_node("""
+        try {
+          PT.phaseBufferOf({ meta: INPUT.meta, data: new Float32Array(4) },
+                           ["liquid_disc"]);
+          console.log(JSON.stringify("no error"));
+        } catch (e) { console.log(JSON.stringify(e.message)); }
+    """, {"data": "", "meta": meta})
+    assert 'no table "liquid_disc"' in got
+
+
+def test_the_package_carries_the_asymmetry(package):
+    meta = package["meta"]
+    assert meta["liquid_asymmetry"] == scattering.liquid().asymmetry.tolist()
+    assert meta["ice_asymmetry"] == scattering.ice().asymmetry.tolist()
+
+
+@pytest.mark.parametrize("haze_dry, rh", [(5e-5, 0.8), (0.0, 0.0),
+                                          (3e-5, 0.97)])
+def test_the_air_is_pythons(haze_dry, rh):
+    got = run_node("""
+        console.log(JSON.stringify(LB.witnessAir(INPUT)));
+    """, {"hazeDry": haze_dry, "relativeHumidity": rh})
+    assert got == lb.air_description(Air(haze_dry=haze_dry,
+                                         relative_humidity=rh))
+
+
+def test_the_dot_and_round_are_numpys():
+    rng = np.random.default_rng(0)
+    vectors = rng.uniform(0.0, 3000.0, (200, 3))
+    halves = [0.5, 1.5, 2.5, 3.5, 10.5, 2.4999999999999996, 7.0, 2.6]
+    got = run_node("""
+        const L = [0.2126, 0.7152, 0.0722];
+        console.log(JSON.stringify({
+          dots: INPUT.vectors.map((v) => LB.dot3(v, L)),
+          rounds: INPUT.halves.map(LB.roundHalfEven) }));
+    """, {"vectors": vectors.tolist(), "halves": halves})
+    want = [float(np.asarray(v) @ lb.LUM) for v in vectors]
+    assert got["dots"] == want
+    assert got["rounds"] == [round(v) for v in halves]
+
+
+def fake_baker(shape, bmin, bmax, z_levels=None, periodic=False,
+               majorants=None):
+    """A stand-in LightBaker for its CPU methods: no GPU."""
+    voxel = tuple((b - a) / n for a, b, n in zip(bmin, bmax, shape))
+    field = SimpleNamespace(shape=shape, bmin=tuple(bmin), bmax=tuple(bmax),
+                            voxel=voxel, periodic=periodic,
+                            z_levels=None, uneven=False)
+    if z_levels is not None:
+        field.z_levels = np.asarray(z_levels, np.float64)
+        field.uneven = True
+    field.cell_faces_z = lambda per, count: lb.FieldOnDevice.cell_faces_z(
+        field, per, count)
+    c = lb.CELL_VOXELS
+    dims = tuple(-(-n // c) for n in shape)
+    return SimpleNamespace(
+        field=field, cell_voxels=c, cell_dims=dims,
+        cells=int(np.prod(dims)), cell_size=tuple(v * c for v in voxel),
+        majorants=lambda: majorants.reshape(dims))
+
+
+def uneven_levels():
+    z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
+    return z, z[0] - 0.5 * (z[1] - z[0]), z[-1] + 0.5 * (z[-1] - z[-2])
+
+
+FIELDS = {
+    "even": dict(shape=(34, 24, 18), bmin=[0.0, 0.0, 500.0],
+                 bmax=[3400.0, 2400.0, 2300.0], z_levels=None),
+    "uneven": dict(shape=(32, 32, 24), bmin=[0.0, 0.0, uneven_levels()[1]],
+                   bmax=[3200.0, 3200.0, uneven_levels()[2]],
+                   z_levels=uneven_levels()[0].tolist()),
+}
+
+
+@pytest.mark.parametrize("name", list(FIELDS))
+def test_the_cells_and_the_air_grid_are_pythons(name):
+    """Cell volumes, the column and its grid, and the grid's clear volumes,
+    from majorants with cloud in some cells."""
+    f = FIELDS[name]
+    dims = tuple(-(-n // lb.CELL_VOXELS) for n in f["shape"])
+    rng = np.random.default_rng(1)
+    majorants = np.where(rng.uniform(size=dims) < 0.3,
+                         rng.uniform(1e-3, 1e-2, dims), -1.0).astype(np.float32)
+    sun = (160.0, 30.0)
+    margin = f["bmax"][2] / math.tan(math.radians(sun[1]))
+    got = run_node("""
+        const f = INPUT.field;
+        const geom = LB.cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
+                                       periodic: false });
+        const field = { bmin: f.bmin, bmax: f.bmax, zLevels: f.z_levels };
+        const col = LB.airColumn({ bmin: f.bmin, bmax: f.bmax, periodic: false,
+                                   margin: INPUT.margin, sunAzimuth: INPUT.sun[0],
+                                   sunElevation: INPUT.sun[1] });
+        const maj = new Float32Array(bytes(INPUT.majorants));
+        const clear = LB.gridClear(field, geom, maj, {
+          gridDims: col.gridDims, gridCell: col.gridCell,
+          domainLo: col.domainLo, levelDz: LB.LEVEL_DZ });
+        console.log(JSON.stringify({
+          geom, volumes: out(LB.cellVolumes(field, geom)),
+          col, clear: out(clear) }));
+    """, {"field": f, "margin": margin, "sun": sun,
+          "majorants": b64(majorants)})
+    fake = fake_baker(f["shape"], f["bmin"], f["bmax"], f["z_levels"],
+                      majorants=majorants)
+    assert got["geom"]["cellDims"] == list(fake.cell_dims)
+    assert got["geom"]["cellSize"] == list(fake.cell_size)
+    np.testing.assert_array_equal(unb64(got["volumes"], np.float64),
+                                  lb.LightBaker.cell_volumes(fake).reshape(-1))
+    # The column, as LightBaker.bake makes it.
+    ext = np.subtract(f["bmax"], f["bmin"])
+    toward = lb.sun_direction(*sun)
+    period = ext[:2] + 2.0 * margin
+    grid_xy = [int(min(max(round(v / lb.GRID_M), 1), lb.GRID_MAX))
+               for v in period]
+    grid_cell = period / np.asarray(grid_xy)
+    grid_dims = (*grid_xy, int(min(lb.LEVELS, math.ceil(
+        (f["bmax"][2] + lb.GRID_HEADROOM_M) / lb.LEVEL_DZ))))
+    col = got["col"]
+    assert col["period"] == period.tolist()
+    assert col["domainLo"] == (np.asarray(f["bmin"][:2]) - margin).tolist()
+    assert col["sunArea"] == float(period[0] * period[1] * toward[2])
+    assert col["gridCell"] == grid_cell.tolist()
+    assert col["gridDims"] == list(grid_dims)
+    want = lb.LightBaker._grid_clear(
+        fake, grid_dims, grid_cell, np.asarray(f["bmin"][:2]) - margin,
+        lb.LEVEL_DZ).reshape(-1)
+    # Python sums the overlaps in float32 at one step; this host in float64.
+    np.testing.assert_allclose(unb64(got["clear"], np.float64), want,
+                               rtol=1e-6, atol=1e-6 * want.max())
+
+
+def test_the_profile_is_pythons():
+    rng = np.random.default_rng(2)
+    levels, rounds = 12, 5
+    words = 3 * levels * lb.MU_BINS * lb.PHI_BINS + lb.LEVEL_TAIL
+    rows = np.floor(rng.uniform(0, 2e6, (rounds, words))) / 37.25
+    period = (9000.0, 7000.0)
+    got = run_node("""
+        const rows = INPUT.rows.map(b64);
+        const p = LB.profileOf(rows, { levels: INPUT.levels, levelDz: 250.0,
+                                       perWeight: INPUT.perWeight,
+                                       period: INPUT.period });
+        console.log(JSON.stringify({ profile: out(p.profile),
+                                     se: out(p.profileSe),
+                                     radiance: out(p.profileRadiance),
+                                     leaving: p.leaving }));
+    """, {"rows": [b64(r) for r in rows], "levels": levels,
+          "perWeight": 0.31, "period": period})
+    mean, se, radiance, leaving = lb.LightBaker._profile(
+        rows, levels, 250.0, 0.31, period)
+    np.testing.assert_array_equal(unb64(got["radiance"], np.float32),
+                                  radiance.reshape(-1))
+    np.testing.assert_allclose(unb64(got["profile"], np.float32),
+                               mean.reshape(-1), rtol=2e-7)
+    np.testing.assert_allclose(unb64(got["se"], np.float32), se, rtol=1e-6)
+    assert got["leaving"] == leaving
+
+
+def test_the_airs_light_is_pythons():
+    rng = np.random.default_rng(3)
+    levels = 6
+    radiance = rng.uniform(0.0, 3.0, (levels, lb.MU_BINS, lb.PHI_BINS, 3))
+    got = run_node("""
+        const [m, h] = LM.airScattered(b64(INPUT.radiance), INPUT.levels, 0.7);
+        console.log(JSON.stringify([out(m), out(h)]));
+    """, {"radiance": b64(radiance), "levels": levels})
+    want = lm.air_scattered(radiance, 0.7)
+    for theirs, ours in zip(got, want):
+        np.testing.assert_allclose(unb64(theirs, np.float64), ours.reshape(-1),
+                                   rtol=1e-12)
+        # As the texture holds them: the same halves.
+        np.testing.assert_array_equal(
+            unb64(theirs, np.float64).astype(np.float16),
+            ours.reshape(-1).astype(np.float16))
+
+
+@pytest.mark.parametrize("name", list(FIELDS))
+@pytest.mark.parametrize("periodic", [False, True])
+def test_the_cap_toward_the_sun_is_pythons(name, periodic):
+    f = FIELDS[name]
+    fake = fake_baker(f["shape"], f["bmin"], f["bmax"], f["z_levels"],
+                      periodic=periodic)
+    fake.field.step_voxel = min(fake.field.voxel[:2] if fake.field.uneven
+                                else fake.field.voxel)
+    got = run_node("""
+        const f = INPUT.field;
+        console.log(JSON.stringify(INPUT.steps.map((s) => LM.tauSteps({
+          bmin: f.bmin, bmax: f.bmax, periodic: INPUT.periodic,
+          sunElevation: 3.0, stepVoxel: INPUT.stepVoxel, stepVoxels: s,
+          cellSize: INPUT.cellSize, cellVoxels: 4, zLevels: f.z_levels }))));
+    """, {"field": f, "periodic": periodic, "steps": [0.5, 0.25, 1.0],
+          "stepVoxel": fake.field.step_voxel, "cellSize": fake.cell_size})
+    marcher = SimpleNamespace(field=fake.field, baker=fake,
+                              light=SimpleNamespace(sun_elevation=3.0))
+    assert got == [lm.LightMarcher._tau_steps(marcher, s)
+                   for s in (0.5, 0.25, 1.0)]

@@ -1,4 +1,4 @@
-"""What the peek, witness, behold and soar commands share: the help
+"""What the peek, glimpse, witness, behold and soar commands share: the help
 formatter and the flags that say which data in a NetCDF file to read."""
 
 import argparse

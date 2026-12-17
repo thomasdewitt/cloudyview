@@ -1,10 +1,10 @@
 """Radiance images: what the renderers compute, before it is a picture.
 
-glimpse, witness and behold each return a RadianceImage: the radiance that
+witness and behold each return a RadianceImage: the radiance that
 reaches every pixel, per colour channel, with no exposure, tone curve or
 gamma in it. image.py turns one into a picture, as many times as wanted:
 
-    view = cv.behold(field, camera=camera, sun=(120, 40))
+    view = cv.behold(field, camera, sun_azimuth=120, sun_elevation=40)
     view.save("view.npz")                         # keep the expensive part
     cv.save_image(cv.to_image(view, exposure=1.5), "bright.png")
     cv.save_image(cv.to_image(view, exposure=0.5), "dark.png")

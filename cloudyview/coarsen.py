@@ -9,12 +9,12 @@ grid from it, or the terminal render is a different field in a different box
 definition of that grid, not two that agree today.
 
 The coarse grid depends on WHERE the blocks start, not only on their size. z
-is cut to the occupied band first (the planes that hold cloud, by witness's
+is cut to the occupied band first (the planes that hold cloud, by glimpse's
 fp16 rule) and the band is grown outward until the factor divides it; blocks
 start at its bottom. Coarsening the file's whole column instead pairs the
 planes with the other parity — a different field. After averaging, an edge
 plane averaged with the empty plane the growth added can store as zero;
-witness and behold cut the averaged field to its own occupied band as they
+glimpse and behold cut the averaged field to its own occupied band as they
 cut any field, and the bake makes the same cut before it ships.
 
 The mixing ratios are averaged after the loader's value policy (negative
@@ -104,12 +104,12 @@ def grow_band(lo: int, hi: int, top: int, f: int) -> tuple:
 def extinction_peaks(lwc: np.ndarray, z: np.ndarray, iwc=None) -> np.ndarray:
     """Per-plane maximum of the extinction a band is judged on (float64).
 
-    What the renderers march, at witness's effective radii. Ice counts even
-    where witness would drop it as negligible, as the bake never drops it.
+    What the renderers march, at glimpse's effective radii. Ice counts even
+    where glimpse would drop it as negligible, as the bake never drops it.
     The bake calls this on x-slabs read from the file and folds them with
     np.maximum; occupied_band does the same in memory.
     """
-    from .witness import RE_ICE_UM, RE_LIQUID_UM
+    from .glimpse import RE_ICE_UM, RE_LIQUID_UM
     sigma = optical_depth.compute_extinction_field(
         lwc, np.asarray(z, dtype=np.float64), re=RE_LIQUID_UM, iwc=iwc,
         re_ice=RE_ICE_UM)
@@ -119,10 +119,10 @@ def extinction_peaks(lwc: np.ndarray, z: np.ndarray, iwc=None) -> np.ndarray:
 def band_of_peaks(peaks: np.ndarray, z: np.ndarray) -> tuple:
     """The occupied z planes [lo, hi) of a per-plane peak profile.
 
-    crop_empty_z's decision on a 1x1xnz array: the same function witness
+    crop_empty_z's decision on a 1x1xnz array: the same function glimpse
     crops with, so there is one definition of "occupied".
     """
-    from .witness import crop_empty_z
+    from .glimpse import crop_empty_z
     _, _, (lo, hi) = crop_empty_z(np.asarray(peaks).reshape(1, 1, -1),
                                   np.asarray(z, dtype=np.float64))
     return lo, hi + 1
@@ -130,7 +130,7 @@ def band_of_peaks(peaks: np.ndarray, z: np.ndarray) -> tuple:
 
 def occupied_band(lwc: np.ndarray, z: np.ndarray, iwc=None,
                   slab: int = 256) -> tuple:
-    """The z planes [lo, hi) that hold cloud, by witness's crop_empty_z rule.
+    """The z planes [lo, hi) that hold cloud, by glimpse's crop_empty_z rule.
 
     Over x-slabs, so a field the size of the marine case does not need a
     float64 extinction copy of itself.

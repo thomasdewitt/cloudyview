@@ -1,6 +1,6 @@
 """The camera conventions the three renderers have to share.
 
-A camera handed from soar to witness to behold is the same camera or the
+A camera handed from soar to glimpse to behold is the same camera or the
 hand-off is worthless: `fov` is horizontal, and relative height is measured
 from the sea, not from the bottom of the data.
 """
@@ -32,7 +32,7 @@ def test_domain_geometry_reports_absolute_cell_edges():
 def test_relative_height_is_measured_from_the_sea():
     """A field based at 1 km does not bring the sea up to its floor:
     rel_z = -0.99 is 25 m up under a field that reaches 5 km, wherever its
-    own lowest level is. behold, witness and the app all place the camera
+    own lowest level is. behold, glimpse and the app all place the camera
     with this one function."""
     for bottom in (0.0, 1000.0):
         position = camera_world_origin(

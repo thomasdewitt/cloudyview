@@ -1,0 +1,285 @@
+"""witness in the browser against witness in Python: the same fields, suns,
+air and seeds through web/soar/lightbake.js and lightmarch.js in Chrome and
+through cloudyview/soar/lightbake.py and lightmarch.py under wgpu, and what
+they make compared.
+
+The shaders are one file each and the hosts hand them the same parameters,
+which this holds word for word. The bake's counters are integers added in
+any order, so where the two compilers (Chrome's Tint, wgpu's naga) round
+every float the same way, the two lights are the same to the bit; where
+they do not, a photon goes elsewhere, and each cell's flux is held to the
+other host's within their noise. The air's profile and grid are summed on
+the CPU in float64 by each host, in orders that differ in the last bit, so
+they are held to a few float32 ulps.
+
+Needs a GPU for wgpu, node, and a Chrome with --remote-debugging-port
+(CLOUDYVIEW_CDP_PORT, default 9333) and a hardware WebGPU adapter;
+tools/tint_check.mjs gives the command. Skips without them, and says why.
+"""
+
+import base64
+import json
+import math
+import os
+import shutil
+import subprocess
+import urllib.request
+
+import numpy as np
+import pytest
+
+from cloudyview import radiance, scattering
+from cloudyview.atmosphere import Air
+from cloudyview.soar import lightbake as lb
+from cloudyview.soar import lightmarch as lm
+from cloudyview.soar import pathtracer as pt
+from cloudyview.soar.uniforms import ViewState, pack_uniforms
+from tests.conftest import REPO, soar_gpu_adapter
+
+CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
+
+
+def _cdp_reachable() -> bool:
+    try:
+        urllib.request.urlopen(
+            f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
+        return True
+    except OSError:
+        return False
+
+
+def clouds(shape, seed):
+    """Lumps of cloud in clear air, with empty cells."""
+    rng = np.random.default_rng(seed)
+    x, y, z = np.meshgrid(*(np.arange(n) + 0.5 for n in shape), indexing="ij")
+    sigma = np.zeros(shape)
+    for _ in range(6):
+        c = rng.uniform(0, 1, 3) * np.array(shape)
+        r = rng.uniform(2.0, 5.0)
+        sigma += rng.uniform(0.005, 0.05) * np.exp(
+            -((x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2) / r ** 2)
+    return np.where(sigma > 2e-3, sigma, 0.0).astype(np.float32)
+
+
+def cases():
+    out = []
+    shape = (32, 24, 16)
+    bmin, bmax = [0.0, 0.0, 500.0], [3200.0, 2400.0, 2100.0]
+    sun = (160.0, 30.0)
+    out.append(dict(
+        label="open, hazy air", periodic=False, shape=shape, bmin=bmin,
+        bmax=bmax, z_levels=None, sigma=clouds(shape, 1), ice=None,
+        air=(4e-5, 0.7), sun=sun,
+        bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
+                  photons=1 << 20, rounds=4, seed=3),
+        browser={},
+        views=[dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
+                    size=(48, 32), march=dict(seed=2)),
+               dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
+                    size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
+    # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
+    # with ice, and few lanes, so that the lanes are packed.
+    shape = (32, 32, 24)
+    z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
+    bottom = z[0] - 0.5 * (z[1] - z[0])
+    top = z[-1] + 0.5 * (z[-1] - z[-2])
+    rng = np.random.default_rng(4)
+    out.append(dict(
+        label="tiled, uneven levels, ice, humid haze, few lanes",
+        periodic=True, shape=shape, bmin=[0.0, 0.0, bottom],
+        bmax=[3200.0, 3200.0, top], z_levels=z.tolist(),
+        sigma=clouds(shape, 4),
+        ice=rng.uniform(0.0, 1.0, shape).astype(np.float32),
+        air=(3e-5, 0.9), sun=(250.0, 45.0),
+        bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192),
+        browser=dict(lanes=8192),
+        views=[dict(camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0),
+                    size=(40, 40), march=dict(seed=5, step_voxels=0.25))]))
+    return out
+
+
+def b64(array) -> str:
+    return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode()
+
+
+def words(text, dtype=np.uint32):
+    return np.frombuffer(base64.b64decode(text), dtype)
+
+
+def browser_case(c) -> dict:
+    bake = {k: v for k, v in c["bake"].items() if k != "lanes"}
+    bake.update(c["browser"])
+    bake.update(sunAzimuth=c["sun"][0], sunElevation=c["sun"][1],
+                hazeDry=c["air"][0], relativeHumidity=c["air"][1])
+    return dict(
+        label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
+        bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z_levels"],
+        sigma=b64(c["sigma"].astype(np.float16)),
+        ice=None if c["ice"] is None else b64(
+            np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
+        bake=bake, views=[
+            dict(view=js_view(view_of(c, v)),
+                 march={CAMEL.get(k, k): val for k, val in v["march"].items()})
+            for v in c["views"]])
+
+
+CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels"}
+
+
+def view_of(c, v) -> ViewState:
+    position, azimuth, elevation, fov = v["camera"]
+    return ViewState(camera_position=position, azimuth=azimuth,
+                     elevation=elevation, fov=fov, output_size=v["size"],
+                     render_size=v["size"], sun_azimuth=c["sun"][0],
+                     sun_elevation=c["sun"][1])
+
+
+def js_view(v: ViewState) -> dict:
+    return dict(camera={"position": list(v.camera_position),
+                        "azimuth": v.azimuth, "elevation": v.elevation,
+                        "fov": v.fov},
+                outputSize=list(v.output_size),
+                renderSize=list(v.render_size), sunAzimuth=v.sun_azimuth,
+                sunElevation=v.sun_elevation, toneMapGamma=v.tone_map_gamma)
+
+
+def python_bake(c):
+    field = lb.FieldOnDevice(c["sigma"], bmin=c["bmin"], bmax=c["bmax"],
+                             periodic=c["periodic"], ice_fraction=c["ice"],
+                             z_levels=c["z_levels"])
+    baker = lb.LightBaker(field)
+    written = []
+    write = baker._write_params
+    baker._write_params = lambda p: (written.append(p.copy()), write(p))[1]
+    light = baker.bake(
+        sun_azimuth=c["sun"][0], sun_elevation=c["sun"][1],
+        sun_irradiance=radiance.SUN_IRRADIANCE, liquid=scattering.liquid(),
+        ice=scattering.ice() if c["ice"] is not None else None,
+        air=Air(haze_dry=c["air"][0], relative_humidity=c["air"][1]),
+        **c["bake"])
+    ice = scattering.ice() if c["ice"] is not None else None
+    march = lm.LightMarcher(baker, light, liquid=scattering.liquid(), ice=ice)
+    views = [march.render(view_of(c, v), **v["march"]) for v in c["views"]]
+    return field, baker, light, written, march, views
+
+
+@pytest.fixture(scope="module")
+def both(tmp_path_factory):
+    if soar_gpu_adapter() is None:
+        pytest.skip("needs a real GPU adapter")
+    if shutil.which("node") is None:
+        pytest.skip("needs node")
+    if not _cdp_reachable():
+        pytest.skip(f"no Chrome DevTools endpoint on port {CDP_PORT} "
+                    "(see tools/tint_check.mjs for the Chrome command)")
+    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
+                                  scattering.PEAK_SHARE)
+    meta.update(ice={"habit": scattering.DEFAULT_HABIT,
+                     "roughness": scattering.DEFAULT_ROUGHNESS})
+    work = tmp_path_factory.mktemp("witness")
+    (work / "in.json").write_text(json.dumps({
+        "phase": {"meta": meta, "data": b64(data)},
+        "cases": [browser_case(c) for c in cases()]}))
+    proc = subprocess.run(
+        ["node", str(REPO / "tools" / "witness_parity.mjs"),
+         "--web", str(REPO / "web"), "--cdp", CDP_PORT,
+         "--input", str(work / "in.json"), "--output", str(work / "out.json")],
+        capture_output=True, text=True, timeout=900)
+    if proc.returncode == 2:
+        pytest.skip("the browser could not run: "
+                    + (proc.stderr or proc.stdout).strip()[-400:])
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    browser = json.loads((work / "out.json").read_text())["results"]
+    return {c["label"]: (c, python_bake(c), browser[c["label"]])
+            for c in cases()}
+
+
+LABELS = [c["label"] for c in cases()]
+# The words each round sets: the events a dispatch takes, the round's
+# photons and first photon, the source, and the three units.
+ROUND_WORDS = [3, 7, 11, 19, 23, 50, 54]
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_the_hosts_hand_the_bake_the_same(both, label):
+    """The same uniform block, majorants, and parameters: all words but the
+    round's, and those as the first round sets them."""
+    c, (field, baker, light, written, _, _), b = both[label]
+    view = ViewState(camera_position=list(field.bmin), azimuth=0.0,
+                     elevation=0.0, fov=40.0, output_size=(64, 64),
+                     render_size=(64, 64), sun_azimuth=c["sun"][0],
+                     sun_elevation=c["sun"][1])
+    np.testing.assert_array_equal(
+        words(b["uniforms"], np.float32),
+        pack_uniforms(field.scene_state(), view).reshape(-1))
+    np.testing.assert_array_equal(words(b["majorants"], np.float32),
+                                  baker.majorants().reshape(-1))
+    theirs = words(b["params"])
+    ours = written[-1].view(np.uint32)
+    keep = np.ones(ours.size, bool)
+    keep[ROUND_WORDS] = False
+    np.testing.assert_array_equal(theirs[keep], ours[keep])
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_the_lights_agree(both, label):
+    c, (field, baker, light, written, _, _), b = both[label]
+    assert b["stats"]["violations"] == 0
+    assert b["progress"]["rising"]
+    assert b["progress"]["last"] == b["progress"]["total"]
+    assert b["air"] == light.air
+    assert tuple(b["airGridDims"]) == light.air_grid.shape[:3]
+    assert tuple(b["airGridCell"]) == light.air_grid_cell
+    assert tuple(b["airGridLo"]) == light.air_grid_lo
+    assert b["margin"] == light.margin
+    assert (b["ice"] if b["ice"] is None else tuple(b["ice"])) == light.ice
+    np.testing.assert_array_equal(words(b["complete"], np.uint8),
+                                  light.complete.reshape(-1))
+    assert b["stats"]["units"] == light.stats["sun"]["units"]
+    sun = words(b["sun"], np.float32).reshape(light.sun.shape)
+    same = np.all(sun == light.sun, axis=-1)
+    print(f"{label}: {same.mean():.1%} of cells' flux the same to the bit")
+    if not same.all():
+        se = np.sqrt(light.sun_se ** 2 + words(b["sunSe"], np.float32)
+                     .reshape(light.sun_se.shape) ** 2) + 1e-30
+        z = np.abs((sun - light.sun) @ lb.LUM) / se
+        assert np.mean(z[light.complete] > 4) < 0.002
+    for name, ours in (("profile", light.profile),
+                       ("profileRadiance", light.profile_radiance),
+                       ("airGrid", light.air_grid)):
+        theirs = words(b[name], np.float32).reshape(ours.shape)
+        np.testing.assert_allclose(theirs, ours, rtol=3e-7, atol=0,
+                                   err_msg=name)
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_the_hosts_hand_the_march_the_same(both, label):
+    """The same grid of the optical depth toward the sun, and for each view
+    the same uniform block and parameters (but the row a dispatch starts
+    at)."""
+    c, (field, baker, light, _, march, _), b = both[label]
+    np.testing.assert_array_equal(words(b["tau"], np.float32),
+                                  march.read_tau().reshape(-1))
+    for v, theirs in zip(c["views"], b["views"]):
+        view = view_of(c, v)
+        np.testing.assert_array_equal(
+            words(theirs["uniforms"], np.float32),
+            pack_uniforms(field.scene_state(), view).reshape(-1))
+        ours = march._params(view.output_size, fov=view.fov,
+                             **{"sub": lm.SUB, "step_voxels": lm.STEP_VOXELS,
+                                "seed": 0, **v["march"]})
+        np.testing.assert_array_equal(words(theirs["params"]),
+                                      ours.view(np.uint32))
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_the_pictures_agree(both, label):
+    c, (_, _, _, _, _, views), b = both[label]
+    for v, ours, theirs in zip(c["views"], views, b["views"]):
+        h, w = ours.radiance.shape[:2]
+        radiance = words(theirs["radiance"], np.float32).reshape(h, w, 3)
+        same = np.all(radiance == ours.radiance, axis=-1)
+        print(f"{label}, {v['camera']}: {same.mean():.1%} of pixels the same "
+              f"to the bit")
+        np.testing.assert_allclose(radiance, ours.radiance, rtol=1e-4,
+                                   atol=1e-6 * ours.radiance.max())

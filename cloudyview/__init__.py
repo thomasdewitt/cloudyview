@@ -8,13 +8,15 @@ Library usage:
     cam = cv.Camera(position=(0, -0.8, -0.95), azimuth=0, elevation=35)
 
     albedo = cv.peek(field)                            # (ny, nx) array
-    img = cv.witness(field, camera=cam, size=(600, 400))   # (H, W, 3) array
+    img = cv.glimpse(field, camera=cam, size=(600, 400))   # (H, W, 3) array
+    light = cv.bake(field, sun_azimuth=120, sun_elevation=40)  # BakedLight
+    view = cv.witness(field, camera=cam, light=light)  # -> RadianceImage
     view = cv.behold(field, camera=cam, spp=1024)      # -> RadianceImage
     img = cv.to_image(view, exposure=2.0)              # (H, W, 3) array
 
 Note: the public render functions shadow the same-named submodules on the
 package (``cv.peek`` is the function). The submodules stay importable
-directly, e.g. ``from cloudyview.witness import NestedLevel``.
+directly, e.g. ``from cloudyview.glimpse import NestedLevel``.
 """
 
 __version__ = "0.2.0"
@@ -38,9 +40,24 @@ def peek(*args, **kwargs):
     return import_module(".peek", __name__).peek(*args, **kwargs)
 
 
+def glimpse(*args, **kwargs):
+    """Lazily call :func:`cloudyview.glimpse.glimpse`."""
+    return import_module(".glimpse", __name__).glimpse(*args, **kwargs)
+
+
 def witness(*args, **kwargs):
     """Lazily call :func:`cloudyview.witness.witness`."""
     return import_module(".witness", __name__).witness(*args, **kwargs)
+
+
+def bake(*args, **kwargs):
+    """Lazily call :func:`cloudyview.witness.bake`."""
+    return import_module(".witness", __name__).bake(*args, **kwargs)
+
+
+def load_light(path):
+    """Read a light saved with BakedLight.save (``cv.bake(...).save(path)``)."""
+    return import_module(".soar.lightbake", __name__).BakedLight.load(path)
 
 
 def behold(*args, **kwargs):
@@ -66,13 +83,13 @@ def quantize_uint8(*args, **kwargs):
 class _CloudyViewModule(ModuleType):
     """Keep the public render functions from being replaced by their modules.
 
-    ``cv.witness`` is the render function, and ``cloudyview.witness`` is also
+    ``cv.glimpse`` is the render function, and ``cloudyview.glimpse`` is also
     a submodule. Python's import machinery sets the package attribute to the
     submodule when it is loaded, which would replace the function; this keeps
     the function.
     """
 
-    _public_renderers = frozenset(("peek", "witness", "behold"))
+    _public_renderers = frozenset(("peek", "glimpse", "witness", "behold"))
 
     def __setattr__(self, name, value):
         if name in self._public_renderers and isinstance(value, ModuleType):
@@ -88,4 +105,5 @@ __all__ = ["io", "optical_depth", "domain",
            "DomainGeometry", "compute_domain_geometry",
            "CloudField", "load", "Camera",
            "RadianceImage", "load_radiance", "to_image",
-           "peek", "witness", "behold", "save_image", "quantize_uint8"]
+           "peek", "glimpse", "witness", "bake", "load_light", "behold",
+           "save_image", "quantize_uint8"]
