@@ -126,9 +126,29 @@ try {
   }
   console.log(`witness up after ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
               `(${await tab.eval(`window.soar.renderer.rendererKind`)})`);
+  // Auto quality does not probe witness: it starts it at K.WITNESS_AUTO_TIER.
+  const auto = await tab.eval(`(() => { const s = window.soar;
+    return { on: s._autoTier, tier: s.renderer.qualityTier, probing: !!s._probe,
+             said: document.getElementById("toast")?.textContent ?? "" }; })()`);
+  console.log(`auto quality gave witness ${auto.tier}` +
+              `${auto.probing ? ", and is probing it" : ""}: "${auto.said}"`);
+  if (auto.on && (auto.tier !== "high" || auto.probing)) {
+    console.log("auto quality judged witness: it should start it at high");
+    await done(1);
+  }
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
   if (sunTo) {
     const [az, el] = sunTo;
+    // The Compute line's note and where the panel sits, as drawn.
+    const SCREEN_NOW = `(() => {
+      const s = window.soar;
+      const line = [...s.ui.menu.querySelectorAll("button.item")].find(
+        (b) => b.firstChild?.textContent === "Compute photon density for this sun");
+      const r = s.ui.menu.getBoundingClientRect();
+      return { note: line?.querySelector(".note")?.textContent ?? null,
+               box: [r.left, r.top, r.right, r.bottom].map(Math.round),
+               page: [innerWidth, innerHeight] };
+    })()`;
     const cancelled = await tab.eval(`(async () => {
       const s = window.soar;
       const before = { kind: s.renderer.rendererKind, azimuth: s.sunAzimuth,
@@ -138,6 +158,7 @@ try {
       if (s.renderer.rendererKind !== "glimpse" || s.ui.panel !== "witnessSun") {
         throw new Error("the sun screen did not open with glimpse drawing");
       }
+      window.__firstScreen = ${SCREEN_NOW};
       s.setSun({ azimuth: ${az}, elevation: ${el} });
       const running = s.computeSunLighting();
       for (;;) {
@@ -147,6 +168,7 @@ try {
         if (c.stage === "Computing photon density" && c.share >= ${CANCEL_AT}) break;
         await new Promise((ok) => setTimeout(ok, 50));
       }
+      window.__computingScreen = ${SCREEN_NOW};
       const share = s.sunScreen.computing.share;
       s.ui.open("main");                      // leaving the screen cancels
       await running;
@@ -163,6 +185,18 @@ try {
     })()`, 900000);
     console.log(`sun screen: cancelled at ${(100 * cancelled).toFixed(0)}% of the ` +
                 "photons; the sun and the lighting were put back");
+    const first = await tab.eval(`window.__firstScreen`);
+    const computing = await tab.eval(`window.__computingScreen`);
+    const covers = (b) => ((b.box[2] - b.box[0]) / b.page[0] * 100).toFixed(0);
+    console.log(`sun screen: panel at ${JSON.stringify(first.box)} of ` +
+                `${first.page.join("x")} (${covers(first)}% of the width), and at ` +
+                `${JSON.stringify(computing.box)} computing (${covers(computing)}%)`);
+    console.log(`sun screen: before any computation the Compute line says ` +
+                `"${first.note}"`);
+    if (/about/.test(first.note ?? "about")) {
+      console.log("the Compute line says a time before one is known");
+      await done(1);
+    }
     const made = await tab.eval(`(async () => {
       const s = window.soar;
       s.openSunScreen();
@@ -175,16 +209,25 @@ try {
       if (!s.renderer.witnessActive || w.sunAzimuth !== ${az} || w.sunElevation !== ${el}) {
         throw new Error("witness is not drawing with the new lighting");
       }
+      // The next sun's Compute line, now that this machine's time is known.
+      s.openSunScreen();
+      const next = ${SCREEN_NOW}.note;
+      s.ui.open("main");
       s.resume({ capture: false });
       const L = s.lastLighting;
       return { seconds, walk: L.walkSeconds, photons: L.photons,
                cut: L.stats.cut, violations: L.stats.violations,
-               dispatches: L.stats.dispatches };
+               dispatches: L.stats.dispatches, next };
     })()`, 1800000);
     console.log(`sun screen: photon density for the sun at ${az}, ${el} ` +
                 `(${made.photons.toLocaleString("en-US")} photons, ${made.cut} cut ` +
                 `short, ${made.dispatches} dispatches): the walk ${made.walk.toFixed(1)} s, ` +
                 `${made.seconds.toFixed(1)} s until witness drew with it`);
+    console.log(`sun screen: after it the Compute line says "${made.next}"`);
+    if (!/about/.test(made.next ?? "")) {
+      console.log("the Compute line does not say the wait after a computation");
+      await done(1);
+    }
   }
   if (cameraAt) {
     const [x, y, z, az, el] = cameraAt;

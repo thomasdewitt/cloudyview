@@ -778,6 +778,12 @@ export const QUALITY_TIERS_CHEAPEST_FIRST = ["minimal", "low", "medium", "high"]
 // starting tier before Renderer.init compiles anything); this is the answer
 // when there is no measurement, which is what the offline capture paths want.
 export const DEFAULT_QUALITY_TIER = "high";
+// The tier auto quality gives witness, unmeasured. The probe and the governor
+// judge a tier by glimpse's frame budget, and witness's tiers are not yet
+// spaced by their cost: on an RTX 5080 the probe left witness at Minimal at
+// congestus's opening view. Until they are, witness starts here and the
+// viewer is told so; a tier picked by hand is witness's as it is glimpse's.
+export const WITNESS_AUTO_TIER = "high";
 // The floor is minimal's flight scale. Only two
 // things read it: renderTargetSize's validation, and the Quality panel's
 // slider bounds (whose step is 0.025 so that both ends stay reachable). The

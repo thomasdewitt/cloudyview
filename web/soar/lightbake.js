@@ -18,8 +18,9 @@
 // is integer addition, so none of these moves a count.
 //
 // The browser's bake is witness's: the field in the air (atmosphere.Air
-// with one relative humidity), over a black floor. The Python host's sky
-// table and its test of the unscattered beam are not here.
+// with one relative humidity), over a black floor or the path tracer's sea
+// (windSpeed). The Python host's sky table and its test of the unscattered
+// beam are not here.
 //
 // A signal stops it after the batch in flight; the bake then throws, since
 // a light with fewer rounds than asked is not the light asked for.
@@ -33,7 +34,8 @@ import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
          heightTableTexture, uneven } from "./levels.js";
 import { DEFAULT_OCEAN_REFLECTANCE, UNIFORM_NBYTES } from "./constants.js";
-import { BUDGET_S, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE, phaseBufferOf,
+import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
+         WIND_RANGE_M_S, phaseBufferOf,
          loadTransportSources } from "./pathtracer.js";
 import { airNumbers } from "./behold.js";
 
@@ -139,6 +141,24 @@ export function witnessAir({ hazeDry, relativeHumidity }) {
            haze: n.haze_most, haze_height: n.haze_height,
            haze_albedo: [...n.haze_albedo], haze_g: n.haze_g,
            haze_dry: hazeDry, relative_humidity: relativeHumidity };
+}
+
+/** What a floor is called: null black, else the sea's wind (m/s). */
+function floorName(windSpeed) {
+  return windSpeed === null ? "a black floor" : `the sea at ${windSpeed} m/s`;
+}
+
+/**
+ * Raise unless a light made over the floor `made` (null black, else the
+ * sea's wind, m/s) may be marched over the floor `asked`: a light in air is
+ * marched only over the floor it was made over, since the sea's light is in
+ * its cloud and its air (lightbake.py BakedLight.require_floor).
+ */
+export function requireFloor(made, asked) {
+  if (made !== asked) {
+    throw new Error(`this lighting was made over ${floorName(made)}; witness ` +
+                    `here draws ${floorName(asked)}`);
+  }
 }
 
 /** Whether two airs (witnessAir's) are the same, to the bit. */
@@ -290,13 +310,14 @@ export function levelWords(levels) {
 /**
  * The shader's LbParams for a bake in air, but for the words each round
  * sets (roundParams). Every argument is a plain number or array, as
- * LightBaker.bake computes them.
+ * LightBaker.bake computes them. `windSpeed` (m/s) makes the floor the sea,
+ * as the march's params take it; null leaves it black.
  */
 export function bakeParams({
   cellDims, cellSize, cells, cellVoxels, sunIrradiance, liquidCoalbedo,
   iceCoalbedo, hasIce, seed, weightRoulette, sunHalfAngleDeg, skyArea,
   sunArea, air, margin, period, domainLo, levelDz, levels, gridCell,
-  gridDims,
+  gridDims, windSpeed = null,
 }) {
   const e = Array.from(sunIrradiance);
   const eRef = dot3(e, LUM);
@@ -332,6 +353,10 @@ export function bakeParams({
   p.set(gridCell, 52);
   ints[55] = levelWords(levels);
   ints.set(gridDims, 56);
+  if (windSpeed !== null) {
+    ints[30] = 1;
+    p[31] = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
+  }
   return p;
 }
 
@@ -849,6 +874,10 @@ export class LightBaker {
    *   sunIrradiance (SUN_IRRADIANCE), levelDz, levels, gridM, photons,
    *     rounds, seed, weightRoulette, sunHalfAngleDeg — as lightbake.py's
    *     bake;
+   *   windSpeed — null for a black floor, else the sea at this wind (m/s at
+   *     12.5 m, WIND_RANGE_M_S), the march's to draw at the same wind
+   *     (BakedLight.requireFloor); the field must hold the wave tile
+   *     (FieldOnDevice.setSea);
    *   lanes — photons in flight at once (DEFAULT_LANES; fewer where the
    *     device's buffers are smaller): changes no photon;
    *   budgetS — a batch's time on the GPU (pathtracer.js's BUDGET_S);
@@ -862,7 +891,7 @@ export class LightBaker {
       gridM = GRID_M, photons = DEFAULT_PHOTONS, rounds = DEFAULT_ROUNDS,
       seed = 0, weightRoulette = 0.1, sunHalfAngleDeg = SUN_HALF_ANGLE_DEG,
       lanes: lanesWanted = DEFAULT_LANES, budgetS = BUDGET_S,
-      onProgress = null, signal = null,
+      windSpeed = null, onProgress = null, signal = null,
     } = opts;
     const f = this.field;
     const d = this.device;
@@ -879,6 +908,13 @@ export class LightBaker {
     }
     if (!(sunElevation > 0)) {
       throw new Error("with air the sun must be above the horizon");
+    }
+    if (windSpeed !== null) {
+      const [lo, hi] = WIND_RANGE_M_S;
+      if (!(windSpeed >= lo && windSpeed <= hi)) {
+        throw new Error(`the sea needs a wind speed from ${lo.toFixed(2)} to ` +
+                        `${hi} m/s (WIND_RANGE_M_S); got ${windSpeed}`);
+      }
     }
     let margin;
     if (f.periodic) {
@@ -943,10 +979,10 @@ export class LightBaker {
       weightRoulette, sunHalfAngleDeg, skyArea: col.skyArea,
       sunArea: col.sunArea, air, margin, period: col.period,
       domainLo: col.domainLo, levelDz, levels, gridCell: col.gridCell,
-      gridDims: col.gridDims,
+      gridDims: col.gridDims, windSpeed,
     });
     const uniforms = f.writeUniforms(sunAzimuth, sunElevation);
-    const scene = f.sceneGroup();
+    const scene = f.sceneGroup(null, f.uniformBuf, { sea: windSpeed !== null });
     const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
 
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
@@ -1170,7 +1206,7 @@ export class LightBaker {
         photons: { sun: photons },
         stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
                  leaving: prof.leaving, steps },
-        air: { ...air }, margin, levelDz, profile: prof.profile,
+        air: { ...air }, windSpeed, margin, levelDz, profile: prof.profile,
         profileSe: prof.profileSe, profileRadiance: prof.profileRadiance,
         airGrid: grid, airGridSe: gridSe, airGridDims: [...col.gridDims],
         airGridCell: [...col.gridCell], airGridLo: [...col.domainLo],
@@ -1217,6 +1253,13 @@ export class BakedLight {
       throw new Error(`this lighting was made in other air: ` +
                       `${JSON.stringify(this.air)}; asked for ${JSON.stringify(air)}`);
     }
+  }
+
+  /** Raise unless a march over the floor `windSpeed` (null black, else
+   *  the sea's wind) may read this light: only the floor it was made over
+   *  (lightbake.py require_floor). */
+  requireFloor(windSpeed) {
+    requireFloor(this.windSpeed, windSpeed);
   }
 
   /** The sun's flux (there is no sky table in the browser). */

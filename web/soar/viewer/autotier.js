@@ -25,14 +25,44 @@ export const autotier = {
     return K.QUALITY_TIERS_CHEAPEST_FIRST[0];
   },
 
-  /** Arm the probe for a freshly loaded field, unless the user opted out. */
+  /**
+   * Arm the probe for a freshly loaded field or a renderer just chosen,
+   * unless the user opted out. The walk starts from the floor, so the
+   * renderer is put there first: the probe's samples are of the tier it
+   * names. witness is not probed (K.WITNESS_AUTO_TIER).
+   */
   _beginAutoTier() {
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
     this._confirmed = false;
     this._governor = null;
     if (!this._autoTier) { this._probe = null; return; }
-    this._armProbe(K.QUALITY_TIERS_CHEAPEST_FIRST[0]);
+    if (this.renderer.witnessActive) {
+      this._probe = null;
+      this._witnessAutoTier();
+      return;
+    }
+    const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
+    if (this.renderer.qualityTier !== floor) this.renderer.setQualityTier(floor);
+    this._armProbe(floor);
+  },
+
+  /** witness at K.WITNESS_AUTO_TIER, unmeasured, and said so: neither the
+   *  probe nor the governor runs while witness draws. */
+  _witnessAutoTier() {
+    const tier = K.WITNESS_AUTO_TIER;
+    this.qualityTier = tier;
+    this.renderer.setQualityTier(tier);
+    this._applyTierDefaults(tier);
+    console.info(`soar: auto quality gives witness ${tier}, unmeasured`);
+    this._announceAutoTier(this._witnessTierLine());
+  },
+
+  /** What auto quality says of witness's tier; G's own line repeats it,
+   *  since it replaces the toast this put up. */
+  _witnessTierLine() {
+    return `witness starts at ${this._tierLabel(K.WITNESS_AUTO_TIER)}; its tiers ` +
+           "are not measured yet — change any time in the menu";
   },
 
   _armProbe(tier) {

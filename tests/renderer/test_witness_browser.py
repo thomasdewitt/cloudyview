@@ -78,12 +78,22 @@ def cases():
         views=[dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2)),
                dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
-                    size=(32, 32), march=dict(sub=1, near_voxels=0.0)),
-               # The sea, looking down toward the sun's glint past the cloud.
-               dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
-                    size=(48, 32), march=dict(seed=7, wind_speed=5.0))]))
+                    size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
+    # The same field lit over the sea, whose light reaches the cloud and the
+    # air, and drawn over it: the sea's glint past the cloud, and the cloud.
+    out.append(dict(
+        label="open, over the sea", periodic=False, shape=shape, bmin=bmin,
+        bmax=bmax, z_levels=None, sigma=clouds(shape, 1), ice=None,
+        air=(4e-5, 0.7), sun=sun,
+        bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
+                  photons=1 << 20, rounds=4, seed=3, wind_speed=5.0),
+        browser={},
+        views=[dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
+                    size=(48, 32), march=dict(seed=7, wind_speed=5.0)),
+               dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
+                    size=(48, 32), march=dict(seed=2, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
-    # with ice, and few lanes, so that the lanes are packed.
+    # with ice, and few lanes, so that the lanes are packed; over the sea.
     shape = (32, 32, 24)
     z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
     bottom = z[0] - 0.5 * (z[1] - z[0])
@@ -96,10 +106,12 @@ def cases():
         sigma=clouds(shape, 4),
         ice=rng.uniform(0.0, 1.0, shape).astype(np.float32),
         air=(3e-5, 0.9), sun=(250.0, 45.0),
-        bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192),
+        bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192,
+                  wind_speed=9.0),
         browser=dict(lanes=8192),
         views=[dict(camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0),
-                    size=(40, 40), march=dict(seed=5, step_voxels=0.25)),
+                    size=(40, 40),
+                    march=dict(seed=5, step_voxels=0.25, wind_speed=9.0)),
                dict(camera=([1600.0, 1600.0, 3000.0], 250.0, -40.0, 70.0),
                     size=(32, 32), march=dict(seed=9, wind_speed=9.0))]))
     return out
@@ -114,7 +126,7 @@ def words(text, dtype=np.uint32):
 
 
 def browser_case(c, light_file=None) -> dict:
-    bake = {k: v for k, v in c["bake"].items() if k != "lanes"}
+    bake = {CAMEL.get(k, k): v for k, v in c["bake"].items() if k != "lanes"}
     bake.update(c["browser"])
     bake.update(sunAzimuth=c["sun"][0], sunElevation=c["sun"][1],
                 hazeDry=c["air"][0], relativeHumidity=c["air"][1])
@@ -242,6 +254,7 @@ def test_the_lights_agree(both, label):
     assert b["progress"]["rising"]
     assert b["progress"]["last"] == b["progress"]["total"]
     assert b["air"] == light.air
+    assert b["windSpeed"] == light.wind_speed
     assert tuple(b["airGridDims"]) == light.air_grid.shape[:3]
     assert tuple(b["airGridCell"]) == light.air_grid_cell
     assert tuple(b["airGridLo"]) == light.air_grid_lo
@@ -305,9 +318,10 @@ def test_a_light_from_a_file_is_drawn_the_same(both, label):
     """Python's light written to a file (lightfile.py) and read in the
     browser (lightfile.js) holds what the browser's own light holds, to the
     byte, and draws Python's pictures to the bit."""
-    c, (_, _, _, _, _, views), b = both[label]
+    c, (_, _, light, _, _, views), b = both[label]
     assert b["fileSame"] == {"flux": True, "j": True, "grid": True,
                              "profile": True}
+    assert b["fileFloor"] == lightfile.floor_of(light) == b["floor"]
     for ours, theirs in zip(views, b["fileViews"]):
         h, w = ours.radiance.shape[:2]
         np.testing.assert_array_equal(

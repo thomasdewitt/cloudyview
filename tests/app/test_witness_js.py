@@ -230,9 +230,10 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
 
 
 @pytest.mark.parametrize("ice", [False, True])
-def test_the_bake_parameters_are_pythons(ice):
+@pytest.mark.parametrize("wind_speed", [None, 5.0, 11.25])
+def test_the_bake_parameters_are_pythons(ice, wind_speed):
     """bakeParams and roundParams against lightbake.bake_params and
-    round_params, word for word."""
+    round_params, word for word: over a black floor and over the sea."""
     air = {"desc": AIR_DESC, "margin": 4321.5, "period": [25600.0, 12800.0],
            "domain_lo": [-500.25, 250.75], "level_dz": 125.0, "levels": 97,
            "grid_cell": [312.5, 287.5], "grid_dims": [23, 19, 31]}
@@ -243,7 +244,7 @@ def test_the_bake_parameters_are_pythons(ice):
         ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None, has_ice=ice,
         seed=4242, band0_only=False, weight_roulette=0.125,
         sun_half_angle_deg=0.2665, sky_area=6.5536e8, sun_area=7.1e8,
-        air=air)
+        air=air, wind_speed=wind_speed)
     rounds = {k: lb.round_params(base, source=k, per_round=1 << 20,
                                  first=3 << 20, unit=3.5e-6,
                                  level_unit=1.25e-7, grid_unit=6.0e-8)
@@ -263,7 +264,8 @@ def test_the_bake_parameters_are_pythons(ice):
         "skyArea": 6.5536e8, "sunArea": 7.1e8, "air": AIR_DESC,
         "margin": 4321.5, "period": [25600.0, 12800.0],
         "domainLo": [-500.25, 250.75], "levelDz": 125.0, "levels": 97,
-        "gridCell": [312.5, 287.5], "gridDims": [23, 19, 31]},
+        "gridCell": [312.5, 287.5], "gridDims": [23, 19, 31],
+        "windSpeed": wind_speed},
         "sources": list(range(len(lb.SOURCES))),
         "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
                   "levelUnit": 1.25e-7, "gridUnit": 6.0e-8}})
@@ -455,9 +457,10 @@ def test_the_cap_toward_the_sun_is_pythons(name, periodic):
                    for s in (0.5, 0.25, 1.0)]
 
 
-def stand_in_light(*, periodic=False, ice=True):
+def stand_in_light(*, periodic=False, ice=True, wind_speed=None):
     """A BakedLight of random numbers in air, as a bake would give one: for
-    the file's tests, which need no GPU."""
+    the file's tests, which need no GPU. Over a black floor, or the sea at
+    `wind_speed`."""
     from cloudyview.soar.lightbake import BakedLight
     rng = np.random.default_rng(5)
     cells, levels, grid = (5, 4, 3), 7, (6, 5, 9)
@@ -480,7 +483,8 @@ def stand_in_light(*, periodic=False, ice=True):
                                                   lb.PHI_BINS, 3)),
         air_grid=rng.uniform(0.0, 1500.0, (*grid, 3)).astype(np.float32),
         air_grid_se=np.zeros(grid, np.float32),
-        air_grid_cell=(1000.0, 1000.0), air_grid_lo=(-1500.0, -1505.0))
+        air_grid_cell=(1000.0, 1000.0), air_grid_lo=(-1500.0, -1505.0),
+        wind_speed=wind_speed)
 
 
 DEMO = {"id": "stand-in",
@@ -491,9 +495,12 @@ DEMO = {"id": "stand-in",
                 "bytes_uncompressed": 20 * 16 * 12, "crc32": 12345}}
 
 
-def test_a_light_file_reads_back_in_both_hosts(tmp_path):
+@pytest.mark.parametrize("wind_speed", [None, 5.0])
+def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
+    """The arrays to the bit, and what the light was made for, its floor
+    among it."""
     from cloudyview.soar import lightfile
-    light = stand_in_light()
+    light = stand_in_light(wind_speed=wind_speed)
     block = lightfile.write_light(tmp_path / "light.bin.gz", light, demo=DEMO)
     packed = (tmp_path / "light.bin.gz").read_bytes()
     assert block["bytes"] == len(packed)
@@ -526,7 +533,10 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path):
     assert rest["levels"] == light.profile.shape[0]
     assert rest["airGridDims"] == list(light.air_grid.shape[:3])
     assert rest["air"] == light.air
-    assert rest["floor"] == {"kind": "black"}
+    assert rest["floor"] == ({"kind": "black"} if wind_speed is None else
+                             {"kind": "sea", "wind_speed": wind_speed})
+    assert header["floor"] == rest["floor"]
+    assert (rest["photons"], rest["rounds"], rest["seed"]) == (1 << 20, 8, 3)
     assert rest["hasIce"] is True
     assert rest["demo"] == DEMO
 
@@ -687,18 +697,27 @@ def test_a_new_sun_is_lit_as_the_case_was():
                                   catch (e) { return `refused: ${e.message}`; } };
         const sun = { azimuth: 250.0, elevation: 30.0 };
         const off = { ...INPUT.like, air: { ...INPUT.like.air, haze: 1e-4 } };
+        const sea = S.witnessWind("sea");
         console.log(JSON.stringify({
-          like: tried({ sun, periodic: true, bmax: INPUT.bmax, like: INPUT.like }),
-          open: tried({ sun, periodic: false, bmax: INPUT.bmax, like: INPUT.like }),
-          none: tried({ sun, periodic: true, bmax: INPUT.bmax }),
+          like: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                        like: INPUT.like }),
+          open: tried({ sun, periodic: false, bmax: INPUT.bmax, windSpeed: sea,
+                        like: INPUT.like }),
+          none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null }),
           low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
-                       bmax: INPUT.bmax }),
-          off: tried({ sun, periodic: true, bmax: INPUT.bmax, like: off }),
+                       bmax: INPUT.bmax, windSpeed: sea }),
+          off: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                       like: off }),
+          floorless: tried({ sun, periodic: true, bmax: INPUT.bmax }),
         }));
     """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
           "bmax": bmax})
     r = got["like"]
     assert (r["sunAzimuth"], r["sunElevation"]) == (250.0, 30.0)
+    # Over the floor witness draws: the sea at behold's default wind.
+    assert r["windSpeed"] == cv_scene.DEFAULT_WIND_SPEED
+    assert got["none"]["windSpeed"] is None
+    assert got["floorless"].startswith("refused") and "floor" in got["floorless"]
     assert r["air"] == like_air
     assert r["margin"] == 0.0
     for key in ("levelDz", "levels", "photons", "rounds", "seed", "sunIrradiance"):
@@ -716,3 +735,36 @@ def test_a_new_sun_is_lit_as_the_case_was():
     assert n["sunIrradiance"] == list(SUN_IRRADIANCE)
     assert got["low"].startswith("refused") and "horizon" in got["low"]
     assert got["off"].startswith("refused") and "air" in got["off"]
+
+
+def test_a_lighting_is_drawn_only_over_its_own_floor():
+    """lightbake.js requireFloor, BakedLight.require_floor's twin: a black
+    floor's lighting over black, the sea's over the sea at its own wind, and
+    nothing else; a floor the file names but witness does not know is
+    refused when it is read (lightmarch.js floorWind)."""
+    got = run_node("""
+        const tried = (f) => { try { f(); return "drawn"; }
+                               catch (e) { return `refused: ${e.message}`; } };
+        console.log(JSON.stringify({
+          black: tried(() => LB.requireFloor(null, null)),
+          sea: tried(() => LB.requireFloor(5.0, 5.0)),
+          blackUnderSea: tried(() => LB.requireFloor(null, 5.0)),
+          seaUnderBlack: tried(() => LB.requireFloor(5.0, null)),
+          otherWind: tried(() => LB.requireFloor(5.0, 9.0)),
+          winds: [LM.floorWind({ kind: "black" }),
+                  LM.floorWind({ kind: "sea", wind_speed: 5.0 })],
+          land: tried(() => LM.floorWind({ kind: "land" })),
+          floorOf: [LM.floorOf(null), LM.floorOf(5.0)],
+        }));
+    """, {})
+    assert got["black"] == got["sea"] == "drawn"
+    assert got["blackUnderSea"] == ("refused: this lighting was made over a "
+                                    "black floor; witness here draws the sea "
+                                    "at 5 m/s")
+    assert got["seaUnderBlack"].startswith("refused") and "black" in got["seaUnderBlack"]
+    assert got["otherWind"].startswith("refused") and "9 m/s" in got["otherWind"]
+    assert got["winds"] == [None, 5.0]
+    assert got["land"].startswith("refused") and "land" in got["land"]
+    # lightfile.floor_of's two shapes.
+    assert got["floorOf"] == [{"kind": "black"},
+                              {"kind": "sea", "wind_speed": 5.0}]

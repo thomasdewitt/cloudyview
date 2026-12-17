@@ -13,16 +13,19 @@
 // photon density of the same walk as lightbake.py's, in the page.
 //
 // The floor is the sea, the path tracer's, in a wind of behold's default
-// speed; or black, for tests (WITNESS_FLOORS). The light itself is made over
-// a black floor, so the sea's light does not reach the clouds. There is no
-// land: the night city stays glimpse's.
+// speed; or black, for tests (WITNESS_FLOORS). A lighting is drawn only over
+// the floor it was made over, since the sea's light is in its cloud and its
+// air: one made over a black floor is refused where the sea is drawn, and
+// the sun screen computes over the floor drawn. There is no land: the night
+// city stays glimpse's.
 
 "use strict";
 
 import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
-         LightBaker, loadWitnessSources, sameAir, witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, TAU_DIVISOR, marchLightOf } from "./lightmarch.js";
+         LightBaker, loadWitnessSources, requireFloor, sameAir,
+         witnessAir } from "./lightbake.js";
+import { CAPPED, LightMarcher, TAU_DIVISOR, floorWind, marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
@@ -33,6 +36,16 @@ export const CAPPED_CHECK_FRAMES = 120;
 
 /** What witness's march draws below the field: the sea, or black. */
 export const WITNESS_FLOORS = ["sea", "black"];
+
+/** The wind of the floor witness draws (WITNESS_FLOORS): the sea's at
+ *  behold's default speed (m/s), or null for black. */
+export function witnessWind(floor) {
+  if (!WITNESS_FLOORS.includes(floor)) {
+    throw new Error(`witness's floor is one of ${WITNESS_FLOORS.join(", ")}; ` +
+                    `got ${floor}`);
+  }
+  return floor === "sea" ? DEFAULT_WIND_SPEED : null;
+}
 
 /** Why witness cannot draw `scene`, or null when it can. */
 export function witnessProblem(scene) {
@@ -57,9 +70,13 @@ const PHASE = new URL("./phase/default.json", import.meta.url).href;
  * behold's air and lightbake.js's defaults. The clear air about an untiled
  * field (`periodic` false, the box's top `bmax[2]`) follows the sun, as
  * cloudyview.witness's bake_volume sets it: as far as the box's top casts
- * its shadow.
+ * its shadow. The floor is the one witness draws, `windSpeed`
+ * (witnessWind's: null black, else the sea's wind).
  */
-export function lightingRecipe({ sun, periodic, bmax, like = null }) {
+export function lightingRecipe({ sun, periodic, bmax, windSpeed, like = null }) {
+  if (windSpeed === undefined) {
+    throw new Error("a lighting is made over the floor witness draws: give windSpeed");
+  }
   if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
     throw new Error("witness's photon density needs the sun above the horizon; " +
                     `got elevation ${sun.elevation} deg`);
@@ -87,6 +104,7 @@ export function lightingRecipe({ sun, periodic, bmax, like = null }) {
     rounds: like ? like.rounds : DEFAULT_ROUNDS,
     seed: like ? like.seed : 0,
     sunIrradiance: like ? [...like.sunIrradiance] : [...SUN_IRRADIANCE],
+    windSpeed,
   };
 }
 
@@ -106,10 +124,15 @@ export async function computeLighting(device, scene, recipe,
   if (hasIce && !scene.iceTexture) {
     throw new Error("this case has an ice fraction, and it has not been read");
   }
+  if (recipe.windSpeed !== null && !scene.oceanView) {
+    throw new Error("the lighting is made over the sea, and the scene holds no " +
+                    "wave tile");
+  }
   const field = new FieldOnDevice(device, {
     volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
     bmax: scene.bmax, periodic, zLevels: scene.zLevels,
     iceView: hasIce ? scene.iceView : null });
+  if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
   let baker = null;
   try {
     const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
@@ -146,10 +169,9 @@ export class WitnessScreen {
   static async create(device, scene, light, { periodic, floor = "sea" }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
-    if (!WITNESS_FLOORS.includes(floor)) {
-      throw new Error(`witness's floor is one of ${WITNESS_FLOORS.join(", ")}; ` +
-                      `got ${floor}`);
-    }
+    const windSpeed = witnessWind(floor);
+    // Before anything is built: a lighting made over another floor.
+    requireFloor(floorWind(light.floor), windSpeed);
     if (floor === "sea" && !scene.oceanView) {
       throw new Error("the floor is the sea, and the scene holds no wave tile");
     }
@@ -166,7 +188,7 @@ export class WitnessScreen {
       bmax: scene.bmax, periodic, zLevels: scene.zLevels,
       iceView: light.hasIce ? scene.iceView : null });
     w.floor = floor;
-    w.windSpeed = floor === "sea" ? DEFAULT_WIND_SPEED : null;
+    w.windSpeed = windSpeed;
     if (floor === "sea") w.field.setSea(scene.oceanView);
     try {
       const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),

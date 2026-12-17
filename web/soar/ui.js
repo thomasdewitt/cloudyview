@@ -117,8 +117,12 @@ function sliderRow(label, { min, max, step, value, format, onInput }) {
 // edge instead of the centre — anything where one would want to SEE the view
 // while the panel is up. Navigation and questions stay
 // centred.
-const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track",
-                               ...SUN_SCREEN_PANELS]);
+const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track"]);
+// The sun screen is aimed by the picture, the clouds' shadows and the light
+// on them, and is taller than the bottom dock leaves the picture room for:
+// it docks narrow to the right edge (the minimap is at the top left), in
+// both its states.
+const SIDE_PANELS = new Set(SUN_SCREEN_PANELS);
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,
@@ -457,6 +461,7 @@ export class UI {
     // the picture stays visible while it is being tuned — a centred box
     // sits exactly on top of the thing the sliders move.
     this.menu.classList.toggle("dock-bottom", DOCKED_PANELS.has(name));
+    this.menu.classList.toggle("dock-side", SIDE_PANELS.has(name));
     // The pause menu is two columns; every other centred panel is one.
     this.menu.classList.toggle("wide", name === "main");
     this._syncQualityPreview();
@@ -953,7 +958,7 @@ export class UI {
     m.append(this._header("witness", "Change the sun"));
     m.append(el("div", "row note",
                 "The picture is glimpse's, to aim the sun by. witness's light " +
-                "is the photon density computed for the sun you choose."));
+                "is the photon density for the sun you choose."));
     if (s?.error) m.append(el("div", "row note", `Not done: ${s.error}`));
     const lightings = app.sceneLightings;
     if (lightings.length) {
@@ -975,8 +980,12 @@ export class UI {
     } catch (err) {
       why = err.message;
     }
+    // The wait is said once this case has been computed here: before that
+    // this machine's time per photon is not known.
+    const wait = recipe ? app.sunScreenWait(recipe) : null;
     m.append(item("Compute photon density for this sun",
-                  recipe ? `${recipe.photons.toLocaleString("en-US")} photons`
+                  recipe ? `${recipe.photons.toLocaleString("en-US")} photons` +
+                           (wait ? `, ${wait}` : "")
                          : why,
                   () => app.computeSunLighting()));
     m.append(el("div", "divider"));

@@ -13,7 +13,8 @@
 
 "use strict";
 
-import { computeLighting, lightingRecipe } from "../witnessscreen.js";
+import { computeLighting, lightingRecipe, witnessWind } from "../witnessscreen.js";
+import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
 export const SUN_SCREEN_PANELS = Object.freeze(["witnessSun", "witnessComputing"]);
@@ -46,13 +47,25 @@ export const sunscreen = {
     else this.pause("witnessSun");
   },
 
+  /** About how long computing `recipe` takes on this machine, in words, or
+   *  null before a computation for this case has said how long one takes
+   *  here. Scaled by the photons from the last, whole wait included. */
+  sunScreenWait(recipe) {
+    const perPhoton = this.scene?.lightingSecondsPerPhoton;
+    if (!perPhoton) return null;
+    const s = perPhoton * recipe.photons;
+    return s < 90 ? `about ${Math.max(1, Math.round(s))} s`
+                  : `about ${Math.round(s / 60)} min`;
+  },
+
   /** What the screen would compute for the sun as it is now
-   *  (lightingRecipe): like the lighting held, where there is one. Throws
-   *  for a sun it cannot light. */
+   *  (lightingRecipe): over the floor witness draws, like the lighting
+   *  held where there is one. Throws for a sun it cannot light. */
   sunScreenRecipe() {
     return lightingRecipe({
       sun: { azimuth: this.sunAzimuth, elevation: this.sunElevation },
       periodic: this.renderer.periodic, bmax: this.scene.bmax,
+      windSpeed: witnessWind(wantedWitnessFloor()),
       like: this.renderer.witness?.light ?? null });
   },
 
@@ -141,6 +154,9 @@ export const sunscreen = {
         await this.readIceFraction(scene, (message, share) => progress(message, share));
       }
       abort.signal.throwIfAborted();
+      // The wait from here on is the one a next sun for this case waits:
+      // the ice is read once.
+      const t1 = performance.now();
       progress("Computing photon density", 0);
       const made = await computeLighting(this.device, scene, recipe, {
         periodic: this.renderer.periodic, signal: abort.signal,
@@ -156,6 +172,10 @@ export const sunscreen = {
         sun: { azimuth: recipe.sunAzimuth, elevation: recipe.sunElevation },
         photons: recipe.photons, walkSeconds: made.seconds,
         seconds: (performance.now() - t0) / 1000, stats: made.stats };
+      // What the next sun's wait will be about (sunScreenWait). Kept on the
+      // case, not the viewer: a photon's walk costs what the case's cloud
+      // makes it, and the grid's fixed part is the case's size.
+      scene.lightingSecondsPerPhoton = (performance.now() - t1) / 1000 / recipe.photons;
       const held = screen;
       screen = null;
       await this._leaveSunScreenWith(held);
