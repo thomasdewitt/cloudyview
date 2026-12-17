@@ -10,7 +10,9 @@ even (witness._field_level; nothing is resampled), the droplets' and the
 ice's phase functions (scattering.liquid, scattering.ice), the tracer's
 forward peak as behold takes it. The air is behold's default haze (H_d
 5e-5 m^-1) at one relative humidity, 0.8 unless --rh says otherwise. Both
-renders have no sea and a black floor, and the sun's irradiance is 1. A
+renders have a black floor, or with --wind (m/s) the sea in both (the
+march's alone: witness's bake keeps its floor black), and the sun's
+irradiance is 1. A
 demo that tiles is tiled in both; an open one has, in witness's bake, a
 clear margin about it (--margin, by default the box's top over the tangent
 of the sun's elevation). witness's bake keeps the air's flux on a grid of
@@ -33,6 +35,11 @@ is three standard errors clear of zero. The tracer's noise is said beside
 them: each kind's standard
 error of the sum in luminance, the median per pixel, and the correlation
 that noise alone would leave between the tracer and the truth.
+
+--march-seeds K renders each view K more times with other seeds (the
+first grid), for the march's own scatter: per kind, the median over pixels
+of a pixel's standard deviation over the K + 1 renders as a fraction of its
+mean, and the same for the kind's sum.
 
 --main is the checkout whose data/demos holds the fields (not in git).
 --tracer reads the tracer's pictures from an earlier run's directory.
@@ -262,6 +269,9 @@ def main():
     ap.add_argument("--tracer", type=Path, default=None,
                     help="an earlier run's directory: its tracer_VIEW.npz")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--wind", type=float, default=None,
+                    help="m/s: the floor is the sea, in both")
+    ap.add_argument("--march-seeds", type=int, default=0)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -294,7 +304,7 @@ def main():
     print(f"{args.demo}: field {sigma.shape}, "
           f"{'tiled' if periodic else 'open'}, box {bmin} .. {bmax}, sun "
           f"{sun['azimuth']} / {sun['elevation']}", flush=True)
-    out = {"demo": args.demo, "periodic": periodic,
+    out = {"demo": args.demo, "periodic": periodic, "wind": args.wind,
            "air": {"haze_dry": args.haze, "relative_humidity": args.rh},
            "views": {name: {"size": list(v.output_size),
                             "camera": list(v.camera_position),
@@ -318,10 +328,10 @@ def main():
             pt.set_phase(liquid, ice, peak_share=scattering.PEAK_SHARE)
             state = SceneState(bmin=bmin, bmax=bmax, dt_view=step,
                                dt_light=step, periodic=periodic,
-                               ocean_enabled=False)
+                               ocean_enabled=args.wind is not None)
         t0 = time.perf_counter()
         r = pt.render(state, view, spp=args.spp, air=air, sun_irradiance=E,
-                      seed=args.seed)
+                      seed=args.seed, wind_speed=args.wind)
         wall = time.perf_counter() - t0
         if not r.complete or r.violations:
             raise SystemExit(f"the tracer did not finish cleanly: "
@@ -368,7 +378,7 @@ def main():
         for name, view in views.items():
             tracer, tracer_se = tracers[name]
             for with_grid in ([True] if grid_m is None else [True, False]):
-                r = march.render(view, sub=args.sub, **(
+                r = march.render(view, sub=args.sub, wind_speed=args.wind, **(
                     {} if grid_m is None else {"grid": with_grid}))
                 wit = r.radiance.astype(np.float64)
                 tag = f"{name}_{bake}" + ("" if with_grid else "_profile")
@@ -390,6 +400,34 @@ def main():
                     if masks[k].sum() > 50:
                         run["scores"][k] = score(wit, tracer, tracer_se,
                                                  masks[k])
+                if args.march_seeds and with_grid and (margin, grid_m) \
+                        == runs[0]:
+                    lum = [wit @ LUM] + [
+                        march.render(view, sub=args.sub, seed=k + 1,
+                                     wind_speed=args.wind, **(
+                                         {} if grid_m is None
+                                         else {"grid": True})).radiance
+                        @ LUM for k in range(args.march_seeds)]
+                    lum = np.stack(lum)
+                    run["march_scatter"] = {}
+                    for k in ("all", *KINDS):
+                        mask = keep if k == "all" else masks[k]
+                        if mask.sum() <= 50:
+                            continue
+                        px = lum[:, mask]
+                        mean = np.maximum(px.mean(axis=0), 1e-30)
+                        sums = px.sum(axis=1)
+                        run["march_scatter"][k] = {
+                            "pixel_rel_sd_median": float(np.median(
+                                px.std(axis=0, ddof=1) / mean)),
+                            "sum_rel_sd": float(sums.std(ddof=1)
+                                                / sums.mean())}
+                    print("    march scatter over " + str(args.march_seeds + 1)
+                          + " seeds: " + "; ".join(
+                              f"{k} {v['pixel_rel_sd_median']:.4f} a pixel, "
+                              f"{v['sum_rel_sd']:.5f} in sum"
+                              for k, v in run["march_scatter"].items()),
+                          flush=True)
                 out["runs"][tag] = run
                 print(f"  {tag}: march {r.seconds:.2f} s", flush=True)
                 for k, sc in run["scores"].items():
