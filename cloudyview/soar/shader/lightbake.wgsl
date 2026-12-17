@@ -20,9 +20,9 @@
 // the box's face). A cell holds the majorant of the field over it (the most
 // of its voxels and one voxel beyond on each side, which bounds every
 // trilinear read inside it), or, empty, minus its reach: the number of cells
-// beyond it, in every direction, that are empty too. pathtracer.py's
-// brick_majorant and empty_reach say the same in numpy; lb_brick_max and the
-// lb_reach passes build it from the texture.
+// beyond it, in every direction, that are empty too. It is bricks.wgsl's
+// grid, which the host builds (bricks.BrickBuilder) with the cells as its
+// bricks.
 //
 // The walk. Free paths are sampled by delta tracking against the cell's
 // majorant. Each stretch a photon covers inside a cell adds weight times
@@ -155,9 +155,9 @@ struct LbParams {
     sky_scale: f32,
     cells: u32,
     shadow_area: f32,
-    // Voxels per cell side. The axis of an lb_reach pass. Two spares.
+    // Voxels per cell side. Three spares.
     cell_voxels: u32,
-    axis: u32,
+    spare_axis: u32,
     spare0: u32,
     spare1: u32,
     // The air (atmosphere.Air): the molecules' extinction at z = 0 per
@@ -260,7 +260,7 @@ struct LbStatus {
 
 @group(2) @binding(0) var<uniform> lb: LbParams;
 // Per cell, as the head of the file says: the majorant (m^-1), or minus the
-// empty reach. Written by lb_brick_max and lb_reach_finish.
+// empty reach (bricks.wgsl's grid).
 @group(2) @binding(1) var<storage, read_write> lb_majorant: array<f32>;
 @group(2) @binding(2) var<storage, read_write> lb_lanes: array<LbLane>;
 @group(2) @binding(3) var<storage, read_write> lb_status: LbStatus;
@@ -281,10 +281,6 @@ struct LbStatus {
 @group(2) @binding(11) var<storage, read_write> lb_sum_g: array<f32>;
 @group(2) @binding(12) var<storage, read_write> lb_sum_b: array<f32>;
 @group(2) @binding(13) var<storage, read_write> lb_sum_sq: array<f32>;
-// The reach passes' distances per cell: each pass reads the first and
-// writes the second (the host swaps the buffers between passes).
-@group(2) @binding(14) var<storage, read_write> lb_dist_in: array<u32>;
-@group(2) @binding(15) var<storage, read_write> lb_dist_out: array<u32>;
 // Where lb_pack moves the lanes still in flight.
 @group(2) @binding(16) var<storage, read_write> lb_lanes_to: array<LbLane>;
 // The air's profile (the head of the file): LB_LEVEL_COPIES copies of
@@ -298,8 +294,6 @@ const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // Dispatches of one thread per cell come in rows of this many (2^21: 32768
 // workgroups of 64, under the 65535 a dimension may have).
 const LB_ROW: u32 = 2097152u;
-// The farthest the reach passes look, in cells: empty_reach's cap.
-const LB_REACH_CAP: u32 = 32u;
 // A photon that takes this many events is ended, and counted (lb_status.cut):
 // a guard against a path that would never leave (in a tiled field, one
 // running almost level between clouds).
@@ -1153,94 +1147,5 @@ fn lb_fold(@builtin(global_invocation_id) gid: vec3<u32>,
     workgroupBarrier();
     if (li == 0u) {
         atomicMax(&lb_status.largest, atomicLoad(&lb_wg_largest));
-    }
-}
-
-// --- the majorants and the empty reach, from the texture ---------------------------
-
-// The field's voxel (x, y, z) as the texture holds it: x and y wrapped when
-// tiled, every index otherwise held to the field.
-fn lb_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
-    var v = vec3<i32>(clamp(x, 0, n.x - 1), clamp(y, 0, n.y - 1),
-                      clamp(z, 0, n.z - 1));
-    if (PERIODIC_DOMAIN) {
-        v = vec3<i32>(lb_wrap_index(x, n.x), lb_wrap_index(y, n.y), v.z);
-    }
-    return textureLoad(vol, vec3<i32>(v.z, v.y, v.x), 0).r;
-}
-
-// Each cell's majorant: the most of the field over its voxels and one voxel
-// beyond each face, times 1 + 1e-5 and one float32 step more (as
-// PathTracer.upload_volume rounds brick_majorant's), or 0 for an empty
-// cell. Also the reach passes' first distances: 0 for a cell with cloud,
-// LB_REACH_CAP + 1 for one without.
-@compute @workgroup_size(64)
-fn lb_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * LB_ROW;
-    if (gid.x >= LB_ROW || i >= lb.cells) {
-        return;
-    }
-    let c = lb_unflat(i);
-    let n = vec3<i32>(textureDimensions(vol, 0).zyx);
-    let side = i32(lb.cell_voxels);
-    let first = c * side - vec3<i32>(1);
-    let last = (c + vec3<i32>(1)) * side;
-    var most = 0.0;
-    for (var x = first.x; x <= last.x; x = x + 1) {
-        for (var y = first.y; y <= last.y; y = y + 1) {
-            for (var z = first.z; z <= last.z; z = z + 1) {
-                most = max(most, lb_voxel(x, y, z, n));
-            }
-        }
-    }
-    if (most > 0.0) {
-        most = bitcast<f32>(bitcast<u32>(most * 1.00001) + 1u);
-    }
-    lb_majorant[i] = most;
-    lb_dist_out[i] = select(LB_REACH_CAP + 1u, 0u, most > 0.0);
-}
-
-// One axis (lb.axis) of the distance to the nearest cell with cloud in
-// the chessboard metric (the most of the three axes' offsets), found one
-// axis at a time: the least, over cells along the axis, of the greater of
-// their distance so far and the offset to them. Distances past the cap are
-// held at cap + 1. Cells beyond the grid hold no cloud; when tiled, x and y
-// wrap.
-@compute @workgroup_size(64)
-fn lb_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * LB_ROW;
-    if (gid.x >= LB_ROW || i >= lb.cells) {
-        return;
-    }
-    let axis = lb.axis;
-    let c = lb_unflat(i);
-    let dims = vec3<i32>(lb.cell_dims);
-    let cap = i32(LB_REACH_CAP) + 1;
-    var best = u32(cap);
-    for (var t = -cap; t <= cap; t = t + 1) {
-        var q = c;
-        q[axis] = q[axis] + t;
-        if (q[axis] < 0 || q[axis] >= dims[axis]) {
-            if (!PERIODIC_DOMAIN || axis == 2u) {
-                continue;
-            }
-            q[axis] = lb_wrap_index(q[axis], dims[axis]);
-        }
-        best = min(best, max(lb_dist_in[lb_flat(q)], u32(abs(t))));
-    }
-    lb_dist_out[i] = best;
-}
-
-// An empty cell's value: minus its reach, the distance less one, at most the
-// cap (lb_dist_in holds the distance after the last pass).
-@compute @workgroup_size(64)
-fn lb_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * LB_ROW;
-    if (gid.x >= LB_ROW || i >= lb.cells) {
-        return;
-    }
-    if (lb_majorant[i] <= 0.0) {
-        let d = lb_dist_in[i];
-        lb_majorant[i] = -f32(min(max(d, 1u) - 1u, LB_REACH_CAP));
     }
 }

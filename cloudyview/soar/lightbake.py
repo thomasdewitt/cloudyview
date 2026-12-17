@@ -42,6 +42,7 @@ import numpy as np
 
 from .. import atmosphere, scattering
 from . import shader
+from .bricks import BrickBuilder
 from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
@@ -475,13 +476,6 @@ class LightBaker:
                 (5, {"buffer": rw}), (6, {"buffer": rw}), (10, {"buffer": rw}),
                 (11, {"buffer": rw}), (12, {"buffer": rw}),
                 (13, {"buffer": rw})),
-            "lb_brick_max": layout((0, {"buffer": uni}), (1, {"buffer": rw}),
-                                   (15, {"buffer": rw})),
-            "lb_reach": layout((0, {"buffer": uni}), (14, {"buffer": rw}),
-                               (15, {"buffer": rw})),
-            "lb_reach_finish": layout((0, {"buffer": uni}),
-                                      (1, {"buffer": rw}),
-                                      (14, {"buffer": rw})),
         }
         self.pipelines = {
             name: d.create_compute_pipeline(
@@ -504,7 +498,12 @@ class LightBaker:
         # broken in this wgpu-py).
         self._fence = d.create_buffer(size=4, usage=storage)
         self.empty_fraction = None
-        self._build_majorants()
+        # Each cell's majorant, or minus its empty reach (the head of
+        # shader/lightbake.wgsl): bricks.wgsl's grid, the cells its bricks.
+        BrickBuilder(d, periodic=f.periodic).build(
+            f.vol_tex, f.shape, self.cell_voxels,
+            majorant_buf=self.majorant_buf)
+        self._wait()
 
     # -- plumbing -----------------------------------------------------------
 
@@ -551,39 +550,6 @@ class LightBaker:
         return np.frombuffer(self.device.queue.read_buffer(buf), dtype)
 
     # -- the majorant grid --------------------------------------------------
-
-    def _build_majorants(self) -> None:
-        """Each cell's majorant, or minus its empty reach (the head of
-        shader/lightbake.wgsl), from the field's texture."""
-        d, f = self.device, self.field
-        f.write_uniforms(0.0, 45.0)
-        scene = f.scene_group()
-        a = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
-        b = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
-        p = self._params()
-        self._write_params(p)
-        enc = d.create_command_encoder()
-        self._per_cell(enc, "lb_brick_max", self._group(
-            "lb_brick_max", {0: self.params_buf, 1: self.majorant_buf, 15: a}),
-            scene)
-        d.queue.submit([enc.finish()])
-        src, dst = a, b
-        for axis in range(3):
-            p.view(np.uint32)[29] = axis
-            self._write_params(p)
-            enc = d.create_command_encoder()
-            self._per_cell(enc, "lb_reach", self._group(
-                "lb_reach", {0: self.params_buf, 14: src, 15: dst}), scene)
-            d.queue.submit([enc.finish()])
-            src, dst = dst, src
-        enc = d.create_command_encoder()
-        self._per_cell(enc, "lb_reach_finish", self._group(
-            "lb_reach_finish", {0: self.params_buf, 1: self.majorant_buf,
-                                14: src}), scene)
-        d.queue.submit([enc.finish()])
-        self._wait()
-        a.destroy()
-        b.destroy()
 
     def majorants(self) -> np.ndarray:
         """The majorant grid as the walk reads it, (cx, cy, cz) float32: a

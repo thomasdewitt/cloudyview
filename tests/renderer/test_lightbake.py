@@ -55,8 +55,9 @@ def blobs(shape, seed, count=3):
 @pytest.mark.parametrize("periodic", [False, True])
 @pytest.mark.parametrize("shape", [(40, 36, 22), (160, 128, 61)])
 def test_the_majorant_grid_is_pathtracers(device, periodic, shape):
-    """lb_brick_max and the reach passes give, bit for bit, what
-    PathTracer.upload_volume makes from brick_majorant and empty_reach."""
+    """The bake's grid (bricks.wgsl's, its cells the bricks) is, bit for
+    bit, what PathTracer.upload_volume makes from brick_majorant and
+    empty_reach."""
     sigma = blobs(shape, seed=sum(shape) + periodic)
     _, b = baker(device, sigma, periodic)
     half = sigma.astype(np.float16)
