@@ -921,6 +921,38 @@ fn lm_camera_ray(at: vec2<f32>) -> vec3<f32> {
     return normalize(u.cam_forward + ndc_x * u.cam_right + ndc_y * u.cam_up);
 }
 
+// One sample of the picture along the camera's ray `dir`: the camera's leg
+// and, if it meets the sea, the one ray on from it (upward, so it cannot
+// meet the sea again). Its carry, and the optical depth of the cloud along
+// the camera's leg.
+struct LmSample {
+    carry: LmCarry,
+    depth: f32,
+};
+
+fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
+    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
+                        vec3<f32>(1.0));
+    var depth = 0.0;
+    var origin = u.cam_origin;
+    var d = dir;
+    for (var leg = 0u; leg < 2u; leg = leg + 1u) {
+        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, &carry);
+        if (leg == 0u) {
+            depth = met.x;
+        }
+        if (met.y < 0.0) {
+            break;
+        }
+        origin = origin + d * met.y;
+        d = lm_meet_sea(origin, d, &carry, rng);
+        if (all(d == vec3<f32>(0.0))) {
+            break;
+        }
+    }
+    return LmSample(carry, depth);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x + lm.col_base;
@@ -938,28 +970,8 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cell = vec2<f32>(f32(j % n), f32(j / n));
         let at = vec2<f32>(f32(x), f32(y))
                + (cell + vec2<f32>(mc_rand(&rng), mc_rand(&rng))) / f32(n);
-        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                            vec3<f32>(1.0));
-        var origin = u.cam_origin;
-        var dir = lm_camera_ray(at);
-        var depth = 0.0;
-        // The camera's ray and, if it meets the sea, the one ray on from it
-        // (upward, so it cannot meet the sea again).
-        for (var leg = 0u; leg < 2u; leg = leg + 1u) {
-            let met = lm_ray(origin, dir, mc_rand(&rng), leg == 0u, &carry);
-            if (leg == 0u) {
-                depth = met.x;
-            }
-            if (met.y < 0.0) {
-                break;
-            }
-            origin = origin + dir * met.y;
-            dir = lm_meet_sea(origin, dir, &carry, &rng);
-            if (all(dir == vec3<f32>(0.0))) {
-                break;
-            }
-        }
-        sum = sum + vec4<f32>(carry.radiance, depth);
+        let s = lm_sample(lm_camera_ray(at), &rng);
+        sum = sum + vec4<f32>(s.carry.radiance, s.depth);
     }
     lm_out[pixel] = sum / f32(n * n);
 }
