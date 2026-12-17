@@ -996,15 +996,11 @@ export class UI {
     // each is said once this case has been computed here: before that this
     // machine's time is not known.
     const million = (n) => `${(n / 1e6).toLocaleString("en-US")} million`;
-    const choices = el("div", "seg-row");
-    const group = el("div", "seg-group");
-    group.append(el("h3", null, "photons"));
-    group.append(segmented(
+    m.append(el("h3", null, "Photons"));
+    m.append(segmented(
       PHOTON_CHOICES.map((n) => [million(n), String(n)]),
       (v) => Number(v) === app.lightingPhotons,
       (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
-    choices.append(group);
-    m.append(choices);
     const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
     m.append(el("div", "row note", waits.every(([, w]) => w)
       ? `On this machine: ${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.`
