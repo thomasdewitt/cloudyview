@@ -1,0 +1,1171 @@
+// witness's light bake in the browser: the twin of cloudyview/soar/
+// lightbake.py. The shader is the same file (shader/lightbake.wgsl, whose
+// head says what the walk computes), this host hands it the same field,
+// parameters and tables, and for the same field, sun, air and seed it fills
+// the same counters. tests/app/test_witness_js.py holds the parameters,
+// tables and arithmetic to Python's without a GPU, and
+// tests/renderer/test_witness_browser.py runs the two side by side.
+//
+// What differs from the Python host is how the work is cut, because a page
+// must stay alive while it runs, and none of it changes a photon:
+// - Nothing blocks. The status is copied into a buffer that is mapped with
+//   mapAsync after each batch of dispatches.
+// - A batch is a command buffer of dispatches sized to a time budget
+//   (budgetS). Where one dispatch alone is over it, the events a lane takes
+//   in a dispatch (lb.steps) come down.
+// - The lanes come down to what this device lets one buffer hold.
+// A photon's path depends on its number and the seed alone, and the tally
+// is integer addition, so none of these moves a count.
+//
+// The browser's bake is witness's: the field in the air (atmosphere.Air
+// with one relative humidity), over a black floor. The Python host's sky
+// table and its test of the unscattered beam are not here.
+//
+// A signal stops it after the batch in flight; the bake then throws, since
+// a light with fewer rounds than asked is not the light asked for.
+
+"use strict";
+
+import { BrickBuilder, brickDims } from "./bricks.js";
+import { retireAfterSubmittedWork } from "./gpu.js";
+import { specializeShader } from "./shader.js";
+import { packUniforms } from "./uniforms.js";
+import { checkBox, heightAt, heightTable, heightTableDummy,
+         heightTableTexture, uneven } from "./levels.js";
+import { DEFAULT_OCEAN_REFLECTANCE, UNIFORM_NBYTES } from "./constants.js";
+import { BUDGET_S, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE, phaseBufferOf,
+         loadTransportSources } from "./pathtracer.js";
+import { airNumbers } from "./behold.js";
+
+// lightbake.py's constants, pinned to them by test.
+export const CELL_VOXELS = 4;
+export const LANE_NBYTES = 128;
+export const PARAMS_NBYTES = 240;
+export const STATUS_NBYTES = 48;
+export const WORKGROUP = 64;
+export const ROW = 1 << 21;
+export const DEFAULT_LANES = 1 << 20;
+export const STEPS = 32;
+export const MAX_ROUND_PHOTONS = 2 ** 31;
+export const PACK_SHARE = 0.5;
+export const PACK_FLOOR = 4096;
+export const UNIT_HEADROOM = 16.0;
+export const UNIT_TARGET = 2.0 ** 28;
+export const UNIT_CEILING = 2.0 ** 30;
+export const LEVEL_DZ = 250.0;
+export const LEVELS = 160;
+export const LEVEL_COPIES = 8;
+export const PROFILE_PIECES = 65536;
+export const MU_BINS = 24;
+export const PHI_BINS = 16;
+export const LEVEL_TAIL = 9;
+export const LEVEL_HEADROOM_M = 20000.0;
+export const GRID_M = 1000.0;
+export const GRID_MAX = 512;
+export const GRID_HEADROOM_M = 2000.0;
+export const GRID_CLEAR_MIN = 0.05;
+// witness.py's: the photons and rounds of a bake.
+export const DEFAULT_PHOTONS = 2 ** 26;
+export const DEFAULT_ROUNDS = 8;
+// The status words (lightbake.wgsl LbStatus).
+const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
+      S_PACKED = 5, S_EVENTS_LOW = 6, S_EVENTS_HIGH = 7, S_CUT = 8,
+      S_LARGEST = 9, S_CAPPED = 10;
+
+/** CPython's math.radians: the degrees times one constant, rounded once. */
+const radians = (deg) => deg * (Math.PI / 180.0);
+
+/** Python's round() of a float to an int: halves to even. */
+export function roundHalfEven(x) {
+  const r = Math.round(x);
+  return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r;
+}
+
+// -- numpy's arithmetic, where the light's numbers depend on it -----------
+
+const _dv = new DataView(new ArrayBuffer(8));
+/** A finite double as m 2^e, m a BigInt. */
+function dyadic(x) {
+  if (x === 0) return [0n, 0];
+  _dv.setFloat64(0, x);
+  const hi = _dv.getUint32(0);
+  const lo = _dv.getUint32(4);
+  const exp = (hi >>> 20) & 0x7ff;
+  let m = (BigInt(hi & 0xfffff) << 32n) | BigInt(lo);
+  let e = -1074;
+  if (exp !== 0) {
+    m |= 1n << 52n;
+    e = exp - 1075;
+  }
+  return [hi >>> 31 ? -m : m, e];
+}
+
+/** x y + z rounded once (an FMA), for doubles whose result is normal. */
+export function fma(x, y, z) {
+  const [mx, ex] = dyadic(x);
+  const [my, ey] = dyadic(y);
+  const [mz, ez] = dyadic(z);
+  const ep = ex + ey;
+  const e = Math.min(ep, ez);
+  const s = (mx * my << BigInt(ep - e)) + (mz << BigInt(ez - e));
+  // Number(BigInt) rounds to nearest, ties to even; the power of two is
+  // then exact.
+  return Number(s) * 2 ** e;
+}
+
+/** numpy's dot of two float64 3-vectors, as it rounds it (OpenBLAS's
+ *  ddot: a product, then two FMAs). */
+export function dot3(a, b) {
+  return fma(a[2], b[2], fma(a[1], b[1], a[0] * b[0]));
+}
+
+// -- the air and the geometry ---------------------------------------------
+
+/**
+ * lightbake.air_description of an atmosphere.Air of dry haze `hazeDry`
+ * (m^-1 at the ground) and one relative humidity: the air as the bake and
+ * the march take it, keys as Python's.
+ */
+export function witnessAir({ hazeDry, relativeHumidity }) {
+  if (typeof relativeHumidity !== "number") {
+    throw new Error("witness takes one relative humidity for the whole air, " +
+                    "a number from 0 to 1");
+  }
+  const n = airNumbers({ hazeDry, relativeHumidity });
+  return { rayleigh: [...n.rayleigh], rayleigh_height: n.rayleigh_height,
+           haze: n.haze_most, haze_height: n.haze_height,
+           haze_albedo: [...n.haze_albedo], haze_g: n.haze_g,
+           haze_dry: hazeDry, relative_humidity: relativeHumidity };
+}
+
+/** Whether two airs (witnessAir's) are the same, to the bit. */
+export function sameAir(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length &&
+         keys.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
+/** The unit vector toward the sun: azimuth from +y (north) toward +x
+ *  (east), elevation above the horizon (lightbake.sun_direction). */
+export function sunDirection(azimuthDeg, elevationDeg) {
+  const az = radians(azimuthDeg);
+  const el = radians(elevationDeg);
+  return [Math.sin(az) * Math.cos(el), Math.cos(az) * Math.cos(el),
+          Math.sin(el)];
+}
+
+/**
+ * The tally's cells over a field: { cellVoxels, cellDims, cells, cellSize,
+ * voxel }, as LightBaker sets them. `zLevels` null for levels even over
+ * the box.
+ */
+export function cellGeometry({ shape, bmin, bmax, periodic, cellVoxels = CELL_VOXELS }) {
+  const c = cellVoxels;
+  if (!(Number.isInteger(c) && c >= 1)) {
+    throw new Error(`cellVoxels is a whole number, 1 or more; got ${c}`);
+  }
+  const [nx, ny] = shape;
+  if (periodic && (nx % c || ny % c)) {
+    throw new Error(`a tiled field's cells must tile its sides: ${nx} x ${ny} ` +
+                    `voxels are not whole cells of ${c}`);
+  }
+  const voxel = [0, 1, 2].map((k) => (bmax[k] - bmin[k]) / shape[k]);
+  const cellDims = brickDims(shape, c);
+  return { cellVoxels: c, cellDims,
+           cells: cellDims[0] * cellDims[1] * cellDims[2],
+           cellSize: voxel.map((v) => v * c), voxel };
+}
+
+/** The heights of the z faces of `count` cells of `per` levels (count + 1):
+ *  FieldOnDevice.cell_faces_z. */
+export function cellFacesZ({ bmin, voxel, zLevels }, per, count) {
+  const out = new Float64Array(count + 1);
+  for (let k = 0; k <= count; k++) {
+    out[k] = zLevels ? heightAt(zLevels, k * per - 0.5)
+                     : bmin[2] + k * (voxel[2] * per);
+  }
+  return out;
+}
+
+/** Each cell's (low, high) along each axis, cut at the box's face. */
+function cellBounds(field, geom) {
+  const out = [];
+  for (let k = 0; k < 3; k++) {
+    const n = geom.cellDims[k];
+    const lo = new Float64Array(n);
+    const hi = new Float64Array(n);
+    if (k === 2 && field.zLevels) {
+      const faces = cellFacesZ({ ...field, voxel: geom.voxel }, geom.cellVoxels, n);
+      for (let i = 0; i < n; i++) {
+        lo[i] = faces[i];
+        hi[i] = Math.min(faces[i + 1], field.bmax[2]);
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        lo[i] = field.bmin[k] + i * geom.cellSize[k];
+        hi[i] = Math.min(lo[i] + geom.cellSize[k], field.bmax[k]);
+      }
+    }
+    out.push([lo, hi]);
+  }
+  return out;
+}
+
+/** Each cell's volume inside the box (m^3), in cell order
+ *  (LightBaker.cell_volumes). */
+export function cellVolumes(field, geom) {
+  const lengths = cellBounds(field, geom).map(([lo, hi]) =>
+    lo.map((v, i) => hi[i] - v));
+  const [cx, cy, cz] = geom.cellDims;
+  const out = new Float64Array(geom.cells);
+  for (let x = 0; x < cx; x++) {
+    for (let y = 0; y < cy; y++) {
+      const xy = lengths[0][x] * lengths[1][y];
+      for (let z = 0; z < cz; z++) out[(x * cy + y) * cz + z] = xy * lengths[2][z];
+    }
+  }
+  return out;
+}
+
+/**
+ * The column the walk wraps over, for a field in air: its period and low
+ * corner (m), the sun's photons' area across the beam, and the air's grid
+ * (lightbake.wgsl's head): its columns along x and y, their size (m), and
+ * its dimensions with the levels.
+ */
+export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
+                            sunElevation, levelDz = LEVEL_DZ, levels = LEVELS,
+                            gridM = GRID_M }) {
+  const ext = [0, 1, 2].map((k) => bmax[k] - bmin[k]);
+  const toward = sunDirection(sunAzimuth, sunElevation);
+  const period = [ext[0] + 2.0 * margin, ext[1] + 2.0 * margin];
+  const domainLo = [bmin[0] - margin, bmin[1] - margin];
+  if (!(gridM > 0)) throw new Error(`gridM is a width (m), more than 0; got ${gridM}`);
+  const gridXY = period.map((v) => Math.min(Math.max(roundHalfEven(v / gridM), 1),
+                                             GRID_MAX));
+  return {
+    period, domainLo, toward,
+    sunArea: period[0] * period[1] * toward[2],
+    skyArea: ext[0] * ext[1],
+    gridCell: [period[0] / gridXY[0], period[1] / gridXY[1]],
+    gridDims: [gridXY[0], gridXY[1],
+               Math.min(levels, Math.ceil((bmax[2] + GRID_HEADROOM_M) / levelDz))],
+  };
+}
+
+/** The words of the air's profile buffer before its grid. */
+export function levelWords(levels) {
+  return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL);
+}
+
+/**
+ * The shader's LbParams for a bake in air, but for the words each round
+ * sets (roundParams). Every argument is a plain number or array, as
+ * LightBaker.bake computes them.
+ */
+export function bakeParams({
+  cellDims, cellSize, cells, cellVoxels, sunIrradiance, liquidCoalbedo,
+  iceCoalbedo, hasIce, seed, weightRoulette, sunHalfAngleDeg, skyArea,
+  sunArea, air, margin, period, domainLo, levelDz, levels, gridCell,
+  gridDims,
+}) {
+  const e = Array.from(sunIrradiance);
+  const eRef = dot3(e, LUM);
+  const p = new Float32Array(PARAMS_NBYTES / 4);
+  const ints = new Uint32Array(p.buffer);
+  ints.set(cellDims, 0);
+  ints[3] = STEPS;
+  p.set(cellSize, 4);
+  ints[26] = cells;
+  ints[28] = cellVoxels;
+  p.set(e.map((v) => v / eRef), 8);
+  p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 12);
+  ints[15] = seed;
+  if (iceCoalbedo) p.set(Array.from(iceCoalbedo, (c) => 1.0 - c), 16);
+  ints[20] = hasIce ? 1 : 0;
+  ints[21] = 0;
+  p[22] = weightRoulette;
+  p[24] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  p[25] = 1.0 / (eRef * skyArea);
+  p[27] = sunArea;
+  p.set(air.rayleigh, 32);
+  p[35] = air.rayleigh_height;
+  p.set(air.haze_albedo, 36);
+  p[39] = air.haze;
+  p[40] = air.haze_height;
+  p[41] = air.haze_g;
+  ints[42] = 1;
+  p[43] = margin;
+  p.set(period, 44);
+  p.set(domainLo, 46);
+  p[48] = levelDz;
+  ints[49] = levels;
+  p.set(gridCell, 52);
+  ints[55] = levelWords(levels);
+  ints.set(gridDims, 56);
+  return p;
+}
+
+/** The words a round sets (lightbake.py's round loop), into `p`. The units
+ *  are the host's to rescale between rounds. */
+export function roundParams(p, { source = 0, perRound, first, unit, levelUnit,
+                                 gridUnit, steps = STEPS }) {
+  const ints = new Uint32Array(p.buffer, p.byteOffset, p.length);
+  ints[3] = steps;
+  ints[7] = perRound;
+  ints[11] = first;
+  ints[19] = source;
+  p[23] = unit;
+  p[50] = levelUnit;
+  p[54] = gridUnit;
+  return p;
+}
+
+/** A unit rescaled after a round whose largest counter was `top`, by the
+ *  rule lightbake.py keeps each of its units under. */
+function rescaled(unit, top, alsoLow) {
+  if (top > UNIT_CEILING || (alsoLow && top > 0 && top < UNIT_TARGET / 64)) {
+    return unit * (UNIT_TARGET / top);
+  }
+  return unit;
+}
+
+// -- what the counters come to ---------------------------------------------
+
+/**
+ * The cells' flux and its noise from the four running sums (lb_sum_r, _g,
+ * _b, _sq, float32 per cell), as LightBaker.bake makes them: flux (cells x
+ * 3) and the standard error of its luminance (cells), float32, in the units
+ * of the sun's irradiance.
+ */
+export function cellFlux(sums, { rounds, eRef, area, perRound, volumes }) {
+  const n = volumes.length;
+  const flux = new Float32Array(n * 3);
+  const se = new Float32Array(n);
+  const [r, g, b, sq] = sums;
+  for (let i = 0; i < n; i++) {
+    const conv = eRef * area / (perRound * volumes[i]);
+    const rgb = [r[i], g[i], b[i]];
+    for (let c = 0; c < 3; c++) flux[3 * i + c] = rgb[c] / rounds * conv;
+    const lum = (rgb[0] * LUM[0] + rgb[1] * LUM[1] + rgb[2] * LUM[2]) / rounds;
+    const variance = Math.max(sq[i] / rounds - lum * lum, 0.0) *
+                     rounds / (rounds - 1);
+    se[i] = Math.sqrt(variance / rounds) * conv;
+  }
+  return { flux, se };
+}
+
+/**
+ * The air's profile from each round's counters summed over the copies
+ * (rounds of Float64Array, 3 levels MU_BINS PHI_BINS + LEVEL_TAIL, in
+ * weight metres): LightBaker._profile. Returns the flux per level (levels
+ * x 3), its luminance's standard error, the radiance by direction (levels
+ * x MU_BINS x PHI_BINS x 3), all float32, and what left the column.
+ */
+export function profileOf(roundRows, { levels, levelDz, perWeight, period }) {
+  const n = roundRows.length;
+  const area = period[0] * period[1];
+  const scale = perWeight / (area * levelDz);
+  const bins = MU_BINS * PHI_BINS;
+  const words = 3 * levels * bins;
+  const fluxes = roundRows.map((row) => {
+    const f = new Float64Array(levels * 3);
+    for (let l = 0; l < levels; l++) {
+      for (let c = 0; c < 3; c++) {
+        let s = 0;
+        for (let k = 0; k < bins; k++) s += row[(l * bins + k) * 3 + c] * scale;
+        f[l * 3 + c] = s;
+      }
+    }
+    return f;
+  });
+  const profile = new Float32Array(levels * 3);
+  const profileSe = new Float32Array(levels);
+  for (let l = 0; l < levels; l++) {
+    for (let c = 0; c < 3; c++) {
+      let s = 0;
+      for (const f of fluxes) s += f[l * 3 + c];
+      profile[l * 3 + c] = s / n;
+    }
+    const lum = fluxes.map((f) => f[l * 3] * LUM[0] + f[l * 3 + 1] * LUM[1] +
+                                  f[l * 3 + 2] * LUM[2]);
+    const mean = lum.reduce((a, v) => a + v, 0) / n;
+    const ss = lum.reduce((a, v) => a + (v - mean) ** 2, 0);
+    profileSe[l] = Math.sqrt(ss / (n - 1)) / Math.sqrt(n);
+  }
+  const profileRadiance = new Float32Array(words);
+  const perSr = bins / (4 * Math.PI);
+  for (let i = 0; i < words; i++) {
+    let s = 0;
+    for (const row of roundRows) s += row[i] * scale;
+    profileRadiance[i] = s / n * perSr;
+  }
+  const tail = [];
+  for (let k = 0; k < LEVEL_TAIL; k++) {
+    let s = 0;
+    for (const row of roundRows) s += row[words + k];
+    tail.push(s / n * perWeight / (area * levelDz));
+  }
+  return { profile, profileSe, profileRadiance,
+           leaving: { top: tail.slice(0, 3), floor: tail.slice(3, 6),
+                      wall: tail.slice(6, 9) } };
+}
+
+/**
+ * The clear volume of each of the air's grid cells (m^3), in (gx, gy, gz)
+ * order: its volume less its overlap with the cells of the box that have
+ * cloud (majorant above 0). LightBaker._grid_clear.
+ */
+export function gridClear(field, geom, majorants, { gridDims, gridCell, domainLo, levelDz }) {
+  const bounds = cellBounds(field, geom);
+  const edgesLo = [domainLo[0], domainLo[1], 0.0];
+  const steps = [gridCell[0], gridCell[1], levelDz];
+  // Per axis, each cell's overlaps with the grid's bins: [bin, metres].
+  const overlaps = [0, 1, 2].map((k) => {
+    const [lo, hi] = bounds[k];
+    const g = gridDims[k];
+    return Array.from(lo, (a, i) => {
+      const b = hi[i];
+      const out = [];
+      const first = Math.max(0, Math.floor((a - edgesLo[k]) / steps[k]) - 1);
+      for (let j = first; j < g; j++) {
+        const e0 = edgesLo[k] + j * steps[k];
+        if (e0 > b) break;
+        const e1 = edgesLo[k] + (j + 1) * steps[k];
+        const m = Math.min(b, e1) - Math.max(a, e0);
+        if (m > 0) out.push([j, m]);
+      }
+      return out;
+    });
+  });
+  const [gx, gy, gz] = gridDims;
+  const cloudy = new Float64Array(gx * gy * gz);
+  const [cx, cy, cz] = geom.cellDims;
+  for (let x = 0; x < cx; x++) {
+    for (let y = 0; y < cy; y++) {
+      for (let z = 0; z < cz; z++) {
+        if (!(majorants[(x * cy + y) * cz + z] > 0)) continue;
+        for (const [i, mx] of overlaps[0][x]) {
+          for (const [j, my] of overlaps[1][y]) {
+            for (const [k, mz] of overlaps[2][z]) {
+              cloudy[(i * gy + j) * gz + k] += mx * my * mz;
+            }
+          }
+        }
+      }
+    }
+  }
+  const full = gridCell[0] * gridCell[1] * levelDz;
+  return cloudy.map((v) => Math.max(full - v, 0.0));
+}
+
+/**
+ * The air's grid from its sums over rounds (gridSum: cells x 3 and
+ * gridSq: cells, in weight metres), as LightBaker.bake makes it: flux
+ * (gx, gy, gz, 3) and its luminance's standard error, float32. A cell with
+ * less than GRID_CLEAR_MIN of it clear takes the profile's flux.
+ */
+export function gridFlux(gridSum, gridSq, { rounds, clear, gridCell, levelDz,
+                                           perWeight, profile, gridDims }) {
+  const cells = clear.length;
+  const full = gridCell[0] * gridCell[1] * levelDz;
+  const gz = gridDims[2];
+  const grid = new Float32Array(cells * 3);
+  const gridSe = new Float32Array(cells);
+  for (let i = 0; i < cells; i++) {
+    const seen = clear[i] >= GRID_CLEAR_MIN * full;
+    const conv = seen ? perWeight / Math.max(clear[i], 1.0) : 0.0;
+    const mean = [0, 1, 2].map((c) => gridSum[3 * i + c] / rounds);
+    const lum = mean[0] * LUM[0] + mean[1] * LUM[1] + mean[2] * LUM[2];
+    const variance = Math.max(gridSq[i] / rounds - lum * lum, 0.0) *
+                     rounds / (rounds - 1);
+    const z = i % gz;
+    for (let c = 0; c < 3; c++) {
+      grid[3 * i + c] = seen ? mean[c] * conv : profile[3 * z + c];
+    }
+    gridSe[i] = Math.sqrt(variance / rounds) * conv;
+  }
+  return { grid, gridSe };
+}
+
+// -- the field on the GPU ---------------------------------------------------
+
+const LAYOUTS = new WeakMap();
+
+/** Group 0 as uniforms.wgsl declares it, seen from compute, and the empty
+ *  group 1: one of each per device, for the bake's and the march's
+ *  pipelines alike. */
+export function witnessLayouts(device) {
+  let out = LAYOUTS.get(device);
+  if (out) return out;
+  const vis = GPUShaderStage.COMPUTE;
+  const tex3d = { sampleType: "float", viewDimension: "3d" };
+  const table = { sampleType: "unfilterable-float", viewDimension: "2d" };
+  const scene = device.createBindGroupLayout({
+    label: "witness-scene",
+    entries: [
+      { binding: 0, visibility: vis, buffer: { type: "uniform" } },
+      { binding: 1, visibility: vis, texture: tex3d },
+      { binding: 2, visibility: vis, sampler: { type: "filtering" } },
+      { binding: 3, visibility: vis,
+        texture: { sampleType: "float", viewDimension: "2d" } },
+      { binding: 4, visibility: vis, sampler: { type: "filtering" } },
+      { binding: 5, visibility: vis, texture: tex3d },
+      { binding: 6, visibility: vis, sampler: { type: "filtering" } },
+      { binding: 7, visibility: vis, texture: tex3d },
+      { binding: 8, visibility: vis, texture: tex3d },
+      { binding: 9, visibility: vis, texture: table },
+      { binding: 10, visibility: vis, texture: table },
+    ],
+  });
+  const empty = device.createBindGroupLayout({ label: "witness-empty", entries: [] });
+  out = { scene, empty,
+          emptyGroup: device.createBindGroup({ layout: empty, entries: [] }) };
+  LAYOUTS.set(device, out);
+  return out;
+}
+
+/**
+ * A field as the bake and the march read it: the twin of lightbake.py's
+ * FieldOnDevice, over textures the app already holds. `volumeView` is the
+ * extinction (r16float, stored (nz, ny, nx)), `iceView` the ice fraction
+ * (r8unorm) or null, `zLevels` the heights of the levels (each read at its
+ * own where they are uneven; null for levels even over the box).
+ */
+export class FieldOnDevice {
+  constructor(device, { volumeView, shape, bmin, bmax, periodic,
+                        zLevels = null, iceView = null }) {
+    this.device = device;
+    this.volumeView = volumeView;
+    this.shape = [...shape];
+    this.bmin = [...bmin];
+    this.bmax = [...bmax];
+    this.periodic = Boolean(periodic);
+    this.iceView = iceView;
+    if (!this.bmax.every((b, k) => b > this.bmin[k])) {
+      throw new Error("bmax must exceed bmin on every axis");
+    }
+    const limit = device.limits.maxTextureDimension3D;
+    if (Math.max(...shape) > limit) {
+      throw new Error(`Volume ${shape.join("x")} exceeds this device's 3D ` +
+                      `texture limit of ${limit} on one axis.`);
+    }
+    this.zLevels = null;
+    if (zLevels != null) {
+      const z = checkBox(zLevels, this.bmin[2], this.bmax[2], shape[2]);
+      if (uneven(z)) this.zLevels = z;
+    }
+    this.uneven = this.zLevels !== null;
+    this.voxel = [0, 1, 2].map((k) => (this.bmax[k] - this.bmin[k]) / shape[k]);
+    this.stepVoxel = this.uneven ? Math.min(this.voxel[0], this.voxel[1])
+                                 : Math.min(...this.voxel);
+    const d = device;
+    const linear = { magFilter: "linear", minFilter: "linear" };
+    this.clampSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge", ...linear });
+    this.wrapSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "repeat",
+      addressModeW: "repeat", ...linear });
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+    this.dummy3d = d.createTexture({ label: "witness-dummy-3d", size: [1, 1, 1],
+                                     dimension: "3d", format: "r16float", usage });
+    d.queue.writeTexture({ texture: this.dummy3d }, new Uint16Array([0]),
+                         { bytesPerRow: 2, rowsPerImage: 1 }, [1, 1, 1]);
+    this.dummy2d = d.createTexture({ label: "witness-dummy-2d", size: [1, 1, 1],
+                                     dimension: "2d", format: "rgba16float", usage });
+    d.queue.writeTexture({ texture: this.dummy2d }, new Uint16Array(4),
+                         { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1]);
+    this.dummyTable = heightTableDummy(d);
+    this.levelTable = this.uneven
+      ? heightTableTexture(d, heightTable(this.zLevels), "witness-level-z")
+      : this.dummyTable;
+    this.layouts = witnessLayouts(d);
+    this.uniformBuf = d.createBuffer({
+      label: "witness-uniforms", size: UNIFORM_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  }
+
+  /** The uniform block's field rows (FieldOnDevice.scene_state). */
+  sceneState() {
+    const small = Math.min(...this.voxel);
+    return { bmin: this.bmin, bmax: this.bmax, dtView: 0.5 * small,
+             dtLight: 0.5 * small, periodic: this.periodic, oceanZ: 0.0,
+             oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
+             oceanTileExtent: 102.4, oceanEnabled: false, oceanMaxLod: 10,
+             nested: false, clockPeriodS: null };
+  }
+
+  /** The uniform block's words for this sun and `view` (packUniforms'
+   *  view; by default FieldOnDevice.write_uniforms' stand-in). */
+  uniforms(sunAzimuth, sunElevation, view = null) {
+    view ??= { camera: { position: this.bmin, azimuth: 0.0, elevation: 0.0,
+                         fov: 40.0 },
+               outputSize: [64, 64], renderSize: [64, 64],
+               sunAzimuth, sunElevation };
+    return packUniforms(this.sceneState(), view);
+  }
+
+  writeUniforms(sunAzimuth, sunElevation, view = null) {
+    const words = this.uniforms(sunAzimuth, sunElevation, view);
+    this.device.queue.writeBuffer(this.uniformBuf, 0, words);
+    return words;
+  }
+
+  /** Group 0: the uniform block, the field, the ice, and the optical depth
+   *  toward the sun at binding 7 when given. */
+  sceneGroup(lightTauView = null) {
+    return this.device.createBindGroup({
+      label: "witness-scene", layout: this.layouts.scene,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuf } },
+        { binding: 1, resource: this.volumeView },
+        { binding: 2, resource: this.clampSampler },
+        { binding: 3, resource: this.dummy2d.createView() },
+        { binding: 4, resource: this.clampSampler },
+        { binding: 5, resource: this.dummy3d.createView() },
+        { binding: 6, resource: this.wrapSampler },
+        { binding: 7, resource: lightTauView ?? this.dummy3d.createView() },
+        { binding: 8, resource: this.iceView ?? this.dummy3d.createView() },
+        { binding: 9, resource: this.levelTable.createView() },
+        { binding: 10, resource: this.dummyTable.createView() },
+      ],
+    });
+  }
+
+  destroy() {
+    const live = [this.dummy3d, this.dummy2d, this.dummyTable, this.uniformBuf];
+    if (this.levelTable !== this.dummyTable) live.push(this.levelTable);
+    retireAfterSubmittedWork(this.device, ...live);
+  }
+}
+
+/** The texts the bake's and the march's programs are joined from, under
+ *  `shaderBase` (soar's shader/ folder). */
+export async function loadWitnessSources(shaderBase) {
+  const s = await loadTransportSources(shaderBase,
+                                       ["lightbake.wgsl", "lightmarch.wgsl"]);
+  return { bake: s["lightbake.wgsl"], march: s["lightmarch.wgsl"],
+           bricks: s.bricks };
+}
+
+/** Raise unless `bytes` fit in one storage binding on `device`. */
+function requireBinding(device, bytes, what) {
+  const most = device.limits.maxStorageBufferBindingSize;
+  if (bytes > most) {
+    throw new Error(`${what} needs ${(bytes / 2 ** 20).toFixed(0)} MB in one ` +
+                    `buffer, more than this GPU lets one buffer hold ` +
+                    `(${(most / 2 ** 20).toFixed(0)} MB).`);
+  }
+}
+
+/**
+ * What fits when the air's buffer does not: the finest air grid (m) at
+ * this margin, and the widest margin (m) at this grid, or null where none
+ * does. The words a buffer may hold and the column's arguments as
+ * airColumn takes them.
+ */
+export function airThatFits(mostWords, column) {
+  const fits = (c) => {
+    const g = airColumn(c).gridDims;
+    return levelWords(c.levels ?? LEVELS) + 3 * g[0] * g[1] * g[2] <= mostWords;
+  };
+  let gridM = null;
+  for (let g = Math.ceil(column.gridM ?? GRID_M); g < 1e6; g = Math.ceil(g * 1.05)) {
+    if (fits({ ...column, gridM: g })) { gridM = g; break; }
+  }
+  let margin = null;
+  if (!column.periodic) {
+    let lo = 0;
+    let hi = column.margin;
+    if (fits({ ...column, margin: lo })) {
+      while (hi - lo > 1) {
+        const mid = 0.5 * (lo + hi);
+        if (fits({ ...column, margin: mid })) lo = mid; else hi = mid;
+      }
+      margin = Math.floor(lo);
+    }
+  }
+  return { gridM, margin };
+}
+
+export class LightBaker {
+  /**
+   * The bake's pipelines on `field` (a FieldOnDevice) and its majorant
+   * grid, which is built here. `sources` is loadWitnessSources'.
+   */
+  static async create(field, sources, { cellVoxels = CELL_VOXELS } = {}) {
+    const b = new LightBaker();
+    const d = field.device;
+    b.field = field;
+    b.device = d;
+    Object.assign(b, cellGeometry({ shape: field.shape, bmin: field.bmin,
+                                    bmax: field.bmax, periodic: field.periodic,
+                                    cellVoxels }));
+    requireBinding(d, b.cells * 4, `${b.cells} cells`);
+    const module = d.createShaderModule({
+      label: "lightbake",
+      code: specializeShader(sources.bake, { periodic: field.periodic,
+                                             nested: false, lightCache: false,
+                                             unevenLevels: field.uneven }),
+    });
+    const vis = GPUShaderStage.COMPUTE;
+    const uni = { buffer: { type: "uniform" } };
+    const rw = { buffer: { type: "storage" } };
+    const ro = { buffer: { type: "read-only-storage" } };
+    const layout = (label, entries) => d.createBindGroupLayout({
+      label, entries: entries.map(([binding, kind]) =>
+        ({ binding, visibility: vis, ...kind })),
+    });
+    b.layouts = {
+      lb_step: layout("lb_step", [
+        [0, uni], [1, rw], [2, rw], [3, rw], [4, rw], [5, rw], [6, rw], [7, ro],
+        [8, { texture: { sampleType: "float", viewDimension: "2d" } }],
+        [9, { sampler: { type: "filtering" } }], [17, rw]]),
+      lb_pack: layout("lb_pack", [[2, rw], [3, rw], [16, rw]]),
+      lb_fold: layout("lb_fold", [
+        [0, uni], [3, rw], [4, rw], [5, rw], [6, rw], [10, rw], [11, rw],
+        [12, rw], [13, rw]]),
+    };
+    b.pipelines = {};
+    await Promise.all(Object.entries(b.layouts).map(async ([name, lay]) => {
+      b.pipelines[name] = await d.createComputePipelineAsync({
+        label: name,
+        layout: d.createPipelineLayout({
+          bindGroupLayouts: [field.layouts.scene, field.layouts.empty, lay] }),
+        compute: { module, entryPoint: name },
+      });
+    }));
+    b.paramsBuf = d.createBuffer({
+      label: "lightbake-params", size: PARAMS_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    b.skySampler = d.createSampler({
+      addressModeU: "repeat", addressModeV: "clamp-to-edge",
+      magFilter: "linear", minFilter: "linear" });
+    b.storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
+                     GPUBufferUsage.COPY_DST;
+    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
+                                     size: b.cells * 4, usage: b.storageUsage });
+    const bricks = await BrickBuilder.create(d, sources.bricks,
+                                             { periodic: field.periodic });
+    bricks.build(field.volumeView, field.shape, b.cellVoxels, b.majorantBuf);
+    b._majorants = null;
+    return b;
+  }
+
+  /** The majorant grid as the walk reads it, (cx, cy, cz) float32 in cell
+   *  order: a majorant (m^-1), or minus the empty reach. */
+  async majorants() {
+    this._majorants ??= new Float32Array(await this._read(this.majorantBuf));
+    return this._majorants;
+  }
+
+  cellVolumes() {
+    return cellVolumes(this.field, this);
+  }
+
+  async _read(buffer, size = buffer.size) {
+    const d = this.device;
+    const staging = d.createBuffer({
+      size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = d.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, 0, staging, 0, size);
+    d.queue.submit([enc.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const copy = staging.getMappedRange().slice(0);
+    staging.unmap();
+    staging.destroy();
+    return copy;
+  }
+
+  _group(name, resources) {
+    const entries = Object.entries(resources).map(([b, res]) => ({
+      binding: Number(b),
+      resource: res instanceof GPUBuffer ? { buffer: res } : res,
+    }));
+    return this.device.createBindGroup({ label: name, layout: this.layouts[name],
+                                         entries });
+  }
+
+  /**
+   * Walk `photons` photons from the sun through the field and the air about
+   * it, in `rounds` rounds of equal size, and return the flux they leave (a
+   * BakedLight). `opts`:
+   *   sunAzimuth, sunElevation — degrees (the sun above the horizon);
+   *   air — witnessAir's description;
+   *   margin — the clear air about an open field (m); a tiled one has none;
+   *   phase — the phase package (pathtracer.loadPhasePackage): the droplets'
+   *     table, and the ice's where the field has an ice fraction;
+   *   sunIrradiance (SUN_IRRADIANCE), levelDz, levels, gridM, photons,
+   *     rounds, seed, weightRoulette, sunHalfAngleDeg — as lightbake.py's
+   *     bake;
+   *   lanes — photons in flight at once (DEFAULT_LANES; fewer where the
+   *     device's buffers are smaller): changes no photon;
+   *   budgetS — a batch's time on the GPU (pathtracer.js's BUDGET_S);
+   *   onProgress({ photons, total, round, seconds }) — after every batch;
+   *   signal — an AbortSignal: stops after the batch in flight, and throws.
+   */
+  async bake(opts) {
+    const {
+      sunAzimuth, sunElevation, air, phase, margin: marginWanted = null,
+      sunIrradiance = SUN_IRRADIANCE, levelDz = LEVEL_DZ, levels = LEVELS,
+      gridM = GRID_M, photons = DEFAULT_PHOTONS, rounds = DEFAULT_ROUNDS,
+      seed = 0, weightRoulette = 0.1, sunHalfAngleDeg = SUN_HALF_ANGLE_DEG,
+      lanes: lanesWanted = DEFAULT_LANES, budgetS = BUDGET_S,
+      onProgress = null, signal = null,
+    } = opts;
+    const f = this.field;
+    const d = this.device;
+    if (!air) {
+      throw new Error("the browser's bake is witness's, in the air: give air " +
+                      "(witnessAir)");
+    }
+    if (!(Number.isInteger(rounds) && rounds >= 2)) {
+      throw new Error("rounds is at least 2: the noise is their spread");
+    }
+    if (f.bmin[2] < 0) {
+      throw new Error("the air stands on the floor at z = 0: the box must be " +
+                      "above it");
+    }
+    if (!(sunElevation > 0)) {
+      throw new Error("with air the sun must be above the horizon");
+    }
+    let margin;
+    if (f.periodic) {
+      if (marginWanted !== null && marginWanted !== 0) {
+        throw new Error("a tiled field has no margin");
+      }
+      margin = 0.0;
+    } else {
+      if (!(marginWanted >= 0)) {
+        throw new Error("an open field in air needs margin, the clear air " +
+                        "about it (m)");
+      }
+      margin = marginWanted;
+    }
+    if (!(levelDz > 0 && Number.isInteger(levels) && levels >= 1)) {
+      throw new Error("levelDz > 0 and levels a whole number >= 1");
+    }
+    const e = Array.from(sunIrradiance);
+    if (e.length !== 3 || !e.every((v) => Number.isFinite(v) && v >= 0)) {
+      throw new Error("sunIrradiance is three finite non-negative numbers");
+    }
+    if (!(Number.isInteger(photons) && photons >= rounds && photons % rounds === 0)) {
+      throw new Error(`photons (${photons}) must be a positive multiple of ` +
+                      `rounds (${rounds})`);
+    }
+    if (photons / rounds > MAX_ROUND_PHOTONS || photons > 2 ** 32) {
+      throw new Error(`at most ${MAX_ROUND_PHOTONS} photons a round and 2^32 in all`);
+    }
+    const hasIce = f.iceView !== null;
+    const meta = phase.meta;
+    const eRef = dot3(e, LUM);
+    if (!(eRef > 0)) throw new Error("the sun's irradiance has no luminance");
+    const columnArgs = { bmin: f.bmin, bmax: f.bmax, periodic: f.periodic, margin,
+                         sunAzimuth, sunElevation, levelDz, levels, gridM };
+    const col = airColumn(columnArgs);
+    if (!(col.sunArea > 0)) throw new Error("the sun casts no shadow of the box");
+    const gridCells = col.gridDims[0] * col.gridDims[1] * col.gridDims[2];
+    const lw = levelWords(levels);
+    const levelBytes = 4 * Math.max(lw + 3 * gridCells, 1);
+    const most = d.limits.maxStorageBufferBindingSize;
+    if (levelBytes > most) {
+      const fit = airThatFits(Math.floor(most / 4), columnArgs);
+      const ways = [];
+      if (fit.gridM !== null) ways.push(`an air grid of ${fit.gridM} m or coarser (now ${gridM} m)`);
+      if (fit.margin !== null) ways.push(`a margin of ${fit.margin} m or less (now ${margin.toFixed(0)} m)`);
+      throw new Error(
+        `The air's light needs ${(levelBytes / 2 ** 20).toFixed(0)} MB in one ` +
+        `buffer: its grid is ${col.gridDims.join(" x ")} cells over a period ` +
+        `of ${(col.period[0] / 1000).toFixed(1)} x ${(col.period[1] / 1000).toFixed(1)} km. ` +
+        `This GPU lets one buffer hold ${(most / 2 ** 20).toFixed(0)} MB. ` +
+        (ways.length ? `It fits with ${ways.join(", or with ")}.`
+                     : "No air grid or margin makes it fit."));
+    }
+    const volumes = this.cellVolumes();
+    const cellVolume = f.uneven ? volumes.reduce((a, v) => Math.max(a, v), 0)
+                                : this.cellSize[0] * this.cellSize[1] * this.cellSize[2];
+    const p = bakeParams({
+      cellDims: this.cellDims, cellSize: this.cellSize, cells: this.cells,
+      cellVoxels: this.cellVoxels, sunIrradiance: e,
+      liquidCoalbedo: meta.liquid_coalbedo,
+      iceCoalbedo: hasIce ? meta.ice_coalbedo : null, hasIce, seed,
+      weightRoulette, sunHalfAngleDeg, skyArea: col.skyArea,
+      sunArea: col.sunArea, air, margin, period: col.period,
+      domainLo: col.domainLo, levelDz, levels, gridCell: col.gridCell,
+      gridDims: col.gridDims,
+    });
+    const uniforms = f.writeUniforms(sunAzimuth, sunElevation);
+    const scene = f.sceneGroup();
+    const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
+
+    const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
+    const lanes = Math.max(WORKGROUP, Math.min(lanesWanted, most32,
+                                               65535 * WORKGROUP));
+    const temporary = [];
+    const make = (label, size, usage = this.storageUsage) => {
+      const buf = d.createBuffer({ label, size, usage });
+      temporary.push(buf);
+      return buf;
+    };
+    const phaseBuf = make("lightbake-phase", tables.byteLength,
+                          GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    d.queue.writeBuffer(phaseBuf, 0, tables);
+    const laneBufs = [0, 1].map((k) => make(`lightbake-lanes-${k}`,
+                                            lanes * LANE_NBYTES));
+    const status = make("lightbake-status", STATUS_NBYTES);
+    const statusRead = make("lightbake-status-read", STATUS_NBYTES,
+                            GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    const tally = [0, 1, 2].map((k) => make(`lightbake-tally-${k}`, this.cells * 4));
+    const sums = [0, 1, 2, 3].map((k) => make(`lightbake-sum-${k}`, this.cells * 4));
+    const levelBuf = make("lightbake-level", levelBytes);
+    const levelRead = make("lightbake-level-read", levelBytes,
+                           GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    const stepGroups = laneBufs.map((buf) => this._group("lb_step", {
+      0: { buffer: this.paramsBuf }, 1: this.majorantBuf, 2: buf, 3: status,
+      4: tally[0], 5: tally[1], 6: tally[2], 7: phaseBuf,
+      8: f.dummy2d.createView(), 9: this.skySampler, 17: levelBuf }));
+    const packGroups = [0, 1].map((k) => this._group("lb_pack", {
+      2: laneBufs[k], 3: status, 16: laneBufs[1 - k] }));
+    const foldGroup = this._group("lb_fold", {
+      0: { buffer: this.paramsBuf }, 3: status, 4: tally[0], 5: tally[1],
+      6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3] });
+
+    const readStatus = async () => {
+      await statusRead.mapAsync(GPUMapMode.READ);
+      const words = new Uint32Array(statusRead.getMappedRange().slice(0));
+      statusRead.unmap();
+      return words;
+    };
+    const pass = (enc, name, group, count, times = 1) => {
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.pipelines[name]);
+      cp.setBindGroup(0, scene);
+      cp.setBindGroup(1, f.layouts.emptyGroup);
+      cp.setBindGroup(2, group);
+      for (let k = 0; k < times; k++) cp.dispatchWorkgroups(...count);
+      cp.end();
+    };
+    const stopped = () => signal?.aborted;
+    const stop = () => {
+      throw signal.reason ?? new DOMException("the bake was stopped", "AbortError");
+    };
+
+    const perRound = photons / rounds;
+    const area = col.sunArea;
+    // Integers per weight metre: a cell at UNIT_HEADROOM times the
+    // reference irradiance reaches UNIT_TARGET in a round (lightbake.py).
+    let unit = UNIT_TARGET / (UNIT_HEADROOM * cellVolume * perRound / area);
+    let levelUnit = UNIT_TARGET * LEVEL_COPIES / (perRound * LEVEL_HEADROOM_M);
+    let gridUnit = UNIT_TARGET * Math.max(Math.floor(gridCells / Math.max(col.gridDims[2], 1)), 1) /
+                   (perRound * LEVEL_HEADROOM_M);
+    const units = [];
+    const levelRows = [];
+    const gridSum = new Float64Array(gridCells * 3);
+    const gridSq = new Float64Array(gridCells);
+    const stats = { lanes, cellVoxels: this.cellVoxels, dispatches: 0,
+                    events: 0, violations: 0, cut: 0, largestCounter: 0 };
+    let perSubmit = 1;
+    let steps = STEPS;
+    const tStart = performance.now();
+    const perCell = [Math.ceil(Math.min(this.cells, ROW) / WORKGROUP),
+                     Math.ceil(this.cells / ROW), 1];
+    try {
+      let enc = d.createCommandEncoder();
+      for (const buf of sums) enc.clearBuffer(buf);
+      d.queue.submit([enc.finish()]);
+      for (let r = 0; r < rounds; r++) {
+        units.push(unit);
+        roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
+                         gridUnit, steps });
+        d.queue.writeBuffer(this.paramsBuf, 0, p);
+        let cur = 0;
+        enc = d.createCommandEncoder();
+        enc.clearBuffer(laneBufs[cur]);
+        enc.clearBuffer(status);
+        enc.clearBuffer(levelBuf);
+        d.queue.submit([enc.finish()]);
+        let stepped = lanes;
+        let spareLanes = 0;
+        let got = 0;
+        while (got < perRound) {
+          const t0 = performance.now();
+          enc = d.createCommandEncoder({ label: "lightbake-batch" });
+          pass(enc, "lb_step", stepGroups[cur],
+               [Math.ceil(stepped / WORKGROUP), 1, 1], perSubmit);
+          enc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
+          d.queue.submit([enc.finish()]);
+          const words = await readStatus();
+          const resting = words[S_DONE];
+          got = words[S_FINISHED];
+          stats.dispatches += perSubmit;
+          const took = (performance.now() - t0) / 1000;
+          onProgress?.({ photons: r * perRound + got, total: photons, round: r,
+                         seconds: (performance.now() - tStart) / 1000 });
+          if (stopped()) stop();
+          // The batch to the budget: more dispatches, or fewer events in
+          // each where one alone is over it. Neither changes a photon.
+          perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
+                                                   Math.max(took, 1e-4)), 1), 4096);
+          if (perSubmit === 1 && took > 2 * budgetS && steps > 1) {
+            steps = Math.max(1, Math.floor(steps * budgetS / took));
+            roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
+                             gridUnit, steps });
+            d.queue.writeBuffer(this.paramsBuf, 0, p);
+          }
+          const flying = lanes + spareLanes - resting;
+          if (got < perRound && stepped > PACK_FLOOR && flying <= PACK_SHARE * stepped) {
+            d.queue.writeBuffer(status, 4 * S_PACKED, new Uint32Array([0]));
+            enc = d.createCommandEncoder({ label: "lightbake-pack" });
+            enc.clearBuffer(laneBufs[1 - cur]);
+            pass(enc, "lb_pack", packGroups[cur], [Math.ceil(stepped / WORKGROUP), 1, 1]);
+            enc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
+            d.queue.submit([enc.finish()]);
+            const packed = (await readStatus())[S_PACKED];
+            if (packed !== flying) {
+              throw new Error(`packed ${packed} lanes where ${flying} were in flight`);
+            }
+            cur = 1 - cur;
+            // Lanes past the packed ones are zero, LB_NEW: each finds the
+            // tickets gone and rests.
+            stepped = Math.ceil(packed / WORKGROUP) * WORKGROUP;
+            spareLanes += stepped - packed;
+          }
+        }
+        enc = d.createCommandEncoder({ label: "lightbake-fold" });
+        pass(enc, "lb_fold", foldGroup, perCell);
+        enc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
+        enc.copyBufferToBuffer(levelBuf, 0, levelRead, 0, levelBytes);
+        d.queue.submit([enc.finish()]);
+        const words = await readStatus();
+        if (words[S_OVERFLOW]) {
+          throw new Error(`${words[S_OVERFLOW]} tally counters wrapped in round ` +
+                          `${r} of the sun's bake (unit ${unit.toPrecision(4)}); ` +
+                          "the result is void");
+        }
+        if (words[S_CAPPED]) {
+          throw new Error(`${words[S_CAPPED]} stretches of air in round ${r} of ` +
+                          `the sun's bake needed more than ${PROFILE_PIECES} ` +
+                          "pieces for their tally (lightbake.wgsl lb_profile); " +
+                          "the result is void");
+        }
+        stats.events += words[S_EVENTS_LOW] + words[S_EVENTS_HIGH] * 2 ** 32;
+        stats.violations += words[S_VIOLATIONS];
+        stats.cut += words[S_CUT];
+        stats.largestCounter = Math.max(stats.largestCounter, words[S_LARGEST]);
+        unit = rescaled(unit, words[S_LARGEST], false);
+        await levelRead.mapAsync(GPUMapMode.READ);
+        const both = new Uint32Array(levelRead.getMappedRange());
+        const copyWords = lw / LEVEL_COPIES;
+        const row = new Float64Array(copyWords);
+        let top = 0;
+        for (let k = 0; k < LEVEL_COPIES; k++) {
+          for (let i = 0; i < copyWords; i++) {
+            const v = both[k * copyWords + i];
+            row[i] += v;
+            if (v > top) top = v;
+          }
+        }
+        for (let i = 0; i < copyWords; i++) row[i] /= levelUnit;
+        levelRows.push(row);
+        levelUnit = rescaled(levelUnit, top, true);
+        top = 0;
+        for (let i = 0; i < gridCells; i++) {
+          let lum = 0;
+          for (let c = 0; c < 3; c++) {
+            const v = both[lw + 3 * i + c];
+            if (v > top) top = v;
+            const one = v / gridUnit;
+            gridSum[3 * i + c] += one;
+            lum += one * LUM[c];
+          }
+          gridSq[i] += lum * lum;
+        }
+        levelRead.unmap();
+        gridUnit = rescaled(gridUnit, top, true);
+      }
+      const seconds = (performance.now() - tStart) / 1000;
+      const sumWords = await Promise.all(sums.map(async (buf) =>
+        new Float32Array(await this._read(buf))));
+      const majorants = await this.majorants();
+      const { flux, se } = cellFlux(sumWords, { rounds, eRef, area, perRound,
+                                                volumes });
+      const perWeight = eRef * area / perRound;
+      const prof = profileOf(levelRows, { levels, levelDz, perWeight,
+                                          period: col.period });
+      const clear = gridClear(f, this, majorants, {
+        gridDims: col.gridDims, gridCell: col.gridCell, domainLo: col.domainLo,
+        levelDz });
+      const { grid, gridSe } = gridFlux(gridSum, gridSq, {
+        rounds, clear, gridCell: col.gridCell, levelDz, perWeight,
+        profile: prof.profile, gridDims: col.gridDims });
+      return new BakedLight({
+        sun: flux, sunSe: se,
+        complete: Uint8Array.from(majorants, (v) => (v >= 0 ? 1 : 0)),
+        cellVoxels: this.cellVoxels, cellDims: [...this.cellDims],
+        shape: [...f.shape], bmin: [...f.bmin], bmax: [...f.bmax],
+        periodic: f.periodic, field: f, sunAzimuth, sunElevation,
+        sunHalfAngleDeg, sunIrradiance: e,
+        phase: meta.sha256 ?? null,
+        // ice_name's: the package's habit and roughness, or "custom".
+        ice: !hasIce ? null
+          : meta.ice ? [meta.ice.habit, meta.ice.roughness] : "custom",
+        photons: { sun: photons },
+        stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
+                 leaving: prof.leaving, steps },
+        air: { ...air }, margin, levelDz, profile: prof.profile,
+        profileSe: prof.profileSe, profileRadiance: prof.profileRadiance,
+        airGrid: grid, airGridSe: gridSe, airGridDims: [...col.gridDims],
+        airGridCell: [...col.gridCell], airGridLo: [...col.domainLo],
+        uniforms, params: p,
+      });
+    } finally {
+      retireAfterSubmittedWork(d, ...temporary);
+    }
+  }
+
+  destroy() {
+    retireAfterSubmittedWork(this.device, this.majorantBuf, this.paramsBuf);
+  }
+}
+
+/**
+ * The flux of one bake and what it was made for: lightbake.py's BakedLight,
+ * with camelCase names. Arrays are flat, in cell order ((x cy + y) cz + z),
+ * three channels a cell where there are three. `field` is the
+ * FieldOnDevice it was baked on: the browser keeps a light with its field,
+ * and compares fields by identity where Python compares fingerprints.
+ */
+export class BakedLight {
+  constructor(fields) {
+    Object.assign(this, fields);
+  }
+
+  /** Raise unless this light was baked on `field` for this sun. */
+  require(field, sunAzimuth, sunElevation) {
+    if (field !== this.field) {
+      throw new Error("this light was baked for another field");
+    }
+    if (Math.abs(sunAzimuth - this.sunAzimuth) > 1e-6 ||
+        Math.abs(sunElevation - this.sunElevation) > 1e-6) {
+      throw new Error(`this light was baked for the sun at azimuth ` +
+                      `${this.sunAzimuth} deg, elevation ${this.sunElevation} deg; ` +
+                      `asked for ${sunAzimuth}, ${sunElevation}`);
+    }
+  }
+
+  /** Raise unless this light was baked in `air` (witnessAir's). */
+  requireAir(air) {
+    if (!sameAir(air, this.air)) {
+      throw new Error(`this light was baked in other air: ` +
+                      `${JSON.stringify(this.air)}; asked for ${JSON.stringify(air)}`);
+    }
+  }
+
+  /** The sun's flux (there is no sky table in the browser). */
+  total() {
+    return this.sun;
+  }
+}
