@@ -2,9 +2,12 @@
 
 The checks: in air that absorbs nothing, over a cloud that absorbs nothing,
 every bit of the sun's light leaves by the top, the floor or the period's
-wall; and over an empty field the air's profile and what leaves are those of
+wall; over an empty field the air's profile and what leaves are those of
 an independent Monte Carlo of the same air, written here in numpy, one
-channel at a time and without the bake's shared paths or colour weights.
+channel at a time and without the bake's shared paths or colour weights;
+and light that leaves an empty box by its floor past a tile's side is
+back in the tile, the air's grid under the box even across it, its
+columns averaging to the profile.
 """
 
 import dataclasses
@@ -201,3 +204,41 @@ def test_clear_air_is_the_numpy_walks(device):
                                    rtol=0.01)
         np.testing.assert_allclose(s["leaving"]["floor"][channel], floor,
                                    rtol=0.003)
+
+
+@gpu
+def test_light_leaving_the_box_past_the_tiles_side_is_back_in_it(device,
+                                                                 tmp_path):
+    # A 1 km tile under a box 2 km tall from 1 km up, the sun at 60 degrees
+    # from -x: every unscattered photon crosses the empty box in jumps over
+    # many cells, 1.15 km along +x, and leaves by its floor past the tile's
+    # side. Back in the tile, the light under the box is even across it; left
+    # outside, the air took it in again at the tile's side, twice the mean
+    # in the first columns.
+    sigma = np.zeros((16, 16, 40), np.float32)
+    field = lbk.FieldOnDevice(sigma, bmin=(0.0, 0.0, 1000.0),
+                              bmax=(1000.0, 1000.0, 3000.0), periodic=True,
+                              device=device)
+    light = lbk.LightBaker(field).bake(
+        sun_azimuth=270.0, sun_elevation=60.0, sun_irradiance=E,
+        liquid=scattering.liquid(), air=hazy(), grid_m=100.0,
+        photons=1 << 22, rounds=8, seed=11)
+    grid, se = light.air_grid, light.air_grid_se
+    assert grid.shape[:2] == (10, 10) and light.air_grid_cell == (100.0, 100.0)
+    levels = grid.shape[2]
+    np.testing.assert_allclose(grid.mean(axis=(0, 1)),
+                               light.profile[:levels], rtol=2e-3)
+    lum = grid @ lbk.LUM
+    for k in range(4):                  # the levels under the box
+        columns = lum[:, :, k].mean(axis=1)
+        noise = np.sqrt((se[:, :, k] ** 2).mean(axis=1) / lum.shape[1])
+        z = (columns - columns.mean()) / noise
+        assert np.abs(z).max() < 5, (k, columns / columns.mean())
+
+    path = tmp_path / "light.npz"
+    light.save(path)
+    back = lbk.BakedLight.load(path)
+    np.testing.assert_array_equal(back.air_grid, grid)
+    np.testing.assert_array_equal(back.air_grid_se, se)
+    assert (back.air_grid_cell, back.air_grid_lo) == (
+        light.air_grid_cell, light.air_grid_lo)

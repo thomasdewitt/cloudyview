@@ -59,10 +59,13 @@
 //     read from lm_air_tex (lm_air_scattered). In the cells with cloud J
 //     is scaled by the cell's flux over the profile's at that height, so
 //     that the cloud's shadows and its light are in it, and the profile
-//     gives only how the light is spread over directions. The box's empty
-//     cells take the profile as it is: the bake crosses a cell more than
-//     one away from cloud in one step with its neighbours and keeps none of
-//     their flux (lightbake.wgsl, lb_fly).
+//     gives only how the light is spread over directions. Everywhere else
+//     up to the air's grid's top (lightbake.wgsl's head) J is scaled the
+//     same way by the grid's flux, which is coarse: the box's empty cells
+//     keep none, since the bake crosses a cell more than one away from
+//     cloud in one step with its neighbours (lb_fly). Over the grid's top
+//     level the scale goes to 1, and above it the profile is taken as it
+//     is.
 // The air dims everything behind it by its optical depth, exactly in every
 // transmittance (the air has no peak to thin). Clear air is crossed in
 // steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
@@ -149,6 +152,14 @@ struct LmParams {
     air_dtau: f32,
     air_dz: f32,
     spare3: u32,
+    // The air's grid: its low corner and extent in x and y (m, the
+    // period's), its top above the floor (m), whether there is one.
+    grid_lo: vec2<f32>,
+    grid_extent: vec2<f32>,
+    grid_top: f32,
+    grid_on: u32,
+    spare4: u32,
+    spare5: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -183,6 +194,10 @@ struct LmParams {
 // the haze's, texel centres at the levels' middles.
 @group(2) @binding(11) var lm_air_tex: texture_3d<f32>;
 @group(2) @binding(12) var lm_air_samp: sampler;
+// The air's grid's flux (x, y, level), and its sampler: x and y repeat when
+// the field is tiled and are held at the edge when it is open.
+@group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
+@group(2) @binding(14) var lm_air_grid_samp: sampler;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
@@ -400,6 +415,23 @@ fn lm_air_scattered(z: f32, dir: vec3<f32>, block: u32) -> vec3<f32> {
     return textureSampleLevel(lm_air_tex, lm_air_samp, uvw, 0.0).rgb;
 }
 
+// What J is scaled by at p in clear air (the head of the file): the air's
+// grid's flux over the profile's at p's height, per channel, going to 1
+// over the grid's top level.
+fn lm_air_grid_ratio(p: vec3<f32>) -> vec3<f32> {
+    let z = p.z - u.surface_z;
+    if (lm.grid_on == 0u || z >= lm.grid_top) {
+        return vec3<f32>(1.0);
+    }
+    let uvw = vec3<f32>((p.xy - lm.grid_lo) / lm.grid_extent, z / lm.grid_top);
+    let grid = textureSampleLevel(lm_air_grid, lm_air_grid_samp, uvw, 0.0).rgb;
+    let level = lm_air_profile(p.z);
+    let ratio = select(vec3<f32>(1.0), grid / max(level, vec3<f32>(1e-30)),
+                       level > vec3<f32>(1e-30));
+    return mix(vec3<f32>(1.0), ratio,
+               clamp((lm.grid_top - z) / lm.level_dz, 0.0, 1.0));
+}
+
 // What J is scaled by at p, a point of a cell with cloud (the head of the
 // file): the cell's flux over the profile's at p's height, per channel.
 fn lm_air_ratio(p: vec3<f32>) -> vec3<f32> {
@@ -471,7 +503,7 @@ fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
         let tm = t + jitter * h;
         let p = origin + dir * tm;
         let beam = lm.sun_irradiance * lm_air_sun(p.z) * lm_cloud_beam(p, in_box);
-        let light = lm_air_light(p.z, dir, beam, vec3<f32>(1.0));
+        let light = lm_air_light(p.z, dir, beam, lm_air_grid_ratio(p));
         let tau = lm_air_tau(z, dir.z, h);
         // (1 - exp(-tau)) / (tau / h): the step's emission, attenuated over it.
         let held = lm_held(tau / h, h);

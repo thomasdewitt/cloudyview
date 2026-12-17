@@ -29,7 +29,7 @@ from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
 from .pathtracer import phase_buffer
 from .uniforms import ViewState
 
-PARAMS_NBYTES = 240
+PARAMS_NBYTES = 272
 # The march's step, in voxels (the smallest side); the march toward the sun
 # takes the same.
 STEP_VOXELS = 0.5
@@ -218,6 +218,9 @@ class LightMarcher:
             {"binding": 11, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
             {"binding": 12, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 13, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 14, "visibility": vis, "sampler": {"type": "filtering"}},
         ])
         self.pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -267,7 +270,7 @@ class LightMarcher:
             address_mode_u="repeat", address_mode_v="clamp-to-edge",
             mag_filter="linear", min_filter="linear")
         profile = np.zeros((1, 4), np.float32)
-        self.air_tex = f.dummy_3d
+        self.air_tex = self.grid_tex = f.dummy_3d
         if light.air is not None:
             profile = np.zeros((light.profile.shape[0], 4), np.float32)
             profile[:, :3] = light.profile
@@ -282,10 +285,23 @@ class LightMarcher:
             depth, rows, cols = j.shape[:3]
             self.air_tex = f.texture((cols, rows, depth), "3d", "rgba16float",
                                      np.ascontiguousarray(texels), cols * 8)
+            # The grid as (level, y, x) texels.
+            grid = light.air_grid.transpose(2, 1, 0, 3)
+            texels = np.zeros(grid.shape[:3] + (4,), np.float16)
+            texels[..., :3] = grid
+            if not np.all(np.isfinite(texels)):
+                raise ValueError("the air's grid overflows half precision")
+            nz, ny, nx = grid.shape[:3]
+            self.grid_tex = f.texture((nx, ny, nz), "3d", "rgba16float",
+                                      np.ascontiguousarray(texels), nx * 8)
         self.profile_buf = d.create_buffer_with_data(
             data=profile, usage=wgpu.BufferUsage.STORAGE)
         self.air_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
+            address_mode_w="clamp-to-edge", mag_filter="linear",
+            min_filter="linear")
+        self.grid_sampler = d.create_sampler(
+            address_mode_u=wrap, address_mode_v=wrap,
             address_mode_w="clamp-to-edge", mag_filter="linear",
             min_filter="linear")
         self.phase_tables = phase_buffer([
@@ -411,7 +427,7 @@ class LightMarcher:
                 sun_disc=True, direct_tau=False, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
-                air_dz=AIR_DZ) -> np.ndarray:
+                air_dz=AIR_DZ, grid=True) -> np.ndarray:
         """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
         f, light = self.field, self.light
         p = np.zeros(PARAMS_NBYTES // 4, np.float32)
@@ -456,6 +472,12 @@ class LightMarcher:
             ints[56] = light.profile.shape[0]
             p[57] = air_dtau
             p[58] = air_dz
+            if grid:
+                cell = np.asarray(light.air_grid_cell, np.float64)
+                p[60:62] = light.air_grid_lo
+                p[62:64] = cell * light.air_grid.shape[:2]
+                p[64] = light.level_dz * light.air_grid.shape[2]
+                ints[65] = 1
         return p
 
     def render(self, view: ViewState, *, sub: int = SUB,
@@ -464,7 +486,7 @@ class LightMarcher:
                sun_disc: bool = True, direct_tau: bool = False,
                near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
                first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
-               air_dz: float = AIR_DZ) -> MarchResult:
+               air_dz: float = AIR_DZ, grid: bool = True) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The defaults are witness's. The rest are for measuring what each
@@ -475,7 +497,9 @@ class LightMarcher:
         `near_voxels` is how far it marches before reading the grid
         otherwise (0: the grid alone);
         the gains scale the even and the first terms (the air's too);
-        `air_dtau` and `air_dz` are the largest steps through clear air.
+        `air_dtau` and `air_dz` are the largest steps through clear air;
+        `grid` False takes the air's light from the profile alone, without
+        the air's grid.
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -511,13 +535,16 @@ class LightMarcher:
                                          "size": self.profile_buf.size}},
             {"binding": 11, "resource": self.air_tex.create_view()},
             {"binding": 12, "resource": self.air_sampler},
+            {"binding": 13, "resource": self.grid_tex.create_view()},
+            {"binding": 14, "resource": self.grid_sampler},
         ])
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
             direct_tau=direct_tau, even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
-            near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz)
+            near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
+            grid=grid)
         t0 = time.perf_counter()
         rows, y0 = 8, 0
         while y0 < h:

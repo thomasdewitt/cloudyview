@@ -6,7 +6,9 @@ sun at 35 degrees, seen from a few heights in a few directions.
     uv run --extra dev python benchmarking/2026-12-16-witness/air_clear.py \\
         --out temp/witness-2026-12-16/air-clear [--spp 4096]
 
-Prints, per view, the sums of the two pictures' luminance and per channel,
+Prints the air's grid's noise per cell (the standard error of a cell's
+luminance over its own, median and 99th percentile, and the rms spread of
+the columns of a level about their mean), then, per view, the sums of the two pictures' luminance and per channel,
 and their ratio in bands of elevation and of angle from the sun (the disc
 and two pixels about it left out); writes numbers.json and the pictures
 (.npy) to --out. --haze-tau and --haze-g change the haze, for measuring.
@@ -67,6 +69,9 @@ def main():
     ap.add_argument("--photons", type=int, default=1 << 25)
     ap.add_argument("--haze-tau", type=float, default=0.3)
     ap.add_argument("--haze-g", type=float, default=atmosphere.HAZE_G)
+    ap.add_argument("--tile-m", type=float, default=SHAPE[0] * VOXEL,
+                    help="the tile's side (m): wider gives the air's grid "
+                         "more columns")
     ap.add_argument("--views", default=None,
                     help="comma-separated names of the views to render")
     args = ap.parse_args()
@@ -75,7 +80,7 @@ def main():
     p = scattering.liquid()
     sigma = np.zeros(SHAPE, np.float32)
     bmin = (0.0, 0.0, FLOOR)
-    bmax = (SHAPE[0] * VOXEL, SHAPE[1] * VOXEL, FLOOR + SHAPE[2] * VOXEL)
+    bmax = (args.tile_m, args.tile_m, FLOOR + SHAPE[2] * VOXEL)
     state = SceneState(bmin=list(bmin), bmax=list(bmax), dt_view=0.5 * VOXEL,
                        dt_light=0.5 * VOXEL, periodic=True,
                        ocean_enabled=False)
@@ -90,8 +95,19 @@ def main():
                        sun_irradiance=E, liquid=p, air=a,
                        photons=args.photons, rounds=8)
     march = LightMarcher(baker, light, liquid=p)
+    lum = light.air_grid @ LUM
+    rel = light.air_grid_se / np.maximum(lum, 1e-30)
     out = {"bake_s": light.stats["sun"]["seconds"],
-           "leaving": light.stats["sun"]["leaving"], "views": {}}
+           "leaving": light.stats["sun"]["leaving"],
+           "grid": {"dims": list(light.air_grid.shape[:3]),
+                    "cell_m": list(light.air_grid_cell),
+                    "noise_median": float(np.median(rel)),
+                    "noise_99": float(np.quantile(rel, 0.99)),
+                    # The spread over each level's columns, over the profile.
+                    "spread_rms": float(np.sqrt(np.mean(
+                        (lum / lum.mean(axis=(0, 1)) - 1) ** 2)))},
+           "views": {}}
+    print(f"grid {out['grid']}", flush=True)
     print(f"bake {out['bake_s']:.1f} s; leaving {out['leaving']}",
           flush=True)
     sun = np.array(camera_basis(SUN_AZ, SUN_EL)[0])

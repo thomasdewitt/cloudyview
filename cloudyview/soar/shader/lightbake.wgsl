@@ -117,6 +117,14 @@
 // buffer counts the weight that leaves by the top, that reaches the floor
 // and that is let go at the period's wall, for the host's check that the
 // energy adds up.
+//
+// The air's grid. Under a cloud the air's light is not the period's
+// average, and the cells keep none where they are empty. So the bake also
+// keeps the flux on a coarse grid over the period: columns lb.grid_cell
+// wide from lb.domain_lo, wrapped with the period, on the profile's levels
+// up to lb.grid_dims.z of them (lb_grid). Every stretch the profile takes
+// below the grid's top is cut at the columns' bounds too, and a cell's
+// tally adds to the grid where the cell's centre is.
 
 struct LbParams {
     // Cells per field axis (x, y, z), and the events a lane takes in one
@@ -182,6 +190,14 @@ struct LbParams {
     levels: u32,
     level_unit: f32,
     spare2: u32,
+    // The air's grid (the head of the file): its columns' size (m), its
+    // integers per weight metre, a spare, and its columns along x and y and
+    // its levels.
+    grid_cell: vec2<f32>,
+    grid_unit: f32,
+    spare3: u32,
+    grid_dims: vec3<u32>,
+    spare4: u32,
 };
 
 // What a lane is doing.
@@ -289,6 +305,9 @@ struct LbStatus {
 // and that was let go at the period's wall, all in integers per
 // lb.level_unit weight metres (the last nine as weight times lb.level_dz).
 @group(2) @binding(17) var<storage, read_write> lb_level: array<atomic<u32>>;
+// The air's grid (the head of the file): per cell, (x ny + y) nz + level,
+// red, green and blue in integers per lb.grid_unit weight metres.
+@group(2) @binding(18) var<storage, read_write> lb_grid: array<atomic<u32>>;
 
 const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // Dispatches of one thread per cell come in rows of this many (2^21: 32768
@@ -381,6 +400,8 @@ fn lb_flush(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
                 lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
                              acc, rng);
             }
+            lb_grid_add(u.bmin + (vec3<f32>(lb_unflat(cell)) + 0.5)
+                        * lb.cell_size, acc, rng);
         }
     }
     (*ln).acc = vec3<f32>(0.0);
@@ -410,8 +431,27 @@ fn lb_finish(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
 
 // --- the air ------------------------------------------------------------------------
 
-// Add `value` per channel to the profile's counter `slot` (a level's first, or
-// an LB_SLOT_*, past the levels), in the copy of photon `photon`.
+// `value` added to the air's grid at point p (nothing above the grid).
+fn lb_grid_add(p: vec3<f32>, value: vec3<f32>, rng: ptr<function, vec4<u32>>) {
+    let n = vec3<i32>(lb.grid_dims);
+    let g = vec3<i32>(floor(vec3<f32>((p.xy - lb.domain_lo) / lb.grid_cell,
+                                      (p.z - u.surface_z) / lb.level_dz)));
+    if (g.z < 0 || g.z >= n.z) {
+        return;
+    }
+    let cell = (u32(lb_wrap_index(g.x, n.x)) * lb.grid_dims.y
+                + u32(lb_wrap_index(g.y, n.y))) * lb.grid_dims.z + u32(g.z);
+    for (var c = 0u; c < 3u; c = c + 1u) {
+        let v = u32(floor(max(value[c], 0.0) * lb.grid_unit + mc_rand(rng)));
+        if (v != 0u) {
+            let before = atomicAdd(&lb_grid[3u * cell + c], v);
+            if (before + v < before) {
+                atomicAdd(&lb_status.overflow, 1u);
+            }
+        }
+    }
+}
+
 // The bin of the profile a photon travelling along d adds to (the head of
 // the file): its vertical cosine's, then its azimuth's from the sun's (from
 // the x axis when the sun is overhead).
@@ -435,6 +475,8 @@ fn lb_level_slot(k: u32, d: vec3<f32>) -> u32 {
     return 3u * (k * LB_BINS + lb_dir_bin(d));
 }
 
+// Add `value` per channel to the profile's counter `slot` (a level's first, or
+// an LB_SLOT_*, past the levels), in the copy of photon `photon`.
 fn lb_level_add(photon: u32, slot: u32, value: vec3<f32>,
                 rng: ptr<function, vec4<u32>>) {
     let stride = 3u * lb.levels * LB_BINS + 9u;
@@ -483,51 +525,57 @@ fn lb_new_ray(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
 }
 
 // The photon's next `length` metres (from pos, `s` along its ray) added to
-// the air's profile, cut at the levels' bounds, each piece with its weight at
-// its middle.
+// the air's profile and its grid, cut at the levels' bounds and, below the
+// grid's top, the columns', each piece with its weight at its middle.
 fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
               length: f32) {
-    if ((*ln).tallied == 0u || lb.levels == 0u || length <= 0.0) {
+    let d = (*ln).dir;
+    // A level ray with no end stays in its level for ever: nothing to tally.
+    if ((*ln).tallied == 0u || lb.levels == 0u || length <= 0.0
+        || (length >= 0.5 * MC_FAR && abs(d.z) < 1e-6)) {
         return;
     }
-    let dz = (*ln).dir.z;
-    let z = (*ln).pos.z - u.surface_z;
-    let n = i32(lb.levels);
-    if (abs(dz) < 1e-6) {
-        let k = i32(floor(z / lb.level_dz));
-        if (k >= 0 && k < n && length < 0.5 * MC_FAR) {
-            let w = lb_weight_at(ln, (*ln).s + 0.5 * length, false);
-            lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
-                         w * length, rng);
-        }
-        return;
-    }
-    // The level the stretch starts in, taken just ahead along it.
-    var k = i32(floor((z + 1e-3 * sign(dz)) / lb.level_dz));
+    let bin = lb_dir_bin(d);
+    let top = lb.level_dz * f32(lb.levels);
     var t = 0.0;
-    if (k >= n) {
-        if (dz > 0.0) {
+    for (var n = 0u; n < 65536u && t < length; n = n + 1u) {
+        let q = (*ln).pos + d * t;
+        // The level and column the piece is in: those just ahead.
+        let a = q + d * 1e-3;
+        let z = a.z - u.surface_z;
+        if (z < 0.0 || (z >= top && d.z >= 0.0)) {
             return;
         }
-        t = (lb.level_dz * f32(n) - z) / dz;
-        k = n - 1;
-    }
-    let step = select(-1, 1, dz > 0.0);
-    let bin = lb_dir_bin((*ln).dir);
-    loop {
-        if (t >= length || k < 0 || k >= n) {
-            break;
+        if (z >= top) {
+            // From above the profile, down to its top.
+            t = t + (top + u.surface_z - q.z) / d.z;
+            continue;
         }
-        let bound = lb.level_dz * f32(select(k, k + 1, dz > 0.0));
-        let t_next = min((bound - z) / dz, length);
-        let piece = t_next - t;
-        if (piece > 0.0) {
-            let w = lb_weight_at(ln, (*ln).s + t + 0.5 * piece, false);
-            lb_level_add((*ln).photon, 3u * (u32(k) * LB_BINS + bin),
-                         w * piece, rng);
+        let k = floor(z / lb.level_dz);
+        var t_next = length;
+        if (abs(d.z) > 1e-9) {
+            let bound = u.surface_z + lb.level_dz * select(k, k + 1.0, d.z > 0.0);
+            t_next = min(t_next, t + (bound - q.z) / d.z);
         }
-        t = max(t, t_next);
-        k = k + step;
+        let in_grid = k < f32(lb.grid_dims.z);
+        if (in_grid) {
+            let c = floor((a.xy - lb.domain_lo) / lb.grid_cell);
+            for (var axis = 0u; axis < 2u; axis = axis + 1u) {
+                if (abs(d[axis]) > 1e-9) {
+                    let bound = lb.domain_lo[axis] + lb.grid_cell[axis]
+                        * select(c[axis], c[axis] + 1.0, d[axis] > 0.0);
+                    t_next = min(t_next, t + (bound - q[axis]) / d[axis]);
+                }
+            }
+        }
+        t_next = max(t_next, t + 1e-3);
+        let piece = min(t_next, length) - t;
+        let w = lb_weight_at(ln, (*ln).s + t + 0.5 * piece, false) * piece;
+        lb_level_add((*ln).photon, 3u * (u32(k) * LB_BINS + bin), w, rng);
+        if (in_grid) {
+            lb_grid_add(q + d * (0.5 * piece), w, rng);
+        }
+        t = t_next;
     }
 }
 
@@ -913,18 +961,19 @@ fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
     }
     let dims = vec3<i32>(lb.cell_dims);
     (*ln).pos = p;
-    if (next.z < 0 || next.z >= dims.z) {
-        lb_out(ln, rng);
-        return 0u;
-    }
     if (PERIODIC_DOMAIN) {
         // Back into the stored grid, and the position by as many whole
-        // periods.
+        // periods: on the way out by the top or the floor too, where the
+        // air takes the photon from the period's walls.
         let turns = floor(vec2<f32>(next.xy) / vec2<f32>(dims.xy));
         next = vec3<i32>(lb_wrap_index(next.x, dims.x),
                          lb_wrap_index(next.y, dims.y), next.z);
         (*ln).pos = vec3<f32>(p.xy - turns * (u.bmax.xy - u.bmin.xy), p.z);
     } else if (any(next.xy < vec2<i32>(0)) || any(next.xy >= dims.xy)) {
+        lb_out(ln, rng);
+        return 0u;
+    }
+    if (next.z < 0 || next.z >= dims.z) {
         lb_out(ln, rng);
         return 0u;
     }
