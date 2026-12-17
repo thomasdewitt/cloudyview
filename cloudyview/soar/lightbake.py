@@ -75,12 +75,17 @@ UNIT_CEILING = 2.0 ** 30
 # (the light cache's divisor), marched at this many voxels a step.
 # The air's profile: levels of this height (m) from the floor, this many
 # (to 40 km, past all but a thousandth of the molecules' optical depth); the
-# shader's copies of it (LB_LEVEL_COPIES) and the counters after each
-# copy's levels (the weight that left by the top, reached the floor, was let
-# go at the period's wall: three channels each).
+# shader's copies of it (LB_LEVEL_COPIES); its bins of direction per level
+# (LB_MU_BINS even in the vertical cosine of the direction the light
+# travels, times LB_PHI_BINS even in its azimuth from the sun's, 0 to pi);
+# and the counters after each copy's levels (the weight that left by the
+# top, reached the floor, was let go at the period's wall: three channels
+# each).
 LEVEL_DZ = 250.0
 LEVELS = 160
-LEVEL_COPIES = 64
+LEVEL_COPIES = 8
+MU_BINS = 24
+PHI_BINS = 16
 LEVEL_TAIL = 9
 # The profile's fixed point: a copy's level reaches UNIT_TARGET in a round
 # when the photons' tallied track through it averages this (m).
@@ -344,12 +349,15 @@ class BakedLight:
     # With air (else None): the air as air_description gives it, the clear
     # margin about an open field (m), the profile's level height (m), and
     # the profile itself, (levels, 3) in the units of `sun`, with the
-    # standard error of each level's luminance.
+    # standard error of each level's luminance; and its radiance by the
+    # direction the light travels, (levels, MU_BINS, PHI_BINS, 3) in the
+    # units of `sun` per steradian (each bin's mean).
     air: Optional[dict] = None
     margin: Optional[float] = None
     level_dz: Optional[float] = None
     profile: Optional[np.ndarray] = None
     profile_se: Optional[np.ndarray] = None
+    profile_radiance: Optional[np.ndarray] = None
 
     def require_air(self, air: Optional["atmosphere.Air"]) -> None:
         """Raise unless this light was baked in this air (None: none)."""
@@ -387,6 +395,7 @@ class BakedLight:
         if self.profile is not None:
             arrays["profile"] = self.profile
             arrays["profile_se"] = self.profile_se
+            arrays["profile_radiance"] = self.profile_radiance
         with open(path, "wb") as f:
             np.savez(f, **arrays)
 
@@ -398,7 +407,7 @@ class BakedLight:
                 raise ValueError(f"{path} is not a format-{FORMAT} light bake")
             sky = z["sky"] if "sky" in z else None
             sky_se = z["sky_se"] if "sky_se" in z else None
-            for name in ("profile", "profile_se"):
+            for name in ("profile", "profile_se", "profile_radiance"):
                 head[name] = z[name] if name in z else None
             return cls(sun=z["sun"], sun_se=z["sun_se"], sky=sky,
                        sky_se=sky_se, complete=z["complete"],
@@ -605,24 +614,30 @@ class LightBaker:
     def _profile(rounds: np.ndarray, levels: int, level_dz: float,
                  per_weight: float, period) -> tuple:
         """The air's profile from each round's summed counters (rounds,
-        3 levels + LEVEL_TAIL), in weight metres: the flux per level (levels,
-        3) and its luminance's standard error, and what left the column,
-        per unit of the period's area (the sun's irradiance on the ground
-        plane goes in: these, and what the cloud and haze absorb, add up to
-        it). `per_weight` is the irradiance-times-area one unit of weight a
-        photon stands for."""
+        3 levels MU_BINS PHI_BINS + LEVEL_TAIL), in weight metres: the flux
+        per level (levels, 3), its luminance's standard error, the radiance
+        by direction (levels, MU_BINS, PHI_BINS, 3), and what left the
+        column, per unit of the period's area (the sun's irradiance on the
+        ground plane goes in: these, and what the cloud and haze absorb, add
+        up to it). `per_weight` is the irradiance-times-area one unit of
+        weight a photon stands for."""
         n = rounds.shape[0]
         area = float(period[0] * period[1])
-        flux = rounds[:, :3 * levels].reshape(n, levels, 3) * (
+        words = 3 * levels * MU_BINS * PHI_BINS
+        bins = rounds[:, :words].reshape(n, levels, MU_BINS, PHI_BINS, 3) * (
             per_weight / (area * level_dz))
+        flux = bins.sum(axis=(2, 3))
         mean = flux.mean(axis=0)
         lum = flux @ LUM
         se = lum.std(axis=0, ddof=1) / math.sqrt(n)
-        tail = rounds[:, 3 * levels:].mean(axis=0) * per_weight / (
+        # Every bin has the same solid angle.
+        radiance = bins.mean(axis=0) * (MU_BINS * PHI_BINS / (4 * math.pi))
+        tail = rounds[:, words:].mean(axis=0) * per_weight / (
             area * level_dz)
         leaving = {"top": tail[0:3].tolist(), "floor": tail[3:6].tolist(),
                    "wall": tail[6:9].tolist()}
-        return mean.astype(np.float32), se.astype(np.float32), leaving
+        return (mean.astype(np.float32), se.astype(np.float32),
+                radiance.astype(np.float32), leaving)
 
     def bake(self, *, sun_azimuth: float, sun_elevation: float,
              sun_irradiance, liquid: "scattering.PhaseFunction",
@@ -761,7 +776,8 @@ class LightBaker:
         p[25] = 1.0 / (e_ref * area["sky"])
         p[27] = area["sun"]
         n_levels = int(levels) if air is not None else 0
-        level_words = LEVEL_COPIES * (3 * n_levels + LEVEL_TAIL)
+        level_words = LEVEL_COPIES * (3 * n_levels * MU_BINS * PHI_BINS
+                                      + LEVEL_TAIL)
         if air is not None:
             p[32:35] = air_desc["rayleigh"]
             p[35] = air_desc["rayleigh_height"]
@@ -936,9 +952,9 @@ class LightBaker:
 
         majorant = self.majorants()
         sky_flux, sky_se = out.get("sky", (None, None))
-        profile, profile_se = None, None
+        profile, profile_se, profile_radiance = None, None, None
         if "air" in out:
-            profile, profile_se, leaving = out["air"]
+            profile, profile_se, profile_radiance, leaving = out["air"]
             stats["sun"]["leaving"] = leaving
         return BakedLight(
             sun=out["sun"][0], sun_se=out["sun"][1], sky=sky_flux,
@@ -955,4 +971,5 @@ class LightBaker:
                        weight_roulette=float(weight_roulette), seed=int(seed)),
             air=air_desc, margin=None if air is None else float(margin),
             level_dz=None if air is None else float(level_dz),
-            profile=profile, profile_se=profile_se)
+            profile=profile, profile_se=profile_se,
+            profile_radiance=profile_radiance)

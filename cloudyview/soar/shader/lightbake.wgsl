@@ -101,14 +101,22 @@
 // changes along a ray, and every stretch is tallied with its weight at the
 // stretch's middle.
 //
-// The air's profile. The march needs the flux in clear air too, where the
-// cells keep none, and the bake keeps it as a profile: the flux averaged over
-// the period at lb.levels heights lb.level_dz apart from the floor (lb_level,
-// in LB_LEVEL_COPIES copies to spread the atomics; the host sums them). A
-// cell's tally adds to the level of the cell's centre; every other stretch is
-// cut at the levels' bounds. The same buffer counts the weight that leaves
-// by the top, that reaches the floor and that is let go at the period's
-// wall, for the host's check that the energy adds up.
+// The air's profile. The march needs the light in clear air too, where the
+// cells keep none, and the bake keeps it as a profile: the light averaged
+// over the period at lb.levels heights lb.level_dz apart from the floor, by
+// the direction it travels in (LB_MU_BINS bins even in its vertical cosine
+// times LB_PHI_BINS even in its azimuth from the sun's, 0 to pi, the two
+// sides of the sun's vertical plane together: LB_BINS bins of equal solid
+// angle; lb_dir_bin). The haze scatters mostly forward, so the march needs
+// where the light comes from and not only how much there is. In lb_level,
+// in LB_LEVEL_COPIES copies to spread the atomics; the host sums them. A
+// cell's tally adds to the level of the cell's centre, in the bin of the
+// direction the photon has as it leaves the cell (one direction for the
+// whole of its stay there: exact in clear cells, where a photon scatters
+// seldom); every other stretch is cut at the levels' bounds. The same
+// buffer counts the weight that leaves by the top, that reaches the floor
+// and that is let go at the period's wall, for the host's check that the
+// energy adds up.
 
 struct LbParams {
     // Cells per field axis (x, y, z), and the events a lane takes in one
@@ -280,10 +288,10 @@ struct LbStatus {
 // Where lb_pack moves the lanes still in flight.
 @group(2) @binding(16) var<storage, read_write> lb_lanes_to: array<LbLane>;
 // The air's profile (the head of the file): LB_LEVEL_COPIES copies of
-// 3 lb.levels + 9 counters, each level's red, green and blue, then the
-// weight per channel that left by the top, that reached the floor and that
-// was let go at the period's wall, all in integers per lb.level_unit weight
-// metres (the last nine as weight times lb.level_dz).
+// 3 lb.levels LB_BINS + 9 counters, each level's bins' red, green and blue,
+// then the weight per channel that left by the top, that reached the floor
+// and that was let go at the period's wall, all in integers per
+// lb.level_unit weight metres (the last nine as weight times lb.level_dz).
 @group(2) @binding(17) var<storage, read_write> lb_level: array<atomic<u32>>;
 
 const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -296,8 +304,12 @@ const LB_REACH_CAP: u32 = 32u;
 // a guard against a path that would never leave (in a tiled field, one
 // running almost level between clouds).
 const LB_MAX_EVENTS: u32 = 16777216u;
-// Copies of the air's profile, a photon adding to copy (its number mod this).
-const LB_LEVEL_COPIES: u32 = 64u;
+// Copies of the air's profile, a photon adding to copy (its number mod this),
+// and its bins of direction per level (the head of the file).
+const LB_LEVEL_COPIES: u32 = 8u;
+const LB_MU_BINS: u32 = 24u;
+const LB_PHI_BINS: u32 = 16u;
+const LB_BINS: u32 = 384u;
 const LB_SLOT_TOP: u32 = 0u;
 const LB_SLOT_FLOOR: u32 = 3u;
 const LB_SLOT_WALL: u32 = 6u;
@@ -372,7 +384,8 @@ fn lb_flush(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
             let centre = u.bmin.z + (f32(lb_unflat(cell).z) + 0.5) * lb.cell_size.z;
             let k = i32(floor((centre - u.surface_z) / lb.level_dz));
             if (k >= 0 && k < i32(lb.levels)) {
-                lb_level_add((*ln).photon, 3u * u32(k), acc, rng);
+                lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
+                             acc, rng);
             }
         }
     }
@@ -405,9 +418,32 @@ fn lb_finish(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
 
 // Add `value` per channel to the profile's counter `slot` (a level's first, or
 // an LB_SLOT_*, past the levels), in the copy of photon `photon`.
+// The bin of the profile a photon travelling along d adds to (the head of
+// the file): its vertical cosine's, then its azimuth's from the sun's (from
+// the x axis when the sun is overhead).
+fn lb_dir_bin(d: vec3<f32>) -> u32 {
+    let m = min(u32(floor((d.z + 1.0) * 0.5 * f32(LB_MU_BINS))),
+                LB_MU_BINS - 1u);
+    var s = u.sun_dir.xy;
+    if (dot(s, s) < 1e-12) {
+        s = vec2<f32>(1.0, 0.0);
+    }
+    var a = 0.0;
+    if (dot(d.xy, d.xy) > 1e-12) {
+        a = atan2(abs(d.x * s.y - d.y * s.x), dot(d.xy, s));
+    }
+    let f = min(u32(floor(a / MC_PI * f32(LB_PHI_BINS))), LB_PHI_BINS - 1u);
+    return m * LB_PHI_BINS + f;
+}
+
+// The first of the three counters of level k's bin for direction d.
+fn lb_level_slot(k: u32, d: vec3<f32>) -> u32 {
+    return 3u * (k * LB_BINS + lb_dir_bin(d));
+}
+
 fn lb_level_add(photon: u32, slot: u32, value: vec3<f32>,
                 rng: ptr<function, vec4<u32>>) {
-    let stride = 3u * lb.levels + 9u;
+    let stride = 3u * lb.levels * LB_BINS + 9u;
     let base = (photon % LB_LEVEL_COPIES) * stride + slot;
     for (var c = 0u; c < 3u; c = c + 1u) {
         let v = u32(floor(max(value[c], 0.0) * lb.level_unit + mc_rand(rng)));
@@ -467,7 +503,8 @@ fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
         let k = i32(floor(z / lb.level_dz));
         if (k >= 0 && k < n && length < 0.5 * MC_FAR) {
             let w = lb_weight_at(ln, (*ln).s + 0.5 * length, false);
-            lb_level_add((*ln).photon, 3u * u32(k), w * length, rng);
+            lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
+                         w * length, rng);
         }
         return;
     }
@@ -482,6 +519,7 @@ fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
         k = n - 1;
     }
     let step = select(-1, 1, dz > 0.0);
+    let bin = lb_dir_bin((*ln).dir);
     loop {
         if (t >= length || k < 0 || k >= n) {
             break;
@@ -491,7 +529,8 @@ fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
         let piece = t_next - t;
         if (piece > 0.0) {
             let w = lb_weight_at(ln, (*ln).s + t + 0.5 * piece, false);
-            lb_level_add((*ln).photon, 3u * u32(k), w * piece, rng);
+            lb_level_add((*ln).photon, 3u * (u32(k) * LB_BINS + bin),
+                         w * piece, rng);
         }
         t = max(t, t_next);
         k = k + step;
@@ -527,7 +566,8 @@ fn lb_cell_of(p: vec3<f32>) -> u32 {
 // period's wall, with the weight it has there.
 fn lb_leave(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
             slot: u32, w: vec3<f32>) {
-    lb_level_add((*ln).photon, 3u * lb.levels + slot, w * lb.level_dz, rng);
+    lb_level_add((*ln).photon, 3u * lb.levels * LB_BINS + slot,
+                 w * lb.level_dz, rng);
     lb_finish(ln, rng);
 }
 
