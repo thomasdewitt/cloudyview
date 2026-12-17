@@ -834,7 +834,10 @@ export function checkpointKey(uniforms, params) {
 /**
  * The film's words as pathtracer.py reads them: per pixel the mean radiance
  * (three channels, times `scale`), the samples, the standard error of the
- * mean luminance, and the counts. Flat arrays in pixel order.
+ * mean luminance, and the counts. Flat arrays in pixel order. The standard
+ * error is too small wherever a sample was bright (the film caps each
+ * sample's squared luminance; pathtracer.py's PathTraceResult says by how
+ * much), and nothing in the app shows it.
  */
 export function resolveFilm(words, pixels, scale) {
   const mean = new Float64Array(pixels * 3);

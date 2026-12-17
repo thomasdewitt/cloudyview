@@ -390,7 +390,17 @@ class PathTraceResult:
     """One render: per-pixel means and what it took."""
     mean: np.ndarray            # (h, w, 3) float64, linear radiance
     samples: np.ndarray         # (h, w) finished samples
-    luminance_se: np.ndarray    # (h, w) standard error of the mean luminance
+    # (h, w) the standard error of the mean luminance as the film's sums
+    # give it, which is too small wherever a sample was bright: the film
+    # caps each sample's squared luminance at PT_SQUARE_CAP (pathtrace.wgsl;
+    # 1e4, in units of the sun's irradiance squared), and the sun's disc,
+    # its glint and forward-peak fireflies go far past that. On TWP-ICE's
+    # default behold view, 16 seeds at 256 and at 4096 samples, the scatter
+    # of a pixel over the seeds over this error was 0.96 to 0.99 at the
+    # median, 1.4 to 1.5 at the 99th percentile and 22 to 36 at the worst
+    # pixel, and the scatter of the picture's sum was 23 to 28 times what
+    # these errors add up to. An error is the scatter over seeds.
+    luminance_se: np.ndarray
     scatterings: np.ndarray     # (h, w) scattering events, all samples
     path_tentatives: np.ndarray     # (h, w) tentative collisions, path rays
     shadow_tentatives: np.ndarray   # (h, w) tentative collisions, shadow rays

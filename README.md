@@ -322,7 +322,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - Phase functions and albedos of droplets and ice crystals per colour channel
 - Rayleigh scattering by the air, and haze that thickens with humidity
 - A sea with waves, roughened by the wind
-- Radiance out, with its standard error, for any number of pictures
+- Radiance out, for any number of pictures
 - Ocean surface with realistic reflections
 
 ### Configuration

@@ -421,6 +421,23 @@ async function runScene(name, server, dataBase) {
              vary: bytes.length + " bytes, mean " + (sum / (px.length / 4) / 3).toFixed(2) };`,
     300000);
 
+  // Neither smoke scene can be traced by behold: the city has no surface
+  // behold knows, and the day demo was baked before its levels' heights
+  // were written into it. The panel says so and offers nothing to press.
+  await step(name, "behold says why it cannot render this scene", `
+    s.ui.open("capture");
+    t.button("behold").click();
+    t.expect(s.captureRenderer === "behold", "behold chosen");
+    const problem = s.beholdProblem();
+    if (!problem) { s.ui.close(); t.skip("behold can trace this scene"); }
+    const warn = document.querySelector("#menu .row.warn");
+    t.expect(warn && warn.textContent === problem, "the panel to show it, got " + warn?.textContent);
+    t.expect(t.button("Render with behold").disabled, "Render to be refused");
+    t.button("soar").click();
+    t.expect(s.captureRenderer === "soar", "soar chosen again");
+    s.ui.close();
+    return problem;`);
+
   await step(name, "record a track with R", `
     s.resume({ capture: false });
     t.press("r");
@@ -553,6 +570,58 @@ async function runScene(name, server, dataBase) {
         + ", ice available " + s.scene.iceAvailable + ", nested " + Boolean(s.scene.nested)
         + "\\n        " + s.witnessCommand({ size: [320, 180] }).replace(/--time \\S+/, "--time T");`,
       300000);
+
+    // The file carries its levels' heights, so behold can trace it: a small
+    // picture at the fewest samples, stopped after its first round, resumed
+    // to the end, and saved with what made it.
+    await step(name, "render a still with behold, stop and resume it", `
+      s.pause();
+      s.captureSize = [160, 90];
+      s.ui.open("capture");
+      t.button("behold").click();
+      t.button("64").click();
+      t.expect(s.beholdSpp === 64, "64 samples a pixel");
+      t.expect(s.beholdProblem() === null, "behold can trace this file, but: " + s.beholdProblem());
+      const n = t.blobs.length;
+      // Stop at the first round's end, where the picture is first made: a
+      // render this small could finish before a click after it landed.
+      s._beholdImage = (mean, run) => {
+        t.button("Stop").click();
+        return Object.getPrototypeOf(s)._beholdImage.call(s, mean, run);
+      };
+      t.button("Render with behold").click();
+      t.expect(s.beholdRun?.status === "running", "a render running");
+      await t.until(() => s.beholdRun.status !== "running", 240000, "the stop");
+      delete s._beholdImage;
+      const run = s.beholdRun;
+      t.expect(run.status === "stopped", "stopped, got " + run.status + " " + run.error);
+      t.expect(run.done === 6 && run.picture, "the first round's 6 samples a pixel and its picture, got " + run.done);
+      t.expect(document.querySelector("#menu .behold-status").textContent.startsWith("Stopped at"),
+               "the status line to say so");
+      const kept = run.done;
+      t.button("Resume").click();
+      await t.until(() => s.beholdRun.status !== "running", 240000, "the rest of the samples");
+      t.expect(s.beholdRun.status === "done", "done, got " + s.beholdRun.status + " " + s.beholdRun.error);
+      await t.until(() => t.blobs.length > n, 10000, "the download; the toast says: " + t.toast());
+      t.expect(/^cloudyview_behold_.*\\.png$/.test(t.downloads.at(-1)), "a .png filename, got " + t.downloads.at(-1));
+      const blob = t.blobs.at(-1);
+      const bitmap = await createImageBitmap(blob);
+      t.expect(bitmap.width === 160 && bitmap.height === 90, "160x90 pixels, got " + bitmap.width + "x" + bitmap.height);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const dv = new DataView(bytes.buffer);
+      const length = dv.getUint32(33);
+      const text = new TextDecoder().decode(bytes.subarray(41, 41 + length));
+      const key = "cloudyview.render_metadata";
+      t.expect(text.startsWith(key + "\\0"), "the render metadata chunk");
+      const meta = JSON.parse(text.slice(key.length + 1));
+      t.expect(meta.render.renderer === "behold-web" && meta.render.spp === 64 && meta.render.complete,
+               "the metadata of a whole behold render, got " + JSON.stringify(meta.render));
+      t.expect(meta.reproduction_command.startsWith("behold ${NC_NAME} --spp 64 --size 160 90"),
+               "the behold command, got " + meta.reproduction_command);
+      s.ui.close();
+      return { detail: "stopped at " + kept + ", resumed, PNG 160x90\\n        " + meta.reproduction_command,
+               vary: bytes.length + " bytes" };`,
+      600000);
   }
 
   await step(name, "nothing went wrong along the way", `

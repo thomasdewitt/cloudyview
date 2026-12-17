@@ -25,6 +25,7 @@ export const load = {
    * barrier is not optional.
    */
   async _releaseField() {
+    await this.releaseBehold();
     this._stopLoop();
     // Zen's flight was laid over this field's bounds or this city.
     this.endZen();
@@ -466,6 +467,7 @@ export const load = {
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
     this._videoAbort = true;
+    await this.releaseBehold();
     this.tutorial?.destroy();
     this.tutorial = null;
     this._listeners.abort();

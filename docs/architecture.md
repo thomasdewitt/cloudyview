@@ -11,7 +11,8 @@ renderers and one app:
   haze and sea, in colour. It returns radiance (`radiance.py`), and
   `image.py` makes the picture.
 - **soar**: the browser app (`web/soar/`). It flies through a field with the
-  witness renderer, and takes stills and videos.
+  witness renderer, and takes stills and videos. Its stills can also be
+  path traced by behold, in the browser (`web/soar/viewer/beholding.js`).
 
 witness and soar are one renderer. The rest of this page is about that
 renderer. peek is one file. behold is `behold.py` over
