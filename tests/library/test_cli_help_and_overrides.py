@@ -6,12 +6,12 @@ import sys
 
 import pytest
 
-# The package attributes `cloudyview.peek` / `.witness` / `.behold` are
+# The package attributes `cloudyview.peek` / `.glimpse` / `.behold` are
 # the public render functions (they shadow the submodules); import the CLI
 # modules themselves explicitly.
 behold = importlib.import_module("cloudyview.behold")
 peek = importlib.import_module("cloudyview.peek")
-witness = importlib.import_module("cloudyview.witness")
+glimpse = importlib.import_module("cloudyview.glimpse")
 
 
 def test_peek_cli_passes_dataset_override_args(monkeypatch):
@@ -66,19 +66,19 @@ def test_peek_cli_passes_dataset_override_args(monkeypatch):
     assert captured["kwargs"]["z_dim"] == "nk"
 
 
-def test_witness_cli_passes_dataset_override_args(monkeypatch):
+def test_glimpse_cli_passes_dataset_override_args(monkeypatch):
     captured = {}
 
     def fake_main(*args, **kwargs):
         captured["args"] = args
         captured["kwargs"] = kwargs
 
-    monkeypatch.setattr(witness, "main", fake_main)
+    monkeypatch.setattr(glimpse, "main", fake_main)
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "witness",
+            "glimpse",
             "input.nc",
             "--quality",
             "high",
@@ -97,13 +97,13 @@ def test_witness_cli_passes_dataset_override_args(monkeypatch):
         ],
     )
 
-    witness.cli()
+    glimpse.cli()
 
     assert captured["args"][:2] == ("input.nc", None)
     assert captured["kwargs"]["liquid_water_group"] == "state/liquid"
     assert captured["kwargs"]["ice_water_group"] == "state/ice"
     assert captured["kwargs"]["coords_group"] == "grid"
-    # No size preset any more: size defaults inside witness() when None,
+    # No size preset any more: size defaults inside glimpse() when None,
     # and the quality tier is soar's capture recipe.
     assert captured["kwargs"]["custom_size"] is None
     assert captured["kwargs"]["quality"] == "high"
@@ -112,7 +112,7 @@ def test_witness_cli_passes_dataset_override_args(monkeypatch):
     assert captured["kwargs"]["z_dim"] == "nk"
 
 
-@pytest.mark.parametrize("module", [peek, witness, behold])
+@pytest.mark.parametrize("module", [peek, glimpse, behold])
 def test_cli_passes_units_fallback_flags(monkeypatch, module):
     """--units / --ice-units / --coord-units reach main() by these names.
 
@@ -133,19 +133,19 @@ def test_cli_passes_units_fallback_flags(monkeypatch, module):
     assert captured["fallback_coord_units"] == "km"
 
 
-def test_witness_ice_file_with_nest_group_is_refused(monkeypatch, tmp_path):
+def test_glimpse_ice_file_with_nest_group_is_refused(monkeypatch, tmp_path):
     """--ice-file + --nest-group would render the nest silently ice-free."""
     loads = []
-    monkeypatch.setattr(witness, "_load_field",
+    monkeypatch.setattr(glimpse, "_load_field",
                         lambda *a, **k: loads.append(k) or "field")
     with pytest.raises(SystemExit) as excinfo:
-        witness.main("input.nc", str(tmp_path), nest_group="fine",
+        glimpse.main("input.nc", str(tmp_path), nest_group="fine",
                      ice="ice.nc")
     assert excinfo.value.code == 1
     assert loads == []
 
 
-def test_witness_cli_passes_image_control_args(monkeypatch):
+def test_glimpse_cli_passes_image_control_args(monkeypatch):
     """The browser's `copy command` button emits exactly these flag names."""
     captured = {}
 
@@ -153,12 +153,12 @@ def test_witness_cli_passes_image_control_args(monkeypatch):
         captured["args"] = args
         captured["kwargs"] = kwargs
 
-    monkeypatch.setattr(witness, "main", fake_main)
+    monkeypatch.setattr(glimpse, "main", fake_main)
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "witness",
+            "glimpse",
             "input.nc",
             "--gamma",
             "1.9",
@@ -174,7 +174,7 @@ def test_witness_cli_passes_image_control_args(monkeypatch):
         ],
     )
 
-    witness.cli()
+    glimpse.cli()
 
     assert captured["kwargs"]["tone_map_gamma"] == pytest.approx(1.9)
     assert captured["kwargs"]["tone_map_white_point"] == pytest.approx(12.5)
@@ -184,14 +184,14 @@ def test_witness_cli_passes_image_control_args(monkeypatch):
     assert captured["kwargs"]["nest_group"] == "nest"
 
 
-def test_witness_cli_image_controls_default_to_none(monkeypatch):
+def test_glimpse_cli_image_controls_default_to_none(monkeypatch):
     """Unset knobs stay None so the library defaults are the only source."""
     captured = {}
 
-    monkeypatch.setattr(witness, "main", lambda *a, **k: captured.update(k))
-    monkeypatch.setattr(sys, "argv", ["witness", "input.nc"])
+    monkeypatch.setattr(glimpse, "main", lambda *a, **k: captured.update(k))
+    monkeypatch.setattr(sys, "argv", ["glimpse", "input.nc"])
 
-    witness.cli()
+    glimpse.cli()
 
     for key in ("tone_map_gamma", "tone_map_white_point", "contrast",
                 "haze", "nest_group"):
@@ -199,18 +199,18 @@ def test_witness_cli_image_controls_default_to_none(monkeypatch):
     assert captured["periodic"] is False
 
 
-def test_witness_main_forwards_image_controls_to_witness(monkeypatch, tmp_path):
-    """main() passes only the knobs that were given through to witness()."""
+def test_glimpse_main_forwards_image_controls_to_glimpse(monkeypatch, tmp_path):
+    """main() passes only the knobs that were given through to glimpse()."""
     captured = {}
 
-    monkeypatch.setattr(witness, "_load_field", lambda *a, **k: object())
+    monkeypatch.setattr(glimpse, "_load_field", lambda *a, **k: object())
     monkeypatch.setattr(
-        witness, "witness",
+        glimpse, "glimpse",
         lambda field, **kwargs: captured.update(kwargs) or _dummy_image())
     monkeypatch.setattr(
         "cloudyview.image.save_image", lambda *a, **k: None)
 
-    witness.main("input.nc", str(tmp_path), tone_map_gamma=2.0, haze=0.25,
+    glimpse.main("input.nc", str(tmp_path), tone_map_gamma=2.0, haze=0.25,
                  periodic=True)
 
     assert captured["tone_map_gamma"] == pytest.approx(2.0)
@@ -221,7 +221,7 @@ def test_witness_main_forwards_image_controls_to_witness(monkeypatch, tmp_path):
     assert "contrast" not in captured
 
 
-def test_witness_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
+def test_glimpse_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
     """--nest-group renders two levels, nest first, camera on the outer box."""
     import numpy as np
 
@@ -235,7 +235,7 @@ def test_witness_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
 
     def fake_field_level(field, name, verbose=False):
         scale = 1.0 if field == "field1" else 0.25
-        return witness.NestedLevel(
+        return glimpse.NestedLevel(
             sigma=np.zeros((2, 2, 2)),
             bmin=np.array([-1000.0, -1000.0, 0.0]) * scale,
             bmax=np.array([1000.0, 1000.0, 2000.0]) * scale,
@@ -248,13 +248,13 @@ def test_witness_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
         levels_seen["kwargs"] = kwargs
         return _dummy_image()
 
-    monkeypatch.setattr(witness, "_load_field", fake_load)
-    monkeypatch.setattr(witness, "_field_level", fake_field_level)
-    monkeypatch.setattr(witness, "render_nested", fake_render_nested)
+    monkeypatch.setattr(glimpse, "_load_field", fake_load)
+    monkeypatch.setattr(glimpse, "_field_level", fake_field_level)
+    monkeypatch.setattr(glimpse, "render_nested", fake_render_nested)
     monkeypatch.setattr(
         "cloudyview.image.save_image", lambda *a, **k: None)
 
-    witness.main("input.nc", str(tmp_path), nest_group="fine",
+    glimpse.main("input.nc", str(tmp_path), nest_group="fine",
                  liquid_water_group="state/liquid", liquid_water_var="qc",
                  x_dim="ni", tone_map_white_point=11.0, periodic=True)
 
@@ -276,7 +276,7 @@ def test_witness_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
     assert abs(levels_seen["position"][2]) < 100.0
 
 
-def test_witness_main_nest_group_load_failure_is_loud(monkeypatch, tmp_path):
+def test_glimpse_main_nest_group_load_failure_is_loud(monkeypatch, tmp_path):
     """A nest that will not load must never degrade to a single-field image."""
     rendered = []
 
@@ -285,14 +285,14 @@ def test_witness_main_nest_group_load_failure_is_loud(monkeypatch, tmp_path):
             raise KeyError("no such group")
         return "outer"
 
-    monkeypatch.setattr(witness, "_load_field", fake_load)
-    monkeypatch.setattr(witness, "witness",
+    monkeypatch.setattr(glimpse, "_load_field", fake_load)
+    monkeypatch.setattr(glimpse, "glimpse",
                         lambda *a, **k: rendered.append("single"))
-    monkeypatch.setattr(witness, "render_nested",
+    monkeypatch.setattr(glimpse, "render_nested",
                         lambda *a, **k: rendered.append("nested"))
 
     with pytest.raises(SystemExit) as excinfo:
-        witness.main("input.nc", str(tmp_path), nest_group="missing")
+        glimpse.main("input.nc", str(tmp_path), nest_group="missing")
 
     assert excinfo.value.code == 1
     assert rendered == []
@@ -348,10 +348,10 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
     ("module_name", "required_text"),
     [
         ("cloudyview.peek", "--liquid-water-group"),
-        ("cloudyview.witness", "--coords-group"),
+        ("cloudyview.glimpse", "--coords-group"),
         ("cloudyview.behold", "--x-dim"),
         ("cloudyview.peek", "--coord-units"),
-        ("cloudyview.witness", "--ice-units"),
+        ("cloudyview.glimpse", "--ice-units"),
         ("cloudyview.behold", "--coord-units"),
     ],
 )
@@ -368,9 +368,9 @@ def test_cli_help_lists_dataset_override_flags(module_name: str, required_text: 
     assert "Input dataset selection:" in result.stdout
 
 
-def test_witness_help_lists_image_control_flags():
+def test_glimpse_help_lists_image_control_flags():
     result = subprocess.run(
-        [sys.executable, "-m", "cloudyview.witness", "--help"],
+        [sys.executable, "-m", "cloudyview.glimpse", "--help"],
         capture_output=True,
         text=True,
         check=False,

@@ -15,7 +15,7 @@
 //   overlays.js   the minimap's mode and which flyer is up
 //   capturing.js  stills, track recording, track video
 //   zen.js        zen mode: the flight that flies itself
-//   commands.js   render metadata and the witness/behold commands
+//   commands.js   render metadata and the glimpse/behold commands
 
 "use strict";
 
@@ -91,9 +91,9 @@ export class Viewer {
     this._byHand = new Set();
     this.beholdSpp = K.DEFAULT_BEHOLD_SPP;
     this.beholdField = "outer";   // "outer" or "nest": behold renders one
-    // witness is the default because it reproduces this exact view — nests,
+    // glimpse is the default because it reproduces this exact view — nests,
     // wrap and image settings — where behold path-traces one bare field.
-    this.terminalRenderer = "witness";
+    this.terminalRenderer = "glimpse";
     this.captureSize = null;
     // Which renderer the capture panel's still uses: "soar", this view's
     // own, or "behold", the path tracer (viewer/beholding.js), with the air

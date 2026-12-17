@@ -366,7 +366,7 @@ def test_a_saved_track_holds_the_exposure_its_video_meters(js):
     assert t["render"]["exposure"] == pytest.approx(t["expected"])
     assert t["surfacePeriod"] == 1638.4
 
-def test_witness_quality_presets_carry_parked_stepping():
+def test_glimpse_quality_presets_carry_parked_stepping():
     """The CLI promise — '--quality renders as the in-app capture at that
     soar tier' — now means parked sampling: High's step factors for every
     tier, with the tiers differing in lighting method and spp only."""

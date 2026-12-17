@@ -32,7 +32,7 @@ tumble at on replay; everything a crash does to the CAMERA is in the samples
 already, and this render draws no flyer, so it reads no further than that.
 
 x/y/z are the relative-coordinate convention (the CLOUD frame, folded at the
-cloud period — exactly what `witness --camera-position` takes) and sx/sy the
+cloud period — exactly what `glimpse --camera-position` takes) and sx/sy the
 camera's position in the scene's surface frame as fractions of the frame's
 period, which the file records beside them. The two frames wrap at
 independent periods, which is why a sample carries both: fold one into the
@@ -468,7 +468,7 @@ def settings_from_header(header: dict, *, track_path=None,
     The header is the record of what the browser rendered; every value here
     is read from it, and an override is the caller's explicit choice. The
     field path is the one exception with a rule of its own: the header names
-    the file the way `witness` was told to (usually bare, "run this in the
+    the file the way `glimpse` was told to (usually bare, "run this in the
     folder the file is in"), so it resolves against the current directory,
     with `field_path` for when the file lives elsewhere.
     """
@@ -614,7 +614,7 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     `load_kwargs` are `cloudyview.load` overrides (the dataset-selection
     flags); the header's own variable names are the defaults beneath them.
     The nest, when `nest_group` names one, loads from that group of the same
-    file with the same name overrides — the rule `witness --nest-group`
+    file with the same name overrides — the rule `glimpse --nest-group`
     follows.
 
     Overlays (the bird, the minimap) are the browser's; this render is the
@@ -636,7 +636,7 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
                                 APP_VIEW_STEP_LOD_DEGREES,
                                 DEFAULT_OCEAN_REFLECTANCE, SceneState,
                                 ViewState, camera_world_origin)
-    from .witness import _field_level
+    from .glimpse import _field_level
 
     track_path = Path(track_path)
     out_path = Path(out_path) if out_path is not None \
@@ -663,7 +663,7 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     if nest_group and kwargs["coarsen"] not in (None, 1):
         raise ValueError(
             "a coarsened field and --nest-group are not supported together: "
-            "the coarse grid is the outer field's only (witness refuses the "
+            "the coarse grid is the outer field's only (glimpse refuses the "
             "same pair).")
     ice = kwargs.pop("ice", None) or s.ice_path
     print(f"soar: loading {s.field_path}", flush=True)
@@ -868,7 +868,7 @@ def cli(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--field", metavar="FILE.nc",
                         help="the cloud field, when it is not where the "
                              "header says (the header names it the way "
-                             "witness was told to, relative to the folder "
+                             "glimpse was told to, relative to the folder "
                              "it is run in)")
     parser.add_argument("--size", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
                         help="video size (default: the capture size the "

@@ -24,7 +24,7 @@ VIEWS = [
     ((0.0, 0.0, -0.97), 30.0, -6.0, 70.0),
     ((0.3, -0.4, -0.99), 200.0, -2.0, 70.0),
 ]
-# Soar's cyberpunk mode flies this district (witness's own example).
+# Soar's cyberpunk mode flies this district (glimpse's own example).
 CITY_OFFSET = (8100.0, -44190.0)
 SIZE = (320, 180)
 
@@ -46,7 +46,7 @@ def test_near_ground_pixels_are_finite(field, surface, view):
     import cloudyview as cv
     from cloudyview import Camera
     position, azimuth, elevation, fov = view
-    img = cv.witness(
+    img = cv.glimpse(
         field, Camera(position=position, azimuth=azimuth,
                       elevation=elevation, fov=fov),
         size=SIZE, periodic=True, quality="high", surface=surface,

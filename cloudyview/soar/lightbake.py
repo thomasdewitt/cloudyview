@@ -105,7 +105,7 @@ GRID_HEADROOM_M = 2000.0
 GRID_CLEAR_MIN = 0.05
 LUM = np.array((0.2126, 0.7152, 0.0722))
 SOURCES = ("sun", "sky")
-FORMAT = 1
+FORMAT = 2
 
 
 def field_fingerprint_start(shape, bmin, bmax, periodic: bool,
@@ -358,11 +358,29 @@ def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
     return h.hexdigest()
 
 
+def ice_name(ice: Optional["scattering.PhaseFunction"]):
+    """Which ice a bake scattered with, for its header: (habit, roughness)
+    when `ice` is scattering.ice(habit, roughness)'s tables exactly,
+    "custom" for any other tables, None for none."""
+    if ice is None:
+        return None
+    for habit in scattering.HABITS:
+        for roughness in scattering.ROUGHNESS:
+            named = scattering.ice(habit, roughness)
+            if (np.array_equal(named.angles_deg, ice.angles_deg)
+                    and np.array_equal(named.values, ice.values)
+                    and np.array_equal(named.coalbedo, ice.coalbedo)):
+                return (habit, roughness)
+    return "custom"
+
+
 def air_description(air: "atmosphere.Air") -> dict:
     """The air as the bake and the march take it, in plain numbers: the
     molecules' extinction at z = 0 (m^-1) and scale height (m); the haze's
     extinction at z = 0 at its one relative humidity, its scale height, albedo
-    and g. Raises for a humidity field, which neither takes yet."""
+    and g; and what that extinction was made from, the dry haze's (H_d,
+    m^-1) and the relative humidity, so that a light says what it was asked
+    for. Raises for a humidity field, which neither takes yet."""
     if not isinstance(air, atmosphere.Air):
         raise TypeError(f"air is an atmosphere.Air; got {type(air).__name__}")
     if np.ndim(air.relative_humidity) != 0:
@@ -373,7 +391,9 @@ def air_description(air: "atmosphere.Air") -> dict:
             "haze": float(air.haze_most()),
             "haze_height": float(air.haze_height),
             "haze_albedo": [float(v) for v in air.haze_albedo],
-            "haze_g": float(air.haze_g)}
+            "haze_g": float(air.haze_g),
+            "haze_dry": float(air.haze_dry),
+            "relative_humidity": float(air.relative_humidity)}
 
 
 @dataclass
@@ -409,6 +429,10 @@ class BakedLight:
     phase: str
     photons: dict
     stats: dict
+    # The ice it was baked with (ice_name): (habit, roughness) of
+    # scattering.HABITS and ROUGHNESS, "custom" for other tables, None for
+    # none. `phase` is the hash of the tables themselves.
+    ice: Optional[tuple | str] = None
     # With air (else None): the air as air_description gives it, the clear
     # margin about an open field (m), the profile's level height (m), and
     # the profile itself, (levels, 3) in the units of `sun`, with the
@@ -484,6 +508,8 @@ class BakedLight:
             for name in ("air_grid_cell", "air_grid_lo"):
                 if name in head:
                     head[name] = tuple(head[name])
+            if isinstance(head.get("ice"), list):
+                head["ice"] = tuple(head["ice"])
             return cls(sun=z["sun"], sun_se=z["sun_se"], sky=sky,
                        sky_se=sky_se, complete=z["complete"],
                        shape=tuple(head.pop("shape")),
@@ -1099,7 +1125,7 @@ class LightBaker:
             sun_half_angle_deg=float(sun_half_angle_deg),
             sun_irradiance=tuple(float(v) for v in e),
             sky_fingerprint=sky_fp,
-            phase=describe_phase(liquid, ice, tables),
+            phase=describe_phase(liquid, ice, tables), ice=ice_name(ice),
             photons={k: int(v) for k, v in work.items()},
             stats=dict(stats, band0_only=bool(band0_only),
                        weight_roulette=float(weight_roulette), seed=int(seed)),

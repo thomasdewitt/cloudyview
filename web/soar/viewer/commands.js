@@ -1,5 +1,5 @@
 // Viewer methods (commands). What made this picture: the render metadata and
-// the witness and behold commands that reproduce it.
+// the glimpse and behold commands that reproduce it.
 
 "use strict";
 
@@ -105,7 +105,7 @@ export const commands = {
         // are right in neither. Everything here comes from `look`.
         haze: look.haze,
         haze_height_dependent: look.hazeHeightDependent,
-        // The scene clock the still was taken at (witness --time): for a
+        // The scene clock the still was taken at (glimpse --time): for a
         // surface with a clock (the city's steam), and 0 over one without
         // (the sea), as u.scene_clock is.
         scene_time: this.scene.clockPeriod === null ? 0 : this.sceneTime,
@@ -117,12 +117,12 @@ export const commands = {
           K.APP_VIEW_STEP_LOD_DEGREES * look.lodStrength,
       },
       timestamp: new Date().toISOString(),
-      // witness, not behold: the still was rendered by the witness/soar
+      // glimpse, not behold: the still was rendered by the glimpse/soar
       // renderer, so this is the command that reproduces THIS image —
       // nests, wrap and image controls included. At the capture's look
       // rather than the live view's, for the same reason as the render
       // block above.
-      reproduction_command: this.witnessCommand({
+      reproduction_command: this.glimpseCommand({
         size,
         lodStrength: look.lodStrength,
         haze: look.haze,
@@ -301,7 +301,7 @@ export const commands = {
   },
 
   /**
-   * Unlike behold, witness drives the exact WGSL this view was drawn with,
+   * Unlike behold, glimpse drives the exact WGSL this view was drawn with,
    * so its command reproduces the view completely: both nested levels, the
    * periodic wrap, and the image controls — which are display state a
    * default render would not carry. The image controls are always written
@@ -314,7 +314,7 @@ export const commands = {
    * the capture's pixel size too, which is not the canvas's. With no
    * overrides — the terminal panel — the live values go out.
    */
-  witnessCommand({ size = [this.canvas.width, this.canvas.height],
+  glimpseCommand({ size = [this.canvas.width, this.canvas.height],
                    lodStrength = this.lodStrength,
                    haze = this.haze,
                    hazeHeightDependent = this.hazeHeightDependent,
@@ -328,7 +328,7 @@ export const commands = {
     const rel = worldToRelative(
       this.camera.position, this.scene.bmin, this.scene.bmax);
     return [
-      "witness", q(source),
+      "glimpse", q(source),
       "--size", size[0], size[1],
       ...(this.scene.groupPath ? ["--group", q(this.scene.groupPath)] : []),
       ...(this.scene.nested && this.scene.nestGroup

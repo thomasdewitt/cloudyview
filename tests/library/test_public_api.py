@@ -1,5 +1,5 @@
 """Tests for the library-first public API: cv.load / CloudField, cv.Camera,
-and the render functions cv.peek / cv.witness / cv.behold."""
+and the render functions cv.peek / cv.glimpse / cv.behold."""
 
 import importlib
 from pathlib import Path
@@ -10,10 +10,10 @@ import xarray as xr
 
 import cloudyview as cv
 
-# The package attributes peek/witness/behold are the render functions;
+# The package attributes peek/glimpse/behold are the render functions;
 # the CLI modules are imported explicitly where needed.
 peek_mod = importlib.import_module("cloudyview.peek")
-witness_mod = importlib.import_module("cloudyview.witness")
+glimpse_mod = importlib.import_module("cloudyview.glimpse")
 
 from tests.conftest import TEST_DATA_FILES
 
@@ -244,13 +244,13 @@ def test_peek_matches_cli_albedo(monkeypatch, tmp_path):
 
 
 # =============================================================================
-# cv.witness
+# cv.glimpse
 # =============================================================================
 
 @pytest.mark.slow
-def test_witness_returns_image():
+def test_glimpse_returns_image():
     field = cv.load(str(_twpice_path()))
-    img = cv.witness(field, camera=cv.Camera(), size=(30, 20))
+    img = cv.glimpse(field, camera=cv.Camera(), size=(30, 20))
     assert img.shape == (20, 30, 3)
     assert np.all(np.isfinite(img))
     assert img.min() >= 0.0 and img.max() <= 1.0
@@ -295,19 +295,19 @@ def test_behold_same_seed_same_picture():
 
 
 def test_behold_keeps_the_cloud_on_its_own_levels():
-    """Uneven levels: behold traces the extinction witness made, on the
-    field's own levels at their own heights, with the ice's share of each
-    level and the humidity cut to the same band."""
+    """Uneven levels: behold and witness take the extinction glimpse made, on
+    the field's own levels at their own heights, with the ice's share of each
+    level and the humidity cut to the same band (scene.cloud)."""
     import importlib
-    behold = importlib.import_module("cloudyview.behold")
-    level_of = importlib.import_module("cloudyview.witness")._field_level
+    from cloudyview import scene
+    level_of = importlib.import_module("cloudyview.glimpse")._field_level
     field = _small_cloud()
     field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
     level = level_of(field, "single")
     assert level.uneven
     np.testing.assert_array_equal(level.z, field.z[10:24])
     humidity = np.linspace(0.1, 0.9, field.lwc.size).reshape(field.shape)
-    sigma, share, rh = behold._cloud(field, level, humidity)
+    sigma, share, rh = scene.cloud(field, level, humidity)
     assert sigma is level.sigma
     np.testing.assert_array_equal(rh, humidity[..., 10:24])
     # Ice alone from level 20 (index 10 in the band), liquid alone below 17.
@@ -318,7 +318,7 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     assert np.all(share[0, 0] == 0)
 
     field.iwc[:] = 0
-    assert behold._cloud(field, level_of(field, "single"), 0.8)[1] is None
+    assert scene.cloud(field, level_of(field, "single"), 0.8)[1] is None
 
 
 def test_even_levels_need_no_table():

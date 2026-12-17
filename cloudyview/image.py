@@ -88,7 +88,7 @@ def to_image(view: RadianceImage, exposure: Optional[float] = None,
     Parameters
     ----------
     view : RadianceImage
-        From glimpse, witness, behold or load_radiance.
+        From witness, behold or load_radiance.
     exposure : float, optional
         What the light is multiplied by; twice as much is one stop brighter.
         At 1 a sunlit white wall is 1 going into the tone curve. Default:
@@ -178,7 +178,7 @@ def save_image(
 ) -> None:
     """Save a float RGB image (values in [0, 1]) as an 8-bit PNG.
 
-    Companion to the library render functions (`cv.witness`, `cv.behold`),
+    Companion to the library render functions (`cv.glimpse`, `cv.behold`),
     which return arrays and never write files themselves. See
     :func:`quantize_uint8` for the encode, which is dithered.
     """

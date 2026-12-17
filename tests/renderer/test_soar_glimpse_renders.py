@@ -1,7 +1,7 @@
 """
-Look regression for the witness / soar renderer.
+Look regression for the glimpse / soar renderer.
 
-`witness` and the browser's soar app drive the same WGSL shader, so these
+`glimpse` and the browser's soar app drive the same WGSL shader, so these
 eight golden images pin the look of both: the lighting, the sky and ocean
 models, the phase function, the accumulation, and the dithered 8-bit encode.
 The cameras are the frozen judge views of the lighting loop -- see
@@ -11,7 +11,7 @@ Needs a real GPU; skips cleanly without one. Regenerate the references with
 
     uv run python tests/generate_references.py --target soar --overwrite
 
-Run with: uv run --extra dev python -m pytest tests/renderer/test_soar_witness_renders.py -v
+Run with: uv run --extra dev python -m pytest tests/renderer/test_soar_glimpse_renders.py -v
 """
 
 from pathlib import Path
@@ -51,7 +51,7 @@ def soar_level():
     if soar_gpu_adapter() is None:
         pytest.skip(
             "No GPU adapter available (a software rasterizer does not count); "
-            "the witness/soar references are baked on real hardware."
+            "the glimpse/soar references are baked on real hardware."
         )
     if not SOAR_DATA_FILE.exists():
         pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")

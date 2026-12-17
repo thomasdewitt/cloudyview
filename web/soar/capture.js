@@ -3,7 +3,7 @@
 // A still is not one frame. The live view converges as you sit still, and a
 // single-frame capture cannot reproduce what you were looking at when you
 // decided to press the button — so a capture re-renders the same camera many
-// times and averages, exactly as witness does.
+// times and averages, exactly as glimpse does.
 
 "use strict";
 

@@ -986,7 +986,7 @@ export class UI {
     m.append(this._header(null, "Render in a terminal"));
 
     m.append(segmented(
-      [["witness — exactly this view", "witness"],
+      [["glimpse — exactly this view", "glimpse"],
        ["behold — path traced", "behold"]],
       (v) => v === app.terminalRenderer,
       (v) => { app.terminalRenderer = v; this.open("terminal"); }));
@@ -994,7 +994,7 @@ export class UI {
     m.append(el("div", "row",
       "Run this command in the folder where the file is saved."));
     if (app.terminalRenderer === "behold") {
-      // witness drives the same WGSL as this view, so nothing is absent
+      // glimpse drives the same WGSL as this view, so nothing is absent
       // from its frame and no outer/nest choice exists to offer; behold
       // needs its caveats and its outer/nest choice.
       if (app.scene?.nested) {
@@ -1015,8 +1015,8 @@ export class UI {
         (v) => { app.beholdSpp = v; this.open("terminal"); }));
     }
 
-    const command = app.terminalRenderer === "witness"
-      ? app.witnessCommand() : app.beholdCommand();
+    const command = app.terminalRenderer === "glimpse"
+      ? app.glimpseCommand() : app.beholdCommand();
     const box = el("div", "row");
     box.style.display = "block";
     box.style.fontFamily = "var(--ui-mono)";
@@ -1184,7 +1184,7 @@ export class UI {
 
     // A capture picks its own tier — the still leans expensive by default —
     // and marches what a PARKED view at that tier converges to, at the
-    // capture size, with that tier's parked sample count as its spp; witness
+    // capture size, with that tier's parked sample count as its spp; glimpse
     // --quality reproduces exactly this from the CLI. "Custom" is the
     // session's hand-set look verbatim, and is the panel's own selection
     // whenever any of haze/LOD/auto-exposure is by hand (see the track

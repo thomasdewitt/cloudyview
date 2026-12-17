@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-Generate the golden images of the witness/soar renderer, its eight frozen
+Generate the golden images of the glimpse/soar renderer, its eight frozen
 judge views (tests/reference_images/soar_witness/). They need a real GPU and
 are baked on one: a software rasterizer is refused rather than silently used.
 
@@ -31,7 +31,7 @@ from conftest import (
 
 
 def generate_soar_references(only_view: str = None, overwrite: bool = False):
-    """Bake the witness/soar golden images.
+    """Bake the glimpse/soar golden images.
 
     Refuses to run without real GPU hardware rather than falling back to a
     software rasterizer: a reference baked on llvmpipe would be a different
@@ -47,7 +47,7 @@ def generate_soar_references(only_view: str = None, overwrite: bool = False):
     adapter = soar_gpu_adapter()
     if adapter is None:
         raise RuntimeError(
-            "No GPU adapter available. The witness/soar references must be "
+            "No GPU adapter available. The glimpse/soar references must be "
             "baked on real hardware -- a software rasterizer (llvmpipe, "
             "SwiftShader) is refused, not used as a fallback."
         )

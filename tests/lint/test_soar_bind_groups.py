@@ -8,7 +8,7 @@ loud in Python, where the golden suite compiles the shader every run, and
 invisible here until someone opens the app on a machine with a GPU.
 
 That asymmetry is the reason for this file. The Python host is exercised by
-tests/renderer/test_soar_witness_renders.py on every run; the browser's wiring is
+tests/renderer/test_soar_glimpse_renders.py on every run; the browser's wiring is
 exercised by nothing that CI can run, because the tab needs a real WebGPU
 device. So the binding table is compared as text instead: the numbers the
 shader declares, against the numbers each host lists.

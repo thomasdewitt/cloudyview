@@ -13,7 +13,7 @@
 // which variable is the condensate, which timestep — and io.py, on a
 // terminal, cannot. So the rules
 // here are the richer ones, and what the browser resolves is meant to come
-// back out as CLI flags (see viewer.beholdCommand / witnessCommand) rather
+// back out as CLI flags (see viewer.beholdCommand / glimpseCommand) rather
 // than be independently re-derived by a weaker copy of this file.
 
 "use strict";

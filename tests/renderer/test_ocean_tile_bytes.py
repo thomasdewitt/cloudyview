@@ -72,7 +72,7 @@ def test_the_slope_variance_table_is_the_tiles():
 
 
 def test_the_scene_defaults_are_the_tiles():
-    """SceneState's row 9 defaults are the sea tile's numbers (witness and
+    """SceneState's row 9 defaults are the sea tile's numbers (glimpse and
     the parity tests lean on it), so a new tile must move them too."""
     meta = json.loads((OCEAN_DIR / "meta.json").read_text())
     state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1), dt_view=1, dt_light=1)

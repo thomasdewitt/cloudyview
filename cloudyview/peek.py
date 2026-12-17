@@ -54,7 +54,7 @@ def _orient_east_right_north_up(field_2d: np.ndarray,
                                 y_coord: np.ndarray) -> np.ndarray:
     """Reorder an (nx, ny) map to (ny, nx) with +x right and +y up.
 
-    Matches the witness/behold map orientation regardless of ascending or
+    Matches the glimpse/behold map orientation regardless of ascending or
     descending coordinate order in the source file.
     """
     oriented = field_2d
@@ -77,7 +77,7 @@ def peek(field: CloudField) -> np.ndarray:
     -------
     ndarray (ny, nx), float32
         Visual albedo in [0, 1), oriented east-right (+x) and north-up (+y),
-        consistent with the witness/behold map orientation.
+        consistent with the glimpse/behold map orientation.
     """
     tau = optical_depth.vertically_integrated_optical_depth(
         field.lwc, field.z, iwc=field.iwc
@@ -222,9 +222,9 @@ def main(
     print(f"CloudyView Peek: Loading {filename}")
 
     try:
-        # The overlay draws witness's view: its default camera and the
+        # The overlay draws glimpse's view: its default camera and the
         # aspect ratio of its default image.
-        from .witness import DEFAULT_SIZE
+        from .glimpse import DEFAULT_SIZE
         default_camera = Camera()
         render_aspect = DEFAULT_SIZE[0] / DEFAULT_SIZE[1]
 
@@ -302,7 +302,7 @@ def main(
         else:
             print(f"✓ Optical depth (liquid only) range: {od_col.min():.4f} - {od_col.max():.4f}")
 
-        # Two-stream visual albedo, then witness/behold-compatible map
+        # Two-stream visual albedo, then glimpse/behold-compatible map
         # orientation: east-right (+x), north-up (+y). Same code path as
         # the library peek() function.
         albedo = _two_stream_albedo(od_col)
@@ -377,7 +377,7 @@ def cli():
               output directory.
 
             Camera overlay:
-              `--label` draws the current `witness` camera position and field-of-view on
+              `--label` draws the current `glimpse` camera position and field-of-view on
               the top view. Camera coordinates are relative to the model domain:
               - x: east-west, where -1 is west edge and +1 is east edge
               - y: south-north, where -1 is south edge and +1 is north edge
