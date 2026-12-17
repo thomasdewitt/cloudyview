@@ -10,10 +10,11 @@ A tier's own settings (TIERS) are a render scale (the picture marched at
 that share of the window's side), rays a pixel (sub: 1 or 2, so 1 or 4),
 the step and the ray on from the sea (in voxels, on = ON x step), and
 which grid of the optical depth toward the sun it takes: "fit", the grid
-at full resolution where that fits (FULL_GRID_MAX_BYTES), else at half
-with the near march NEAR_IF_HALF; or a divisor of its own. What the field
+at full resolution where that is at most FULL_GRID_MAX_BYTES, else at
+half (with the near march NEAR_IF_HALF); "half"; or "small", half where
+that is at most SMALL_GRID_MAX_BYTES, else a quarter. What the field
 decides is kept apart (grid_for), so that a menu can say which grid is in
-use. --divisor overrides it, to time a tier on another grid.
+use. --divisor and --near override it, to time a tier on another grid.
 
 One tier a process (several settings in one process were slower than each
 alone, 2026-12-17); its views in turn, each --warm renders then --repeats
@@ -43,30 +44,34 @@ from cloudyview.soar.lightbake import (BakedLight, FieldOnDevice,  # noqa: E402
 from cloudyview.soar.lightmarch import LightMarcher            # noqa: E402
 
 WIND = 5.0
-# name: render scale, sub, step (voxels), ray on over the step, grid ("fit"
-# or a divisor).
+# name: render scale, sub, step (voxels), ray on over the step, grid.
 TIERS = {
     "still": (1.0, 2, 0.5, 1.0, "fit"),
     "high": (1.0, 1, 0.5, 4.0, "fit"),
     "medium": (0.7, 1, 1.0, 4.0, "fit"),
-    "low": (0.5, 1, 1.0, 4.0, 2),
-    "minimal": (0.3, 1, 1.5, 4.0, 2),
+    "low": (0.35, 1, 1.0, 4.0, "half"),
+    "minimal": (0.18, 1, 1.5, 4.0, "small"),
 }
-# "fit": the grid at full resolution when it is at most this (r16float, a
-# texel a voxel), else at half with this near march for the still alone.
+# The grid's bytes at full resolution are the field's voxels times two
+# (r16float); at a divisor d, that over d cubed.
 FULL_GRID_MAX_BYTES = 1 << 30
-NEAR_IF_HALF = {"still": 16.0}
+SMALL_GRID_MAX_BYTES = 256 << 20
+# The near march where "fit" falls back to half: none (the still's near 16
+# there costs 3.3 to 11 times as much in views with the horizon, 2026-12-17).
+NEAR_IF_HALF = {}
 VIEWS = ("opening", "under", "down30")
 
 
 def grid_for(tier, shape):
     """What the field decides for `tier`: (divisor, near march)."""
-    grid = TIERS[tier][4]
-    if grid != "fit":
-        return grid, 0.0
-    if 2 * int(np.prod(shape)) <= FULL_GRID_MAX_BYTES:
-        return 1, 0.0
-    return 2, NEAR_IF_HALF.get(tier, 0.0)
+    grid, full = TIERS[tier][4], 2 * int(np.prod(shape))
+    if grid == "fit":
+        if full <= FULL_GRID_MAX_BYTES:
+            return 1, 0.0
+        return 2, NEAR_IF_HALF.get(tier, 0.0)
+    if grid == "half" or full / 8 <= SMALL_GRID_MAX_BYTES:
+        return 2, 0.0
+    return 4, 0.0
 
 
 def card():
@@ -85,6 +90,8 @@ def main():
     ap.add_argument("--tier", choices=list(TIERS), required=True)
     ap.add_argument("--divisor", type=int, choices=(1, 2, 4), default=None,
                     help="the grid's divisor in place of the tier's own")
+    ap.add_argument("--near", type=float, default=None,
+                    help="the near march in place of the tier's own")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--light", type=Path, default=None,
                     help="default: OUT/../steps-DEMO/light.npz")
@@ -108,6 +115,8 @@ def main():
     divisor, near = grid_for(args.tier, sigma.shape)
     if args.divisor is not None:
         divisor = args.divisor
+    if args.near is not None:
+        near = args.near
     size = (int(round(W * scale)), int(round(H * scale)))
     views = {name: dataclasses.replace(
         sa.view_of(name, spec, sigma, bmin, bmax, W), fov=args.fov,
@@ -142,7 +151,8 @@ def main():
            "ms": {name: [float(np.median(v)), float(np.quantile(v, 0.25)),
                          float(np.quantile(v, 0.75))]
                   for name, v in times.items()}}
-    path = args.out / f"tier_{args.demo}_{args.tier}_d{divisor}.json"
+    path = args.out / (f"tier_{args.demo}_{args.tier}_d{divisor}"
+                       f"_near{near:g}.json")
     path.write_text(json.dumps(out, indent=1))
     clocks = np.array(log)[:, 1]
     print(f"{args.demo} {args.tier}: {size[0]} x {size[1]} of {W} x {H} at "
