@@ -29,7 +29,7 @@ import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
-         requireFloor } from "./lightbake.js";
+         requireFloor, sunDirection } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
 export const PARAMS_NBYTES = 288;
@@ -41,6 +41,12 @@ export const CUTOFF = 3e-3;
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 250.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
+// The furthest a march goes toward the sun from each point (directTau, or
+// nearVoxels), in voxels (the smallest side, or the thinnest level): a
+// thread marches that far from every point of its view ray, so past a few
+// thousand voxels it runs for seconds and can lose the device
+// (lightmarch.py SUN_MARCH_MAX_VOXELS, sunPathVoxels).
+export const SUN_MARCH_MAX_VOXELS = 2000;
 export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
                        "through the air", "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
@@ -198,6 +204,41 @@ export function airScattered(radiance, levels, hazeG, points = BIN_POINTS) {
     tables.push(j);
   }
   return tables;
+}
+
+/** The longest path toward the sun through the field, in voxels (the
+ *  smallest side, or the thinnest level): through the box's height at the
+ *  sun's elevation where it tiles, up to the furthest a ray there goes
+ *  (PERIODIC_MAX_RANGE_M); otherwise the box's longest chord along the sun
+ *  (LightMarcher.sun_path_voxels). */
+export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
+                                stepVoxel, zLevels = null }) {
+  const ext = [0, 1, 2].map((k) => bmax[k] - bmin[k]);
+  const d = sunDirection(sunAzimuth, sunElevation).map(Math.abs);
+  let path;
+  if (periodic) {
+    path = d[2] * PERIODIC_MAX_RANGE_M <= ext[2] ? PERIODIC_MAX_RANGE_M : ext[2] / d[2];
+  } else {
+    path = Math.min(...[0, 1, 2].filter((k) => d[k] > 1e-12).map((k) => ext[k] / d[k]));
+  }
+  const voxel = zLevels ? Math.min(stepVoxel, thinnest(zLevels)) : stepVoxel;
+  return path / voxel;
+}
+
+/** Raise where a march toward the sun from each point would go past
+ *  SUN_MARCH_MAX_VOXELS: all the way (directTau), or nearVoxels where the
+ *  field's longest path toward the sun is longer. */
+export function requireSunMarchBound(reach, { directTau, nearVoxels }) {
+  const marched = directTau ? reach : Math.min(nearVoxels, reach);
+  if (marched > SUN_MARCH_MAX_VOXELS) {
+    throw new Error(
+      `this would march ${marched.toFixed(0)} voxels toward the sun from each ` +
+      `point (the longest path toward the sun in this field is ` +
+      `${reach.toFixed(0)}), over SUN_MARCH_MAX_VOXELS ` +
+      `(${SUN_MARCH_MAX_VOXELS}): one thread could run for seconds and lose ` +
+      "the device. March nearVoxels = 128 and read the rest from the grid " +
+      "at full resolution (LightMarcher.create(..., { tauDivisor: 1 })) instead");
+  }
 }
 
 /** lm_tau_to's cap (LightMarcher._tau_steps): more steps than the longest
@@ -739,7 +780,9 @@ export class LightMarcher {
 
   /**
    * LmParams for an image of `size`, the twin of LightMarcher._params: the
-   * render options as render() takes them.
+   * render options as render() takes them. Raises where directTau, or
+   * nearVoxels, would march past SUN_MARCH_MAX_VOXELS (lightmarch.py's
+   * render does the same).
    */
   params(size, { sub = SUB, stepVoxels = STEP_VOXELS, seed = 0,
                  through = "thinned", sunDisc = true, directTau = false,
@@ -752,6 +795,7 @@ export class LightMarcher {
     if (!THROUGH.includes(through)) {
       throw new Error(`through is one of ${THROUGH.join(", ")}; got ${through}`);
     }
+    requireSunMarchBound(this.sunPathVoxels(), { directTau, nearVoxels });
     // The floor is black unless windSpeed (m/s, at 12.5 m) is given: then it
     // is the sea, the path tracer's, seen by the march but not by the light.
     let sea = null;
@@ -1107,6 +1151,16 @@ export class LightMarcher {
         { binding: 13, resource: this.gridTex.createView() },
         { binding: 14, resource: this.gridSampler },
         { binding: 15, resource: { buffer: this.cappedBuf } }] });
+  }
+
+  /** The longest path toward the sun through the field, in voxels
+   *  (sunPathVoxels): what a march all the way would take from a point. */
+  sunPathVoxels() {
+    const f = this.field;
+    return sunPathVoxels({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
+                           sunAzimuth: this.light.sunAzimuth,
+                           sunElevation: this.light.sunElevation,
+                           stepVoxel: f.stepVoxel, zLevels: f.zLevels });
   }
 
   /** LmParams for lm_screen: params' (render's options), one ray a pixel,
