@@ -28,7 +28,9 @@ thin cloud (0.05 to 1), and with less, clear sky (rays going up) and the
 floor (rays going down); the floor's split again by the cloud's optical
 depth from where the ray meets it toward the sun, in shade (above 2) and in
 sun (below 0.05). What is seen of the floor is the air before it. The sun's disc and two pixels about it are
-left out. The tracer's noise is said beside them: each kind's standard
+left out. Pixel ratios are quantiles over the pixels where the tracer's
+is three standard errors clear of zero. The tracer's noise is said beside
+them: each kind's standard
 error of the sum in luminance, the median per pixel, and the correlation
 that noise alone would leave between the tracer and the truth.
 
@@ -128,6 +130,7 @@ def view_of(which, spec, sigma, bmin, bmax, width):
         camera_position=position, azimuth=azimuth, elevation=elevation,
         fov=fov, output_size=size, render_size=size,
         sun_azimuth=sun["azimuth"], sun_elevation=sun["elevation"])
+    return view
 
 
 def sun_depth(sigma, bmin, bmax, periodic, start, toward):
@@ -197,11 +200,14 @@ def score(wit, tracer, tracer_se, mask):
                          / tracer[mask].sum(axis=0)).tolist(),
            "correlation": [float(np.corrcoef(wit[mask][:, c],
                                              tracer[mask][:, c])[0, 1])
-                           for c in range(3)],
-           "pixel_ratio_5_50_95": np.quantile(
-               (wit[mask] @ LUM) / np.maximum(lum_t, 1e-30),
-               (0.05, 0.5, 0.95)).tolist()}
+                           for c in range(3)]}
     se = tracer_se[mask]
+    # Each pixel's ratio, where the tracer's pixel is three standard errors
+    # clear of zero.
+    sure = lum_t > 3.0 * se
+    out["pixel_ratio_5_50_95"] = (np.quantile(
+        (wit[mask][sure] @ LUM) / lum_t[sure], (0.05, 0.5, 0.95)).tolist()
+        if sure.sum() > 50 else [float("nan")] * 3)
     var = float(np.var(lum_t))
     out["tracer_noise"] = {
         "sum_rel_se": float(np.sqrt(np.sum(se ** 2)) / lum_t.sum()),
@@ -238,6 +244,10 @@ def main():
     ap.add_argument("--sub", type=int, default=2)
     ap.add_argument("--view", nargs="*", default=["opening"],
                     help="opening and/or under (the head of the file)")
+    ap.add_argument("--open", action="store_true",
+                    help="take a demo that tiles as one open field")
+    ap.add_argument("--sun-elevation", type=float, default=None,
+                    help="the sun's elevation (degrees) instead of the demo's")
     ap.add_argument("--rh", type=float, default=DEFAULT_RELATIVE_HUMIDITY)
     ap.add_argument("--haze", type=float, default=DEFAULT_HAZE)
     ap.add_argument("--margin", type=float, nargs="*", default=None,
@@ -257,6 +267,10 @@ def main():
 
     sigma, share, bmin, bmax, periodic, spec, step = load(
         args.demo, args.main / "data" / "demos")
+    periodic = periodic and not args.open
+    if args.sun_elevation is not None:
+        spec = dict(spec, sun=dict(spec["sun"],
+                                   elevation=args.sun_elevation))
     views, shades = {}, {}
     for name in args.view:
         view = views[name] = view_of(name, spec, sigma, bmin, bmax,

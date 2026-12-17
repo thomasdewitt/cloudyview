@@ -90,6 +90,9 @@ def test_the_suns_light_all_leaves_lossless_air(device, periodic):
     assert light.sun[light.complete].max() > 0
     assert light.profile.shape == (lbk.LEVELS, 3)
     assert np.all(light.profile[:8] > 0)
+    # The air's grid, of the clear air beside the cloud.
+    assert np.all(np.isfinite(light.air_grid))
+    assert np.all(light.air_grid[:, :, :4] > 0)
 
 
 def numpy_air(air: atmosphere.Air, channel: int, mu0: float, photons: int,

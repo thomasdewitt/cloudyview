@@ -97,6 +97,9 @@ LEVEL_HEADROOM_M = 20000.0
 GRID_M = 1000.0
 GRID_MAX = 512
 GRID_HEADROOM_M = 2000.0
+# A cell of the grid with less than this share of it clear of cloud takes the
+# profile's flux (its tally is too thin to read).
+GRID_CLEAR_MIN = 0.05
 LUM = np.array((0.2126, 0.7152, 0.0722))
 SOURCES = ("sun", "sky")
 FORMAT = 1
@@ -486,7 +489,7 @@ class LightBaker:
                 (8, {"texture": {"sample_type": "float",
                                  "view_dimension": "2d"}}),
                 (9, {"sampler": {"type": "filtering"}}),
-                (17, {"buffer": rw}), (18, {"buffer": rw})),
+                (17, {"buffer": rw})),
             "lb_pack": layout((2, {"buffer": rw}), (3, {"buffer": rw}),
                               (16, {"buffer": rw})),
             "lb_fold": layout(
@@ -585,6 +588,24 @@ class LightBaker:
             lengths.append(hi - lo)
         return (lengths[0][:, None, None] * lengths[1][None, :, None]
                 * lengths[2][None, None, :])
+
+    def _grid_clear(self, dims, cell, lo, dz) -> np.ndarray:
+        """The clear volume of each of the air's grid cells (m^3), dims:
+        a cell of the box with cloud (majorant above 0) is taken out of the
+        grid cell its centre is in, whole, as lb_flush leaves its tally out
+        of the grid."""
+        f = self.field
+        clear = np.full(dims, cell[0] * cell[1] * dz)
+        cloudy = np.nonzero(self.majorants() > 0)
+        centre = [f.bmin[k] + (cloudy[k] + 0.5) * self.cell_size[k]
+                  for k in range(3)]
+        g = [np.floor((centre[k] - lo[k]) / cell[k]).astype(np.int64)
+             % dims[k] for k in range(2)]
+        g.append(np.floor(centre[2] / dz).astype(np.int64))
+        keep = (g[2] >= 0) & (g[2] < dims[2])
+        np.subtract.at(clear, (g[0][keep], g[1][keep], g[2][keep]),
+                       self.cell_volumes()[cloudy][keep])
+        return np.maximum(clear, 0.0)
 
     def _shadow_area(self, d: np.ndarray) -> float:
         """The box's shadow on a plane normal to the beam direction d."""
@@ -784,6 +805,7 @@ class LightBaker:
             p[48] = level_dz
             ints[49] = n_levels
             p[52:54] = grid_cell
+            ints[55] = level_words
             ints[56:59] = grid_dims
 
         lanes = int(lanes)
@@ -795,16 +817,16 @@ class LightBaker:
                  for _ in range(3)]
         sums = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
                 for _ in range(4)]
-        level_buf = d.create_buffer(size=4 * level_words,
-                                    usage=self.storage_usage)
-        grid_cells = int(np.prod(grid_dims)) if air is not None else 1
-        grid_buf = d.create_buffer(size=12 * grid_cells,
-                                   usage=self.storage_usage)
+        # The air's grid follows the profile's words in the same buffer.
+        grid_cells = int(np.prod(grid_dims)) if air is not None else 0
+        n_grid_levels = grid_dims[2] if air is not None else 0
+        level_buf = d.create_buffer(
+            size=4 * max(level_words + 3 * grid_cells, 1),
+            usage=self.storage_usage)
         step_groups = [self._group("lb_step", {
             0: self.params_buf, 1: self.majorant_buf, 2: buf, 3: status,
             4: tally[0], 5: tally[1], 6: tally[2], 7: phase_buf,
-            8: sky_tex, 9: self.sky_sampler, 17: level_buf,
-            18: grid_buf})
+            8: sky_tex, 9: self.sky_sampler, 17: level_buf})
             for buf in lane_bufs]
         pack_groups = [self._group("lb_pack", {
             2: lane_bufs[k], 3: status, 16: lane_bufs[1 - k]})
@@ -829,10 +851,14 @@ class LightBaker:
                 level_unit = UNIT_TARGET * LEVEL_COPIES / (
                     per_round * LEVEL_HEADROOM_M)
                 level_rounds = []
-                grid_unit = UNIT_TARGET * grid_cells / (
+                # As the profile's: a level's cell reaches UNIT_TARGET when
+                # the photons' track through the level averages
+                # LEVEL_HEADROOM_M, spread over its columns.
+                grid_unit = UNIT_TARGET * max(
+                    grid_cells // max(n_grid_levels, 1), 1) / (
                     per_round * LEVEL_HEADROOM_M)
-                grid_sum = np.zeros((grid_cells, 3))
-                grid_sq = np.zeros(grid_cells)
+                grid_sum = np.zeros((max(grid_cells, 1), 3))
+                grid_sq = np.zeros(max(grid_cells, 1))
                 enc = d.create_command_encoder()
                 for buf in sums:
                     enc.clear_buffer(buf)
@@ -853,7 +879,6 @@ class LightBaker:
                     enc.clear_buffer(lane_bufs[cur])
                     enc.clear_buffer(status)
                     enc.clear_buffer(level_buf)
-                    enc.clear_buffer(grid_buf)
                     d.queue.submit([enc.finish()])
                     stepped, spare_lanes, got = lanes, 0, 0
                     while got < per_round:
@@ -920,15 +945,14 @@ class LightBaker:
                     if words[9] > UNIT_CEILING:
                         unit *= UNIT_TARGET / float(words[9])
                     if n_levels:
-                        counts = self._read(level_buf, np.uint32).reshape(
-                            LEVEL_COPIES, -1)
+                        both = self._read(level_buf, np.uint32)
+                        counts = both[:level_words].reshape(LEVEL_COPIES, -1)
                         top = int(counts.max())
                         level_rounds.append(
                             counts.astype(np.float64).sum(axis=0) / level_unit)
                         if top > UNIT_CEILING or 0 < top < UNIT_TARGET / 64:
                             level_unit *= UNIT_TARGET / float(top)
-                        counts = self._read(grid_buf, np.uint32).reshape(
-                            grid_cells, 3)
+                        counts = both[level_words:].reshape(grid_cells, 3)
                         top = int(counts.max())
                         one = counts.astype(np.float64) / grid_unit
                         grid_sum += one
@@ -952,16 +976,26 @@ class LightBaker:
                     out["air"] = self._profile(
                         np.stack(level_rounds), n_levels, level_dz,
                         per_weight, period)
-                    # The grid: weight metres to flux, the mean over rounds
-                    # and the standard error of its luminance.
-                    conv = per_weight / (grid_cell[0] * grid_cell[1]
-                                         * level_dz)
+                    # The grid: weight metres over each cell's clear
+                    # volume to flux, the mean over rounds and the standard
+                    # error of its luminance. A cell with less than
+                    # GRID_CLEAR_MIN of it clear takes the profile's flux.
+                    clear = self._grid_clear(grid_dims, grid_cell, domain_lo,
+                                             level_dz).reshape(-1)
+                    full = grid_cell[0] * grid_cell[1] * level_dz
+                    seen = clear >= GRID_CLEAR_MIN * full
+                    conv = np.where(seen, per_weight / np.maximum(clear, 1.0),
+                                    0.0)
                     mean = grid_sum / rounds
                     var = np.maximum(grid_sq / rounds - (mean @ LUM) ** 2,
                                      0.0) * rounds / (rounds - 1)
+                    flux = mean * conv[:, None]
+                    level = np.broadcast_to(
+                        out["air"][0][None, None, :grid_dims[2]],
+                        (*grid_dims, 3)).reshape(-1, 3)
+                    flux[~seen] = level[~seen]
                     out["grid"] = (
-                        (mean * conv).reshape(*grid_dims, 3).astype(
-                            np.float32),
+                        flux.reshape(*grid_dims, 3).astype(np.float32),
                         (np.sqrt(var / rounds) * conv).reshape(
                             grid_dims).astype(np.float32))
                 stats[source] = {
@@ -972,7 +1006,7 @@ class LightBaker:
                     "units": [float(v) for v in units]}
         finally:
             for buf in (*lane_bufs, status, *tally, *sums, phase_buf,
-                        level_buf, grid_buf):
+                        level_buf):
                 buf.destroy()
 
         majorant = self.majorants()

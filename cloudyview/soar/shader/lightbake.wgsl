@@ -120,11 +120,14 @@
 //
 // The air's grid. Under a cloud the air's light is not the period's
 // average, and the cells keep none where they are empty. So the bake also
-// keeps the flux on a coarse grid over the period: columns lb.grid_cell
-// wide from lb.domain_lo, wrapped with the period, on the profile's levels
-// up to lb.grid_dims.z of them (lb_grid). Every stretch the profile takes
-// below the grid's top is cut at the columns' bounds too, and a cell's
-// tally adds to the grid where the cell's centre is.
+// keeps the clear air's flux on a coarse grid over the period: columns
+// lb.grid_cell wide from lb.domain_lo, wrapped with the period, on the
+// profile's levels up to lb.grid_dims.z of them, in lb_level past the
+// profile's words. Every stretch the profile takes below the grid's top is
+// cut at the columns' bounds too, and a cell without cloud adds its tally
+// where its centre is. A cell with cloud adds none: the march reads its own
+// flux there, and the light in a cloud is not the clear air's beside it
+// (the host divides by each grid cell's clear volume).
 
 struct LbParams {
     // Cells per field axis (x, y, z), and the events a lane takes in one
@@ -191,11 +194,11 @@ struct LbParams {
     level_unit: f32,
     spare2: u32,
     // The air's grid (the head of the file): its columns' size (m), its
-    // integers per weight metre, a spare, and its columns along x and y and
-    // its levels.
+    // integers per weight metre, its first word in lb_level, and its
+    // columns along x and y and its levels.
     grid_cell: vec2<f32>,
     grid_unit: f32,
-    spare3: u32,
+    grid_base: u32,
     grid_dims: vec3<u32>,
     spare4: u32,
 };
@@ -305,9 +308,6 @@ struct LbStatus {
 // and that was let go at the period's wall, all in integers per
 // lb.level_unit weight metres (the last nine as weight times lb.level_dz).
 @group(2) @binding(17) var<storage, read_write> lb_level: array<atomic<u32>>;
-// The air's grid (the head of the file): per cell, (x ny + y) nz + level,
-// red, green and blue in integers per lb.grid_unit weight metres.
-@group(2) @binding(18) var<storage, read_write> lb_grid: array<atomic<u32>>;
 
 const LB_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // Dispatches of one thread per cell come in rows of this many (2^21: 32768
@@ -400,8 +400,10 @@ fn lb_flush(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
                 lb_level_add((*ln).photon, lb_level_slot(u32(k), (*ln).dir),
                              acc, rng);
             }
-            lb_grid_add(u.bmin + (vec3<f32>(lb_unflat(cell)) + 0.5)
-                        * lb.cell_size, acc, rng);
+            if (lb_majorant[cell] <= 0.0) {
+                lb_grid_add(u.bmin + (vec3<f32>(lb_unflat(cell)) + 0.5)
+                            * lb.cell_size, acc, rng);
+            }
         }
     }
     (*ln).acc = vec3<f32>(0.0);
@@ -444,7 +446,7 @@ fn lb_grid_add(p: vec3<f32>, value: vec3<f32>, rng: ptr<function, vec4<u32>>) {
     for (var c = 0u; c < 3u; c = c + 1u) {
         let v = u32(floor(max(value[c], 0.0) * lb.grid_unit + mc_rand(rng)));
         if (v != 0u) {
-            let before = atomicAdd(&lb_grid[3u * cell + c], v);
+            let before = atomicAdd(&lb_level[lb.grid_base + 3u * cell + c], v);
             if (before + v < before) {
                 atomicAdd(&lb_status.overflow, 1u);
             }
