@@ -45,12 +45,14 @@ from cloudyview.soar.lightmarch import LightMarcher            # noqa: E402
 
 WIND = 5.0
 # name: render scale, sub, step (voxels), ray on over the step, grid.
+# The tiers taken (2026-12-17); max is the still. f8fc237 holds the ones
+# proposed, which results.md's times are for.
 TIERS = {
-    "still": (1.0, 2, 0.5, 1.0, "fit"),
-    "high": (1.0, 1, 0.5, 4.0, "fit"),
-    "medium": (0.7, 1, 1.0, 4.0, "fit"),
+    "max": (1.0, 2, 0.5, 1.0, "fit"),
+    "high": (1.0, 1, 1.0, 4.0, "fit"),
+    "medium": (0.6, 1, 1.0, 4.0, "fit"),
     "low": (0.35, 1, 1.0, 4.0, "half"),
-    "minimal": (0.18, 1, 1.5, 4.0, "small"),
+    "minimal": (0.2, 1, 1.5, 4.0, "small"),
 }
 # The grid's bytes at full resolution are the field's voxels times two
 # (r16float); at a divisor d, that over d cubed.

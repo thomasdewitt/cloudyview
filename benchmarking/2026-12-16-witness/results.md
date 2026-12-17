@@ -456,7 +456,8 @@ Edges (cloud next to clear) are as thin cloud; the whole cloud at most
 safe everywhere; 1.5 and 2 cost thin cloud and edges a few percent on
 Utah, congestus and TWP-ICE.
 
-**The cost** (`tier_times.py`). A window of 1920 x 1080 at the app's 100
+**The cost** (`tier_times.py` as of f8fc237, which held the tiers
+proposed below). A window of 1920 x 1080 at the app's 100
 degrees, over the sea at 5 m/s; one tier a process, its views in turn,
 the median of 15 renders after 10 (stills 7 after 3), each with its
 read-back; the card alone, its clock 2.6 to 2.8 GHz. The dearest of three
@@ -482,7 +483,8 @@ where the still takes the half grid, 16 voxels marched first cost 3.3 to
 6.8 s on Utah) for Utah's 3.1 % of cloud pixels off by 2 % brought to
 0.6 %; 4 voxels, 1.8 and 3.1 s for 2.3 %.
 
-**Five tiers, proposed.** A tier's own settings, and what the field's size
+**Five tiers, proposed** (this section's first version). A tier's own
+settings, and what the field's size
 decides apart from them:
 
 | tier | scale | rays | step | ray on | grid (own) | congestus, Utah |
@@ -500,3 +502,29 @@ lowest hold the grid at half or less whatever the field, for machines
 with little memory, and the grid is filled again when the tier changes.
 The lowest is aimed at a laptop without a fast GPU: 2 to 4 ms here by the
 scaling of medium, so 60 to 120 ms on a GPU 30 times slower.
+
+**Five tiers, taken** (Marigold, 2026-12-17; `tier_times.py` holds these
+now):
+
+| tier | scale | rays | step | ray on | grid (own) |
+|---|---|---|---|---|---|
+| max (the still) | 1 | 4 | 0.5 | 0.5 | full up to 1 GiB, else half |
+| high | 1 | 1 | 1 | 4 | full up to 1 GiB, else half |
+| medium | 0.6 | 1 | 1 | 4 | full up to 1 GiB, else half |
+| low | 0.35 | 1 | 1 | 4 | half |
+| minimal | 0.2 | 1 | 1.5 | 6 | half up to 256 MiB, else a quarter |
+
+What changed from the proposal: High steps 1 voxel, not 0.5, with the ray
+on at 4, and Medium and Minimal are 0.6 and 0.2. Marigold's reason: the
+step's own numbers say a step of 1 is safe everywhere (thin cloud's 99th
+percentile at most 0.72 %), and the ray on at 4 moves the sea by under
+1 %, so the top flying tier should not pay twice as much for an error
+nobody can measure; High at a step of 0.5 flew at 5 to 9 frames a second
+at 1080p here. By pixels times the step the flying tiers are 2.8, 2.9 and
+4.6 apart, and Max about 8 above High. The three choices put with the
+proposal, as decided: no near march for Max on the half grid (the capture
+panel may offer one under Advanced, off by default); a quarter for
+Minimal on the big fields; no step of 2. Not timed here: Python's host
+compresses the spacing at the small sizes (from medium at 0.7 to low at
+0.35, a fourth of the pixels, the views measured 1.6 to 3.2 times), so the
+app's measurement sets the ratios.
