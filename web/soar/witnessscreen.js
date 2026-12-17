@@ -109,6 +109,18 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, like = null }) 
 }
 
 /**
+ * A turn of the browser's own: a frame, so that a line set just before is
+ * drawn and a Cancel is heard, before more work on the main thread; or 50
+ * ms, for a tab that is hidden and draws no frames.
+ */
+function browserTurn() {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 50);
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
+/**
  * witness's lighting of `scene`, tiled as `periodic`, computed in the page
  * from `recipe` (lightingRecipe's): { light, seconds, stats }, the march's
  * light (checked against a field as a file's is), the walk's time and its
@@ -148,6 +160,11 @@ export async function computeLighting(device, scene, recipe,
                       "the bound they are sampled against, so the photon " +
                       "density would be wrong there");
     }
+    // The bake's last steps and marchLightOf each hold the page for a few
+    // tenths of a second: the browser draws between them, and a Cancel
+    // stops here.
+    await browserTurn();
+    signal?.throwIfAborted();
     // The field it was computed on is let go here: the march holds its own,
     // and checks this light against it by shape, box, tiling, levels and
     // ice, as it does a file's.

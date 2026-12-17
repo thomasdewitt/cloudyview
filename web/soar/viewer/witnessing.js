@@ -65,7 +65,7 @@ export const witnessing = {
     if (light.hasIce && !scene.iceTexture) {
       await this.readIceFraction(scene, (message, share) => progress?.(message, share));
     }
-    progress?.("Preparing the lighting…", 0);
+    progress?.("Preparing the lighting…", null);
     return WitnessScreen.create(this.device, scene, light,
                                 { periodic: light.periodic,
                                   floor: wantedWitnessFloor() });

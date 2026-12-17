@@ -199,7 +199,11 @@ export const sunscreen = {
       progress("Computing photon density", 0);
       const made = await computeLighting(this.device, scene, recipe, {
         periodic: this.renderer.periodic, signal: abort.signal,
-        onProgress: (share) => progress("Computing photon density", share) });
+        // From the last batch on, what is left is the lighting's
+        // preparation, a few seconds' worth: said rather than a bar at 100 %.
+        onProgress: (share) => (share < 1
+          ? progress("Computing photon density", share)
+          : progress("Preparing the lighting…", null)) });
       abort.signal.throwIfAborted();
       screen = await this._screenFor(scene, made.light, progress);
       if (this._sunScreen !== s || this.scene !== scene) {
