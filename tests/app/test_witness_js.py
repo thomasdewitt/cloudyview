@@ -86,7 +86,7 @@ def test_the_constants_are_pythons():
             "GRID_CLEAR_MIN"]
     march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
              "SUB", "CUTOFF", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
-             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES"]
+             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
     got = run_node("""
         console.log(JSON.stringify({
           bake: Object.fromEntries(INPUT.bake.map((k) => [k, LB[k]])),
