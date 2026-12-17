@@ -165,6 +165,89 @@ def disc_averaged(p: "scattering.PhaseFunction",
     return scattering.PhaseFunction(np.degrees(theta), values, p.coalbedo)
 
 
+def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
+                 cell_voxels: int, tau_divisor: int, step_voxel: float,
+                 step_voxels: float, near_voxels: float, tau_steps: int,
+                 sun_irradiance, sun_half_angle_deg: float, sky_on: bool,
+                 liquid_coalbedo, liquid_asymmetry, ice_coalbedo,
+                 ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
+                 direct_tau: bool, beam_thinned: bool, even_gain: float,
+                 first_gain: float, sea: Optional[dict] = None,
+                 air: Optional[dict] = None) -> np.ndarray:
+    """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
+    plain numbers alone, so that another host can be held to it word for
+    word. ints[2], the first row (or plane) of a dispatch, is left for the
+    host to set before each one.
+
+    `size` is the image's (width, height); `step_voxel` the field's voxel a
+    march step is measured in (FieldOnDevice.step_voxel), `step_voxels` and
+    `near_voxels` the step and the near march in those; `tau_steps` the cap
+    on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
+    `ice_asymmetry` are None without an ice phase function. `through` is an
+    index into LightMarcher.render's modes. `sea` is None for the black
+    floor, or {"wind_speed", "fov"} (m/s; the view's field of view, degrees).
+    `air` is None, or the light's air: its description under "desc", and
+    level_dz, levels, air_dtau, air_dz, and "grid": None, or the air grid's
+    lo (x, y), cell (x, y) and dims (nx, ny, nz).
+    """
+    p = np.zeros(PARAMS_NBYTES // 4, np.float32)
+    ints = p.view(np.uint32)
+    ints[0:2] = size
+    ints[3] = sub
+    ints[4:7] = cell_dims
+    ints[7] = seed
+    p[8:11] = cell_size
+    p[11] = step_voxels * step_voxel
+    p[12:15] = sun_irradiance
+    p[15] = float(np.asarray(sun_irradiance) @ LUM)
+    p[16:19] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
+    ints[19] = 1 if has_ice else 0
+    if ice_coalbedo is not None:
+        p[20:23] = 1.0 - np.asarray(ice_coalbedo, np.float64)
+        p[28:31] = ice_asymmetry
+    ints[23] = through
+    p[24:27] = liquid_asymmetry
+    ints[27] = 1 if sun_disc else 0
+    ints[31] = 1 if sky_on else 0
+    p[32] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    p[33] = CUTOFF
+    p[34] = even_gain
+    p[35] = first_gain
+    ints[36] = 1 if direct_tau else 0
+    ints[37] = 1 if beam_thinned else 0
+    p[38] = scattering.PEAK_SHARE
+    ints[39] = cell_voxels // tau_divisor
+    ints[66] = cell_voxels
+    p[40] = near_voxels * step_voxel
+    ints[41] = tau_steps
+    if sea is not None:
+        # The sea, as the path tracer takes it (pathtracer.path_params).
+        p[42] = COX_MUNK[0] + COX_MUNK[1] * sea["wind_speed"]
+        p[43] = 2.0 * math.tan(0.5 * math.radians(sea["fov"])) / size[0]
+        ints[59] = 1
+    if air is not None:
+        desc = air["desc"]
+        p[44:47] = desc["rayleigh"]
+        p[47] = desc["rayleigh_height"]
+        p[48:51] = desc["haze_albedo"]
+        p[51] = desc["haze"]
+        p[52] = desc["haze_height"]
+        p[53] = desc["haze_g"]
+        ints[54] = 1
+        p[55] = air["level_dz"]
+        ints[56] = air["levels"]
+        p[57] = air["air_dtau"]
+        p[58] = air["air_dz"]
+        grid = air["grid"]
+        if grid is not None:
+            cell = np.asarray(grid["cell"], np.float64)
+            p[60:62] = grid["lo"]
+            p[62:64] = cell * np.asarray(grid["dims"][:2])
+            p[64] = air["level_dz"] * grid["dims"][2]
+            ints[65] = 1
+    return p
+
+
 @dataclass
 class MarchResult:
     radiance: np.ndarray        # (h, w, 3) float32, linear radiance
@@ -482,64 +565,37 @@ class LightMarcher:
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, wind_speed=None,
                 fov=None) -> np.ndarray:
-        """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
+        """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
-        p = np.zeros(PARAMS_NBYTES // 4, np.float32)
-        ints = p.view(np.uint32)
-        ints[0:2] = size
-        ints[3] = sub
-        ints[4:7] = self.baker.cell_dims
-        ints[7] = seed
-        p[8:11] = self.baker.cell_size
-        p[11] = step_voxels * f.step_voxel
-        p[12:15] = light.sun_irradiance
-        p[15] = self.flux_scale
-        p[16:19] = 1.0 - np.asarray(self.liquid.coalbedo, np.float64)
-        ints[19] = 1 if f.ice_tex is not None else 0
-        if self.ice is not None:
-            p[20:23] = 1.0 - np.asarray(self.ice.coalbedo, np.float64)
-            p[28:31] = self.ice.asymmetry
-        ints[23] = through
-        p[24:27] = self.liquid.asymmetry
-        ints[27] = 1 if sun_disc else 0
-        ints[31] = 1 if self.sky_on else 0
-        p[32] = 2.0 * math.sin(0.5 * math.radians(
-            light.sun_half_angle_deg)) ** 2
-        p[33] = CUTOFF
-        p[34] = even_gain
-        p[35] = first_gain
-        ints[36] = 1 if direct_tau else 0
-        ints[37] = 1 if beam_thinned else 0
-        p[38] = scattering.PEAK_SHARE
-        ints[39] = self.baker.cell_voxels // self.tau_divisor
-        ints[66] = self.baker.cell_voxels
-        p[40] = near_voxels * f.step_voxel
-        ints[41] = self._tau_steps(step_voxels)
-        if wind_speed is not None:
-            # The sea, as the path tracer takes it (pathtracer.path_params).
-            p[42] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
-            p[43] = 2.0 * math.tan(0.5 * math.radians(fov)) / size[0]
-            ints[59] = 1
-        air = light.air
-        if air is not None:
-            p[44:47] = air["rayleigh"]
-            p[47] = air["rayleigh_height"]
-            p[48:51] = air["haze_albedo"]
-            p[51] = air["haze"]
-            p[52] = air["haze_height"]
-            p[53] = air["haze_g"]
-            ints[54] = 1
-            p[55] = light.level_dz
-            ints[56] = light.profile.shape[0]
-            p[57] = air_dtau
-            p[58] = air_dz
+        air = None
+        if light.air is not None:
+            air = {"desc": light.air, "level_dz": light.level_dz,
+                   "levels": light.profile.shape[0], "air_dtau": air_dtau,
+                   "air_dz": air_dz, "grid": None}
             if grid:
-                cell = np.asarray(light.air_grid_cell, np.float64)
-                p[60:62] = light.air_grid_lo
-                p[62:64] = cell * light.air_grid.shape[:2]
-                p[64] = light.level_dz * light.air_grid.shape[2]
-                ints[65] = 1
-        return p
+                air["grid"] = {"lo": light.air_grid_lo,
+                               "cell": light.air_grid_cell,
+                               "dims": light.air_grid.shape[:3]}
+        ice = self.ice
+        return march_params(
+            size=size, sub=sub, seed=seed, cell_dims=self.baker.cell_dims,
+            cell_size=self.baker.cell_size,
+            cell_voxels=self.baker.cell_voxels, tau_divisor=self.tau_divisor,
+            step_voxel=f.step_voxel, step_voxels=step_voxels,
+            near_voxels=near_voxels, tau_steps=self._tau_steps(step_voxels),
+            sun_irradiance=light.sun_irradiance,
+            sun_half_angle_deg=light.sun_half_angle_deg, sky_on=self.sky_on,
+            liquid_coalbedo=self.liquid.coalbedo,
+            liquid_asymmetry=self.liquid.asymmetry,
+            ice_coalbedo=ice.coalbedo if ice is not None else None,
+            ice_asymmetry=ice.asymmetry if ice is not None else None,
+            has_ice=f.ice_tex is not None, through=through,
+            sun_disc=sun_disc, direct_tau=direct_tau,
+            beam_thinned=beam_thinned, even_gain=even_gain,
+            first_gain=first_gain,
+            sea=(None if wind_speed is None
+                 else {"wind_speed": wind_speed, "fov": fov}),
+            air=air)
 
     def render(self, view: ViewState, *, sub: int = SUB,
                step_voxels: float = STEP_VOXELS, seed: int = 0,
