@@ -166,7 +166,8 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
                 seed: int, band0_only: bool, weight_roulette: float,
                 sun_half_angle_deg: float, sky_area: float, sun_area: float,
                 air: Optional[dict] = None,
-                wind_speed: Optional[float] = None) -> np.ndarray:
+                wind_speed: Optional[float] = None,
+                grey_phase: bool = False) -> np.ndarray:
     """LbParams, as the head of shader/lightbake.wgsl lays it out, but for
     the words each round sets (round_params).
 
@@ -191,6 +192,7 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
                 if ice_coalbedo is not None else 0.0)
     ints[20] = 1 if has_ice else 0
     ints[21] = 1 if band0_only else 0
+    ints[59] = 1 if grey_phase else 0
     p[22] = weight_roulette
     p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
     p[25] = 1.0 / (e_ref * sky_area)
@@ -928,7 +930,7 @@ class LightBaker:
              weight_roulette: float = 0.1,
              sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
              band0_only: bool = False, wind_speed: Optional[float] = None,
-             progress=None) -> BakedLight:
+             grey_phase: bool = False, progress=None) -> BakedLight:
         """Walk `photons` photons from the sun and `sky_photons` (default
         the same) from the sky, in `rounds` rounds of equal size, and return
         the flux they leave.
@@ -1067,7 +1069,7 @@ class LightBaker:
             sun_irradiance=e, liquid_coalbedo=liquid.coalbedo,
             ice_coalbedo=ice.coalbedo if ice is not None else None,
             has_ice=f.ice_tex is not None, seed=seed, band0_only=band0_only,
-            weight_roulette=weight_roulette,
+            weight_roulette=weight_roulette, grey_phase=grey_phase,
             sun_half_angle_deg=sun_half_angle_deg, sky_area=area["sky"],
             sun_area=area["sun"],
             air=None if air is None else {
@@ -1308,6 +1310,7 @@ class LightBaker:
             phase=describe_phase(liquid, ice, tables), ice=ice_name(ice),
             photons={k: int(v) for k, v in work.items()},
             stats=dict(stats, band0_only=bool(band0_only),
+                       grey_phase=bool(grey_phase),
                        weight_roulette=float(weight_roulette), seed=int(seed)),
             air=air_desc, margin=None if air is None else float(margin),
             level_dz=None if air is None else float(level_dz),

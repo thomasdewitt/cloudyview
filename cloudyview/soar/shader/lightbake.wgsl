@@ -206,7 +206,10 @@ struct LbParams {
     grid_unit: f32,
     grid_base: u32,
     grid_dims: vec3<u32>,
-    spare4: u32,
+    // 1: a scattering in cloud draws its angle from the mean of the three
+    // channels' phase functions and leaves the weights as they were, but
+    // for the albedo (lb_scatter); 0: each channel keeps its own.
+    grey_phase: u32,
 };
 
 // What a lane is doing.
@@ -916,9 +919,17 @@ fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
         (*ln).w = lb_weight_at(ln, (*ln).s, false);
     }
     let w0 = (*ln).w;
-    let channel = mc_pick(w0, mc_rand(rng));
-    let drawn = mc_phase_sample(table, channel, rng);
-    var w = w0 * drawn.yzw / max(mc_choice_density(w0, drawn.yzw), 1e-30);
+    var w = w0;
+    var drawn: vec4<f32>;
+    if (lb.grey_phase != 0u) {
+        // A channel at even odds: the angle then follows the mean of the
+        // three phase functions, which every channel takes as its own.
+        drawn = mc_phase_sample(table, min(u32(mc_rand(rng) * 3.0), 2u), rng);
+    } else {
+        let channel = mc_pick(w0, mc_rand(rng));
+        drawn = mc_phase_sample(table, channel, rng);
+        w = w0 * drawn.yzw / max(mc_choice_density(w0, drawn.yzw), 1e-30);
+    }
     w = w * select(lb.liquid_albedo, lb.ice_albedo, is_ice);
     (*ln).dir = mc_about((*ln).dir, drawn.x, MC_TWO_PI * mc_rand(rng));
     lb_scattered(ln, rng, w);

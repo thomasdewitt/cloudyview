@@ -292,6 +292,9 @@ def main():
     ap.add_argument("--tracer", type=Path, default=None,
                     help="an earlier run's directory: its tracer_VIEW.npz")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--grey-phase", action="store_true",
+                    help="bake with the mean of the channels' phase "
+                         "functions in cloud (LightBaker.bake's grey_phase)")
     ap.add_argument("--even", action="store_true",
                     help="take a demo on uneven levels onto even ones")
     ap.add_argument("--wind", type=float, default=None,
@@ -386,7 +389,8 @@ def main():
             air=None if args.no_air else air, margin=margin,
             **({} if grid_m is None else {"grid_m": grid_m}),
             photons=args.photons, rounds=args.rounds, seed=args.seed,
-            wind_speed=None if args.no_air else args.wind)
+            wind_speed=None if args.no_air else args.wind,
+            grey_phase=args.grey_phase)
         st = light.stats["sun"]
         bake = ("no-air" if args.no_air else
                 ("tiled" if margin is None else f"m{margin:.0f}")
