@@ -33,6 +33,12 @@ import { exposure } from "./viewer/exposure.js";
 import { ice } from "./viewer/ice.js";
 import { FLYERS, overlays } from "./viewer/overlays.js";
 import { capturing } from "./viewer/capturing.js";
+import { beholding } from "./viewer/beholding.js";
+import {
+  DEFAULT_HAZE as BEHOLD_DEFAULT_HAZE,
+  DEFAULT_RELATIVE_HUMIDITY as BEHOLD_DEFAULT_RELATIVE_HUMIDITY,
+  DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
+} from "./behold.js";
 import { commands } from "./viewer/commands.js";
 import { zen } from "./viewer/zen.js";
 
@@ -89,6 +95,16 @@ export class Viewer {
     // wrap and image settings — where behold path-traces one bare field.
     this.terminalRenderer = "witness";
     this.captureSize = null;
+    // Which renderer the capture panel's still uses: "soar", this view's
+    // own, or "behold", the path tracer (viewer/beholding.js), with the air
+    // it traces in at behold.py's defaults. beholdSpp is shared with the
+    // terminal panel's behold command.
+    this.captureRenderer = "soar";
+    this.beholdHaze = BEHOLD_DEFAULT_HAZE;
+    this.beholdHumidity = BEHOLD_DEFAULT_RELATIVE_HUMIDITY;
+    this.beholdWind = BEHOLD_DEFAULT_WIND_SPEED;
+    this.beholdRun = null;
+    this._beholdTracerFor = null;
     this.videoFps = K.DEFAULT_VIDEO_FPS;
     // Captures pick their own tier — a still leans expensive, a video has
     // hundreds of frames to pay for. A capture at a
@@ -325,7 +341,7 @@ export class Viewer {
 // sees the same `this`.
 for (const methods of [
   load, autotier, loop, input, settings, exposure,
-  ice, overlays, capturing, commands, zen,
+  ice, overlays, capturing, beholding, commands, zen,
 ]) {
   Object.defineProperties(Viewer.prototype,
                           Object.getOwnPropertyDescriptors(methods));

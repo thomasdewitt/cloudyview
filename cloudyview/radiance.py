@@ -43,8 +43,9 @@ class RadianceImage:
     radiance : ndarray (height, width, 3), float32
         W m^-2 sr^-1 um^-1, red, green, blue; the first row is the top.
     standard_error : ndarray (height, width), float32, or None
-        The standard error of each pixel's luminance, in the same unit, from
-        a renderer that samples at random; None from one that does not.
+        The standard error of each pixel's luminance, in the same unit, where
+        the renderer measures one; None where it does not. behold does not:
+        its tracer's own is too small wherever a sample was bright.
     metadata : dict
         What it shows and how it was made (renderer, camera, sun, samples).
         Plain values only, so that it can be written as JSON.

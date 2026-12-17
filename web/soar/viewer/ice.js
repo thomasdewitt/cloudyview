@@ -12,6 +12,49 @@ import { coordZ, uneven } from "../levels.js";
 
 export const ice = {
   /**
+   * Read `scene`'s ice fraction and attach it, unless it is there already.
+   * The read takes seconds and the menu is right there, so the field can
+   * change under it: the fraction belongs to the scene it was read from and
+   * to no other — attaching it to whatever is loaded when it lands would
+   * tint one field by another's ice — so the texture is given back if the
+   * scene is no longer the one being flown. Throws when the read fails.
+   * `progress(message, done)` hears how it goes. Used by ice detection and
+   * by behold's capture, which traces the ice where the field has it.
+   */
+  async readIceFraction(scene, progress) {
+    if (scene.iceTexture) return;
+    if (this._iceLoadingFor === scene) {
+      throw new Error("the ice fraction is already being read; wait for it");
+    }
+    this._iceLoadingFor = scene;
+    try {
+      const options = { progress };
+      // Two sources, one shape of load: a demo's fraction is a prebaked
+      // file beside its volume, a file's is a second pass over the NetCDF.
+      // The demo path deliberately does not import ./ingest — a baked
+      // field needs no HDF5 reader, and pulling one in would be megabytes
+      // of wasm to tint a volume that is already quantized.
+      const texture = scene.iceSource.kind === "demo"
+        ? await loadDemoIceVolume(this.device, scene.iceSource, options)
+        : await (await import("../ingest/index.js"))
+            .loadIceVolume(this.device, scene.iceSource, options);
+      // Fenced: the upload's writes for this texture may still be queued,
+      // and destroying under them crashes GPU processes rather than
+      // raising (see gpu.retireAfterSubmittedWork).
+      if (this.scene !== scene) {
+        retireAfterSubmittedWork(this.device, texture);
+        return;
+      }
+      scene.attachIce(texture);
+      this.renderer.refreshBindGroup();
+    } finally {
+      // Only this request's own claim is released. A read that outlived its
+      // field must not clear the flag a later scene's read set.
+      if (this._iceLoadingFor === scene) this._iceLoadingFor = null;
+    }
+  },
+
+  /**
    * I: ice-detection mode — false-color ice fraction (liquid red to ice cyan,
    * alien green sky) plus the dart-tip condensate readout.
    *
@@ -44,44 +87,17 @@ export const ice = {
       return;
     }
     if (!this.scene.iceTexture) {
-      // The read takes seconds and the menu is right there, so the field can
-      // change under it. The fraction belongs to the scene it was read from
-      // and to no other — attaching it to whatever is loaded when it lands
-      // would tint one field by another's ice — so the scene is held here and
-      // the texture is given back if it is no longer the one being flown.
       const scene = this.scene;
-      this._iceLoadingFor = scene;
       try {
-        const options = { progress: (message, done) => this.ui.say(
+        await this.readIceFraction(scene, (message, done) => this.ui.say(
           `${message}${done > 0 && done < 1
-            ? ` (${(done * 100).toFixed(0)}%)` : ""}`, 6) };
-        // Two sources, one shape of load: a demo's fraction is a prebaked
-        // file beside its volume, a file's is a second pass over the NetCDF.
-        // The demo path deliberately does not import ./ingest — a baked
-        // field needs no HDF5 reader, and pulling one in would be megabytes
-        // of wasm to tint a volume that is already quantized.
-        const texture = scene.iceSource.kind === "demo"
-          ? await loadDemoIceVolume(this.device, scene.iceSource, options)
-          : await (await import("../ingest/index.js"))
-              .loadIceVolume(this.device, scene.iceSource, options);
-        // Fenced: the upload's writes for this texture may still be queued,
-        // and destroying under them crashes GPU processes rather than
-        // raising (see gpu.retireAfterSubmittedWork).
-        if (this.scene !== scene) {
-          retireAfterSubmittedWork(this.device, texture);
-          return;
-        }
-        scene.attachIce(texture);
-        this.renderer.refreshBindGroup();
+            ? ` (${(done * 100).toFixed(0)}%)` : ""}`, 6));
       } catch (err) {
         this.ui.say(
           `The ice fraction could not be read: ${err.message}`, 8);
         return;
-      } finally {
-        // Only this request's own claim is released. A read that outlived its
-        // field must not clear the flag a later scene's read set.
-        if (this._iceLoadingFor === scene) this._iceLoadingFor = null;
       }
+      if (this.scene !== scene) return;
     }
     // The activation can be cancelled while the volume is read — leaving
     // research mode does that. The volume is kept (it was paid for and
