@@ -10,8 +10,8 @@ even (witness._field_level; nothing is resampled), the droplets' and the
 ice's phase functions (scattering.liquid, scattering.ice), the tracer's
 forward peak as behold takes it. The air is behold's default haze (H_d
 5e-5 m^-1) at one relative humidity, 0.8 unless --rh says otherwise. Both
-renders have a black floor, or with --wind (m/s) the sea in both (the
-march's alone: witness's bake keeps its floor black), and the sun's
+renders have a black floor, or with --wind (m/s) the sea in both (and in
+witness's bake, in air), and the sun's
 irradiance is 1. A
 demo that tiles is tiled in both; an open one has, in witness's bake, a
 clear margin about it (--margin, by default the box's top over the tangent
@@ -360,7 +360,8 @@ def main():
             sun_irradiance=E, liquid=liquid, ice=ice,
             air=None if args.no_air else air, margin=margin,
             **({} if grid_m is None else {"grid_m": grid_m}),
-            photons=args.photons, rounds=args.rounds, seed=args.seed)
+            photons=args.photons, rounds=args.rounds, seed=args.seed,
+            wind_speed=None if args.no_air else args.wind)
         st = light.stats["sun"]
         bake = ("no-air" if args.no_air else
                 ("tiled" if margin is None else f"m{margin:.0f}")
