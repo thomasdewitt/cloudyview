@@ -33,6 +33,8 @@ import dataclasses
 import hashlib
 import json
 import math
+import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +64,10 @@ STEPS = 32
 # in 32 bits.
 MAX_ROUND_PHOTONS = 1 << 31
 SUBMIT_BUDGET_S = 0.25
+# The longest the host waits for the device before it takes the device as
+# lost (s). wgpu-native does not report a lost context (a dispatch that would
+# not yield, NVRM Xid 109): its read never returns.
+WAIT_LIMIT_S = 120.0
 PACK_SHARE = 0.5
 PACK_FLOOR = 4096
 REACH_CAP = 32
@@ -123,6 +129,141 @@ def field_fingerprint_start(shape, bmin, bmax, periodic: bool,
         key["z_levels"] = [float(v) for v in z_levels]
     h.update(json.dumps(key, sort_keys=True).encode())
     return h
+
+
+# -- the parameter block (LbParams) -------------------------------------------
+# Built here from plain numbers alone, so that another host can be held to it
+# word for word.
+
+def profile_words(levels: int) -> int:
+    """The words of the air's profile, all copies, tails included: the start
+    of the air's grid in the same buffer."""
+    return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL)
+
+
+def field_params(cell_dims, cell_size, cells: int,
+                 cell_voxels: int) -> np.ndarray:
+    """LbParams with only the field's rows filled: the cells' grid (cells
+    along each axis, their size in metres, how many, and voxels a side)."""
+    p = np.zeros(PARAMS_NBYTES // 4, np.float32)
+    ints = p.view(np.uint32)
+    ints[0:3] = cell_dims
+    ints[3] = STEPS
+    p[4:7] = cell_size
+    ints[26] = cells
+    ints[28] = cell_voxels
+    return p
+
+
+def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
+                sun_irradiance, liquid_coalbedo, ice_coalbedo, has_ice: bool,
+                seed: int, band0_only: bool, weight_roulette: float,
+                sun_half_angle_deg: float, sky_area: float, sun_area: float,
+                air: Optional[dict] = None) -> np.ndarray:
+    """LbParams, as the head of shader/lightbake.wgsl lays it out, but for
+    the words each round sets (round_params).
+
+    `sun_irradiance` is the sun's three channels; the block carries them
+    over their luminance. `ice_coalbedo` is None without an ice phase
+    function. `sky_area` is the box's top (m^2), where sky photons start;
+    `sun_area` the area across the beam that sun photons start over.
+    `air` is None, or the air's: its description (air_description) under
+    "desc", and margin, period, domain_lo, level_dz, levels, grid_cell and
+    grid_dims as bake() works them out.
+    """
+    e = np.asarray(sun_irradiance, np.float64)
+    e_ref = float(e @ LUM)
+    p = field_params(cell_dims, cell_size, cells, cell_voxels)
+    ints = p.view(np.uint32)
+    p[8:11] = e / e_ref
+    p[12:15] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
+    ints[15] = seed
+    p[16:19] = (1.0 - np.asarray(ice_coalbedo, np.float64)
+                if ice_coalbedo is not None else 0.0)
+    ints[20] = 1 if has_ice else 0
+    ints[21] = 1 if band0_only else 0
+    p[22] = weight_roulette
+    p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    p[25] = 1.0 / (e_ref * sky_area)
+    p[27] = sun_area
+    if air is not None:
+        desc = air["desc"]
+        p[32:35] = desc["rayleigh"]
+        p[35] = desc["rayleigh_height"]
+        p[36:39] = desc["haze_albedo"]
+        p[39] = desc["haze"]
+        p[40] = desc["haze_height"]
+        p[41] = desc["haze_g"]
+        ints[42] = 1
+        p[43] = air["margin"]
+        p[44:46] = air["period"]
+        p[46:48] = air["domain_lo"]
+        p[48] = air["level_dz"]
+        ints[49] = int(air["levels"])
+        p[52:54] = air["grid_cell"]
+        ints[55] = profile_words(int(air["levels"]))
+        ints[56:59] = air["grid_dims"]
+    return p
+
+
+def round_params(p: np.ndarray, *, source: str, per_round: int, first: int,
+                 unit: float, level_unit: float,
+                 grid_unit: float) -> np.ndarray:
+    """A copy of bake_params's block with a round's words: its source ("sun"
+    or "sky"), its photons and the index of its first, and the fixed-point
+    units of the cells' tally, the profile's and the grid's (bake() rescales
+    these between rounds from what it reads back)."""
+    p = p.copy()
+    ints = p.view(np.uint32)
+    ints[7] = per_round
+    ints[11] = first
+    ints[19] = SOURCES.index(source)
+    p[23] = unit
+    p[50] = level_unit
+    p[54] = grid_unit
+    return p
+
+
+class _Reader:
+    """A thread that reads buffers from the device for a caller who waits
+    at most WAIT_LIMIT_S for each."""
+
+    def __init__(self):
+        self.jobs = queue.SimpleQueue()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            q, buf, box, done = self.jobs.get()
+            try:
+                box.append(q.read_buffer(buf))
+            except BaseException as e:                 # handed to the caller
+                box.append(e)
+            done.set()
+
+    def read(self, q, buf):
+        box, done = [], threading.Event()
+        self.jobs.put((q, buf, box, done))
+        if not done.wait(WAIT_LIMIT_S):
+            raise RuntimeError(
+                f"the device has not answered in {WAIT_LIMIT_S:g} s: its "
+                f"context is probably lost (look for an NVRM Xid in the "
+                f"kernel log), and nothing it returns can be trusted")
+        if isinstance(box[0], BaseException):
+            raise box[0]
+        return box[0]
+
+
+_READER = None
+
+
+def read_waiting(q, buf):
+    """queue.read_buffer(buf), raising if the device does not answer within
+    WAIT_LIMIT_S."""
+    global _READER
+    if _READER is None:
+        _READER = _Reader()
+    return _READER.read(q, buf)
 
 
 class FieldOnDevice:
@@ -622,14 +763,8 @@ class LightBaker:
 
     def _params(self) -> np.ndarray:
         """A parameter block with the field's rows filled."""
-        p = np.zeros(PARAMS_NBYTES // 4, np.float32)
-        ints = p.view(np.uint32)
-        ints[0:3] = self.cell_dims
-        ints[3] = STEPS
-        p[4:7] = self.cell_size
-        ints[26] = self.cells
-        ints[28] = self.cell_voxels
-        return p
+        return field_params(self.cell_dims, self.cell_size, self.cells,
+                            self.cell_voxels)
 
     def _group(self, name, resources: dict):
         entries = []
@@ -656,11 +791,12 @@ class LightBaker:
         self.device.queue.write_buffer(self.params_buf, 0, p.tobytes())
 
     def _wait(self) -> None:
-        """Return when the device has finished what was submitted."""
-        self.device.queue.read_buffer(self._fence)
+        """Return when the device has finished what was submitted; raise if
+        it has not within WAIT_LIMIT_S."""
+        read_waiting(self.device.queue, self._fence)
 
     def _read(self, buf, dtype) -> np.ndarray:
-        return np.frombuffer(self.device.queue.read_buffer(buf), dtype)
+        return np.frombuffer(read_waiting(self.device.queue, buf), dtype)
 
     # -- the majorant grid --------------------------------------------------
 
@@ -882,38 +1018,22 @@ class LightBaker:
         cell_volume = (float(volumes.max()) if f.uneven
                        else float(np.prod(self.cell_size)))
 
-        p = self._params()
-        ints = p.view(np.uint32)
-        p[8:11] = e / e_ref
-        p[12:15] = 1.0 - np.asarray(liquid.coalbedo, np.float64)
-        ints[15] = seed
-        p[16:19] = (1.0 - np.asarray(ice.coalbedo, np.float64)
-                    if ice is not None else 0.0)
-        ints[20] = 1 if (f.ice_tex is not None) else 0
-        ints[21] = 1 if band0_only else 0
-        p[22] = weight_roulette
-        p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
-        p[25] = 1.0 / (e_ref * area["sky"])
-        p[27] = area["sun"]
+        block = bake_params(
+            cell_dims=self.cell_dims, cell_size=self.cell_size,
+            cells=self.cells, cell_voxels=self.cell_voxels,
+            sun_irradiance=e, liquid_coalbedo=liquid.coalbedo,
+            ice_coalbedo=ice.coalbedo if ice is not None else None,
+            has_ice=f.ice_tex is not None, seed=seed, band0_only=band0_only,
+            weight_roulette=weight_roulette,
+            sun_half_angle_deg=sun_half_angle_deg, sky_area=area["sky"],
+            sun_area=area["sun"],
+            air=None if air is None else {
+                "desc": air_desc, "margin": margin, "period": period,
+                "domain_lo": domain_lo, "level_dz": level_dz,
+                "levels": int(levels), "grid_cell": grid_cell,
+                "grid_dims": grid_dims})
         n_levels = int(levels) if air is not None else 0
-        level_words = LEVEL_COPIES * (3 * n_levels * MU_BINS * PHI_BINS
-                                      + LEVEL_TAIL)
-        if air is not None:
-            p[32:35] = air_desc["rayleigh"]
-            p[35] = air_desc["rayleigh_height"]
-            p[36:39] = air_desc["haze_albedo"]
-            p[39] = air_desc["haze"]
-            p[40] = air_desc["haze_height"]
-            p[41] = air_desc["haze_g"]
-            ints[42] = 1
-            p[43] = margin
-            p[44:46] = period
-            p[46:48] = domain_lo
-            p[48] = level_dz
-            ints[49] = n_levels
-            p[52:54] = grid_cell
-            ints[55] = level_words
-            ints[56:59] = grid_dims
+        level_words = profile_words(n_levels)
 
         lanes = int(lanes)
         lane_bufs = [d.create_buffer(size=lanes * LANE_NBYTES,
@@ -946,7 +1066,6 @@ class LightBaker:
         zero = np.zeros(1, np.uint32).tobytes()
         try:
             for source, total in work.items():
-                ints[19] = SOURCES.index(source)
                 per_round = total // rounds
                 # Integers per weight metre: a cell at UNIT_HEADROOM times
                 # the reference irradiance reaches UNIT_TARGET in a round.
@@ -974,13 +1093,11 @@ class LightBaker:
                 violations, cut, largest = 0, 0, 0
                 t_start = time.perf_counter()
                 for r in range(rounds):
-                    ints[7] = per_round
-                    ints[11] = r * per_round
-                    p[23] = unit
-                    p[50] = level_unit
-                    p[54] = grid_unit
                     units.append(unit)
-                    self._write_params(p)
+                    self._write_params(round_params(
+                        block, source=source, per_round=per_round,
+                        first=r * per_round, unit=unit,
+                        level_unit=level_unit, grid_unit=grid_unit))
                     cur = 0
                     enc = d.create_command_encoder()
                     enc.clear_buffer(lane_bufs[cur])

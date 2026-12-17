@@ -179,13 +179,14 @@ struct LmParams {
     // The air's grid: its low corner and extent in x and y (m, the
     // period's), its top above the floor (m), whether there is one. The
     // flux grid's cells' side in levels (the bake's cell_voxels), which on
-    // uneven levels says where they are in height. A spare.
+    // uneven levels says where they are in height. The first column of
+    // this dispatch (lm_pixel).
     grid_lo: vec2<f32>,
     grid_extent: vec2<f32>,
     grid_top: f32,
     grid_on: u32,
     cell_voxels: u32,
-    spare5: u32,
+    col_base: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -208,10 +209,14 @@ struct LmParams {
 @group(2) @binding(7) var<storage, read_write> lm_out: array<vec4<f32>>;
 // lm_even's output: the flux the even term reads, laid out as lm_flux.
 @group(2) @binding(8) var lm_even_out: texture_storage_3d<rgba16float, write>;
-// lm_tau's output: the optical depth toward the sun (red) on a grid laid
-// out as the field's texture, (nz, ny, nx) texels, texel i at box fraction
-// (i + 0.5) / n, which is where volume.wgsl's sample_light_cache reads it.
-@group(2) @binding(9) var lm_tau_out: texture_storage_3d<rgba16float, write>;
+// lm_tau's output: the optical depth toward the sun on a grid laid out as
+// the field's texture (lm_tau_dims), texel i at box fraction (i + 0.5) / n,
+// which is where volume.wgsl's sample_light_cache reads it. Two texels to a
+// word in half precision, each row of nz padded to 256 bytes, a slab of
+// field-x planes from lm.row_base: the host copies each slab into the
+// r16float texture it then binds as light_tau (core WebGPU cannot store
+// r16float from a compute shader).
+@group(2) @binding(9) var<storage, read_write> lm_tau_out: array<u32>;
 // The bake's profile of the air: per level (lm.level_dz from the floor), the
 // flux averaged over the period, in the sun's units.
 @group(2) @binding(10) var<storage, read> lm_profile: array<vec4<f32>>;
@@ -322,7 +327,7 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 }
 
 // The optical depth from p along d to where d leaves the field (its top,
-// when tiled), by the midpoint rule on steps of lm_step_at, jumping past
+// when tiled), by the midpoint rule on steps of lm_step_along, jumping past
 // empty cells: the field is linear between voxel centres, so a step that
 // does not cross a centre's plane is exact, and one that does nearly so. No
 // limit but the cap on the depth itself (a far cloud shades as a near one
@@ -341,6 +346,29 @@ fn lm_step_at(p: vec3<f32>) -> f32 {
         return lm.step;
     }
     return lm.step * level_steps_at(p).x / u.dt_view;
+}
+
+// The march's step at p along d, toward the sun: as many voxels (lm.step
+// over the side it is reckoned on, FieldOnDevice.step_voxel) of the
+// shortest stretch of d between two faces of a voxel, each side over d's
+// component across it, the vertical one on uneven levels the levels'
+// spacing at p. Where d crosses the thin side slowly, the steps are longer
+// than lm_step_at's: twice on DYCOMS's 5 x 5 x 2.5 m voxels for a sun 30
+// degrees up. On the four demos no cloud pixel moves by more than 0.3 %.
+// The view ray keeps lm_step_at: there what occludes what is exact, and
+// this step moves its optical depth by more than lm_step_at's own error.
+fn lm_step_along(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+    var side = min(min(voxel.x, voxel.y), voxel.z);
+    var tall = voxel.z;
+    if (UNEVEN_LEVELS) {
+        side = min(voxel.x, voxel.y);
+        tall = table_spacing(level_z, textureDimensions(vol, 0).x,
+                             level_coord_z(wrap_to_domain(p).z).x);
+    }
+    let a = max(abs(d), vec3<f32>(1e-9));
+    let cross = min(min(voxel.x / a.x, voxel.y / a.y), tall / a.z);
+    return lm.step * cross / side;
 }
 
 // lm_tau_toward, stopping after `limit` (m) along d.
@@ -371,7 +399,7 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
             t = t + max(run, max(1e-4 * lm.step, 4.8e-7 * big));
             continue;
         }
-        let h = min(lm_step_at(p + d * t), t1 - t);
+        let h = min(lm_step_along(p + d * t, d), t1 - t);
         tau = tau + sample_sigma(p + d * (t + 0.5 * h)) * h;
         t = t + h;
     }
@@ -393,24 +421,39 @@ fn lm_tau_sun(p: vec3<f32>) -> f32 {
     return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;
 }
 
-// The grid of the optical depth toward the sun: one texel per thread over
-// (z, y) and the field-x planes from lm.row_base.
+// The grid's texels, (nz, ny, nx) as the field's texture: one per
+// lm.cell_voxels / lm.tau_per_cell voxels a side, rounded up.
+fn lm_tau_dims() -> vec3<u32> {
+    let k = lm.cell_voxels / lm.tau_per_cell;
+    return (textureDimensions(vol, 0) + vec3<u32>(k - 1u)) / k;
+}
+
+// The grid of the optical depth toward the sun: two texels along z per
+// thread, over (z, y) and the slab's field-x planes. Half precision ends at
+// 65504, where exp(-tau) is long since 0.
 @compute @workgroup_size(8, 8, 1)
 fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let tex = textureDimensions(lm_tau_out);
+    let tex = lm_tau_dims();
     let x = gid.z + lm.row_base;
-    if (gid.x >= tex.x || gid.y >= tex.y || x >= tex.z) {
+    let z0 = 2u * gid.x;
+    if (z0 >= tex.x || gid.y >= tex.y || x >= tex.z) {
         return;
     }
     let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
-    let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
-    var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
-    if (UNEVEN_LEVELS) {
-        // Texels even in level index, as sample_light_cache reads them.
-        p.z = level_frac_height((g.z + 0.5) / dims.z);
+    var pair = vec2<f32>(0.0);
+    for (var k = 0u; k < 2u; k = k + 1u) {
+        if (z0 + k < tex.x) {
+            let g = vec3<f32>(f32(x), f32(gid.y), f32(z0 + k));
+            var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+            if (UNEVEN_LEVELS) {
+                // Texels even in level index, as sample_light_cache reads them.
+                p.z = level_frac_height((g.z + 0.5) / dims.z);
+            }
+            pair[k] = min(lm_tau_toward(p, u.sun_dir), 65504.0);
+        }
     }
-    textureStore(lm_tau_out, vec3<u32>(gid.x, gid.y, x),
-                 vec4<f32>(lm_tau_toward(p, u.sun_dir), 0.0, 0.0, 0.0));
+    let pitch = (tex.x + 127u) / 128u * 64u;
+    lm_tau_out[(gid.z * tex.y + gid.y) * pitch + gid.x] = pack2x16float(pair);
 }
 
 // --- the air -----------------------------------------------------------------------
@@ -880,7 +923,7 @@ fn lm_camera_ray(at: vec2<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(8, 8, 1)
 fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
+    let x = gid.x + lm.col_base;
     let y = gid.y + lm.row_base;
     if (x >= lm.image_size.x || y >= lm.image_size.y) {
         return;
