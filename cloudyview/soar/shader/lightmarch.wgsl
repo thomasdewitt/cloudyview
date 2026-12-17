@@ -227,21 +227,19 @@ fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(lm_sky, lm_sky_samp, uv, 0.0).rgb;
 }
 
-// The stretch of a ray inside the field's box. Tiled, the box is the slab
-// between the field's floor and top, out to PERIODIC_MAX_RANGE_M from the
-// ray's origin; a ray that would meet the slab only past that misses it
-// (an empty stretch). Not from where the ray enters, as pathtrace.wgsl's
-// pt_span: a ray just off level met the slab's face thousands of km out,
-// where a float32 t is coarser than a step, and its march stood still. The
-// two rules differ only for such rays, and only without air: the air has
-// spent them long before (the four even demos' views are bit-identical),
-// and behold always has its air.
+// The stretch of a ray inside the field's box, as pathtrace.wgsl's pt_span
+// takes it: tiled, the slab between the field's floor and top, out to
+// PERIODIC_MAX_RANGE_M past where the ray enters it. A ray just off level
+// enters it thousands of km out, where a float32 t can be too coarse for a
+// step to move it; lm_ray stops there.
 fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let inv = safe_inv_dir(dir);
     if (PERIODIC_DOMAIN) {
         let a = (u.bmin.z - origin.z) * inv.z;
         let b = (u.bmax.z - origin.z) * inv.z;
-        return vec2<f32>(min(a, b), min(max(a, b), PERIODIC_MAX_RANGE_M));
+        let near = min(a, b);
+        return vec2<f32>(near, min(max(a, b),
+                                   max(near, 0.0) + PERIODIC_MAX_RANGE_M));
     }
     return ray_box(origin, inv);
 }
@@ -690,6 +688,14 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
                 break;
             }
             let dt = lm_step_at(origin + dir * a);
+            // Where a float32 t is so coarse that a step would not move it
+            // (some 2^24 steps out), the march through the box ends: only a
+            // ray just off level in a tiled field gets that far (dycoms's
+            // horizon without air, thousands of km out), and with air it
+            // has been spent long before.
+            if (a + dt <= a) {
+                break;
+            }
             let t = a + jitter * dt;
             if (t >= t1) {
                 break;

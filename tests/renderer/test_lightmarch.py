@@ -198,13 +198,15 @@ def test_a_march_refuses_what_its_light_was_not_baked_for(device):
 
 
 @gpu
-def test_a_tiled_slab_ends_where_the_rays_tiles_end(device):
-    """A tiled slab, cloud over a layer of empty cells, and a camera 4 m
-    below it looking up at less than a millionth of a degree: its rays would
-    meet the slab 1e8 m out or more, where a float32 t is coarser than a
-    step, and the march stood still there until its cap (dycoms's horizon
-    without air). The tiles end PERIODIC_MAX_RANGE_M from the camera, so
-    these rays miss the slab; rays well within it still see the cloud."""
+def test_a_tiled_slab_seen_from_far_off(device):
+    """A tiled slab, cloud 40 m up a layer of empty cells, without air.
+    A camera 4 m below it looking up at less than a millionth of a degree:
+    its rays meet the slab 1e8 m out or more, where a float32 t is coarser
+    than twice a step, and the march stood still there until its cap
+    (dycoms's horizon without air); now it stops and they see nothing. A
+    camera 100 m below looking up at 2e-4 radians: its rays enter the slab
+    500 km out and reach the cloud 700 km out, within PERIODIC_MAX_RANGE_M
+    of where they enter (the path tracer's span), and see it."""
     sigma = np.zeros((32, 32, 8), np.float32)
     sigma[:, :, 4:] = 0.01
     m, _ = marcher(device, sigma, (50.0, 50.0, 10.0), True, 30.0, 30.0,
@@ -212,8 +214,16 @@ def test_a_tiled_slab_ends_where_the_rays_tiles_end(device):
     far = m.render(view((0.0, 0.0, 996.0), 0.0, 1e-6, 1e-6, (8, 8),
                         30.0, 30.0), sub=2)
     t0 = 4.0 / np.sin(np.radians(1.5e-6))
-    assert t0 > 1e8 > lmh.PERIODIC_MAX_RANGE_M
+    step = 0.5 * 10.0
+    assert t0 > 2.0 ** 24 * step
     assert np.all(far.radiance == 0.0) and np.all(far.depth == 0.0)
+    el = math.degrees(2e-4)
+    past = m.render(view((0.0, 0.0, 900.0), 0.0, el, 1e-6, (8, 8),
+                         30.0, 30.0), sub=2)
+    enter, cloud = 100.0 / 2e-4, 140.0 / 2e-4
+    assert lmh.PERIODIC_MAX_RANGE_M < enter
+    assert cloud < enter + lmh.PERIODIC_MAX_RANGE_M
+    assert np.all(past.depth > 0.5) and np.all(past.radiance > 0.0)
     near = m.render(view((0.0, 0.0, 996.0), 0.0, 30.0, 10.0, (8, 8),
                          30.0, 30.0), sub=2)
     assert np.all(near.depth > 0.5) and np.all(near.radiance > 0.0)
