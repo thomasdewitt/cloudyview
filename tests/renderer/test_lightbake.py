@@ -162,6 +162,16 @@ def test_a_counter_that_wraps_voids_the_bake(device, cloud, monkeypatch):
         bake_cloud(device, cloud, 1 << 15)
 
 
+def test_a_bake_names_its_ice():
+    assert lbk.ice_name(None) is None
+    assert lbk.ice_name(scattering.ice("plate", "smooth")) == ("plate",
+                                                               "smooth")
+    p = scattering.ice()
+    darker = scattering.PhaseFunction(p.angles_deg, p.values,
+                                      np.minimum(p.coalbedo + 0.1, 1.0))
+    assert lbk.ice_name(darker) == "custom"
+
+
 @gpu
 def test_a_bake_knows_its_field_and_sun(device, cloud, tmp_path):
     field, light = bake_cloud(device, cloud, 1 << 15)
@@ -172,6 +182,9 @@ def test_a_bake_knows_its_field_and_sun(device, cloud, tmp_path):
     np.testing.assert_array_equal(back.sky_se, light.sky_se)
     np.testing.assert_array_equal(back.complete, light.complete)
     assert back.photons == light.photons and back.shape == light.shape
+    assert light.ice == (scattering.DEFAULT_HABIT,
+                         scattering.DEFAULT_ROUGHNESS)
+    assert back.ice == light.ice
     back.require(field.fingerprint, 100.0, 40.0)
     with pytest.raises(ValueError, match="sun"):
         back.require(field.fingerprint, 101.0, 40.0)
