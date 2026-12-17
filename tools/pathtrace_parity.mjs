@@ -114,11 +114,19 @@ async (input) => {
                                     onCheckpoint: null, onProgress: null,
                                     resume: half.checkpoint });
       } catch (e) { refused = e.message; }
+      // A checkpoint from before the squared luminance took three words:
+      // 16 words a pixel and no pixelWords, refused by name, not misread.
+      let refusedOld = null;
+      try {
+        const { pixelWords, ...old } = half.checkpoint;
+        await tracer.trace(c.spp, { ...opts, onCheckpoint: null, onProgress: null,
+                                    resume: { ...old, film: new Uint32Array(r.width * r.height * 16) } });
+      } catch (e) { refusedOld = e.message; }
       stopped = { complete: half.complete, spp: half.spp,
                   dispatches: half.dispatches,
                   atCheckpoint: sameFilm(half.film, firstCheckpoint.film),
                   restSame: rest ? sameFilm(rest.film, r.film) : false,
-                  refused };
+                  refused, refusedOld };
     }
     out[c.label] = {
       film: toB64(new Uint8Array(r.film.buffer)),

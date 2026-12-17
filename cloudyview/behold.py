@@ -160,10 +160,14 @@ def behold(
     Returns
     -------
     RadianceImage
-        Radiance per pixel and colour channel. It carries no standard
-        error: the tracer's own is too small wherever a sample was bright
-        (PathTraceResult.luminance_se), and an error is the scatter over
-        renders with different seeds.
+        Radiance per pixel and colour channel, with the standard error of
+        each pixel's luminance (PathTraceResult.luminance_se). Over many
+        renders it is the error, but one render's can be too small where
+        a rare bright path (a forward-peak firefly, the sun's glint) has
+        not been drawn yet, and the fewer the samples, the more often: on TWP-ICE's default view, 1.8 % of pixels lay beyond
+        three of their errors at 64 samples, 0.76 % at 256 and 0.37 % at
+        4096, where a normal error puts 0.27 %. Where that matters, the
+        error is the scatter over renders with different seeds.
     """
     from .soar.pathtracer import PathTracer
 
@@ -221,7 +225,7 @@ def behold(
             f"the first: {result.violation}")
     if not result.complete:
         raise RuntimeError("the render ended before every pixel was done")
-    return RadianceImage(result.mean, None, {
+    return RadianceImage(result.mean, result.luminance_se, {
         "renderer": "behold",
         "source": field.source,
         "camera": {"position": list(camera.position),

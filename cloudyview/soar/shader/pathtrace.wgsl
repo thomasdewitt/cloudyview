@@ -285,26 +285,30 @@ struct Lane {
 };
 
 // The film: PT_PIXEL_WORDS words per pixel, sums over its finished samples.
-// A sum is 64 bits in two words, low then high.
+// A sum is 64 bits in two words, low then high, or 96 in three.
 //   0-1, 2-3, 4-5   red, green, blue radiance, in units of 2^-28
-//   6-7             squared luminance, in units of 2^-30 (for the noise
-//                   map; a sample brighter than 100 counts as 100, which
-//                   only a pixel showing the sun's disc reaches)
-//   8               samples
-//   9-10            scattering events
-//   11-12           tentative collisions on path rays
-//   13-14           tentative collisions on shadow rays
-//   15              tentative collisions where the field exceeded its
+//   6-8             squared luminance, 96 bits in units of 2^-30, for the
+//                   standard error. 96 because a pixel showing the sun's
+//                   disc squares about 2e8 a sample, which 64 bits would
+//                   hold for some 80 samples (pt_add_square).
+//   9               samples
+//   10-11           scattering events
+//   12-13           tentative collisions on path rays
+//   14-15           tentative collisions on shadow rays
+//   16              tentative collisions where the field exceeded its
 //                   brick's majorant. It must stay zero: one means the
 //                   majorant grid does not bound the field the texture
 //                   holds.
 // Integers because a sum of many thousand float32 terms loses the small
 // ones, and because integer addition is the same in any order.
-const PT_PIXEL_WORDS: u32 = 16u;
+const PT_PIXEL_WORDS: u32 = 17u;
 const PT_RADIANCE_UNITS: f32 = 268435456.0;     // 2^28
 const PT_SQUARE_UNITS: f32 = 1073741824.0;      // 2^30
 const PT_2P32: f32 = 4294967296.0;
-const PT_SQUARE_CAP: f32 = 1e4;
+// The most a squared luminance adds. Far above any sample's (the sun's disc
+// is about 1.5e4, 2e8 squared), so only a value gone wrong reaches it, and
+// the 96-bit sum takes 7e7 of those before it wraps.
+const PT_SQUARE_MOST: f32 = 1e12;
 
 struct PathStatus {
     // The round's next ticket. Lanes that have found the tickets gone. And
@@ -788,6 +792,32 @@ fn pt_add_value(at: u32, value: f32, units: f32) {
     pt_add(at, u32(low), u32(high));
 }
 
+// Add a squared luminance to the film's 96-bit sum at word `at`, three
+// words low first, in units of 2^-30 (PT_SQUARE_UNITS). The value is split
+// where the words meet, at 2^2 and 2^34: each part is exact in float32,
+// since the split only divides the 24 bits a float32 has.
+fn pt_add_square(at: u32, value: f32) {
+    // A value that is not a number adds nothing (the comparison is false).
+    let v = min(select(0.0, value, value >= 0.0), PT_SQUARE_MOST);
+    let top = floor(v / 17179869184.0);                     // 2^34
+    let rest = v - top * 17179869184.0;
+    let mid = floor(rest / 4.0);
+    let low = u32(min((rest - mid * 4.0) * PT_SQUARE_UNITS, 4294967040.0));
+    let before = atomicAdd(&pt_film[at], low);
+    // The low word wrapped if it ended below where it started. mid is at
+    // most 2^32 - 2^8 (rest is a float32 below 2^34), so the carry does not
+    // wrap it.
+    let middle = u32(mid) + select(0u, 1u, before + low < before);
+    var high = u32(top);
+    if (middle > 0u) {
+        let was = atomicAdd(&pt_film[at + 1u], middle);
+        high = high + select(0u, 1u, was + middle < was);
+    }
+    if (high > 0u) {
+        atomicAdd(&pt_film[at + 2u], high);
+    }
+}
+
 // Add a finished sample to its pixel.
 fn pt_deposit(pixel: u32, radiance: vec3<f32>) {
     let at = pixel * PT_PIXEL_WORDS;
@@ -795,8 +825,8 @@ fn pt_deposit(pixel: u32, radiance: vec3<f32>) {
     pt_add_value(at + 2u, radiance.y, PT_RADIANCE_UNITS);
     pt_add_value(at + 4u, radiance.z, PT_RADIANCE_UNITS);
     let lum = dot(radiance, PT_LUM);
-    pt_add_value(at + 6u, min(lum * lum, PT_SQUARE_CAP), PT_SQUARE_UNITS);
-    atomicAdd(&pt_film[at + 8u], 1u);
+    pt_add_square(at + 6u, lum * lum);
+    atomicAdd(&pt_film[at + 9u], 1u);
     atomicAdd(&pt_status.samples, 1u);
 }
 
@@ -836,16 +866,16 @@ fn pt_count(pixel: u32, scatterings: u32, path_tentatives: u32,
             shadow_tentatives: u32, violations: u32) {
     let at = pixel * PT_PIXEL_WORDS;
     if (scatterings > 0u) {
-        pt_add(at + 9u, scatterings, 0u);
+        pt_add(at + 10u, scatterings, 0u);
     }
     if (path_tentatives > 0u) {
-        pt_add(at + 11u, path_tentatives, 0u);
+        pt_add(at + 12u, path_tentatives, 0u);
     }
     if (shadow_tentatives > 0u) {
-        pt_add(at + 13u, shadow_tentatives, 0u);
+        pt_add(at + 14u, shadow_tentatives, 0u);
     }
     if (violations > 0u) {
-        atomicAdd(&pt_film[at + 15u], violations);
+        atomicAdd(&pt_film[at + 16u], violations);
     }
 }
 

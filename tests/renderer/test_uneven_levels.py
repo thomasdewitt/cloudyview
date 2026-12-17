@@ -76,14 +76,12 @@ def blocks(image, size=8):
 
 
 # Renders of each grid, each with its own seed. A block's error is the
-# scatter of its value over them, not the film's standard error: the film
-# caps each sample's squared luminance (PT_SQUARE_CAP), so wherever a path
-# brings back more than that its standard error is too small, and the more
-# samples, the smaller. Two renders of one field differed by up to 9.7 of
-# those errors in 48 blocks. The droplets' forward peak is treated as behold
-# treats it (PEAK_SHARE): followed literally, it sends a few paths back
-# brighter than the rest of their block, and those, not the grids, set the
-# scatter.
+# scatter of its value over them, not one render's standard error, which can
+# be too small where a rare bright path has not been drawn
+# (PathTraceResult.luminance_se). The droplets' forward peak is treated as
+# behold treats it (PEAK_SHARE): followed literally, it sends a few paths
+# back brighter than the rest of their block, and those, not the grids, set
+# the scatter.
 SEEDS = 16
 
 
