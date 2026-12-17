@@ -57,12 +57,98 @@ fn level_data_dims(t: texture_3d<f32>) -> vec3<f32> {
     return vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
 }
 
-// Voxel size (m) of whichever level is active at the sample point.
-fn level_voxel_size(in_nest: bool) -> vec3<f32> {
-    if (NESTED && in_nest) {
-        return (u.nest_bmax - u.nest_bmin) / level_data_dims(nest_vol);
+// --- the heights of the levels ----------------------------------------------
+//
+// Level i of a field sits at its own height, and the field is linear in
+// height between neighbouring levels; the box runs half a layer beyond the
+// outermost levels (cloudyview/levels.py). The 3D textures hold the levels
+// evenly in g, the data coordinate along z in which level i is at g = i.
+// These turn a height into g and back. Under UNEVEN_LEVELS they read the
+// level's height table (bindings 9 and 10), one texel each and exactly;
+// otherwise g is the straight line through the box. x and y are always
+// straight lines.
+
+// g and dg/dz (levels per metre) at height z, from a level's height table,
+// for its box from `bottom` to `top`: levels.py height_table's layout.
+fn table_coord_z(tab: texture_2d<f32>, z: f32, bottom: f32,
+                 top: f32) -> vec2<f32> {
+    let size = textureDimensions(tab, 0);
+    let bins = size.x * (size.y - 1u);
+    let at = (z - bottom) / (top - bottom) * f32(bins);
+    let k = u32(clamp(floor(at), 0.0, f32(bins - 1u)));
+    let t = textureLoad(tab, vec2<u32>(k % size.x, k / size.x), 0);
+    let slope = select(t.w, t.z, z < t.x);
+    return vec2<f32>(t.y + (z - t.x) * slope, slope);
+}
+
+// g and dg/dz at height z in the outer level. 1 / dg/dz is the thickness
+// of the layer there.
+fn level_coord_z(z: f32) -> vec2<f32> {
+    if (UNEVEN_LEVELS) {
+        return table_coord_z(level_z, z, u.bmin.z, u.bmax.z);
     }
-    return (u.bmax - u.bmin) / level_data_dims(vol);
+    let n = f32(textureDimensions(vol, 0).x);
+    return vec2<f32>((z - u.bmin.z) / (u.bmax.z - u.bmin.z) * n - 0.5,
+                     n / (u.bmax.z - u.bmin.z));
+}
+
+// The same in the nest.
+fn nest_coord_z(z: f32) -> vec2<f32> {
+    if (UNEVEN_LEVELS) {
+        return table_coord_z(nest_level_z, z, u.nest_bmin.z, u.nest_bmax.z);
+    }
+    let n = f32(textureDimensions(nest_vol, 0).x);
+    return vec2<f32>(
+        (z - u.nest_bmin.z) / (u.nest_bmax.z - u.nest_bmin.z) * n - 0.5,
+        n / (u.nest_bmax.z - u.nest_bmin.z));
+}
+
+// The height of data coordinate g in the outer level: level_coord_z
+// inverted, from the height table's last row.
+fn level_height(g: f32) -> f32 {
+    let n = textureDimensions(vol, 0).x;
+    if (UNEVEN_LEVELS) {
+        let row = textureDimensions(level_z, 0).y - 1u;
+        let i = u32(clamp(floor(g), 0.0, f32(n - 1u)));
+        let t = textureLoad(level_z, vec2<u32>(i, row), 0);
+        let f = g - f32(i);
+        return t.x + f * select(t.y, t.z, f < 0.0);
+    }
+    return u.bmin.z + (g + 0.5) / f32(n) * (u.bmax.z - u.bmin.z);
+}
+
+// The outer box's fraction along z counted in levels: 0 at the bottom face,
+// 1 at the top, each level's layer an equal share. A texture that covers
+// the outer box with texels even in level index (the light cache, the ice
+// fraction, the tracer's haze share) reads z at this times its depth.
+fn level_frac_z(z: f32) -> f32 {
+    let n = f32(textureDimensions(vol, 0).x);
+    return (level_coord_z(z).x + 0.5) / n;
+}
+
+// The height at fraction f of the outer box counted in levels:
+// level_frac_z inverted.
+fn level_frac_height(f: f32) -> f32 {
+    let n = f32(textureDimensions(vol, 0).x);
+    return level_height(f * n - 0.5);
+}
+
+// Voxel size (m) of whichever level is active at the sample point p: along
+// z, the thickness of the layer p is in.
+fn level_voxel_size(p: vec3<f32>, in_nest: bool) -> vec3<f32> {
+    if (NESTED && in_nest) {
+        var nest_voxel = (u.nest_bmax - u.nest_bmin)
+            / level_data_dims(nest_vol);
+        if (UNEVEN_LEVELS) {
+            nest_voxel.z = 1.0 / nest_coord_z(p.z).y;
+        }
+        return nest_voxel;
+    }
+    var voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+    if (UNEVEN_LEVELS) {
+        voxel.z = 1.0 / level_coord_z(p.z).y;
+    }
+    return voxel;
 }
 
 // Fold a world point into the outer tile. The whole scene, nest included, is
@@ -118,11 +204,18 @@ fn edge_taper(g: f32, n: f32) -> f32 {
 // outer level, tapers to zero at its own boundary (edge_taper), which is
 // also how a nest blends into the coarse field around it. The vertical is
 // never periodic and always tapers.
-fn sample_level(t: texture_3d<f32>, q: vec3<f32>,
+//
+// Under UNEVEN_LEVELS the z data coordinate comes from the level's height
+// table `zt` (table_coord_z) and is no longer the box fraction; the taper
+// is the same in it.
+fn sample_level(t: texture_3d<f32>, zt: texture_2d<f32>, q: vec3<f32>,
                 bmin: vec3<f32>, bmax: vec3<f32>, periodic_level: bool) -> f32 {
     let tex_dims = vec3<f32>(textureDimensions(t, 0));
     let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    let data_g = ((q - bmin) / (bmax - bmin)) * dims - 0.5;
+    var data_g = ((q - bmin) / (bmax - bmin)) * dims - 0.5;
+    if (UNEVEN_LEVELS) {
+        data_g.z = table_coord_z(zt, q.z, bmin.z, bmax.z).x;
+    }
     let tex_coord = vec3<f32>(
         data_g.z + 0.5,
         data_g.y + 0.5,
@@ -151,39 +244,31 @@ fn sample_level(t: texture_3d<f32>, q: vec3<f32>,
 // Clamp-to-edge is right on the vertical: above the top slice tau is ~0,
 // and below the bottom slice the nearest baked value is the best available.
 fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
-    return sample_light_cache_all(p).rg;
-}
-
-// THE A/B BRANCH: the cache's other two channels, the illumination the bake
-// fitted: the sun's scalar flux without its direct beam, and the sky's as a
-// share of the open sky's (fit_illumination).
-fn sample_light_fit(p: vec3<f32>) -> vec2<f32> {
-    return sample_light_cache_all(p).ba;
-}
-
-fn sample_light_cache_all(p: vec3<f32>) -> vec4<f32> {
     let q = wrap_to_domain(p);
     let tex_dims = vec3<f32>(textureDimensions(light_tau, 0));
     let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    let data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    var data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    if (UNEVEN_LEVELS) {
+        data_g.z = level_frac_z(q.z) * dims.z - 0.5;
+    }
     let tex_coord = vec3<f32>(
         data_g.z + 0.5,
         data_g.y + 0.5,
         data_g.x + 0.5
     ) / tex_dims;
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0);
+        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0).rg;
     }
-    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0);
+    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
 // Extinction from a chosen level at an already-wrapped point.
 fn sample_sigma_pinned(q: vec3<f32>, in_nest: bool) -> f32 {
     if (NESTED && in_nest) {
-        return sample_level(nest_vol, q, u.nest_bmin, u.nest_bmax,
-                            false);
+        return sample_level(nest_vol, nest_level_z, q, u.nest_bmin,
+                            u.nest_bmax, false);
     }
-    return sample_level(vol, q, u.bmin, u.bmax, PERIODIC_DOMAIN);
+    return sample_level(vol, level_z, q, u.bmin, u.bmax, PERIODIC_DOMAIN);
 }
 
 // Extinction at a world point: the finest level that covers it.
@@ -192,20 +277,77 @@ fn sample_sigma(p: vec3<f32>) -> f32 {
     return sample_sigma_pinned(q, in_nest_box(q));
 }
 
-// The same, with the active level's step sizes.
+// The spacing of the levels in height table `tab` (n levels) at data
+// coordinate g, continuous: each level's mean distance to its neighbours,
+// from the table's last row, linear in g between levels and held beyond the
+// outermost.
+fn table_spacing(tab: texture_2d<f32>, n: u32, g: f32) -> f32 {
+    let row = textureDimensions(tab, 0).y - 1u;
+    let x = clamp(g, 0.0, f32(n - 1u));
+    let i = u32(floor(x));
+    let a = textureLoad(tab, vec2<u32>(i, row), 0);
+    let b = textureLoad(tab, vec2<u32>(min(i + 1u, n - 1u), row), 0);
+    return 0.5 * mix(a.y + a.z, b.y + b.z, x - f32(i));
+}
+
+// The march steps of the level at q, a point already folded into the domain:
+// xy = (view, light). The hosts size the steps by the level's smallest
+// voxel. Under UNEVEN_LEVELS that is the horizontal voxel, and the steps
+// shorten where the levels are closer together than it, so each height is
+// marched about as finely as an even grid of the local spacing would be.
+//
+// The spacing is taken continuous in height, not the thickness of the layer
+// q is in. A march whose step jumped at every level would not be the
+// shifted grid its jitter assumes: a ray climbing from a thin layer into a
+// thicker one samples the bottom of the thicker one only, with steps of its
+// thickness, and an image accumulated over many frames converges on that
+// layering rather than on the cloud. Along a vertical ray through
+// TWP-ICE's levels at the default step factor, the expected weight given
+// to each height ran from 0.4 to 2.0 of its due with steps per layer, and
+// stays within 2 percent with steps continuous in height.
+fn level_steps(q: vec3<f32>, nested_here: bool) -> vec2<f32> {
+    var steps = vec2<f32>(u.dt_view, u.dt_light);
+    if (NESTED && nested_here) {
+        steps = vec2<f32>(u.nest_dt_view, u.nest_dt_light);
+    }
+    if (UNEVEN_LEVELS) {
+        var spacing: f32;
+        var across: f32;
+        if (NESTED && nested_here) {
+            spacing = table_spacing(nest_level_z,
+                                    textureDimensions(nest_vol, 0).x,
+                                    nest_coord_z(q.z).x);
+            let voxel = (u.nest_bmax - u.nest_bmin)
+                / level_data_dims(nest_vol);
+            across = min(voxel.x, voxel.y);
+        } else {
+            spacing = table_spacing(level_z, textureDimensions(vol, 0).x,
+                                    level_coord_z(q.z).x);
+            let voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+            across = min(voxel.x, voxel.y);
+        }
+        steps = steps * min(1.0, spacing / across);
+    }
+    return steps;
+}
+
+// level_steps at a world point, without reading sigma: for a march that
+// sizes its jitter by the step it starts with.
+fn level_steps_at(p: vec3<f32>) -> vec2<f32> {
+    let q = wrap_to_domain(p);
+    return level_steps(q, in_nest_box(q));
+}
+
+// sample_sigma, with the active level's step sizes.
 fn sample_level_at(p: vec3<f32>) -> LevelSample {
     let q = wrap_to_domain(p);
     let nested_here = in_nest_box(q);
     var s: LevelSample;
     s.in_nest = nested_here;
     s.sigma = sample_sigma_pinned(q, nested_here);
-    if (NESTED && nested_here) {
-        s.dt_view = u.nest_dt_view;
-        s.dt_light = u.nest_dt_light;
-    } else {
-        s.dt_view = u.dt_view;
-        s.dt_light = u.dt_light;
-    }
+    let steps = level_steps(q, nested_here);
+    s.dt_view = steps.x;
+    s.dt_light = steps.y;
     return s;
 }
 
@@ -285,7 +427,7 @@ fn sigma_gradient(p: vec3<f32>, sigma: f32, sample_distance_m: f32,
                   in_nest: bool) -> vec4<f32> {
     if (!FINE_GRADIENT) {
         let only_h = max(vec3<f32>(sample_distance_m * CONE_STENCIL_TAN),
-                         level_voxel_size(in_nest)
+                         level_voxel_size(p, in_nest)
                              * GRADIENT_SHADING_RADIUS_VOXELS);
         let only_grad = sigma_gradient_at_radius(p, only_h, false, in_nest);
         let only_len = length(only_grad);
@@ -300,7 +442,7 @@ fn sigma_gradient(p: vec3<f32>, sigma: f32, sample_distance_m: f32,
         }
         return vec4<f32>(n, only_conf);
     }
-    let voxel = level_voxel_size(in_nest);
+    let voxel = level_voxel_size(p, in_nest);
     let fine_h = voxel * GRADIENT_SHADING_RADIUS_VOXELS;
     let fine_grad = sigma_gradient_at_radius(p, fine_h, true, in_nest);
     let fine_len = length(fine_grad);

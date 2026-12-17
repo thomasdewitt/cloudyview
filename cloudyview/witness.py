@@ -36,6 +36,7 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import levels as heights
 from . import optical_depth
 from .camera import Camera
 from .cli import (
@@ -48,7 +49,7 @@ from .cli import (
 from .field import CloudField, load as _load_field
 from .soar.look import (AERIAL_SCALE_HEIGHT_M, DEFAULT_HAZE, HAZE_MAX,
                         HAZE_MIN)
-from .soar.renderer import STILL_ACCUMULATE_FRAMES, SoarRenderer
+from .soar.renderer import STILL_ACCUMULATE_FRAMES, SoarRenderer, step_voxel
 from .soar.surfaces import (
     SURFACE_DIRS,
     SURFACES,
@@ -106,6 +107,15 @@ class NestedLevel:
     bmin: np.ndarray         # (3,) float64: (x_min, y_min, z_min) meters
     bmax: np.ndarray         # (3,) float64: (x_max, y_max, z_max) meters
     name: str = ""
+    # The heights of its levels (m), ascending, the box's z faces half a
+    # layer beyond the outermost (cloudyview/levels.py). None: even levels
+    # filling the box.
+    z: Optional[np.ndarray] = None
+
+    @property
+    def uneven(self) -> bool:
+        """Whether its levels need the shader's height table."""
+        return heights.uneven(self.z)
 
     @property
     def dx(self) -> Tuple[float, float, float]:
@@ -224,12 +234,15 @@ def _renderer_for(levels: Sequence[NestedLevel], *, periodic: bool,
     """Get or build a session for these levels."""
     global _session, _session_key, _session_arrays
     nested = len(levels) > 1
+    uneven = any(l.uneven for l in levels)
     key = (tuple((id(l.sigma), l.sigma.shape, float(l.bmin[0]), float(l.bmax[0]))
-                 for l in levels), periodic, nested, tone_mapped, surface)
+                 for l in levels), periodic, nested, uneven, tone_mapped,
+           surface)
     if _session is not None and _session_key == key:
         return _session
     renderer = SoarRenderer(periodic=periodic, nested=nested,
-                            tone_map=tone_mapped, surface=surface)
+                            tone_map=tone_mapped, surface=surface,
+                            uneven_levels=uneven)
     renderer.upload_volume(levels[-1].sigma)
     if nested:
         renderer.upload_nest(levels[0].sigma)
@@ -339,7 +352,9 @@ def render_nested(
     outer = levels[-1]
     renderer = _renderer_for(levels, periodic=periodic,
                              tone_mapped=not return_linear, surface=surface)
-    min_voxel = min(outer.dx)
+    uneven = any(l.uneven for l in levels)
+    min_voxel = step_voxel(np.subtract(outer.bmax, outer.bmin),
+                           outer.sigma.shape, uneven)
     # A quality tier sets the step factors, the lighting method and the
     # number of passes together, all from the one preset, so the render is
     # the in-app capture at that tier.
@@ -378,6 +393,7 @@ def render_nested(
         surface_period_m=surface_period_m(surface, meta),
         clock_period_s=surface_clock_period_s(surface, meta),
         nested=len(levels) > 1,
+        z_levels=None if outer.z is None else [float(v) for v in outer.z],
         surface=surface,
         **state_kwargs,
     )
@@ -386,8 +402,12 @@ def render_nested(
         fine = levels[0]
         state.nest_bmin = [float(v) for v in fine.bmin]
         state.nest_bmax = [float(v) for v in fine.bmax]
-        state.dt_view_nest = min(fine.dx) * view_factor
-        state.dt_light_nest = min(fine.dx) * light_factor
+        fine_voxel = step_voxel(np.subtract(fine.bmax, fine.bmin),
+                                fine.sigma.shape, uneven)
+        state.dt_view_nest = fine_voxel * view_factor
+        state.dt_light_nest = fine_voxel * light_factor
+        state.nest_z_levels = (None if fine.z is None
+                               else [float(v) for v in fine.z])
 
     w, h = image_size
     view = ViewState(
@@ -499,7 +519,14 @@ def _field_level(field: CloudField, name: str, verbose: bool = False) -> NestedL
             print(f"  Cropped to z planes {lo}-{hi} of {source} "
                   f"({100 * (1 - (hi - lo + 1) / source):.0f}% of the "
                   "vertical held no cloud).")
-    return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=name)
+    # The levels stay at their own heights (cloudyview/levels.py).
+    level_z = np.asarray(z_crop, np.float64)
+    if verbose and heights.uneven(level_z):
+        gaps = np.diff(level_z)
+        print(f"  Uneven levels, {gaps.min():.0f} to {gaps.max():.0f} m "
+              "apart: each is read at its own height.")
+    return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=name,
+                       z=level_z)
 
 
 def witness(

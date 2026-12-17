@@ -230,11 +230,13 @@ struct PathParams {
     haze_height: f32,
     // The haze's phase function's g. Above 0.5: the haze follows the field
     // at binding 5 (top of the file). Above 0.5, for a test: the sun lights
-    // a scattering in air as if no cloud stood in its way. Then a spare.
+    // a scattering in air as if no cloud stood in its way. Then the voxels
+    // (levels, along z) a brick spans on each axis, as bricks.wgsl groups
+    // them.
     haze_g: f32,
     haze_field: f32,
     air_unshadowed: f32,
-    spare: f32,
+    brick_voxels: u32,
 };
 
 // What a lane is doing.
@@ -414,12 +416,26 @@ fn pt_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
 // or tiled, the endless grid along x and y.
 fn pt_brick(p: vec3<f32>) -> vec3<i32> {
     let dims = vec3<i32>(pp.brick_dims);
-    let cell = vec3<i32>(floor((p - u.bmin) / pp.brick_size));
+    var cell = vec3<i32>(floor((p - u.bmin) / pp.brick_size));
+    if (UNEVEN_LEVELS) {
+        // Bricks are groups of levels, so on uneven levels their heights
+        // differ: brick k holds levels k * brick_voxels on.
+        cell.z = i32(floor((level_coord_z(p.z).x + 0.5)
+                           / f32(pp.brick_voxels)));
+    }
     let inside = clamp(cell, vec3<i32>(0), dims - vec3<i32>(1));
     if (PERIODIC_DOMAIN) {
         return vec3<i32>(cell.xy, inside.z);
     }
     return inside;
+}
+
+// The height of the face below z brick k: the layers' edge between its
+// first level and the one before (volume.wgsl level_height), beyond the box
+// as far as the outermost spacing carries. Only under UNEVEN_LEVELS; even
+// bricks are u.bmin.z + k * pp.brick_size.z.
+fn pt_brick_face_z(k: i32) -> f32 {
+    return level_height(f32(k) * f32(pp.brick_voxels) - 0.5);
 }
 
 // A brick's place in the stored grid, as the brick textures take it
@@ -528,7 +544,11 @@ fn pt_haze_share(p: vec3<f32>) -> f32 {
     if (pp.haze_field < 0.5) {
         return 1.0;
     }
-    let f = (wrap_to_domain(p) - u.bmin) / (u.bmax - u.bmin);
+    var f = (wrap_to_domain(p) - u.bmin) / (u.bmax - u.bmin);
+    if (UNEVEN_LEVELS) {
+        // The share is stored on the field's levels.
+        f.z = level_frac_z(p.z);
+    }
     let at = vec3<f32>(f.z, f.y, f.x);
     if (PERIODIC_DOMAIN) {
         return textureSampleLevel(pt_haze, vol_wrap_samp, at, 0.0).r;
@@ -1062,9 +1082,14 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ahead = ln.t + max(pp.nudge, ln.t * PT_ADVANCE);
             let probe = ln.o + ln.d * ahead;
             let cell = pt_brick(probe);
-            let lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
+            var lo = u.bmin + vec3<f32>(cell) * pp.brick_size;
+            var hi = lo + pp.brick_size;
+            if (UNEVEN_LEVELS) {
+                lo.z = pt_brick_face_z(cell.z);
+                hi.z = pt_brick_face_z(cell.z + 1);
+            }
             let ta = (lo - ln.o) * inv;
-            let tb = (lo + pp.brick_size - ln.o) * inv;
+            let tb = (hi - ln.o) * inv;
             let leave = max(ta, tb);
             // Never behind the probe: a ray grazing a face still moves on.
             let t_exit = min(max(min(min(leave.x, leave.y), leave.z), ahead),
@@ -1075,8 +1100,15 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // the ray goes to where it leaves that cube. Nothing is sampled
                 // on the way, so no sample changes.
                 let margin = -majorant * pp.brick_size;
-                let ca = (lo - margin - ln.o) * inv;
-                let cb = (lo + pp.brick_size + margin - ln.o) * inv;
+                var skip_lo = lo - margin;
+                var skip_hi = hi + margin;
+                if (UNEVEN_LEVELS) {
+                    let reach = i32(-majorant);
+                    skip_lo.z = pt_brick_face_z(cell.z - reach);
+                    skip_hi.z = pt_brick_face_z(cell.z + 1 + reach);
+                }
+                let ca = (skip_lo - ln.o) * inv;
+                let cb = (skip_hi - ln.o) * inv;
                 let out = max(ca, cb);
                 ln.t = min(max(min(min(out.x, out.y), out.z), ahead),
                            ln.t_end);
@@ -1167,9 +1199,14 @@ fn pt_guide(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ny = pp.brick_dims.y + 1u - pp.guide_centres;
     let corner = vec3<u32>(index % nx, (index / nx) % ny, index / (nx * ny));
     // The last bricks of an axis may overhang the box.
-    let origin = min(u.bmin + (vec3<f32>(corner)
+    var origin = min(u.bmin + (vec3<f32>(corner)
                                + 0.5 * f32(pp.guide_centres)) * pp.brick_size,
                      u.bmax);
+    if (UNEVEN_LEVELS) {
+        origin.z = min(level_height(
+            (f32(corner.z) + 0.5 * f32(pp.guide_centres))
+            * f32(pp.brick_voxels) - 0.5), u.bmax.z);
+    }
     var far = max(pt_span(origin, u.sun_dir).y, 0.0);
     if (pp.guide_reach > 0.0) {
         far = min(far, pp.guide_reach);

@@ -253,6 +253,15 @@ class SceneState:
     # it unstated raises. uniforms.js has the same three cases (undefined /
     # null / number).
     clock_period_s: object = UNSTATED
+    # The heights (m) of the outer level's levels, ascending, where they are
+    # not evenly spaced (cloudyview/levels.py): the box's z faces are then
+    # half a layer beyond the outermost ones, and the hosts hand the shader
+    # their height table (uniforms.wgsl binding 9, under UNEVEN_LEVELS).
+    # None: even levels filling bmin.z to bmax.z. Not packed; the uniform
+    # block is the same either way.
+    z_levels: Optional[Sequence[float]] = None
+    # The same for the nest (binding 10).
+    nest_z_levels: Optional[Sequence[float]] = None
 
 
 @dataclass

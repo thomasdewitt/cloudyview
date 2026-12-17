@@ -87,7 +87,8 @@ export async function loadShaders(baseUrl) {
 export function specializeShader(source,
                                  { periodic, nested, toneMap = true,
                                    lightCache, motionGuide = false,
-                                   aheadMarch = true, fineGradient = true }) {
+                                   aheadMarch = true, fineGradient = true,
+                                   unevenLevels = false }) {
   if (typeof lightCache !== "boolean") {
     throw new Error(
       "specializeShader needs the lighting method: lightCache as a boolean; " +
@@ -97,6 +98,7 @@ export function specializeShader(source,
     PERIODIC_DOMAIN: periodic, NESTED: nested, TONE_MAP: toneMap,
     LIGHT_CACHE: lightCache, MOTION_GUIDE: motionGuide,
     AHEAD_MARCH: aheadMarch, FINE_GRADIENT: fineGradient,
+    UNEVEN_LEVELS: unevenLevels,
   };
   const header = Object.entries(switches)
     .map(([name, on]) => `const ${name}: bool = ${on ? "true" : "false"};\n`)
@@ -112,5 +114,6 @@ export function specializeShader(source,
 export function shaderVariantKey(spec) {
   return [spec.periodic, spec.nested, spec.toneMap, spec.surface,
           spec.lightCache, Boolean(spec.motionGuide),
-          spec.aheadMarch !== false, spec.fineGradient !== false].join("|");
+          spec.aheadMarch !== false, spec.fineGradient !== false,
+          Boolean(spec.unevenLevels)].join("|");
 }

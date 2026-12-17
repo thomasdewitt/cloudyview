@@ -282,10 +282,17 @@ fn ocean_sun_tau_cached(hit: vec3<f32>, sun: vec3<f32>) -> f32 {
     }
     // Half a cache texel's height above the entry, along the ray. The
     // cache's width is the field's z.
-    let texel_dz = (u.bmax.z - u.bmin.z)
+    var texel_dz = (u.bmax.z - u.bmin.z)
         / f32(textureDimensions(light_tau, 0).x);
-    let lift = 0.5 * texel_dz / max(sun.z, 0.05);
     let entry = hit + t_in * sun;
+    if (UNEVEN_LEVELS) {
+        // The cache's texel is the layer at the entry, rescaled from the
+        // field's levels to the cache's.
+        texel_dz = f32(textureDimensions(vol, 0).x)
+            / (level_coord_z(entry.z).y
+               * f32(textureDimensions(light_tau, 0).x));
+    }
+    let lift = 0.5 * texel_dz / max(sun.z, 0.05);
     return sample_light_cache(entry + lift * sun).x
         + sample_sigma(entry + 0.5 * lift * sun) * lift;
 }

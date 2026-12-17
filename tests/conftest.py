@@ -179,7 +179,10 @@ def build_soar_level(nc_path=None):
     if hi - lo + 1 < np.asarray(field.z).size:
         bmin[2] = z_crop.min() - 0.5 * abs(z_crop[1] - z_crop[0])
         bmax[2] = z_crop.max() + 0.5 * abs(z_crop[-1] - z_crop[-2])
-    return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=nc_path.stem)
+    # Each level at its own height, as the app reads it (cloudyview/levels.py):
+    # the TWP-ICE subvolume's levels are uneven.
+    return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=nc_path.stem,
+                       z=np.asarray(z_crop, np.float64))
 
 
 def render_soar_view(level, view):
