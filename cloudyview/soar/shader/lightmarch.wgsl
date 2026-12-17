@@ -85,24 +85,35 @@
 // rows, in the vertical cosine, are read between values.
 //
 // The sea. With lm.sea_on the floor is the sea, as the path tracer has it
-// (transport.wgsl's sea, which pathtrace.wgsl's pt_meet_sea calls too); the
-// bake's floor stays black, so the sea's light does not reach the cloud
-// through the bake. A ray that meets the sea adds the sun's light off it, the
-// water's body and the facets that face halfway between the sun and the ray
-// (mc_sea_sunlit), through the air's optical depth toward the sun
-// (lm_air_sun) and the cloud's thinned by c, as the tracer's shadow rays
-// thin it: the light the cloud's peak turned on its way in comes with the
-// beam (c of the droplets, as the tracer takes one c for all). Then it goes
-// on, as the tracer's path does, either off a facet drawn from the slopes'
-// distribution or out of the water's body, with the tracer's chances; and
-// that one ray is marched through the air and the cloud like a camera ray,
-// but without the sun's disc, whose light off the sea is the sun's term
-// just added, and with the first scattering by the phase function's rest
-// without the peak, (1 - f) times the tables at 2 and 3, as the tracer's
-// paths past the camera's first scattering take it: the peak's light came
-// in the beam. Each of a pixel's rays draws its own facet: the march's rays
-// per pixel are the jitter over the slopes. The sea is seen as the sky
-// behind a cloud is, through the similarity-scaled cloud.
+// (transport.wgsl's sea, which pathtrace.wgsl's pt_meet_sea calls too); in
+// air the light was baked over the same sea (lightbake.wgsl's lb_sea), so
+// the sea's light reaches the cloud through the bake. A ray that meets the
+// sea adds the sun's light off it, the water's body and the facets that
+// face halfway between the sun and the ray (mc_sea_sunlit), through the
+// air's optical depth toward the sun (lm_air_sun) and the cloud's thinned by
+// c, as the tracer's shadow rays thin it: the light the cloud's peak turned
+// on its way in comes with the beam (c of the droplets, as the tracer takes
+// one c for all). In air the water's body also sends back the diffuse light,
+// without a ray of its own: lm.sea_down, the bake's profile's light into the
+// water at its lowest level, scaled to the column by the air's grid, times
+// the body's way out (lm_meet_sea). Against the path tracer the sea's light
+// so is as near as when the body takes a ray of its own on four demos, and
+// nearer looking 85 degrees down on congestus (luminance 0.880 of the
+// tracer's against 0.853), with a third less noise (2026-12-17). Then the
+// ray goes on off a facet drawn among those it sees (mc_sea_onward); without
+// air, as the tracer's path does, either so or out of the water's body, with
+// the tracer's chances. That one ray is marched through the air and the
+// cloud like a camera ray, in steps of lm.on_step, but without the sun's
+// disc, whose light off the sea is the sun's term just added, and with the
+// first scattering by the phase function's rest without the peak, (1 - f)
+// times the tables at 2 and 3, as the tracer's paths past the camera's first
+// scattering take it: the peak's light came in the beam. It carries the
+// facet's weight, so it stops when that times its transmittance is below
+// lm.cutoff (a higher cutoff for it alone darkened the sea by 0.3 to 6 % at
+// 3 times, 2026-12-17, and was left out).
+// Each of a pixel's rays draws its own facet: the march's rays per pixel
+// are the jitter over the slopes. The sea is seen as the sky behind a cloud
+// is, through the similarity-scaled cloud.
 //
 // Output: linear radiance per pixel, in the units of the sun's irradiance
 // per steradian, the mean of lm.sub x lm.sub rays through the pixel; and the
@@ -198,6 +209,13 @@ struct LmParams {
     grid_on: u32,
     cell_voxels: u32,
     col_base: u32,
+    // With air and the sea: the diffuse light into the water at the floor,
+    // per channel (lightmarch.sea_down: the profile's at its lowest level,
+    // less what the surface reflects), which lm_meet_sea lights the water's
+    // body with. The ray on from the sea's step (m; lm.step's for the
+    // camera's), as lm_step_at takes it.
+    sea_down: vec3<f32>,
+    on_step: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -356,15 +374,17 @@ fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
     return lm_tau_to(p, d, MC_FAR);
 }
 
-// The march's step at p: lm.step, on uneven levels a multiple of the
-// horizontal voxel, shortened where the levels are closer together than
-// that, continuously in height (volume.wgsl level_steps, whose ratio to
-// the uniform block's step it takes).
-fn lm_step_at(p: vec3<f32>) -> f32 {
+// The march's step at p: lm.step for a camera ray, lm.on_step for the ray
+// on from the sea; on uneven levels a multiple of the horizontal voxel,
+// shortened where the levels are closer together than that, continuously
+// in height (volume.wgsl level_steps, whose ratio to the uniform block's
+// step it takes).
+fn lm_step_at(p: vec3<f32>, camera: bool) -> f32 {
+    let step = select(lm.on_step, lm.step, camera);
     if (!UNEVEN_LEVELS) {
-        return lm.step;
+        return step;
     }
-    return lm.step * level_steps_at(p).x / u.dt_view;
+    return step * level_steps_at(p).x / u.dt_view;
 }
 
 // The march's step at p along d, toward the sun: as many voxels (lm.step
@@ -912,7 +932,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 atomicAdd(&lm_capped[2], 1u);
                 break;
             }
-            let dt = lm_step_at(origin + dir * a);
+            let dt = lm_step_at(origin + dir * a, camera);
             // Where a float32 t is so coarse that a step would not move it
             // (some 2^24 steps out), the march through the box ends: only a
             // ray just off level in a tiled field gets that far (dycoms's
@@ -1050,7 +1070,12 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
 
 // A ray along `dir` meets the sea at `at_sea` carrying `carry`: the sun's
 // light off the sea added (the head of the file), and the way on drawn.
-// Returns the way on, zero when the ray ends there.
+// Returns the way on, zero when the ray ends there. In air, the water's
+// body sends back the diffuse light without a ray of its own: lm.sea_down,
+// scaled to the column by the air's grid, times the body's BRDF toward
+// the camera (mc_sea_body's, its way in already in lm.sea_down); the way on
+// is then always off a facet. Without air the body takes a ray, as the
+// path tracer's does.
 fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
                rng: ptr<function, vec4<u32>>) -> vec3<f32> {
     let toward = -dir;
@@ -1063,8 +1088,17 @@ fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
     }
     (*carry).radiance = (*carry).radiance + (*carry).scaled * lm.sun_irradiance
         * lm_air_sun(at_sea.z) * exp(-c * lm_tau_from_outside(at_sea)) * lit;
+    var share = MC_SEA_REFLECT_SHARE;
+    if (lm.air_on != 0u) {
+        let body = u.water_reflectance
+            * (1.0 - mc_fresnel(max(toward.z, 0.0), MC_WATER_N))
+            / ((1.0 - MC_SEA_F0) * MC_PI);
+        (*carry).radiance = (*carry).radiance + (*carry).scaled * body
+            * lm.sea_down * lm_air_grid_ratio(at_sea);
+        share = 1.0;
+    }
     let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
-                           vec3<f32>(1.0), rng);
+                           vec3<f32>(1.0), share, rng);
     (*carry).scaled = (*carry).scaled * on.thr;
     (*carry).thinned = (*carry).thinned * on.thr;
     (*carry).exact = (*carry).exact * on.thr;

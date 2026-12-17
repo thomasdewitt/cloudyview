@@ -407,7 +407,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
         var rng = mc_stream(gid.x, 7u, 11u);
         let toward = vec3<f32>({math.sin(th):.9f}, 0.0, {math.cos(th):.9f});
         let on = mc_sea_onward(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0),
-                               toward, {alpha2}, vec3<f32>(1.0), &rng);
+                               toward, {alpha2}, vec3<f32>(1.0),
+                               MC_SEA_REFLECT_SHARE, &rng);
         out[gid.x] = vec4<f32>(on.dir, on.thr.x);
     }}
 }}

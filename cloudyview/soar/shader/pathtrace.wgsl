@@ -689,7 +689,7 @@ fn pt_meet_sea(ln: ptr<function, Lane>, rng: ptr<function, vec4<u32>>,
     let gain = (*ln).thr * pp.sun_irradiance * lit
              * pt_air_to_sun(at_sea, sun);
     let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
-                           (*ln).thr, rng);
+                           (*ln).thr, MC_SEA_REFLECT_SHARE, rng);
     (*ln).thr = on.thr;
     (*ln).depth = (*ln).depth + 1u;
     pt_shadow(ln, rng, at_sea, sun, gain, on.dir);

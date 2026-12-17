@@ -29,7 +29,7 @@ from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
 from .pathtracer import COX_MUNK, WIND_RANGE_M_S, phase_buffer
 from .uniforms import ViewState
 
-PARAMS_NBYTES = 272
+PARAMS_NBYTES = 288
 # The march's step, in voxels (the smallest side); the march toward the sun
 # takes the same.
 STEP_VOXELS = 0.5
@@ -128,6 +128,46 @@ def air_nodes() -> tuple:
             np.linspace(0.0, np.pi, J_PHI_NODES)[None, :])
 
 
+# The water's refractive index (transport.wgsl's MC_WATER_N), and the
+# points per bin of the vertical cosine in sea_down's integral.
+WATER_N = 1.34
+SEA_DOWN_POINTS = 64
+
+
+def fresnel(c, n: float = WATER_N):
+    """transport.wgsl's mc_fresnel: the share of unpolarised light a facet
+    reflects, met at the angle whose cosine is c, from air into index n."""
+    c = np.clip(np.asarray(c, np.float64), 0.0, 1.0)
+    t = np.sqrt(np.maximum(1.0 - (1.0 - c * c) / (n * n), 0.0))
+    s = (c - n * t) / (c + n * t)
+    p = (n * c - t) / (n * c + t)
+    return 0.5 * (s * s + p * p)
+
+
+def sea_down_weights(mu_bins: int) -> np.ndarray:
+    """sea_down's weight per bin of the vertical cosine (mu_bins, float64):
+    the share the surface lets through, 1 - fresnel, times the cosine, for
+    light travelling down (none for light going up), each averaged over
+    SEA_DOWN_POINTS points evenly within its bin of [-1, 1]."""
+    edges = np.linspace(-1.0, 1.0, mu_bins + 1)
+    k = (np.arange(SEA_DOWN_POINTS) + 0.5) / SEA_DOWN_POINTS
+    mu = edges[:-1, None] + (edges[1:] - edges[:-1])[:, None] * k[None, :]
+    return np.where(mu < 0.0, (1.0 - fresnel(-mu)) * -mu, 0.0).mean(axis=1)
+
+
+def sea_down(radiance: np.ndarray) -> np.ndarray:
+    """The diffuse light that goes into the water, per channel: the bake's
+    profile by direction at its lowest level (`radiance`, as air_scattered
+    takes it) times sea_down_weights, summed over the bins, each of solid
+    angle 4 pi / (mu bins x phi bins) (lightmarch.wgsl's LmParams.sea_down).
+    The profile holds no unscattered beam: the sun's is lm_meet_sea's
+    own."""
+    nm, nf = radiance.shape[1:3]
+    solid = 4.0 * math.pi / (nm * nf)
+    return np.einsum("mfc,m->c", radiance[0].astype(np.float64),
+                     sea_down_weights(nm)) * solid
+
+
 # Points of the sun's disc in its average of a phase function: rings
 # (Gauss-Legendre in the square of the radius, so that each ring's share
 # of the disc is its weight) times points per ring.
@@ -179,7 +219,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
                  direct_tau: bool, beam_thinned: bool, even_gain: float,
                  first_gain: float, sea: Optional[dict] = None,
-                 air: Optional[dict] = None) -> np.ndarray:
+                 air: Optional[dict] = None,
+                 on_step_voxels: Optional[float] = None) -> np.ndarray:
     """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
     plain numbers alone, so that another host can be held to it word for
     word. ints[2] and ints[67], the first row (or plane) and the first
@@ -187,11 +228,14 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
 
     `size` is the image's (width, height); `step_voxel` the field's voxel a
     march step is measured in (FieldOnDevice.step_voxel), `step_voxels` and
-    `near_voxels` the step and the near march in those; `tau_steps` the cap
+    `near_voxels` the step and the near march in those, and
+    `on_step_voxels` the ray on from the sea's step (None: step_voxels's);
+    `tau_steps` the cap
     on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
     `ice_asymmetry` are None without an ice phase function. `through` is an
     index into LightMarcher.render's modes. `sea` is None for the black
-    floor, or {"wind_speed", "fov"} (m/s; the view's field of view, degrees).
+    floor, or {"wind_speed", "fov", "down"} (m/s; the view's field of view,
+    degrees; in air, sea_down's light into the water, else None).
     `air` is None, or the light's air: its description under "desc", and
     level_dz, levels, air_dtau, air_dz, grid_top (the top of the air's grid
     above the floor, m, whether or not the march reads the grid), and
@@ -207,6 +251,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     ints[7] = seed
     p[8:11] = cell_size
     p[11] = step_voxels * step_voxel
+    p[71] = (step_voxels if on_step_voxels is None
+             else on_step_voxels) * step_voxel
     p[12:15] = sun_irradiance
     p[15] = float(np.asarray(sun_irradiance) @ LUM)
     p[16:19] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
@@ -234,6 +280,11 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
         p[42] = COX_MUNK[0] + COX_MUNK[1] * sea["wind_speed"]
         p[43] = 2.0 * math.tan(0.5 * math.radians(sea["fov"])) / size[0]
         ints[59] = 1
+        if (sea["down"] is None) != (air is None):
+            raise ValueError("the sea's light into the water comes with "
+                             "air, and only then")
+        if sea["down"] is not None:
+            p[68:71] = sea["down"]
     if air is not None:
         desc = air["desc"]
         p[44:47] = desc["rayleigh"]
@@ -377,7 +428,9 @@ class LightMarcher:
         profile = np.zeros((1, 4), np.float32)
         self.air_tex = self.grid_tex = f.dummy_3d
         self.grid_top = 0.0
+        self.sea_down = None
         if light.air is not None:
+            self.sea_down = sea_down(light.profile_radiance)
             # The top of the air's grid above the floor, where the table of
             # the air above it begins (lm_up_fill).
             self.grid_top = light.level_dz * light.air_grid.shape[2]
@@ -646,7 +699,7 @@ class LightMarcher:
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
-                fov=None) -> np.ndarray:
+                fov=None, on_step_voxels=None) -> np.ndarray:
         """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
         air = None
@@ -678,8 +731,9 @@ class LightMarcher:
             beam_thinned=beam_thinned, even_gain=even_gain,
             first_gain=first_gain,
             sea=(None if wind_speed is None
-                 else {"wind_speed": wind_speed, "fov": fov}),
-            air=air)
+                 else {"wind_speed": wind_speed, "fov": fov,
+                       "down": self.sea_down}),
+            air=air, on_step_voxels=on_step_voxels)
 
     def render(self, view: ViewState, *, sub: int = SUB,
                step_voxels: float = STEP_VOXELS, seed: int = 0,
@@ -688,7 +742,8 @@ class LightMarcher:
                near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
                first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
                air_dz: float = AIR_DZ, grid: bool = True, up: bool = True,
-               wind_speed: Optional[float] = None) -> MarchResult:
+               wind_speed: Optional[float] = None,
+               on_step_voxels: Optional[float] = None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -708,7 +763,9 @@ class LightMarcher:
         `air_dtau` and `air_dz` are the largest steps through clear air;
         `grid` False takes the air's light from the profile alone, without
         the air's grid; `up` False marches the air above the grid's top
-        too, instead of reading it from its table (lm_up_fill).
+        too, instead of reading it from its table (lm_up_fill);
+        `on_step_voxels` is the ray on from the sea's step (None: the
+        camera ray's, step_voxels).
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -763,7 +820,8 @@ class LightMarcher:
             direct_tau=direct_tau, even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
-            grid=grid, up=up, wind_speed=wind_speed, fov=view.fov)
+            grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
+            on_step_voxels=on_step_voxels)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to

@@ -204,3 +204,66 @@ def test_the_march_draws_the_floor_its_light_was_baked_over(device, tmp_path):
         on_sea.render(v)
     with pytest.raises(ValueError, match="the sea at 5.0 m/s"):
         on_sea.render(v, wind_speed=7.0)
+
+
+def test_the_light_into_the_water_is_the_profile_through_the_surface():
+    """sea_down of an even radiance is pi times the share of it that
+    Fresnel's surface lets through (cosine weighted), by quadrature; light
+    travelling up does not go in; and the Fresnel is the shader's."""
+    import re
+    from pathlib import Path
+    text = (Path(lmh.__file__).parent / "shader" / "transport.wgsl").read_text()
+    assert float(re.search(r"MC_WATER_N: f32 = ([0-9.]+);", text)[1]) \
+        == lmh.WATER_N
+    levels, nm, nf = 3, lbk.MU_BINS, lbk.PHI_BINS
+    even = np.ones((levels, nm, nf, 3), np.float32) * np.float32(0.7)
+    mu = (np.arange(200000) + 0.5) / 200000
+    through = 2.0 * np.mean((1.0 - lmh.fresnel(mu)) * mu)
+    np.testing.assert_allclose(lmh.sea_down(even), 0.7 * math.pi * through,
+                               rtol=1e-6)
+    up = even.copy()
+    up[:, :nm // 2] = 0.0
+    assert np.all(lmh.sea_down(up) == 0.0)
+    # Only the lowest level counts.
+    other = even.copy()
+    other[1:] = 5.0
+    np.testing.assert_array_equal(lmh.sea_down(other), lmh.sea_down(even))
+    w = lmh.sea_down_weights(nm)
+    assert w.dtype == np.float64 and w.shape == (nm,)
+    assert np.all(w[nm // 2:] == 0.0) and np.all(w[:nm // 2] > 0.0)
+
+
+def _march_words(**over):
+    args = dict(
+        size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
+        cell_size=[61.7, 59.3, 47.1], cell_voxels=8, tau_divisor=2,
+        step_voxel=23.3, step_voxels=0.7, near_voxels=13.0, tau_steps=98765,
+        sun_irradiance=[1588.0, 1859.0, 1891.0], sun_half_angle_deg=0.2665,
+        sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
+        liquid_asymmetry=[0.86, 0.857, 0.853], ice_coalbedo=None,
+        ice_asymmetry=None, has_ice=False, through=0, sun_disc=True,
+        direct_tau=False, beam_thinned=True, even_gain=1.0, first_gain=1.0,
+        air={"desc": lbk.air_description(atmosphere.Air(
+                 haze_dry=4e-5, relative_humidity=0.85)),
+             "level_dz": 125.0, "levels": 97, "air_dtau": 0.05,
+             "air_dz": 250.0, "grid_top": 3000.0, "grid": None})
+    args.update(over)
+    return lmh.march_params(**args)
+
+
+def test_the_ray_on_and_the_waters_body_have_their_words():
+    """LmParams' last four words: the light into the water (with air and
+    the sea), and the ray on from the sea's step, the camera ray's unless
+    given."""
+    sea = {"wind_speed": 5.0, "fov": 60.0, "down": [0.25, 0.5, 0.75]}
+    p = _march_words(sea=sea)
+    assert p.size * 4 == lmh.PARAMS_NBYTES == 288
+    np.testing.assert_array_equal(p[68:71], np.float32([0.25, 0.5, 0.75]))
+    assert p[71] == np.float32(0.7 * 23.3) == p[11]
+    assert _march_words(sea=sea, on_step_voxels=2.8)[71] \
+        == np.float32(2.8 * 23.3)
+    assert np.all(_march_words()[68:71] == 0.0)
+    with pytest.raises(ValueError, match="comes with air"):
+        _march_words(sea=dict(sea, down=None))
+    with pytest.raises(ValueError, match="comes with air"):
+        _march_words(sea=sea, air=None)
