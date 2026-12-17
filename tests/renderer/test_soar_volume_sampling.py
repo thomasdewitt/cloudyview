@@ -292,6 +292,13 @@ HARNESS = """
 @group(0) @binding(2) var vol_wrap_samp: sampler;
 @group(0) @binding(3) var<storage, read> queries: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> results: array<f32>;
+// sample_level reads uneven levels' heights from a table under
+// UNEVEN_LEVELS (cloudyview/levels.py). This test is about the even grid:
+// the switch is off and the table a stand-in, as the hosts bind it then.
+@group(0) @binding(5) var level_z: texture_2d<f32>;
+const UNEVEN_LEVELS: bool = false;
+
+%s
 
 %s
 
@@ -310,8 +317,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = vec3<f32>(td.z, td.y, td.x);
     let vox = vec3<f32>(12.5, 3.0, 90.0);
     let bmin = vec3<f32>(100.0, -40.0, 7.0);
-    results[i] = sample_level(vol, queries[i].xyz, bmin, bmin + dims * vox,
-                              queries[i].w > 0.5);
+    results[i] = sample_level(vol, level_z, queries[i].xyz, bmin,
+                              bmin + dims * vox, queries[i].w > 0.5);
 }
 """
 
@@ -335,6 +342,7 @@ def gpu_sampler_probe():
 
     source = ShaderModule("ocean").read_text()
     code = HARNESS % (_extract_wgsl_function(source, "edge_taper"),
+                      _extract_wgsl_function(source, "table_coord_z"),
                       _extract_wgsl_function(source, "sample_level"))
     module = device.create_shader_module(code=code)
 
@@ -351,6 +359,9 @@ def gpu_sampler_probe():
         device.queue.write_texture(
             {"texture": texture}, data.tobytes(),
             {"bytes_per_row": nz * 2, "rows_per_image": ny}, (nz, ny, nx))
+        table = device.create_texture(
+            size=(1, 1, 1), format="rgba32float",
+            usage=wgpu.TextureUsage.TEXTURE_BINDING)
 
         # The two samplers SoarRenderer builds, restated so a change
         # to either address mode shows up here as a wrong number.
@@ -386,6 +397,9 @@ def gpu_sampler_probe():
              "buffer": {"type": "read-only-storage"}},
             {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE,
              "buffer": {"type": "storage"}},
+            {"binding": 5, "visibility": wgpu.ShaderStage.COMPUTE,
+             "texture": {"sample_type": "unfilterable-float",
+                         "view_dimension": "2d"}},
         ])
         pipeline = device.create_compute_pipeline(
             layout=device.create_pipeline_layout(bind_group_layouts=[layout]),
@@ -398,6 +412,7 @@ def gpu_sampler_probe():
                                         "size": query.nbytes}},
             {"binding": 4, "resource": {"buffer": rbuf, "offset": 0,
                                         "size": nbytes}},
+            {"binding": 5, "resource": table.create_view()},
         ])
         encoder = device.create_command_encoder()
         pass_ = encoder.begin_compute_pass()
@@ -412,6 +427,7 @@ def gpu_sampler_probe():
                             np.float32).astype(np.float64)
         staging.unmap()
         texture.destroy()
+        table.destroy()
         return out
 
     return probe

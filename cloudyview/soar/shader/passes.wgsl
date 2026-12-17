@@ -246,13 +246,13 @@ fn fs_bake_light(@builtin(position) frag_pos: vec4<f32>)
     // Texel i sits at box fraction (i + 0.5) / N, the convention
     // sample_level and sample_light_cache map with, so a read at a texel
     // centre returns exactly what was baked there.
-    let p = u.bmin
+    var p = u.bmin
         + ((data_g + 0.5) / dims) * (u.bmax - u.bmin);
-    let tau = light_march_tau(p, u.sun_dir, 0.0, 0.0);
-    // THE A/B BRANCH: blue and alpha are the fitted illumination.
-    var lit = vec2<f32>(0.0);
-    if (fit.flags.w > 0.5) {
-        lit = fit_illumination(p, tau);
+    if (UNEVEN_LEVELS) {
+        // On uneven levels the texels are even in level index, not in
+        // height (volume.wgsl level_frac_height).
+        p.z = level_frac_height((data_g.z + 0.5) / dims.z);
     }
-    return vec4<f32>(tau, sky_probe_tau(p), lit.x, lit.y);
+    let tau = light_march_tau(p, u.sun_dir, 0.0, 0.0);
+    return vec4<f32>(tau, sky_probe_tau(p), 0.0, 1.0);
 }

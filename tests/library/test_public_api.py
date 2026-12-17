@@ -294,40 +294,38 @@ def test_behold_same_seed_same_picture():
     assert not np.array_equal(a.radiance, c.radiance)
 
 
-def test_behold_puts_the_cloud_on_even_levels():
-    """Uneven levels: the cloud at its own height, every column's optical
-    depth kept, and the ice where it was."""
+def test_behold_keeps_the_cloud_on_its_own_levels():
+    """Uneven levels: behold traces the extinction witness made, on the
+    field's own levels at their own heights, with the ice's share of each
+    level and the humidity cut to the same band."""
     import importlib
     behold = importlib.import_module("cloudyview.behold")
     level_of = importlib.import_module("cloudyview.witness")._field_level
     field = _small_cloud()
     field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
     level = level_of(field, "single")
-    sigma, share, _ = behold._even_cloud(field, level, 0.8)
-
-    z = field.z[10:24]
-    edges = np.concatenate([[level.bmin[2]], 0.5 * (z[1:] + z[:-1]),
-                            [level.bmax[2]]])
-    was = (level.sigma * np.diff(edges)).sum(2)
-    cell = (level.bmax[2] - level.bmin[2]) / sigma.shape[2]
-    np.testing.assert_allclose((sigma * cell).sum(2), was, rtol=1e-5)
-
-    centres = level.bmin[2] + (np.arange(sigma.shape[2]) + 0.5) * cell
+    assert level.uneven
+    np.testing.assert_array_equal(level.z, field.z[10:24])
+    humidity = np.linspace(0.1, 0.9, field.lwc.size).reshape(field.shape)
+    sigma, share, rh = behold._cloud(field, level, humidity)
+    assert sigma is level.sigma
+    np.testing.assert_array_equal(rh, humidity[..., 10:24])
+    # Ice alone from level 20 (index 10 in the band), liquid alone below 17.
     column = share[6, 6]
-    assert np.all(column[centres < edges[7] - cell] == 0)
-    both = (centres > edges[7] + cell) & (centres < edges[10] - cell)
-    assert both.any() and np.all((column[both] > 0) & (column[both] < 1))
-    np.testing.assert_allclose(column[centres > edges[10] + cell], 1, rtol=1e-5)
+    assert np.all(column[:7] == 0)
+    assert np.all((column[7:10] > 0) & (column[7:10] < 1))
+    np.testing.assert_allclose(column[10:], 1, rtol=1e-6)
     assert np.all(share[0, 0] == 0)
 
     field.iwc[:] = 0
-    assert behold._even_cloud(field, level_of(field, "single"), 0.8)[1] is None
+    assert behold._cloud(field, level_of(field, "single"), 0.8)[1] is None
 
 
-def test_even_levels_are_left_alone():
+def test_even_levels_need_no_table():
     from cloudyview import levels
-    edges = levels.layer_edges(np.arange(50.0, 1000.0, 100.0), 0.0, 1000.0)
-    assert levels.even_weights(edges) is None
+    assert not levels.uneven(np.arange(50.0, 1000.0, 100.0))
+    assert not levels.uneven(None)
+    assert levels.uneven(np.cumsum(np.linspace(40.0, 160.0, 40)))
 
 
 # =============================================================================

@@ -129,11 +129,6 @@ export const load = {
       renderer.setQualityTier(this._startingQualityTier());
       progress("Compiling the shader…", 0.97);
       await renderer.init();
-      // THE A/B BRANCH: the demo's offline light cache, where it has one.
-      if (source.kind === "demo") {
-        progress("Downloading the offline light cache…", 0.98);
-        await renderer.loadOfflineLight(source.base);
-      }
 
       // The map and the bird are overlays, not the picture. A GPU that cannot
       // hold one (or a field too wide for a 2D texture) is a reason to fly

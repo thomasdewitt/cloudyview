@@ -628,7 +628,7 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
 
     from .image import quantize_uint8
     from .field import load as load_field
-    from .soar.renderer import SoarRenderer
+    from .soar.renderer import SoarRenderer, step_voxel
     from .soar.surfaces import (surface_cell_m, surface_clock_period_s,
                                 surface_period_m)
     from .soar.tiers import QUALITY_PRESETS
@@ -680,7 +680,10 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
                                 **name_kwargs)
         levels = [_field_level(nest_field, nest_group, verbose=True), outer]
 
+    # Each level at its own height, as the browser reads the file.
+    uneven = any(level.uneven for level in levels)
     renderer = SoarRenderer(periodic=s.periodic, nested=len(levels) > 1,
+                            uneven_levels=uneven,
                             tone_map=True, surface=s.surface)
     renderer.upload_volume(outer.sigma)
     if len(levels) > 1:
@@ -704,7 +707,8 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
         surface_samples(samples, recorded_period, s.surface, tile, period),
         s.fps, periodic=s.periodic, linear_position=s.surface == "city")
 
-    min_voxel = min(outer.dx)
+    min_voxel = step_voxel(np.subtract(outer.bmax, outer.bmin),
+                           outer.sigma.shape, uneven)
     state = SceneState(
         bmin=[float(v) for v in outer.bmin],
         bmax=[float(v) for v in outer.bmax],
@@ -722,13 +726,17 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
         **({"city_tile_offset_m": s.city_tile_offset_m}
            if s.surface == "city" else {}),
         surface_offset_m=s.surface_offset_m,
+        z_levels=[float(v) for v in outer.z],
     )
     if len(levels) > 1:
         fine = levels[0]
         state.nest_bmin = [float(v) for v in fine.bmin]
         state.nest_bmax = [float(v) for v in fine.bmax]
-        state.dt_view_nest = min(fine.dx) * preset["step_factor"]
-        state.dt_light_nest = min(fine.dx) * preset["light_step_factor"]
+        fine_voxel = step_voxel(np.subtract(fine.bmax, fine.bmin),
+                                fine.sigma.shape, uneven)
+        state.dt_view_nest = fine_voxel * preset["step_factor"]
+        state.dt_light_nest = fine_voxel * preset["light_step_factor"]
+        state.nest_z_levels = [float(v) for v in fine.z]
 
     def view_for(frame: TrackFrame, index: int) -> ViewState:
         origin = camera_world_origin(frame.position, outer.bmin, outer.bmax)

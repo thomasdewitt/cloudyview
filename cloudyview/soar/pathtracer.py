@@ -17,7 +17,7 @@ from typing import Optional
 
 import numpy as np
 
-from .. import atmosphere, radiance, scattering
+from .. import atmosphere, levels, radiance, scattering
 from . import shader
 from .bricks import BrickBuilder, brick_dims
 from .renderer import write_r16_volume
@@ -277,18 +277,39 @@ def air_numbers(air: "atmosphere.Air") -> dict:
             "haze_field": air.haze_share() is not None and most > 0}
 
 
+def brick_geometry(shape, bmin, bmax, brick: int, z_levels=None):
+    """The bricks' sizes and the lengths that follow from them, as the
+    shader takes them: (brick_size (3,), nudge, guide_step), metres.
+    `z_levels` are the levels' heights where they are uneven (the shader
+    compiled with UNEVEN_LEVELS), None where they are even: on uneven
+    levels the bricks' heights differ, and the nudge and the guide's step
+    follow the thinnest brick and the thinnest layer."""
+    box = np.asarray(bmax, np.float64) - np.asarray(bmin, np.float64)
+    voxel = box / np.asarray(shape, np.float64)
+    brick_size = voxel * brick
+    least_brick = brick_size.min()
+    least_voxel = voxel.min()
+    if z_levels is not None:
+        count = int(brick_dims(shape, brick)[2])
+        least_brick = min(brick_size[0], brick_size[1],
+                          levels.brick_heights(z_levels, brick, count).min())
+        least_voxel = min(voxel[0], voxel[1], levels.thinnest(z_levels))
+    return brick_size, 1e-3 * least_brick, GUIDE_STEP_VOXELS * least_voxel
+
+
 def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
                 liquid_coalbedo, ice_coalbedo, peak_share: float, sea: bool,
                 wind_speed, air: dict, sun_irradiance, escape_radiance,
                 sun_half_angle_deg: float, shadow_roulette: float,
                 weight_roulette: float, aim: float, sun_roulette: float,
                 seed: int, steps: int, walk: int, sea_range_m,
-                air_unshadowed: bool):
+                air_unshadowed: bool, z_levels=None):
     """The shader's PathParams for one render, but for the per-round
     tickets and sample_base, and the scale the radiances were divided by:
     (float32 array of PARAMS_NBYTES / 4, scale). PathTracer.render says
     what each argument is; `air` is air_numbers'. `ice_coalbedo` None is a
-    field without ice, whose ice slot holds the droplets'.
+    field without ice, whose ice slot holds the droplets'. `z_levels` is
+    brick_geometry's.
     web/soar/pathtracer.js's pathParams is the twin, pinned by test."""
     sun = np.asarray(sun_irradiance, np.float64)
     escape = np.asarray(escape_radiance, np.float64)
@@ -309,9 +330,8 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
         raise ValueError(f"walk must be at least 1 step; got {walk}")
     if sun_roulette < 0:
         raise ValueError(f"sun_roulette is 0 or more; got {sun_roulette}")
-    box = np.asarray(bmax, np.float64) - np.asarray(bmin, np.float64)
-    voxel = box / np.asarray(shape, np.float64)
-    brick_size = voxel * brick
+    brick_size, nudge, guide_step = brick_geometry(shape, bmin, bmax, brick,
+                                                   z_levels)
     w, h = (int(v) for v in render_size)
     liquid = np.asarray(liquid_coalbedo, np.float64)
     ice = liquid if ice_coalbedo is None else np.asarray(ice_coalbedo,
@@ -330,7 +350,7 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     params[16:19] = 1.0 - ice
     ints[19] = seed
     ints[20:22] = (w, h)
-    params[22] = 1e-3 * brick_size.min()
+    params[22] = nudge
     params[23] = weight_roulette
     params[25] = DEFAULT_SEA_RANGE_M if sea_range_m is None else sea_range_m
     params[26] = aim
@@ -342,7 +362,7 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
         * peak_share
     ints[29] = walk
     params[30] = sun_roulette
-    params[31] = GUIDE_STEP_VOXELS * voxel.min()
+    params[31] = guide_step
     if sea:
         lo, hi = WIND_RANGE_M_S
         if wind_speed is None or not lo <= wind_speed <= hi:
@@ -361,6 +381,7 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     params[48] = air["haze_g"]
     params[49] = 1.0 if air["haze_field"] else 0.0
     params[50] = 1.0 if air_unshadowed else 0.0
+    ints[51] = brick
     return params, scale
 
 
@@ -389,10 +410,15 @@ class PathTraceResult:
 class PathTracer:
     """A device, the path tracer's module, and one uploaded scene."""
 
-    def __init__(self, *, device=None, periodic: bool = False):
+    def __init__(self, *, device=None, periodic: bool = False,
+                 uneven_levels: bool = False):
         """`periodic`: the field repeats without end along x and y (the top
-        of pathtrace.wgsl); a scene rendered must say the same."""
+        of pathtrace.wgsl); a scene rendered must say the same.
+        `uneven_levels`: the field's levels are unevenly spaced, and the
+        scene's z_levels say where (UNEVEN_LEVELS, cloudyview/levels.py);
+        a scene rendered must say the same."""
         self.periodic = bool(periodic)
+        self.uneven_levels = bool(uneven_levels)
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -407,10 +433,11 @@ class PathTracer:
         self.device = d = device
         self._module = d.create_shader_module(code=shader.specialize(
             shader.assemble_pathtrace(), periodic=self.periodic,
-            nested=False))
+            nested=False, uneven_levels=self.uneven_levels))
 
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
+        table = {"sample_type": "unfilterable-float", "view_dimension": "2d"}
         # Group 0 as uniforms.wgsl declares it. The tracer reads the uniform
         # block and the field; the rest are bound as 1-texel stand-ins.
         self._scene_layout = d.create_bind_group_layout(entries=[
@@ -424,6 +451,8 @@ class PathTracer:
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "texture": tex3d},
             {"binding": 8, "visibility": vis, "texture": tex3d},
+            {"binding": 9, "visibility": vis, "texture": table},
+            {"binding": 10, "visibility": vis, "texture": table},
         ])
         # Group 1 is the march's per-frame targets; the tracer has none.
         self._empty_layout = d.create_bind_group_layout(entries=[])
@@ -504,6 +533,12 @@ class PathTracer:
         # A stand-in for a per-brick buffer the shader does not read.
         self._dummy_buf = d.create_buffer(
             size=16, usage=wgpu.BufferUsage.STORAGE)
+        # Bindings 9 and 10, the levels' height tables: a stand-in until a
+        # scene on uneven levels is rendered (_set_levels).
+        self._dummy_table = self._texture(
+            (1, 1, 1), "2d", "rgba32float", np.zeros(4, np.float32), 16)
+        self._level_z_tex = None
+        self._levels_key = None
         self._vol_tex = None
         self._majorant_buf = None
         self._brick = None
@@ -662,7 +697,39 @@ class PathTracer:
                 {"binding": 7, "resource": self._dummy_3d.create_view()},
                 {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
                                             ).create_view()},
+                {"binding": 9, "resource": (self._level_z_tex
+                                            or self._dummy_table
+                                            ).create_view()},
+                {"binding": 10, "resource": self._dummy_table.create_view()},
             ])
+
+    def _set_levels(self, state: SceneState):
+        """Check the scene's levels against the field and this tracer, and
+        bind their height table (under UNEVEN_LEVELS). Returns the heights
+        the shader's lengths follow (brick_geometry): the levels where they
+        are uneven, else None."""
+        z = state.z_levels
+        if z is not None:
+            levels.check_box(z, state.bmin[2], state.bmax[2], self._shape[2])
+        if levels.uneven(z) != self.uneven_levels:
+            raise ValueError(
+                f"the scene's levels are {'uneven' if levels.uneven(z) else 'even'}"
+                f" and this PathTracer was made with uneven_levels="
+                f"{self.uneven_levels}")
+        if not self.uneven_levels:
+            return None
+        key = tuple(float(v) for v in z)
+        if key != self._levels_key:
+            if self._level_z_tex is not None:
+                self._level_z_tex.destroy()
+            table = levels.height_table(z)
+            rows, width = table.shape[:2]
+            self._level_z_tex = self._texture(
+                (width, rows, 1), "2d", "rgba32float", table.tobytes(),
+                width * 16)
+            self._levels_key = key
+            self._guide = None
+        return np.asarray(z, np.float64)
 
     def ray_tau(self, state: SceneState, direction,
                 reach_m: Optional[float] = None) -> np.ndarray:
@@ -681,13 +748,15 @@ class PathTracer:
             sun_elevation=math.degrees(math.asin(max(-1.0, min(1.0, dz)))))
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(state, view).tobytes())
-        box = np.asarray(state.bmax, np.float64) - np.asarray(state.bmin,
-                                                              np.float64)
+        z = self._set_levels(state)
+        brick_size, _, guide_step = brick_geometry(
+            self._shape, state.bmin, state.bmax, self._brick, z)
         params = np.zeros(PARAMS_NBYTES // 4, np.float32)
         ints = params.view(np.uint32)
         ints[0:3] = self._brick_dims
-        params[4:7] = box / np.asarray(self._shape) * self._brick
-        params[31] = GUIDE_STEP_VOXELS * (box / np.asarray(self._shape)).min()
+        params[4:7] = brick_size
+        params[31] = guide_step
+        ints[51] = self._brick
         ints[32] = 1
         params[33] = 0.0 if reach_m is None else reach_m
         d.queue.write_buffer(self._params_buf, 0, params.tobytes())
@@ -726,7 +795,7 @@ class PathTracer:
         until the volume, the box or the sun changes.
         """
         key = (tuple(state.bmin), tuple(state.bmax), view.sun_azimuth,
-               view.sun_elevation)
+               view.sun_elevation, self._levels_key)
         if self._guide is not None and self._guide[0] == key:
             return self._guide[1]
         wgpu, d = self.wgpu, self.device
@@ -846,6 +915,7 @@ class PathTracer:
                 f"the scene is {'' if state.periodic else 'not '}periodic "
                 f"and this PathTracer was made with periodic="
                 f"{self.periodic}")
+        z_levels = self._set_levels(state)
         if state.bmin[2] < state.ocean_z:
             raise ValueError(
                 f"the cloud's box starts below the floor (z = "
@@ -899,7 +969,7 @@ class PathTracer:
             shadow_roulette=shadow_roulette, weight_roulette=weight_roulette,
             aim=aim, sun_roulette=sun_roulette, seed=seed, steps=steps,
             walk=walk, sea_range_m=sea_range_m,
-            air_unshadowed=air_unshadowed)
+            air_unshadowed=air_unshadowed, z_levels=z_levels)
         ints = params.view(np.uint32)
         sea = bool(state.ocean_enabled)
         haze_tex = self._dummy_3d
@@ -933,6 +1003,9 @@ class PathTracer:
             {"binding": 7, "resource": self._dummy_3d.create_view()},
             {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
                                         ).create_view()},
+            {"binding": 9, "resource": (self._level_z_tex
+                                        or self._dummy_table).create_view()},
+            {"binding": 10, "resource": self._dummy_table.create_view()},
         ])
 
         def whole(buf, size):

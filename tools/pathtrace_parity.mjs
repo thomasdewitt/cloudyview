@@ -49,8 +49,8 @@ async (input) => {
   let ocean = null;
   const out = {};
   for (const c of input.cases) {
-    const tracer = await PT.PathTracer.create(device, sources,
-                                              { periodic: c.periodic });
+    const tracer = await PT.PathTracer.create(
+      device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels });
     const [nx, ny, nz] = c.shape;
     const vol = device.createTexture({
       size: [nz, ny, nx], dimension: "3d", format: "r16float",

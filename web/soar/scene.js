@@ -20,6 +20,8 @@ import {
   guardAllocation, volumeFits, retireAfterSubmittedWork,
 } from "./gpu.js";
 import * as K from "./constants.js";
+import { checkBox, evenLevels, heightTable, heightTableDummy,
+         heightTableTexture, stepVoxel, uneven } from "./levels.js";
 import { worldToRelative } from "./camera.js";
 import { fromHalf, HAS_F16, toHalf } from "./half.js";
 
@@ -504,9 +506,21 @@ function cityStartCamera(bmin, bmax) {
 }
 
 export class Scene {
+  /**
+   * `parts.zLevels`: the heights (m) of the outer level's levels, ascending,
+   * with bmin.z and bmax.z half a layer beyond the outermost (levels.js);
+   * null where they are not known, and the levels are then taken as even
+   * in the box. A nest (attachNest) carries its own.
+   */
   constructor(device, parts) {
     this.device = device;
+    this.zLevels = null;
     Object.assign(this, parts);
+    if (this.zLevels != null) {
+      this.zLevels = checkBox(this.zLevels, this.bmin[2], this.bmax[2],
+                              this.shape[2]);
+    }
+    this._levelTables = null;
   }
 
   /**
@@ -522,7 +536,49 @@ export class Scene {
   get nested() { return Boolean(this._nest); }
   get nestBmin() { return this._nest?.bmin ?? [0, 0, 0]; }
   get nestBmax() { return this._nest?.bmax ?? [0, 0, 0]; }
-  get minVoxelNestM() { return this._nest?.minVoxelM ?? this.minVoxelM; }
+
+  /** Whether a level's heights are uneven, so that the shaders compile
+   *  with the height tables (UNEVEN_LEVELS). */
+  get unevenLevels() {
+    return uneven(this.zLevels) || uneven(this._nest?.zLevels ?? null);
+  }
+
+  /** The voxel the march's steps are sized by (levels.js stepVoxel). */
+  get minVoxelM() {
+    return stepVoxel(this.shape, this.bmin, this.bmax, this.unevenLevels);
+  }
+  get minVoxelNestM() {
+    if (!this._nest) return this.minVoxelM;
+    return stepVoxel(this._nest.shape, this._nest.bmin, this._nest.bmax,
+                     this.unevenLevels);
+  }
+
+  /**
+   * The views bound at uniforms.wgsl's bindings 9 and 10: the height tables
+   * of the outer level and of the nest, where the levels are uneven, and a
+   * stand-in otherwise. A level whose heights are not known gets the table
+   * of even levels filling its box. Built once per nest.
+   */
+  levelTableViews() {
+    const held = this._levelTables;
+    if (!held || held.nest !== this._nest) {
+      if (held) {
+        retireAfterSubmittedWork(this.device, held.outer, held.inner);
+      }
+      const table = (level) => heightTableTexture(this.device, heightTable(
+        level.zLevels ?? evenLevels(level.shape[2], level.bmin[2],
+                                    level.bmax[2])));
+      const on = this.unevenLevels;
+      this._levelTables = {
+        nest: this._nest,
+        outer: on ? table(this) : heightTableDummy(this.device),
+        inner: on && this._nest ? table(this._nest)
+          : heightTableDummy(this.device),
+      };
+    }
+    return [this._levelTables.outer.createView(),
+            this._levelTables.inner.createView()];
+  }
   get nestView() { return (this._nest?.texture ?? this._nestDummy).createView(); }
   /** NetCDF group the nest was read from, null when it came from the root. */
   get nestGroup() { return this._nest?.name || null; }
@@ -580,6 +636,10 @@ export class Scene {
    * coarse field around it, which is what witness does per level.
    */
   attachNest(nest) {
+    if (nest.zLevels != null) {
+      nest = { ...nest, zLevels: checkBox(nest.zLevels, nest.bmin[2],
+                                          nest.bmax[2], nest.shape[2]) };
+    }
     const report = validateNestContainment(
       this.bmin, this.bmax, nest.bmin, nest.bmax,
       voxelSizes(this.shape, this.bmin, this.bmax));
@@ -619,6 +679,8 @@ export class Scene {
   destroy() {
     this.volumeTexture?.destroy();
     this.iceTexture?.destroy();
+    this._levelTables?.outer.destroy();
+    this._levelTables?.inner.destroy();
     this._nest?.texture?.destroy();
     this._nestDummy?.destroy();
   }
@@ -749,7 +811,10 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       volumeView: volumeTexture.createView(),
       shape,
       bmin, bmax,
-      minVoxelM: minVoxelSize(shape, bmin, bmax),
+      // The bake's levels' heights, where it wrote them
+      // (tools/prebake_demos.py); a bake without them is drawn on even
+      // levels, as it always has been.
+      zLevels: meta.volume.z_levels ?? null,
       oceanView: surfaceTile.view,
       oceanFifDx: surfaceTile.dx,
       oceanTileExtent: surfaceTile.tileExtent,

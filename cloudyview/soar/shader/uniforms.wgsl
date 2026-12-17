@@ -22,8 +22,13 @@
 //                                   stencil with the distance-sized one
 //                                   (volume.wgsl sigma_gradient); without it
 //                                   the distance-sized one alone
+//     const UNEVEN_LEVELS: bool     a level's heights are uneven: heights
+//                                   become data coordinates through its
+//                                   height table (bindings 9 and 10;
+//                                   volume.wgsl level_coord_z), not along
+//                                   a straight line through the box
 //
-// An eighth switch, CITY (the surface under the clouds is the night city, not
+// A ninth switch, CITY (the surface under the clouds is the night city, not
 // the sea), comes with the surface: city/layout.wgsl declares it true and
 // the stand-in city/absent.wgsl declares it false.
 //
@@ -33,7 +38,8 @@
 // Conventions:
 // - World space is absolute metres, +x east, +y north, +z up.
 // - The volume's box is cell-edge aligned (half a cell beyond the outermost
-//   cell centres).
+//   cell centres). Along z a cell is a level's layer, half-way to its
+//   neighbours, and the levels may be unevenly spaced (UNEVEN_LEVELS).
 // - The field is extinction sigma (m^-1); tau is optical depth; radiance is
 //   linear RGB until tone_map.
 // - The field of view is horizontal; pixel row 0 is the top of the image.
@@ -218,43 +224,13 @@ struct Uniforms {
 // 1x1x1 zero texture when the field has no ice variable. Read only in
 // ice-detection mode (u.ice_mode).
 @group(0) @binding(8) var ice_frac: texture_3d<f32>;
-
-// THE A/B BRANCH (ab-fitted-lighting): the illumination of the cloud, in
-// place of the tuned lighting's terms. A cloud sample emits, evenly in all
-// directions, the light there: the sun's scalar flux and the sky's. They
-// come from the light cache's blue and alpha, which the bake fills from a
-// few rays' optical depths through a small network (fit_illumination in
-// clouds.wgsl; benchmarking/2026-11-28-full-monte-carlo/tiers_fit.py fits
-// it and says what the tiers are), or from the offline cache (fit_mc). The
-// camera ray's extinction is view_scale of the field's: the
-// similarity-scaled cloud, in which even scattering is the right picture.
-const FIT_RAYS: u32 = 12u;
-struct FitLighting {
-    // x: the lighting. 0, the tuned one; 1, the illumination the device
-    // bakes; 2, the offline cache. y: the sun's light is on. z: the sky's
-    // is. w: the tier the bake fits with (0: the bake leaves it out).
-    flags: vec4<f32>,
-    // x: a gain on the light. y: view_scale. z: the open sky's scalar flux
-    // in units of the sun's irradiance (the network gives the sky's light
-    // as a share of it). w is spare.
-    params: vec4<f32>,
-    // xyz: a position's fraction of the box, times this, is its coordinate
-    // in fit_mc. w is spare.
-    mc: vec4<f32>,
-    // The tier's rays. x: 0, no ray in this slot; 1, yzw are the ray's
-    // components along the sun's direction and the two axes across it
-    // (fit_ray_direction); 2, yzw are a world direction. Slot 0 is always
-    // the ray toward the sun.
-    rays: array<vec4<f32>, 12>,
-    // The network's weights, in the order tiers_fit.py's packed() gives.
-    net: array<vec4<f32>, 129>,
-};
-@group(0) @binding(9) var<uniform> fit: FitLighting;
-// The offline cache: a forward Monte Carlo tally of the field for one sun
-// (benchmarking/2026-11-28-full-monte-carlo/offline_cache.py), stored like
-// the field. r: the sun's scalar flux without its direct beam. g: the
-// sky's. A 1-texel stand-in where the scene has none.
-@group(0) @binding(10) var fit_mc: texture_3d<f32>;
+// The heights of the levels, where they are uneven: the outer level's
+// height table and the nest's (cloudyview/levels.py height_table says what
+// they hold; volume.wgsl level_coord_z reads them). rgba32float, read with
+// textureLoad. Always bound: 1x1 stand-ins, never read, without
+// UNEVEN_LEVELS.
+@group(0) @binding(9) var level_z: texture_2d<f32>;
+@group(0) @binding(10) var nest_level_z: texture_2d<f32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;

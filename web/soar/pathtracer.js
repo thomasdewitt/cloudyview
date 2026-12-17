@@ -32,6 +32,8 @@ import { BrickBuilder, BRICKS_FILE, assembleBricks, brickDims } from "./bricks.j
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { loadShaders, specializeShader } from "./shader.js";
 import { packUniforms } from "./uniforms.js";
+import { brickHeights, checkBox, heightTable, heightTableDummy,
+         heightTableTexture, thinnest, uneven } from "./levels.js";
 import { UNIFORM_NBYTES } from "./constants.js";
 
 // pathtracer.py's constants, pinned to them by test.
@@ -69,61 +71,8 @@ export const PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1";
 // browser or an OS lets one command buffer take before it gives up on the
 // device.
 export const BUDGET_S = 0.1;
-// levels.EVEN_TOLERANCE: layers whose thicknesses agree this closely are
-// taken as even.
-export const EVEN_TOLERANCE = 1e-3;
-
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
-
-/** levels.layer_edges: the edges of the layers around ascending level
- *  heights `z`, inside a box from `bottom` to `top`. */
-export function layerEdges(z, bottom, top) {
-  const edges = [bottom];
-  for (let k = 1; k < z.length; k++) edges.push(0.5 * (z[k] + z[k - 1]));
-  edges.push(top);
-  for (let k = 1; k < edges.length; k++) {
-    if (!(edges[k] - edges[k - 1] > 0)) {
-      throw new Error("the levels must ascend, inside the box they are in");
-    }
-  }
-  return edges;
-}
-
-/**
- * Throw unless the levels at heights `zLevels` (m), each the layer between
- * the midpoints to its neighbours in a box from `bottom` to `top`, are
- * evenly spaced: the field is read as a regular grid, and an uneven layer
- * would put cloud at the wrong height. The rule is cloudyview.levels' (the
- * layers' thicknesses within EVEN_TOLERANCE of their mean), so a field
- * behold renders as it is, this renders as it is.
- */
-export function requireEvenLevels(zLevels, bottom, top) {
-  if (!zLevels || typeof zLevels.length !== "number") {
-    throw new Error(
-      "the path tracer needs the heights of the field's levels (zLevels) to " +
-      "check that they are evenly spaced: it reads the field as a regular " +
-      "grid, and uneven levels would put cloud at the wrong height.");
-  }
-  const edges = layerEdges(zLevels, bottom, top);
-  let lo = Infinity;
-  let hi = -Infinity;
-  let sum = 0;
-  for (let k = 1; k < edges.length; k++) {
-    const t = edges[k] - edges[k - 1];
-    lo = Math.min(lo, t);
-    hi = Math.max(hi, t);
-    sum += t;
-  }
-  const mean = sum / (edges.length - 1);
-  if (hi - lo > EVEN_TOLERANCE * mean) {
-    throw new Error(
-      "the field's levels are not evenly spaced in its box (layers from " +
-      `${lo.toPrecision(4)} to ${hi.toPrecision(4)} m thick), and the path ` +
-      "tracer reads the field as a regular grid. Average the layers onto " +
-      "even cells first (cloudyview.levels).");
-  }
-}
 
 /**
  * The phase tables the field reads, under transport.wgsl's directory, from a
@@ -184,6 +133,27 @@ export async function loadPhasePackage(url) {
 }
 
 /**
+ * The bricks' sizes and the lengths that follow from them, as the shader
+ * takes them: { brickSize, nudge, guideStep }, metres. The twin of
+ * pathtracer.brick_geometry: `zLevels` the levels' heights where they are
+ * uneven (UNEVEN_LEVELS), null where they are even.
+ */
+export function brickGeometry(shape, bmin, bmax, brick, zLevels = null) {
+  const voxel = [0, 1, 2].map((k) => (bmax[k] - bmin[k]) / shape[k]);
+  const brickSize = voxel.map((v) => v * brick);
+  let leastBrick = Math.min(...brickSize);
+  let leastVoxel = Math.min(...voxel);
+  if (zLevels != null) {
+    const count = brickDims(shape, brick)[2];
+    leastBrick = Math.min(brickSize[0], brickSize[1],
+                          ...brickHeights(zLevels, brick, count));
+    leastVoxel = Math.min(voxel[0], voxel[1], thinnest(zLevels));
+  }
+  return { brickSize, nudge: 1e-3 * leastBrick,
+           guideStep: GUIDE_STEP_VOXELS * leastVoxel };
+}
+
+/**
  * The shader's PathParams for one render, but for the per-round tickets and
  * sample_base: { params: Float32Array, scale }. The twin of
  * pathtracer.path_params, argument for argument (camelCase); `air` is
@@ -193,7 +163,7 @@ export function pathParams({
   shape, bmin, bmax, brick, renderSize, fov, liquidCoalbedo, iceCoalbedo,
   peakShare, sea, windSpeed, air, sunIrradiance, escapeRadiance,
   sunHalfAngleDeg, shadowRoulette, weightRoulette, aim, sunRoulette, seed,
-  steps, walk, seaRangeM, airUnshadowed,
+  steps, walk, seaRangeM, airUnshadowed, zLevels = null,
 }) {
   const sun = Array.from(sunIrradiance);
   const escape = Array.from(escapeRadiance);
@@ -209,8 +179,8 @@ export function pathParams({
   if (!(sunRoulette >= 0)) {
     throw new Error(`sunRoulette is 0 or more; got ${sunRoulette}`);
   }
-  const voxel = [0, 1, 2].map((k) => (bmax[k] - bmin[k]) / shape[k]);
-  const brickSize = voxel.map((v) => v * brick);
+  const { brickSize, nudge, guideStep } = brickGeometry(shape, bmin, bmax,
+                                                         brick, zLevels);
   const [w, h] = renderSize;
   const liquid = Array.from(liquidCoalbedo);
   const ice = iceCoalbedo ? Array.from(iceCoalbedo) : liquid;
@@ -227,7 +197,7 @@ export function pathParams({
   ints[19] = seed;
   ints[20] = w;
   ints[21] = h;
-  params[22] = 1e-3 * Math.min(...brickSize);
+  params[22] = nudge;
   params[23] = weightRoulette;
   params[25] = seaRangeM ?? DEFAULT_SEA_RANGE_M;
   params[26] = aim;
@@ -235,7 +205,7 @@ export function pathParams({
   params[28] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) * peakShare;
   ints[29] = walk;
   params[30] = sunRoulette;
-  params[31] = GUIDE_STEP_VOXELS * Math.min(...voxel);
+  params[31] = guideStep;
   if (sea) {
     const [lo, hi] = WIND_RANGE_M_S;
     if (!(windSpeed >= lo && windSpeed <= hi)) {
@@ -254,6 +224,7 @@ export function pathParams({
   params[48] = air.haze_g;
   params[49] = air.haze_field ? 1.0 : 0.0;
   params[50] = airUnshadowed ? 1.0 : 0.0;
+  ints[51] = brick;
   return { params, scale };
 }
 
@@ -283,18 +254,22 @@ export class PathTracer {
    * storage limits: a large film or lane buffer is over the default 128 MB
    * binding). `sources` is loadTracerSources'. `periodic`: the field
    * repeats along x and y, and every scene traced must say the same.
+   * `unevenLevels`: the field's levels are unevenly spaced (levels.js), and
+   * every field set must say the same.
    */
-  static async create(device, sources, { periodic }) {
+  static async create(device, sources, { periodic, unevenLevels = false }) {
     const t = new PathTracer();
     t.device = device;
     t.periodic = Boolean(periodic);
+    t.unevenLevels = Boolean(unevenLevels);
     const d = device;
     t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic });
     const module = d.createShaderModule({
       label: "pathtrace",
       code: specializeShader(sources.tracer, { periodic: t.periodic,
                                                nested: false,
-                                               lightCache: false }),
+                                               lightCache: false,
+                                               unevenLevels: t.unevenLevels }),
     });
     const vis = GPUShaderStage.COMPUTE;
     const tex3d = { sampleType: "float", viewDimension: "3d" };
@@ -314,6 +289,10 @@ export class PathTracer {
         { binding: 6, visibility: vis, sampler: { type: "filtering" } },
         { binding: 7, visibility: vis, texture: tex3d },
         { binding: 8, visibility: vis, texture: tex3d },
+        { binding: 9, visibility: vis,
+          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
+        { binding: 10, visibility: vis,
+          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
       ],
     });
     const emptyLayout = d.createBindGroupLayout({ entries: [] });
@@ -383,22 +362,35 @@ export class PathTracer {
   /**
    * The field: `volumeView` its r16float texture (stored (nz, ny, nx), as
    * soar holds it), `shape` [nx, ny, nz], `zLevels` the heights of its
-   * levels (requireEvenLevels), `iceView` its ice fraction (r8unorm) or
-   * null, and `brick` the voxels a side of the majorant grid's bricks.
-   * The majorants are built here, on the GPU.
+   * levels, each read at its own (levels.js), `iceView` its ice fraction
+   * (r8unorm) or null, and `brick` the voxels a side of the majorant grid's
+   * bricks. The majorants are built here, on the GPU.
    */
   setField({ volumeView, shape, zLevels, iceView = null, brick = 4 }) {
     if (!zLevels || zLevels.length !== shape[2]) {
       throw new Error(`the field has ${shape[2]} levels and ` +
                       `${zLevels?.length ?? "no"} heights (zLevels) were given`);
     }
+    const isUneven = uneven(zLevels);
+    if (isUneven !== this.unevenLevels) {
+      throw new Error(`the field's levels are ${isUneven ? "uneven" : "even"} ` +
+                      `and this PathTracer was made with unevenLevels ` +
+                      `${this.unevenLevels}`);
+    }
     const maj = this.bricks.build(volumeView, shape, brick);
-    if (this.field) retireAfterSubmittedWork(this.device, this.field.majorants);
-    if (this.guide) retireAfterSubmittedWork(this.device, this.guide.buffer);
+    const d = this.device;
+    if (this.field) {
+      retireAfterSubmittedWork(d, this.field.majorants, this.field.levelZ);
+    }
+    if (this.guide) retireAfterSubmittedWork(d, this.guide.buffer);
     this.guide = null;
     this.field = { volumeView, shape: [...shape], zLevels: [...zLevels],
                    iceView, brick,
-                   brickDims: brickDims(shape, brick), majorants: maj };
+                   brickDims: brickDims(shape, brick), majorants: maj,
+                   levelZ: isUneven
+                     ? heightTableTexture(d, heightTable(zLevels),
+                                          "pathtrace-level-z")
+                     : heightTableDummy(d) };
   }
 
   /** The sea's wave tile (soar's scene.oceanView), for scenes with the sea. */
@@ -472,6 +464,8 @@ export class PathTracer {
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: this.dummy3d.createView() },
         { binding: 8, resource: f.iceView ?? this.dummy3d.createView() },
+        { binding: 9, resource: f.levelZ.createView() },
+        { binding: 10, resource: f.levelZ.createView() },
       ],
     });
   }
@@ -572,7 +566,7 @@ export class PathTracer {
       throw new Error(`spp is a whole number, 1 or more; got ${spp}`);
     }
     const f = this.field;
-    requireEvenLevels(f.zLevels, state.bmin[2], state.bmax[2]);
+    checkBox(f.zLevels, state.bmin[2], state.bmax[2], f.shape[2]);
     const hasIce = f.iceView !== null;
     const meta = this.phase.pkg.meta;
     const [w, h] = view.renderSize;
@@ -590,6 +584,7 @@ export class PathTracer {
       peakShare: this.phase.peakShare, sea, windSpeed, air, sunIrradiance,
       escapeRadiance, sunHalfAngleDeg, shadowRoulette, weightRoulette, aim,
       sunRoulette, seed, steps, walk, seaRangeM, airUnshadowed,
+      zLevels: this.unevenLevels ? f.zLevels : null,
     });
     const ints = new Uint32Array(params.buffer);
     const lanes = Math.min(Math.max(lanesWanted, WORKGROUP), 65535 * WORKGROUP);
@@ -814,7 +809,8 @@ export class PathTracer {
   }
 
   destroy() {
-    const live = [this.field?.majorants, this.guide?.buffer, this.uniformBuf,
+    const live = [this.field?.majorants, this.field?.levelZ,
+                  this.guide?.buffer, this.uniformBuf,
                   this.paramsBuf, this.dummy3d, this.dummy2d, this.dummyBuf,
                   ...(this.phase ? this.phase.buffers.values() : [])];
     retireAfterSubmittedWork(this.device, ...live);

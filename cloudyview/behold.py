@@ -30,7 +30,7 @@ from typing import Callable, Optional, Tuple, Union
 
 import numpy as np
 
-from . import levels, optical_depth, scattering
+from . import optical_depth, scattering
 from .atmosphere import Air
 from .camera import Camera
 from .cli import (
@@ -64,9 +64,10 @@ DEFAULT_RELATIVE_HUMIDITY = 0.8
 DEFAULT_WIND_SPEED = 5.0
 
 
-def _even_cloud(field: CloudField, level, humidity):
-    """The cloud on evenly spaced cells: its extinction, the ice's share of it
-    (None where it is all liquid), and the humidity, a number or a field."""
+def _cloud(field: CloudField, level, humidity):
+    """The cloud on the field's own levels, cropped as `level` is: its
+    extinction, the ice's share of it (None where it is all liquid), and the
+    humidity, a number or a field."""
     z = np.asarray(field.z)
     inside = np.nonzero((z > level.bmin[2]) & (z < level.bmax[2]))[0]
     band = slice(inside[0], inside[-1] + 1)
@@ -74,21 +75,19 @@ def _even_cloud(field: CloudField, level, humidity):
         raise RuntimeError(
             f"the extinction has {level.sigma.shape[2]} levels and the field "
             f"{inside.size} inside its box")
-    weights = levels.even_weights(levels.layer_edges(
-        z[band], level.bmin[2], level.bmax[2]))
-    sigma = levels.to_even(level.sigma, weights)
+    sigma = level.sigma
     if np.ndim(humidity):
         humidity = np.asarray(humidity)
         if humidity.shape != field.shape:
             raise ValueError(f"relative_humidity has the field's shape "
                              f"{field.shape}; got {humidity.shape}")
-        humidity = levels.to_even(humidity[..., band], weights)
+        humidity = np.ascontiguousarray(humidity[..., band])
     if field.iwc is None:
         return sigma, None, humidity
     share = np.zeros(sigma.shape, np.float32)
     for xs in _x_slabs(sigma.shape):
-        liquid = levels.to_even(optical_depth.compute_extinction_field(
-            field.lwc[xs, :, band], z[band], re=RE_LIQUID_UM), weights)
+        liquid = optical_depth.compute_extinction_field(
+            field.lwc[xs, :, band], z[band], re=RE_LIQUID_UM)
         np.divide(sigma[xs] - liquid, sigma[xs], out=share[xs],
                   where=sigma[xs] > 0, casting="same_kind")
     np.clip(share, 0.0, 1.0, out=share)
@@ -172,10 +171,10 @@ def behold(
     spp, (width, height) = int(spp), (int(n) for n in size)
 
     level = _field_level(field, "single", verbose=verbose)
-    sigma, share, humidity = _even_cloud(field, level, relative_humidity)
+    sigma, share, humidity = _cloud(field, level, relative_humidity)
     air = Air(haze_dry=haze, relative_humidity=humidity)
 
-    tracer = PathTracer(periodic=periodic)
+    tracer = PathTracer(periodic=periodic, uneven_levels=level.uneven)
     tracer.upload_volume(sigma, ice_fraction=share)
     tracer.set_phase(
         scattering.liquid(),
@@ -194,7 +193,8 @@ def behold(
     state = SceneState(bmin=[float(v) for v in level.bmin],
                        bmax=[float(v) for v in level.bmax],
                        dt_view=step, dt_light=step, periodic=periodic,
-                       ocean_enabled=ocean, **sea)
+                       ocean_enabled=ocean,
+                       z_levels=[float(v) for v in level.z], **sea)
     position = camera_world_origin(camera.position, level.bmin, level.bmax)
     view = ViewState(
         camera_position=[float(v) for v in position], azimuth=camera.azimuth,

@@ -13,7 +13,10 @@ fn ice_fraction_at(p: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     let tex_dims = vec3<f32>(textureDimensions(ice_frac, 0));
     let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    let data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    var data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    if (UNEVEN_LEVELS) {
+        data_g.z = level_frac_z(q.z) * dims.z - 0.5;
+    }
     let tex_coord = vec3<f32>(
         data_g.z + 0.5,
         data_g.y + 0.5,

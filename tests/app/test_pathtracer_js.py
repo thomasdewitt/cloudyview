@@ -4,9 +4,9 @@ The browser's path tracer runs the same shader as the Python host; what can
 drift is what each host hands it. So this holds, byte for byte, the
 parameter block (pathParams against path_params), the phase tables
 (phaseBuffer from a phase package against phase_buffer) and the constants
-the two share. It also holds the check that refuses a field with uneven
-levels. No GPU, no browser: test_pathtrace_browser.py runs the two side by
-side. Skips without node.
+the two share, with even levels and with uneven (whose height table
+test_levels_js.py holds). No GPU, no browser: test_pathtrace_browser.py
+runs the two side by side. Skips without node.
 """
 
 import base64
@@ -92,6 +92,12 @@ CASES = [
              "aim": 0.25, "sea_range_m": 5e4, "air_unshadowed": True,
              "sun_half_angle_deg": 0.5, "shadow_roulette": 0.0,
              "weight_roulette": 0.05}),
+    # Uneven levels: the bricks' heights differ, and the nudge and the
+    # guide's step follow the thinnest brick and layer.
+    ("uneven", {"z_levels": (35.0 + np.cumsum(
+        np.r_[10.0, 20.0 * 1.06 ** np.arange(39)])).tolist()}),
+    ("uneven_odd", {"shape": (23, 19, 30), "brick": 3, "z_levels": (
+        500.0 + np.cumsum(np.r_[3.0, np.linspace(6.0, 400.0, 29)])).tolist()}),
 ]
 
 BASE = dict(shape=(64, 48, 40), bmin=(-3200.0, -2400.0, 35.0),
@@ -102,7 +108,8 @@ BASE = dict(shape=(64, 48, 40), bmin=(-3200.0, -2400.0, 35.0),
             escape_radiance=(0.0, 0.0, 0.0),
             sun_half_angle_deg=pt.SUN_HALF_ANGLE_DEG, shadow_roulette=0.1,
             weight_roulette=0.1, aim=0.0, sun_roulette=0.3, seed=0,
-            steps=64, walk=4, sea_range_m=None, air_unshadowed=False)
+            steps=64, walk=4, sea_range_m=None, air_unshadowed=False,
+            z_levels=None)
 
 
 def case_arguments(extra):
@@ -121,7 +128,8 @@ CAMEL = {"render_size": "renderSize", "liquid_coalbedo": "liquidCoalbedo",
          "sun_half_angle_deg": "sunHalfAngleDeg",
          "shadow_roulette": "shadowRoulette",
          "weight_roulette": "weightRoulette", "sun_roulette": "sunRoulette",
-         "sea_range_m": "seaRangeM", "air_unshadowed": "airUnshadowed"}
+         "sea_range_m": "seaRangeM", "air_unshadowed": "airUnshadowed",
+         "z_levels": "zLevels"}
 
 
 def test_the_parameter_block_is_pythons():
@@ -179,67 +187,6 @@ def test_the_phase_buffer_is_pythons(ice, rests):
         liquid.without_peak(share) if rests else None,
         crystals.without_peak(share) if ice and rests else None])
     assert base64.b64decode(got) == want.tobytes()
-
-
-def level_sets():
-    """Level heights and boxes on both sides of levels.EVEN_TOLERANCE, and
-    a few that are no levels at all."""
-    rng = np.random.default_rng(5)
-    out = []
-    for k in range(300):
-        n = int(rng.integers(2, 40))
-        dz = float(rng.uniform(5.0, 200.0))
-        bottom = float(rng.uniform(-100.0, 3000.0))
-        z = bottom + (np.arange(n) + 0.5) * dz
-        z += rng.normal(0.0, dz * 10 ** rng.uniform(-6, -2), n)
-        top = bottom + n * dz
-        if k % 7 == 0:
-            bottom = float(z[0] - rng.uniform(0.0, dz))   # off its cell
-        out.append((z.tolist(), bottom, top))
-    out.append(([525.0, 575.0, 625.0, 675.0], 500.0, 700.0))
-    out.append(([float(np.float32(v)) for v in (525.1, 575.1, 625.1, 675.1)],
-                500.1, 700.1))
-    out.append(([500.0, 550.0, 600.0, 650.0], 500.0, 700.0))  # half a cell off
-    out.append(([575.0, 525.0, 625.0, 675.0], 500.0, 700.0))  # not ascending
-    out.append(([525.0, 575.0, 625.0, 675.0], 600.0, 700.0))  # outside its box
-    return out
-
-
-def test_uneven_levels_are_refused_as_levels_refuses_them():
-    from cloudyview import levels
-    cases = level_sets()
-    got = run_node("""
-        const out = INPUT.map(([z, bottom, top]) => {
-          try { PT.requireEvenLevels(z, bottom, top); return "even"; }
-          catch (e) { return e.message; }
-        });
-        console.log(JSON.stringify(out));
-    """, cases)
-    verdicts = []
-    for (z, bottom, top), theirs in zip(cases, got):
-        try:
-            even = levels.even_weights(
-                levels.layer_edges(z, bottom, top)) is None
-            want = "even" if even else "not evenly spaced"
-        except ValueError:
-            want = "must ascend"
-        assert want in theirs, (z, bottom, top, theirs)
-        verdicts.append(want)
-    # Both verdicts are tried, many times each.
-    assert verdicts.count("even") > 50
-    assert verdicts.count("not evenly spaced") > 50
-
-
-def test_levels_are_required():
-    from cloudyview import levels
-    got = run_node("""
-        let message = "ok";
-        try { PT.requireEvenLevels(null, 0, 1); }
-        catch (e) { message = e.message; }
-        console.log(JSON.stringify([message, PT.EVEN_TOLERANCE]));
-    """, None)
-    assert "zLevels" in got[0]
-    assert got[1] == levels.EVEN_TOLERANCE
 
 
 def test_the_shipped_phase_package_is_the_tables():
