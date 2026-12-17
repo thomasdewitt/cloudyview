@@ -6,18 +6,22 @@ three views a demo: the opening, under the cloud looking 2 degrees down
 ("down30"); at 100 degrees the last two hold the horizon, where the march
 is dearest.
 
-A tier is a render scale (the picture marched at that share of the
-window's side), rays a pixel (sub: 1 or 2, so 1 or 4), the step and the
-ray on from the sea (in voxels, on = ON x step), the near march toward the
-sun, and the grid's divisor (one process per divisor: --divisor).
+A tier's own settings (TIERS) are a render scale (the picture marched at
+that share of the window's side), rays a pixel (sub: 1 or 2, so 1 or 4),
+the step and the ray on from the sea (in voxels, on = ON x step), and
+which grid of the optical depth toward the sun it takes: "fit", the grid
+at full resolution where that fits (FULL_GRID_MAX_BYTES), else at half
+with the near march NEAR_IF_HALF; or a divisor of its own. What the field
+decides is kept apart (grid_for), so that a menu can say which grid is in
+use. --divisor overrides it, to time a tier on another grid.
 
-The settings are timed in turn, round after round (--rounds, after --warm
-renders of each), so that any drift of the card's clock over the run falls
-on all of them alike; the card's clock, power and temperature are logged
-each round. Each render's time is MarchResult.seconds, which includes
+One tier a process (several settings in one process were slower than each
+alone, 2026-12-17); its views in turn, each --warm renders then --repeats
+timed; the card's clock, power and temperature logged before each view
+and at the end. Each render's time is MarchResult.seconds, which includes
 reading the picture back. The caller arranges a quiet card.
 
-    tier_times.py --demo utah-convection --divisor 2 --out DIR
+    tier_times.py --demo utah-convection --tier high --out DIR
 """
 
 import argparse
@@ -39,20 +43,30 @@ from cloudyview.soar.lightbake import (BakedLight, FieldOnDevice,  # noqa: E402
 from cloudyview.soar.lightmarch import LightMarcher            # noqa: E402
 
 WIND = 5.0
-# name: render scale, sub, step (voxels), ray on over the step, near march.
+# name: render scale, sub, step (voxels), ray on over the step, grid ("fit"
+# or a divisor).
 TIERS = {
-    "still": (1.0, 2, 0.5, 1.0, 0.0),
-    "still, near 16": (1.0, 2, 0.5, 1.0, 16.0),
-    "high": (1.0, 1, 0.5, 4.0, 0.0),
-    "high, step 1": (1.0, 1, 1.0, 4.0, 0.0),
-    "0.7, step 1": (0.7, 1, 1.0, 4.0, 0.0),
-    "0.5, step 1": (0.5, 1, 1.0, 4.0, 0.0),
-    "0.5, step 1.5": (0.5, 1, 1.5, 4.0, 0.0),
-    "0.35, step 1.5": (0.35, 1, 1.5, 4.0, 0.0),
-    "0.25, step 1.5": (0.25, 1, 1.5, 4.0, 0.0),
-    "0.25, step 2": (0.25, 1, 2.0, 4.0, 0.0),
+    "still": (1.0, 2, 0.5, 1.0, "fit"),
+    "high": (1.0, 1, 0.5, 4.0, "fit"),
+    "medium": (0.7, 1, 1.0, 4.0, "fit"),
+    "low": (0.5, 1, 1.0, 4.0, 2),
+    "minimal": (0.3, 1, 1.5, 4.0, 2),
 }
+# "fit": the grid at full resolution when it is at most this (r16float, a
+# texel a voxel), else at half with this near march for the still alone.
+FULL_GRID_MAX_BYTES = 1 << 30
+NEAR_IF_HALF = {"still": 16.0}
 VIEWS = ("opening", "under", "down30")
+
+
+def grid_for(tier, shape):
+    """What the field decides for `tier`: (divisor, near march)."""
+    grid = TIERS[tier][4]
+    if grid != "fit":
+        return grid, 0.0
+    if 2 * int(np.prod(shape)) <= FULL_GRID_MAX_BYTES:
+        return 1, 0.0
+    return 2, NEAR_IF_HALF.get(tier, 0.0)
 
 
 def card():
@@ -68,7 +82,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--demo", required=True)
-    ap.add_argument("--divisor", type=int, choices=(1, 2), required=True)
+    ap.add_argument("--tier", choices=list(TIERS), required=True)
+    ap.add_argument("--divisor", type=int, choices=(1, 2, 4), default=None,
+                    help="the grid's divisor in place of the tier's own")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--light", type=Path, default=None,
                     help="default: OUT/../steps-DEMO/light.npz")
@@ -77,10 +93,9 @@ def main():
     ap.add_argument("--even", action="store_true")
     ap.add_argument("--size", type=int, nargs=2, default=[1920, 1080])
     ap.add_argument("--fov", type=float, default=100.0)
-    ap.add_argument("--tiers", nargs="*", default=list(TIERS))
     ap.add_argument("--views", nargs="*", default=list(VIEWS))
-    ap.add_argument("--warm", type=int, default=3)
-    ap.add_argument("--rounds", type=int, default=9)
+    ap.add_argument("--warm", type=int, default=10)
+    ap.add_argument("--repeats", type=int, default=15)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     light_path = args.light or (args.out.parent / f"steps-{args.demo}"
@@ -89,14 +104,14 @@ def main():
     sigma, share, bmin, bmax, periodic, spec, _ = sa.load(
         args.demo, args.main / "data" / "demos", even=args.even)
     W, H = args.size
-    views = {}
-    for name in args.views:
-        v = sa.view_of(name, spec, sigma, bmin, bmax, W)
-        for tier in args.tiers:
-            scale = TIERS[tier][0]
-            size = (int(round(W * scale)), int(round(H * scale)))
-            views[name, tier] = dataclasses.replace(
-                v, fov=args.fov, output_size=size, render_size=size)
+    scale, sub, step, on, _ = TIERS[args.tier]
+    divisor, near = grid_for(args.tier, sigma.shape)
+    if args.divisor is not None:
+        divisor = args.divisor
+    size = (int(round(W * scale)), int(round(H * scale)))
+    views = {name: dataclasses.replace(
+        sa.view_of(name, spec, sigma, bmin, bmax, W), fov=args.fov,
+        output_size=size, render_size=size) for name in args.views}
     field = FieldOnDevice(sigma, bmin=bmin, bmax=bmax, periodic=periodic,
                           ice_fraction=share)
     del sigma
@@ -104,45 +119,37 @@ def main():
     light = BakedLight.load(light_path)
     m = LightMarcher(baker, light, liquid=scattering.liquid(),
                      ice=None if share is None else scattering.ice(),
-                     tau_divisor=args.divisor)
+                     tau_divisor=divisor)
 
-    def render(name, tier, seed):
-        _, sub, step, on, near = TIERS[tier]
-        return m.render(views[name, tier], sub=sub, step_voxels=step,
+    def render(name, seed):
+        return m.render(views[name], sub=sub, step_voxels=step,
                         on_step_voxels=on * step, near_voxels=near,
                         seed=seed, wind_speed=WIND).seconds
 
-    keys = list(views)
-    for k in keys:
-        for s in range(args.warm):
-            render(*k, s)
-    times = {k: [] for k in keys}
-    log = []
+    times, log = {}, []
     t0 = time.perf_counter()
-    for r in range(args.rounds):
+    for name in args.views:
         log.append([time.perf_counter() - t0] + card())
-        for k in keys:
-            times[k].append(render(*k, 100 + r) * 1e3)
+        for s in range(args.warm):
+            render(name, s)
+        times[name] = [render(name, 100 + k) * 1e3
+                       for k in range(args.repeats)]
     log.append([time.perf_counter() - t0] + card())
-    out = {"demo": args.demo, "divisor": args.divisor, "size": [W, H],
-           "fov": args.fov, "light": str(light_path),
-           "card (s, MHz, W, C)": log, "tiers": {t: TIERS[t]
-                                                 for t in args.tiers},
-           "ms": {f"{name} | {tier}": [float(np.median(v)),
-                                       float(np.quantile(v, 0.25)),
-                                       float(np.quantile(v, 0.75))]
-                  for (name, tier), v in times.items()}}
-    path = args.out / f"tier_times_{args.demo}_d{args.divisor}.json"
+    out = {"demo": args.demo, "tier": args.tier, "settings": TIERS[args.tier],
+           "divisor": divisor, "near": near, "render_size": list(size),
+           "window": [W, H], "fov": args.fov, "light": str(light_path),
+           "card (s, MHz, W, C)": log,
+           "ms": {name: [float(np.median(v)), float(np.quantile(v, 0.25)),
+                         float(np.quantile(v, 0.75))]
+                  for name, v in times.items()}}
+    path = args.out / f"tier_{args.demo}_{args.tier}_d{divisor}.json"
     path.write_text(json.dumps(out, indent=1))
     clocks = np.array(log)[:, 1]
-    print(f"{args.demo}, divisor {args.divisor}, {W} x {H} at {args.fov:g} "
-          f"degrees; SM clock {clocks.min():.0f} to {clocks.max():.0f} MHz",
+    print(f"{args.demo} {args.tier}: {size[0]} x {size[1]} of {W} x {H} at "
+          f"{args.fov:g} degrees, divisor {divisor}, near {near:g}; "
+          + "  ".join(f"{n} {np.median(v):7.1f}" for n, v in times.items())
+          + f" ms; SM clock {clocks.min():.0f} to {clocks.max():.0f} MHz",
           flush=True)
-    for tier in args.tiers:
-        print(f"  {tier:16s} " + "  ".join(
-            f"{name} {np.median(times[name, tier]):7.1f}"
-            for name in args.views) + "  ms", flush=True)
-    print(f"  saved {path}", flush=True)
 
 
 if __name__ == "__main__":
