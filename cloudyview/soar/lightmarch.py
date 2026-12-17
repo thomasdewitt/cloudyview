@@ -25,7 +25,8 @@ import numpy as np
 from .. import levels, scattering
 from . import shader
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
-                        LightBaker, describe_phase, require_normalised)
+                        LightBaker, describe_phase, require_normalised,
+                        sun_direction)
 from .pathtracer import COX_MUNK, WIND_RANGE_M_S, phase_buffer
 from .uniforms import ViewState
 
@@ -51,6 +52,14 @@ AIR_DTAU = 0.05
 AIR_DZ = 250.0
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
+# The furthest render marches toward the sun from each point (direct_tau,
+# or near_voxels), in voxels (the smallest side, or the thinnest level).
+# A thread marches that far from every point of its view ray, so its time
+# grows with both and no tiling of the picture bounds it. Stratified's
+# march all the way (a 4.5 degree sun over 7.9 km of a tiled field, 3,800
+# voxels) ran for seconds a thread and lost the device twice (NVRM Xid 109,
+# CTX SWITCH TIMEOUT, 2026-12-17); Utah's (690) ran at 1920 x 963 on 12-16.
+SUN_MARCH_MAX_VOXELS = 2000
 # The loops the shader counts when they reach their caps (lm_capped).
 CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
           "the air", "lm_ray's along the view ray", "lm_up_fill's through "
@@ -654,6 +663,26 @@ class LightMarcher:
             raise RuntimeError(f"{what}: loops reached their caps ("
                                + "; ".join(hit) + "); the result is void")
 
+    def sun_path_voxels(self) -> float:
+        """The longest path toward the sun through the field, in voxels (the
+        smallest side, or the thinnest level): through the box's height at
+        the sun's elevation in a tiled field, up to the furthest a ray there
+        goes (PERIODIC_MAX_RANGE_M); otherwise the longest chord of the box
+        along the sun's direction."""
+        f = self.field
+        ext = np.asarray(f.bmax, np.float64) - np.asarray(f.bmin, np.float64)
+        d = np.abs(sun_direction(self.light.sun_azimuth,
+                                 self.light.sun_elevation))
+        if f.periodic:
+            path = (PERIODIC_MAX_RANGE_M if d[2] * PERIODIC_MAX_RANGE_M
+                    <= ext[2] else ext[2] / d[2])
+        else:
+            path = float(min(e / c for e, c in zip(ext, d) if c > 1e-12))
+        voxel = f.step_voxel
+        if f.uneven:
+            voxel = min(voxel, levels.thinnest(f.z_levels))
+        return path / voxel
+
     def _tau_steps(self, step_voxels: float) -> int:
         """lm_tau_to's cap: more steps than the longest path toward the sun
         in the field needs, a step for each march step and three for each
@@ -760,7 +789,8 @@ class LightMarcher:
         scatters the exact beam and reads the flux as baked; `direct_tau`
         marches toward the sun from each point all the way, and
         `near_voxels` is how far it marches before reading the grid
-        otherwise (0: the grid alone);
+        otherwise (0: the grid alone); either raises past
+        SUN_MARCH_MAX_VOXELS (sun_path_voxels);
         the gains scale the even and the first terms (the air's too);
         `air_dtau` and `air_dz` are the largest steps through clear air;
         `grid` False takes the air's light from the profile alone, without
@@ -772,6 +802,17 @@ class LightMarcher:
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
             raise ValueError(f"through is one of {modes}; got {through!r}")
+        reach = self.sun_path_voxels()
+        marched = reach if direct_tau else min(near_voxels, reach)
+        if marched > SUN_MARCH_MAX_VOXELS:
+            raise ValueError(
+                f"this would march {marched:.0f} voxels toward the sun from "
+                f"each point (the longest path toward the sun in this field "
+                f"is {reach:.0f}), over SUN_MARCH_MAX_VOXELS "
+                f"({SUN_MARCH_MAX_VOXELS}): one thread could run for seconds "
+                "and lose the device. March near_voxels=128 and read the "
+                "rest from the grid at full resolution "
+                "(LightMarcher(..., tau_divisor=1)) instead")
         if wind_speed is not None:
             lo, hi = WIND_RANGE_M_S
             if not lo <= wind_speed <= hi:

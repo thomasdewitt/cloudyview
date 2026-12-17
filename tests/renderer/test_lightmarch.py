@@ -230,6 +230,35 @@ def test_a_tiled_slab_seen_from_far_off(device):
 
 
 @gpu
+def test_no_march_toward_the_sun_past_its_bound(device):
+    """A thread marches toward the sun from every point of its view ray, so
+    a march all the way over thousands of voxels runs for seconds and can
+    lose the device: render refuses one past SUN_MARCH_MAX_VOXELS, and says
+    what to do instead. A tiled field 3.2 km thick under a sun 2 degrees up
+    is 3,669 voxels of 25 m from floor to top toward it; a box 800 m tall,
+    not tiled, under a sun 40 degrees up, its height over the sine."""
+    sigma = np.zeros((16, 16, 128), np.float32)
+    sigma[:, :, 60:64] = 1e-4
+    el = 2.0
+    m, _ = marcher(device, sigma, (400.0, 400.0, 25.0), True, 277.0, el,
+                   photons=1 << 12)
+    want = 3200.0 / math.sin(math.radians(el)) / 25.0
+    assert m.sun_path_voxels() == pytest.approx(want, rel=1e-6)
+    v = view((3200.0, 3200.0, 100.0), 277.0, 10.0, 60.0, (16, 16), 277.0, el)
+    for kw in ({"direct_tau": True},
+               {"near_voxels": lmh.SUN_MARCH_MAX_VOXELS + 1.0}):
+        with pytest.raises(ValueError,
+                           match=r"SUN_MARCH_MAX_VOXELS.*near_voxels=128"):
+            m.render(v, **kw)
+    m.render(v)                             # near 16, then the grid
+    small = np.zeros((16, 16, 8), np.float32)
+    small[4:10, 4:10, 2:5] = 1e-3
+    m, _ = marcher(device, small, 100.0, False, 30.0, 40.0, photons=1 << 12)
+    assert m.sun_path_voxels() == pytest.approx(
+        800.0 / math.sin(math.radians(40.0)) / 100.0, rel=1e-6)
+
+
+@gpu
 def test_a_long_clear_path_toward_a_low_sun(device):
     """lm_tau_to over tens of km in a wide tiled field, as stratified is
     (102 km across, a sun 4.5 degrees up): voxels 1.6 km wide and 25 m
