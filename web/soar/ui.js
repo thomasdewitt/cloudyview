@@ -1059,6 +1059,9 @@ export class UI {
         : `minimap — ${app._minimapProblem ?? "not available for this field"}`],
       ["R", "record a flight track — R again to stop"],
       ["P", "capture a still"],
+      ["G", app.witnessUnavailable
+        ? `glimpse; witness — ${app.witnessUnavailable}`
+        : `glimpse or witness (now: ${app.renderer.rendererKind})`],
       ...(this.allows("quality")
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),
