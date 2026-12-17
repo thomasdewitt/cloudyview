@@ -174,10 +174,13 @@ export const witnessing = {
       `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
     this.setRenderer(to, say).then(() => {
       const w = this.renderer.witness;
+      // Under auto quality, what it did with witness's tier, which this
+      // line would otherwise wipe.
+      const tier = this._autoTier ? `\n\nAuto quality: ${this._witnessTierLine()}.` : "";
       this.ui.say(to === "witness"
         ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°. G for glimpse.`
-        : "glimpse. G for witness.", 5);
+          `${w.sunElevation}°. G for glimpse.${tier}`
+        : "glimpse. G for witness.", to === "witness" && tier ? 8 : 5);
     }, (err) => {
       console.error(err);
       this.ui.say(`Not switched to ${to}: ${err.message}`, 8);
