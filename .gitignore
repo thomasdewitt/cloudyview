@@ -179,6 +179,3 @@ web/_mockups/media/
 
 # Reference photos/images: kept on disk, not in git (history has the originals)
 references/
-
-# The browser path tracer's phase package, made by tools/phase_package.py.
-web/soar/phase/
