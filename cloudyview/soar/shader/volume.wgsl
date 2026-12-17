@@ -277,7 +277,6 @@ fn sample_sigma(p: vec3<f32>) -> f32 {
     return sample_sigma_pinned(q, in_nest_box(q));
 }
 
-// The same, with the active level's step sizes.
 // The spacing of the levels in height table `tab` (n levels) at data
 // coordinate g, continuous: each level's mean distance to its neighbours,
 // from the table's last row, linear in g between levels and held beyond the
@@ -339,6 +338,7 @@ fn level_steps_at(p: vec3<f32>) -> vec2<f32> {
     return level_steps(q, in_nest_box(q));
 }
 
+// sample_sigma, with the active level's step sizes.
 fn sample_level_at(p: vec3<f32>) -> LevelSample {
     let q = wrap_to_domain(p);
     let nested_here = in_nest_box(q);
