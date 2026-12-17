@@ -181,3 +181,208 @@ meets its exact answer to within noise. A bake that also kept the direction
 of the scattered light in each cell (the net flux, three more tallies per
 cell and channel, or luminance only) would let the march give the rest of
 the light a forward lobe instead of none; it is not built.
+
+## The air, scored again after the two float fixes (2026-12-17)
+
+`score_air.py` at `3471f03` (the march's hair that grows with the point,
+the bake's air tally walking on level and column indices; the code merged
+into monte-carlo-core as `e932075`), the even demos, both views, 480 wide,
+witness baked at 2^26 photons in 8 rounds, the tracer's pictures of 12-16
+(2048 samples a pixel). The tracer's noise is the scatter of each kind's
+sum over 8 more seeds at 2048 samples (`tracer_scatter.py`; the film's own
+error before `5dbeab3` is too small at bright pixels), in green. The
+scores of 12-16 are in brackets; stratified had none.
+
+**What the fixes moved.** The march's stopping transmittance changed
+between the two runs as well (1e-4 to 3e-3, `0e6b0e8`), so dycoms and
+congestus were also marched at 1e-4 from the same 1 km bakes. In green, at
+1 km: from the fixes (new at 1e-4 against 12-16) every kind of pixel moved
+by at most 0.14 % (clear sky +0.08 / +0.02 % dycoms opening / under, +0.07
+/ -0.05 % congestus; floor +0.10 / +0.05, +0.06 / -0.14 %; cloud 0.00 to
+-0.08 %), about a bake's own noise; from the cutoff (3e-3 against 1e-4,
+same bake) cloud -0.15 to -0.44 %, clear sky 0 to -0.30 % (-0.71 % in
+congestus's under view with the profile alone), floor nothing. The
+cutoff also raises dycoms's clear-sky correlation, 0.47 to 0.55 (opening)
+and 0.40 to 0.43 (under); dycoms's clear sky is 1 % of the picture, at the
+horizon. So the light the old tally dropped, within about 5 degrees of
+level, did not reach these scores at these suns; what the bug cost was
+time (bakes 12 to 37 times slower at 4.5 degrees) and the hang. Utah
+(no run at 1e-4) moved by at most 0.5 % except its opening view's floor,
+the floor seen far off (9.5 % of the picture): 0.5, 0.6 and 1.3 % at 2 km,
+1 km and 500 m, the floor in shade 1.7 % at 500 m, both ways; Utah's grid
+cells are the noisiest (0.6, 0.9, 1.5 % a cell, median).
+
+**dycoms, opening.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 1% | 0.44 % | 2 km | 1.018 1.017 1.026 [1.022 1.020 1.028] | 0.52 0.55 0.42 [0.41 0.47 0.39] |
+| | | | 1 km | 1.019 1.019 1.026 [1.023 1.020 1.028] | 0.52 0.55 0.43 [0.41 0.47 0.39] |
+| | | | 500 m | 1.025 1.024 1.031 [1.028 1.025 1.032] | 0.52 0.56 0.43 [0.42 0.49 0.40] |
+| | | | profile | 1.015 1.014 1.023 [1.020 1.017 1.026] | 0.50 0.53 0.41 [0.39 0.44 0.37] |
+| floor | 32% | 0.46 % | 2 km | 0.971 0.980 1.001 [0.970 0.980 1.002] | 0.93 0.94 0.93 [0.93 0.94 0.93] |
+| | | | 1 km | 0.984 0.992 1.007 [0.983 0.991 1.007] | 0.93 0.94 0.93 [0.93 0.94 0.93] |
+| | | | 500 m | 1.010 1.016 1.028 [1.009 1.016 1.027] | 0.93 0.94 0.93 [0.93 0.94 0.93] |
+| | | | profile | 0.959 0.969 0.992 [0.959 0.969 0.992] | 0.93 0.94 0.93 [0.93 0.94 0.93] |
+| cloud | 67% | 0.07 % | 2 km | 0.911 0.897 0.902 [0.912 0.899 0.904] | 0.79 0.75 0.72 [0.79 0.75 0.72] |
+| | | | 1 km | 0.911 0.897 0.902 [0.912 0.899 0.903] | 0.79 0.75 0.72 [0.79 0.75 0.72] |
+| | | | 500 m | 0.914 0.901 0.905 [0.915 0.902 0.906] | 0.79 0.75 0.72 [0.79 0.75 0.72] |
+| | | | profile | 0.911 0.898 0.903 [0.913 0.900 0.905] | 0.79 0.75 0.72 [0.79 0.75 0.71] |
+
+**dycoms, under.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 1% | 0.34 % | 2 km | 1.007 1.003 1.002 [1.011 1.006 1.003] | 0.37 0.42 0.19 [0.31 0.39 0.18] |
+| | | | 1 km | 1.004 1.000 0.999 [1.008 1.002 1.000] | 0.38 0.43 0.21 [0.32 0.40 0.19] |
+| | | | 500 m | 1.000 0.996 0.995 [1.004 0.999 0.996] | 0.38 0.44 0.21 [0.32 0.41 0.18] |
+| | | | profile | 1.014 1.009 1.008 [1.017 1.012 1.009] | 0.35 0.40 0.18 [0.29 0.37 0.17] |
+| floor | 55% | 0.09 % | 2 km | 1.021 1.022 1.026 [1.021 1.022 1.026] | 0.96 0.97 0.96 [0.96 0.97 0.96] |
+| | | | 1 km | 1.017 1.019 1.020 [1.018 1.018 1.021] | 0.96 0.97 0.96 [0.96 0.97 0.96] |
+| | | | 500 m | 1.010 1.010 1.013 [1.009 1.010 1.012] | 0.96 0.97 0.97 [0.96 0.97 0.97] |
+| | | | profile | 1.036 1.037 1.039 [1.037 1.037 1.039] | 0.96 0.97 0.96 [0.96 0.97 0.96] |
+| cloud | 44% | 0.03 % | 2 km | 1.120 1.116 1.105 [1.123 1.119 1.109] | 0.70 0.75 0.74 [0.71 0.75 0.74] |
+| | | | 1 km | 1.117 1.113 1.102 [1.120 1.116 1.105] | 0.70 0.75 0.74 [0.71 0.75 0.74] |
+| | | | 500 m | 1.115 1.110 1.099 [1.117 1.113 1.102] | 0.70 0.75 0.74 [0.71 0.75 0.74] |
+| | | | profile | 1.133 1.129 1.118 [1.136 1.132 1.122] | 0.70 0.74 0.73 [0.71 0.75 0.74] |
+
+**congestus, opening.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 50% | 0.05 % | 2 km | 1.058 1.042 1.026 [1.059 1.043 1.027] | 0.92 0.94 0.93 [0.92 0.94 0.93] |
+| | | | 1 km | 1.046 1.033 1.019 [1.045 1.032 1.020] | 0.93 0.94 0.94 [0.93 0.94 0.94] |
+| | | | 500 m | 1.032 1.022 1.013 [1.032 1.021 1.012] | 0.93 0.94 0.94 [0.93 0.94 0.94] |
+| | | | profile | 1.047 1.033 1.016 [1.046 1.032 1.016] | 0.89 0.91 0.91 [0.89 0.91 0.91] |
+| cloud | 41% | 0.03 % | 2 km | 0.917 0.926 0.943 [0.919 0.928 0.945] | 0.92 0.92 0.91 [0.92 0.92 0.91] |
+| | | | 1 km | 0.916 0.924 0.943 [0.919 0.927 0.944] | 0.92 0.92 0.91 [0.92 0.92 0.91] |
+| | | | 500 m | 0.913 0.922 0.942 [0.916 0.925 0.944] | 0.92 0.92 0.91 [0.92 0.92 0.91] |
+| | | | profile | 0.907 0.914 0.929 [0.909 0.916 0.930] | 0.92 0.92 0.91 [0.92 0.92 0.91] |
+
+**congestus, under.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 1% | 0.21 % | 2 km | 1.020 1.030 1.043 [1.021 1.031 1.043] | 0.92 0.93 0.93 [0.92 0.93 0.94] |
+| | | | 1 km | 1.022 1.032 1.045 [1.025 1.033 1.046] | 0.92 0.93 0.93 [0.92 0.94 0.94] |
+| | | | 500 m | 1.024 1.034 1.047 [1.028 1.034 1.046] | 0.92 0.94 0.93 [0.92 0.94 0.94] |
+| | | | profile | 1.016 1.030 1.054 [1.025 1.039 1.062] | 0.91 0.92 0.91 [0.91 0.92 0.93] |
+| floor | 55% | 0.27 % | 2 km | 1.023 1.044 1.077 [1.025 1.046 1.078] | 0.96 0.97 0.97 [0.96 0.97 0.97] |
+| | | | 1 km | 1.066 1.084 1.111 [1.067 1.083 1.113] | 0.96 0.97 0.97 [0.96 0.97 0.97] |
+| | | | 500 m | 1.091 1.105 1.125 [1.093 1.097 1.121] | 0.96 0.97 0.97 [0.96 0.97 0.97] |
+| | | | profile | 0.893 0.914 0.950 [0.894 0.917 0.953] | 0.96 0.97 0.97 [0.96 0.97 0.97] |
+| cloud | 43% | 0.06 % | 2 km | 1.012 1.017 1.029 [1.015 1.022 1.033] | 0.97 0.97 0.96 [0.96 0.97 0.96] |
+| | | | 1 km | 1.012 1.018 1.030 [1.017 1.023 1.036] | 0.96 0.97 0.96 [0.96 0.97 0.96] |
+| | | | 500 m | 1.013 1.020 1.033 [1.017 1.023 1.034] | 0.96 0.97 0.96 [0.96 0.97 0.96] |
+| | | | profile | 0.991 0.997 1.013 [0.994 1.002 1.017] | 0.96 0.96 0.96 [0.96 0.96 0.96] |
+
+**stratified, opening.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 16% | 0.04 % | 2 km | 0.999 0.998 1.005 | 0.99 0.99 0.98 |
+| | | | 1 km | 0.999 0.997 1.005 | 0.99 0.99 0.98 |
+| | | | 500 m | 0.998 0.997 1.005 | 0.99 0.99 0.98 |
+| | | | profile | 0.932 0.955 1.000 | 0.99 0.99 0.98 |
+| floor | 17% | 0.13 % | 2 km | 1.003 0.994 1.014 | 0.99 0.99 0.99 |
+| | | | 1 km | 1.001 0.993 1.018 | 0.99 0.99 0.99 |
+| | | | 500 m | 0.998 0.991 1.022 | 0.99 0.99 0.99 |
+| | | | profile | 0.922 0.935 0.999 | 0.99 0.99 0.99 |
+| cloud | 38% | 0.02 % | 2 km | 0.940 0.937 0.954 | 0.99 0.99 0.98 |
+| | | | 1 km | 0.939 0.936 0.955 | 0.99 0.99 0.98 |
+| | | | 500 m | 0.940 0.936 0.955 | 0.99 0.99 0.98 |
+| | | | profile | 0.892 0.903 0.946 | 0.99 0.99 0.98 |
+
+**stratified, under.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 2% | 0.06 % | 2 km | 0.997 1.002 1.004 | 0.96 0.98 0.99 |
+| | | | 1 km | 0.996 1.001 1.004 | 0.96 0.98 0.99 |
+| | | | 500 m | 0.997 1.002 1.004 | 0.96 0.98 0.99 |
+| | | | profile | 1.015 1.016 1.012 | 0.95 0.98 0.99 |
+| floor | 55% | 0.04 % | 2 km | 0.967 0.979 0.994 | 0.98 0.98 0.96 |
+| | | | 1 km | 0.965 0.976 0.993 | 0.98 0.98 0.96 |
+| | | | 500 m | 0.966 0.978 0.996 | 0.98 0.98 0.96 |
+| | | | profile | 1.089 1.080 1.042 | 0.98 0.98 0.96 |
+| cloud | 39% | 0.02 % | 2 km | 0.943 0.982 1.030 | 0.96 0.96 0.95 |
+| | | | 1 km | 0.943 0.982 1.029 | 0.96 0.96 0.95 |
+| | | | 500 m | 0.943 0.982 1.030 | 0.96 0.96 0.95 |
+| | | | profile | 0.945 0.984 1.036 | 0.95 0.96 0.95 |
+
+**utah-convection, opening.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 17% | 0.04 % | 2 km | 1.024 1.021 1.015 [1.025 1.021 1.015] | 0.96 0.96 0.94 [0.96 0.96 0.94] |
+| | | | 1 km | 1.016 1.013 1.009 [1.019 1.016 1.010] | 0.96 0.96 0.94 [0.96 0.96 0.94] |
+| | | | 500 m | 1.017 1.011 1.008 [1.015 1.010 1.007] | 0.96 0.96 0.94 [0.96 0.96 0.94] |
+| | | | profile | 0.981 0.986 0.992 [0.983 0.989 0.994] | 0.95 0.94 0.92 [0.95 0.94 0.93] |
+| floor | 10% | 0.19 % | 2 km | 1.119 1.116 1.107 [1.115 1.110 1.110] | 0.98 0.98 0.98 [0.98 0.98 0.98] |
+| | | | 1 km | 1.067 1.061 1.059 [1.071 1.067 1.063] | 0.98 0.98 0.98 [0.98 0.98 0.98] |
+| | | | 500 m | 1.073 1.057 1.055 [1.056 1.043 1.048] | 0.98 0.98 0.98 [0.98 0.98 0.98] |
+| | | | profile | 0.967 0.963 0.960 [0.964 0.961 0.959] | 0.97 0.98 0.97 [0.97 0.98 0.97] |
+| cloud | 68% | 0.01 % | 2 km | 0.927 0.928 0.938 [0.929 0.930 0.941] | 0.90 0.91 0.92 [0.90 0.91 0.92] |
+| | | | 1 km | 0.923 0.923 0.935 [0.926 0.927 0.937] | 0.90 0.91 0.92 [0.90 0.91 0.92] |
+| | | | 500 m | 0.923 0.922 0.934 [0.925 0.924 0.936] | 0.90 0.91 0.92 [0.90 0.91 0.92] |
+| | | | profile | 0.897 0.896 0.903 [0.898 0.898 0.905] | 0.90 0.91 0.92 [0.90 0.91 0.92] |
+
+**utah-convection, under.**
+
+| pixels | share | tracer noise | grid | sum r g b [12-16] | correlation r g b [12-16] |
+|---|---|---|---|---|---|
+| clear sky | 4% | 0.05 % | 2 km | 1.031 1.025 1.017 [1.027 1.023 1.015] | 0.93 0.91 0.90 [0.93 0.91 0.90] |
+| | | | 1 km | 1.031 1.026 1.018 [1.027 1.023 1.015] | 0.93 0.91 0.90 [0.93 0.91 0.90] |
+| | | | 500 m | 1.032 1.027 1.017 [1.028 1.022 1.015] | 0.93 0.91 0.90 [0.93 0.91 0.90] |
+| | | | profile | 0.998 1.001 0.998 [0.996 1.004 1.001] | 0.93 0.89 0.88 [0.92 0.90 0.88] |
+| floor | 55% | 0.05 % | 2 km | 1.046 1.038 1.025 [1.046 1.039 1.026] | 0.98 0.98 0.97 [0.98 0.98 0.97] |
+| | | | 1 km | 1.049 1.042 1.028 [1.046 1.040 1.028] | 0.98 0.98 0.97 [0.98 0.98 0.97] |
+| | | | 500 m | 1.051 1.044 1.027 [1.049 1.041 1.027] | 0.98 0.98 0.97 [0.98 0.98 0.97] |
+| | | | profile | 0.950 0.940 0.928 [0.946 0.939 0.927] | 0.97 0.98 0.97 [0.97 0.98 0.97] |
+| cloud | 40% | 0.03 % | 2 km | 1.016 1.015 1.015 [1.019 1.018 1.017] | 0.95 0.96 0.95 [0.95 0.96 0.95] |
+| | | | 1 km | 1.016 1.015 1.016 [1.019 1.018 1.017] | 0.95 0.96 0.95 [0.95 0.96 0.95] |
+| | | | 500 m | 1.018 1.017 1.016 [1.020 1.019 1.019] | 0.95 0.96 0.95 [0.95 0.96 0.95] |
+| | | | profile | 0.982 0.978 0.972 [0.983 0.980 0.974] | 0.96 0.96 0.95 [0.95 0.96 0.95] |
+
+**The grid's size.** Cloud does not care (at most 0.5 % between 2 km and
+500 m). Where the grid matters it does not move one way: in green, 2 km /
+1 km / 500 m / profile alone,
+
+| | clear sky | floor |
+|---|---|---|
+| dycoms opening | 1.017 / 1.019 / 1.024 / 1.014 | 0.980 / 0.992 / 1.016 / 0.969 |
+| dycoms under | 1.003 / 1.000 / 0.996 / 1.009 | 1.022 / 1.019 / 1.010 / 1.037 |
+| congestus opening | 1.042 / 1.033 / 1.022 / 1.033 | (none) |
+| congestus under | 1.030 / 1.032 / 1.034 / 1.030 | 1.044 / 1.084 / 1.105 / 0.914 |
+| stratified opening | 0.998 / 0.997 / 0.997 / 0.955 | 0.994 / 0.993 / 0.991 / 0.935 |
+| stratified under | 1.002 / 1.001 / 1.002 / 1.016 | 0.979 / 0.976 / 0.978 / 1.080 |
+| Utah opening | 1.021 / 1.013 / 1.011 / 0.986 | 1.116 / 1.061 / 1.057 / 0.963 |
+| Utah under | 1.025 / 1.026 / 1.027 / 1.001 | 1.038 / 1.042 / 1.044 / 0.940 |
+
+1 km is nearer the tracer than 2 km in Utah's opening view (clear sky 0.8,
+floor 5.5 points; the floor in shade 1.184 to 1.106), congestus's opening
+clear sky (0.9) and dycoms's opening floor (1.2), level elsewhere, and
+farther in congestus's under view (the floor, 55 % of that picture, 4
+points). There the floor moves away from the tracer as the cells shrink,
+which a grid that only resolves the light better would not do; the air
+under the cloud seen nearly level is too bright at every size in congestus
+and Utah (floor in shade 1.05 to 1.18 with a grid, against 0.93 to 1.02
+with the profile alone). Not yet explained. Ruled out by measurement: the
+grid cells less than 5 % clear (GRID_CLEAR_MIN), which take the profile's
+flux, and the profile holds the light inside cloud (at congestus's cloud
+levels 15 to 38 % above the clear air's mean, and the share of such cells
+at those levels doubles from 2 km to 500 m); setting them to their level's
+clear-air mean moves no pixel of congestus's views by more than 0.12 %.
+Not measured: the grid scales J's size and keeps the period's spread over
+directions, and under a cloud the light comes more from above than the
+period's does.
+
+**Seen in the pictures** (`side_by_side.py`: the tracer and witness side
+by side at the tracer's automatic exposure; not in git). In congestus's
+opening view witness's clear sky is about 5 % bright on the left and 10 to
+15 % at the upper right (more than 15 % with the profile alone, about 8 %
+at 500 m), and the strip between, where it meets the tracer, shows as a
+faint vertical band; the cloud's thin rims are 15 % or more dark. Both are
+there with the profile alone, so neither is the grid's. Utah's under view
+has no stripes at the grid's columns: the floor's column-to-column
+structure is 0.28 % rms at every size and 0.30 % with the profile alone.
