@@ -229,8 +229,12 @@ export class UI {
     // A mode that does not carry a control cannot leave that control on: the
     // new menu has no ice row and the new mode refuses I, so ice detection
     // left running would be a picture with no way back out of it. Cancels a
-    // pending activation too — see viewer.disableIceMode.
-    if (!this.allows("ice")) this.app.disableIceMode?.();
+    // pending activation too — see viewer.disableIceMode, which gives witness
+    // back where it lent the picture, and says what to where it cannot.
+    if (!this.allows("ice")) {
+      const back = this.app.disableIceMode?.();
+      if (back) this.say(`Ice detection off. ${back}`, 6);
+    }
     this.app.tutorial?.onModeChange(mode);
   }
 
@@ -598,7 +602,10 @@ export class UI {
     const iceNote = app.scene.iceNote;
     add(appearance, "ice", item(
       `Ice detection: ${app.iceModeOn ? "on" : "off"}`,
-      iceNote ?? "false-color the ice fraction — liquid red, ice cyan",
+      iceNote ?? (app.renderer?.witnessActive
+        ? "false-color the ice fraction — drawn by glimpse; witness comes " +
+          "back when it goes off"
+        : "false-color the ice fraction — liquid red, ice cyan"),
       // Reopened after the toggle settles, not before: the first activation
       // reads a volume, and a row that said "on" while it was still loading
       // would be describing a picture that is not on screen yet. Only if the

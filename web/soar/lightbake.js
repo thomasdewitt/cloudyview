@@ -279,17 +279,23 @@ export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
 }
 
 /** The words of the air's profile buffer before its grid. */
+// How the bake draws a scattering's angle in cloud, in describePhase's
+// hash (lightbake.py's PHASE_DRAW, ASCII): a light baked another way (each
+// channel's own function, before 2026-12-17) is refused.
+export const PHASE_DRAW = "one angle from the channels' mean phase function";
+
 /**
  * What the cloud scatters with, as lightbake.py's describe_phase names it: a
  * SHA-256 of the bake's tables as the GPU reads them (phaseBufferOf of
- * liquid and, with `hasIce`, ice) and then each one's coalbedo as float64,
- * or "none" for absent ice. A lighting carries it, and a march over another
- * phase function refuses the lighting. Hex.
+ * liquid and, with `hasIce`, ice), then PHASE_DRAW, then each one's
+ * coalbedo as float64, or "none" for absent ice. A lighting carries it, and
+ * a march over another phase function refuses the lighting. Hex.
  */
 export async function describePhase(pkg, hasIce) {
   const tables = phaseBufferOf(pkg, ["liquid", hasIce ? "ice" : null]);
   const coalbedo = (c) => new Uint8Array(Float64Array.from(c).buffer);
   const parts = [new Uint8Array(tables.buffer, tables.byteOffset, tables.byteLength),
+                 new TextEncoder().encode(PHASE_DRAW),
                  coalbedo(pkg.meta.liquid_coalbedo),
                  hasIce ? coalbedo(pkg.meta.ice_coalbedo)
                         : new TextEncoder().encode("none")];

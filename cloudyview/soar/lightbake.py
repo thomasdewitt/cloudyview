@@ -517,10 +517,17 @@ def require_normalised(p, name: str) -> None:
                          f"over the sphere, not 1")
 
 
+# How the bake draws a scattering's angle in cloud, in describe_phase's
+# hash: a light baked another way (each channel's own function, before
+# 2026-12-17) is refused.
+PHASE_DRAW = b"one angle from the channels' mean phase function"
+
+
 def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
     """A hash of what the cloud scatters with: the tables as the GPU reads
-    them and the albedos."""
+    them, the albedos, and how the bake draws an angle (PHASE_DRAW)."""
     h = hashlib.sha256(buffer.tobytes())
+    h.update(PHASE_DRAW)
     for p in (liquid, ice):
         h.update(b"none" if p is None else
                  np.asarray(p.coalbedo, np.float64).tobytes())

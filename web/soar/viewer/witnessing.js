@@ -94,6 +94,11 @@ export const witnessing = {
 
   /** Draw with `kind`'s march, as it stands: the checks are the caller's. */
   _showRenderer(kind) {
+    // witness draws no false colour: ice detection goes off before it.
+    if (kind === "witness" && this.iceModeOn) {
+      this._iceLentByWitness = false;
+      this.disableIceMode();
+    }
     this.renderer.setRendererKind(kind);
     // The two cost differently: the tier is measured again.
     this._beginAutoTier();
@@ -180,15 +185,18 @@ export const witnessing = {
     }
     const say = (message, share) => this.ui.say(
       `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    const ice = to === "witness" && this.iceModeOn;
     this.setRenderer(to, say).then(() => {
       const w = this.renderer.witness;
       // Under auto quality, what it did with witness's tier, which this
       // line would otherwise wipe.
       const tier = this._autoTier ? `\n\nAuto quality: ${this._witnessTierLine()}.` : "";
+      const off = ice && !this.iceModeOn
+        ? "\n\nIce detection is off: glimpse draws it." : "";
       this.ui.say(to === "witness"
         ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°. G for glimpse.${tier}`
-        : "glimpse. G for witness.", to === "witness" && tier ? 8 : 5);
+          `${w.sunElevation}°. G for glimpse.${tier}${off}`
+        : "glimpse. G for witness.", to === "witness" && (tier || off) ? 8 : 5);
     }, (err) => {
       console.error(err);
       this.ui.say(`Not switched to ${to}: ${err.message}`, 8);

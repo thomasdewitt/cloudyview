@@ -37,9 +37,19 @@
 // host marks it so.
 //
 // Colour. A photon carries a weight per channel and is one path for all
-// three: at a scattering the angle is drawn for one channel, chosen by
-// mc_pick, and the weights are multiplied by mc_choice_density's ratio (the
-// top of transport.wgsl).
+// three. At a scattering in cloud the angle is drawn from the mean of the
+// three channels' phase functions (a channel at even odds), and every
+// channel takes it as its own: the weights then part only by the albedos
+// and the air, not by each angle's density under each channel's function,
+// which made the flux's colour blotchy where light has scattered often.
+// Measured 2026-12-17 against each channel's own function, the way before
+// (benchmarking/2026-12-16-witness: blotches.py, score_air.py), at 67
+// million photons over the sea at 5 m/s: the picture's colour noise in
+// cloud fell 3 to 7 times (R/G 7, B/G 3.5; luminance's by 10 to 25 %);
+// against the path tracer the light's sum per channel moved by at most
+// 0.75 % on the four tiled demos' eight views (luminance's by 0.1 %) and
+// 0.9 % on TWP-ICE's two (0.6 %), and the cells' flux by 0.2 %.
+// The march's first scattering keeps each channel's own function.
 //
 // Integer tallies. A lane adds up what its photon leaves in one cell in
 // float32 and, on leaving the cell, adds the sum to that cell's counter, one
@@ -899,8 +909,8 @@ fn lb_start_sky(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> boo
 // --- the walk ----------------------------------------------------------------------
 
 // A real collision at the lane's position: the kind of scatterer by the ice's
-// share of the extinction there, its albedo, and a new direction from its
-// phase function, the angle drawn for one channel.
+// share of the extinction there, its albedo, and a new direction from the
+// mean of its three channels' phase functions (Colour, at the top).
 fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
     if (lb.band0_only != 0u) {
         lb_finish(ln, rng);
@@ -915,11 +925,10 @@ fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
     if (lb.air_on != 0u) {
         (*ln).w = lb_weight_at(ln, (*ln).s, false);
     }
-    let w0 = (*ln).w;
-    let channel = mc_pick(w0, mc_rand(rng));
-    let drawn = mc_phase_sample(table, channel, rng);
-    var w = w0 * drawn.yzw / max(mc_choice_density(w0, drawn.yzw), 1e-30);
-    w = w * select(lb.liquid_albedo, lb.ice_albedo, is_ice);
+    // A channel at even odds: the angle then follows the mean of the three
+    // phase functions, which every channel takes as its own (Colour, above).
+    let drawn = mc_phase_sample(table, min(u32(mc_rand(rng) * 3.0), 2u), rng);
+    let w = (*ln).w * select(lb.liquid_albedo, lb.ice_albedo, is_ice);
     (*ln).dir = mc_about((*ln).dir, drawn.x, MC_TWO_PI * mc_rand(rng));
     lb_scattered(ln, rng, w);
 }
