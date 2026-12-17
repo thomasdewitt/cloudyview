@@ -7,8 +7,9 @@
 A demo's opening view (score_air.py's field and view), marched from a bake
 without air and from one in air (behold's default haze at RH 0.8, the air's
 grid --grid-m wide), at each --cutoff. The settings are interleaved, in
-turned order every other round; the first two rounds are left out, and each setting's time is
-the median of the rest, with the middle half beside it. The march's time is
+turned order every other round; the first two rounds are left out, and
+each setting's time is the median of the rest, with the middle half beside
+it. The march's time is
 the GPU's for the picture alone (MarchResult.seconds), not the bake's.
 
 Then what the stopping rule changes in the picture, for each bake: every
