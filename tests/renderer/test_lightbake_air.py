@@ -2,7 +2,8 @@
 
 The checks: in air that absorbs nothing, over a cloud that absorbs nothing,
 every bit of the sun's light leaves by the top, the floor or the period's
-wall; over an empty field the air's profile and what leaves are those of
+wall, and over the sea what the sea keeps is what reaches it less what it
+sends back up; over an empty field the air's profile and what leaves are those of
 an independent Monte Carlo of the same air, written here in numpy, one
 channel at a time and without the bake's shared paths or colour weights;
 and light that leaves an empty box by its floor past a tile's side is
@@ -106,6 +107,51 @@ def test_the_suns_light_all_leaves_lossless_air(device, periodic):
     # The air's grid, of the clear air beside the cloud.
     assert np.all(np.isfinite(light.air_grid))
     assert np.all(light.air_grid[:, :, :4] > 0)
+
+
+@gpu
+@pytest.mark.parametrize("periodic", [False, True])
+def test_over_the_sea_the_light_it_keeps_is_the_rest(device, periodic):
+    """The same lossless air and cloud over the sea at 5 m/s: what leaves
+    by the top and the wall and what the sea keeps (what reaches the floor
+    less what the sea sends back up) is the sun's; the sea sends back a few
+    per cent; and its light is in the cloud and the air."""
+    sigma = lumpy((32, 32, 16), seed=4)
+    field = field_on(device, sigma, periodic)
+    baker = lbk.LightBaker(field)
+    kw = dict(sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+              liquid=lossless(scattering.liquid()),
+              air=hazy(haze_albedo=(1.0, 1.0, 1.0)),
+              margin=None if periodic else 3000.0,
+              photons=1 << 22, rounds=8, seed=3)
+    light = baker.bake(**kw, wind_speed=5.0)
+    black = baker.bake(**kw)
+    assert light.wind_speed == 5.0 and black.wind_speed is None
+    s = light.stats["sun"]
+    assert s["violations"] == 0 and s["cut"] == 0
+    leaving = {k: np.asarray(v) for k, v in s["leaving"].items()}
+    total = (leaving["top"] + leaving["wall"] + leaving["floor"]
+             - leaving["sea"])
+    mu = math.sin(math.radians(SUN[1]))
+    np.testing.assert_allclose(total, mu * np.asarray(E), rtol=2e-3)
+    back = leaving["sea"] / leaving["floor"]
+    assert np.all((back > 0.02) & (back < 0.15)), back
+    assert np.all(np.asarray(black.stats["sun"]["leaving"]["sea"]) == 0)
+    # The sea's light, up from below: more in the cloud and in the lowest
+    # air than over the black floor.
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    assert (light.sun[light.complete] @ lum).sum() > \
+        (black.sun[black.complete] @ lum).sum()
+    assert np.all(light.profile[:4] @ lum > black.profile[:4] @ lum)
+
+
+def test_the_sea_needs_the_air(device):
+    sigma = np.zeros((8, 8, 4), np.float32)
+    baker = lbk.LightBaker(field_on(device, sigma, True))
+    with pytest.raises(ValueError, match="under the air"):
+        baker.bake(sun_azimuth=SUN[0], sun_elevation=SUN[1],
+                   sun_irradiance=E, liquid=scattering.liquid(),
+                   photons=1 << 10, rounds=2, wind_speed=5.0)
 
 
 def numpy_air(air: atmosphere.Air, channel: int, mu0: float, photons: int,

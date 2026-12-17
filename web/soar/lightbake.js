@@ -58,7 +58,7 @@ export const LEVEL_COPIES = 8;
 export const PROFILE_PIECES = 65536;
 export const MU_BINS = 24;
 export const PHI_BINS = 16;
-export const LEVEL_TAIL = 9;
+export const LEVEL_TAIL = 12;
 export const LEVEL_HEADROOM_M = 20000.0;
 export const GRID_M = 1000.0;
 export const GRID_MAX = 512;
@@ -410,7 +410,7 @@ export function profileOf(roundRows, { levels, levelDz, perWeight, period }) {
   }
   return { profile, profileSe, profileRadiance,
            leaving: { top: tail.slice(0, 3), floor: tail.slice(3, 6),
-                      wall: tail.slice(6, 9) } };
+                      wall: tail.slice(6, 9), sea: tail.slice(9, 12) } };
 }
 
 /**
