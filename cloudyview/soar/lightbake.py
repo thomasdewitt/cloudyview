@@ -378,7 +378,9 @@ def air_description(air: "atmosphere.Air") -> dict:
     """The air as the bake and the march take it, in plain numbers: the
     molecules' extinction at z = 0 (m^-1) and scale height (m); the haze's
     extinction at z = 0 at its one relative humidity, its scale height, albedo
-    and g. Raises for a humidity field, which neither takes yet."""
+    and g; and what that extinction was made from, the dry haze's (H_d,
+    m^-1) and the relative humidity, so that a light says what it was asked
+    for. Raises for a humidity field, which neither takes yet."""
     if not isinstance(air, atmosphere.Air):
         raise TypeError(f"air is an atmosphere.Air; got {type(air).__name__}")
     if np.ndim(air.relative_humidity) != 0:
@@ -389,7 +391,9 @@ def air_description(air: "atmosphere.Air") -> dict:
             "haze": float(air.haze_most()),
             "haze_height": float(air.haze_height),
             "haze_albedo": [float(v) for v in air.haze_albedo],
-            "haze_g": float(air.haze_g)}
+            "haze_g": float(air.haze_g),
+            "haze_dry": float(air.haze_dry),
+            "relative_humidity": float(air.relative_humidity)}
 
 
 @dataclass
