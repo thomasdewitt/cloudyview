@@ -2070,9 +2070,13 @@ export class Renderer {
    * concessions — a frame someone is waiting to fly out of — and a capture
    * has no frame to protect.
    */
-  async beginOffline(tier = "high") {
+  async beginOffline(tier = "high", { witness = null } = {}) {
     if (this._offline) {
       throw new Error("beginOffline: an offline render is already running.");
+    }
+    if (witness && !this.witnessActive) {
+      throw new Error("beginOffline: witness's settings are given and witness " +
+                      "is not drawing");
     }
     this._offline = { scale: this.flightRenderScale,
                       tier: this.qualityTier,
@@ -2088,6 +2092,9 @@ export class Renderer {
     const parked = K.QUALITY_PRESETS.high;
     this.stepFactor = parked.stepFactor;
     this.lightStepFactor = parked.lightStepFactor;
+    // witness's march for the capture (a still's K.WITNESS_STILL) in place
+    // of the tier's; endOffline's setQualityTier puts the tier's back.
+    if (witness) this.witness.setSettings(witness);
     // Most tiers read the sun-tau cache, and a capture must not race a
     // half-done bake: the frames before completion would light differently
     // from the frames after. Finish it here — the capture owns the GPU. The

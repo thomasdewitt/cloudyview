@@ -5,7 +5,7 @@
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
 //       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--retile]
-//       [--out DIR]
+//       [--stills] [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -40,6 +40,12 @@
 // then the photon density for the other tiling is computed, and witness must
 // draw with a lighting for the field as it now tiles (after --sun, if both).
 //
+// --stills saves two stills from the capture panel while witness flies, as
+// its Save does: witness's (STILL_RAYS rays a pixel, the near march) and
+// glimpse's (the panel's tier). Each must leave witness flying, and its
+// PNG's metadata must name the march that made it; with --out both PNGs are
+// written there.
+//
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
 // --tier) and moving.png (W held for MOVE_S, taken while still moving): the
@@ -67,6 +73,9 @@ const outDir = option("--out", null);
 const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
 const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
 const retile = argv.includes("--retile");
+const stills = argv.includes("--stills");
+const STILL_RAYS = 64;
+const STILL_SIZE = [1280, 720];
 const CANCEL_AT = 0.25;
 const WARMUP = 3;
 const SAMPLES = 15;
@@ -76,7 +85,7 @@ if (!demosDir || !demo) {
   console.error("usage: node tools/witness_flight.mjs --web web --demos DIR " +
                 "--demo ID [--cdp 9333] [--size WxH] [--floor sea|black] " +
                 "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--retile] " +
-                "[--out DIR]");
+                "[--stills] [--out DIR]");
   process.exit(2);
 }
 if (outDir) mkdirSync(outDir, { recursive: true });
@@ -308,6 +317,73 @@ try {
       window.soar._wake("witness_flight"); return true; })()`);
   }
   await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
+
+  if (stills) {
+    for (const kind of ["witness", "glimpse"]) {
+      const got = await tab.eval(`(async () => {
+        const s = window.soar;
+        const blobs = [];
+        const make = URL.createObjectURL;
+        URL.createObjectURL = (b) => { blobs.push(b); return make.call(URL, b); };
+        try {
+          s.captureRenderer = ${JSON.stringify(kind)};
+          s.witnessStillRays = ${STILL_RAYS};
+          s.captureSize = ${JSON.stringify(STILL_SIZE)};
+          s.pause("capture");
+          const chips = [...s.ui.menu.querySelectorAll(".segmented button")];
+          const chip = (label) => chips.find((b) => b.textContent === label);
+          const panel = { on: chips.filter((b) => b.classList.contains("on"))
+                                   .map((b) => b.textContent),
+                          witnessDisabled: chip("witness")?.disabled ?? null,
+                          rays: chip("${STILL_RAYS}") !== undefined };
+          const t = performance.now();
+          await s.saveScreenshot();
+          const seconds = (performance.now() - t) / 1000;
+          const said = document.getElementById("toast").textContent;
+          s.resume({ capture: false });
+          const png = blobs.at(-1);
+          if (!png) throw new Error("no PNG was made: " + said);
+          const bytes = new Uint8Array(await png.arrayBuffer());
+          const text = new TextDecoder("latin1").decode(bytes);
+          const at = text.indexOf("{", text.indexOf("cloudyview.render.v1") - 20);
+          let meta = null;
+          for (let end = text.indexOf("}", at); end > 0; end = text.indexOf("}", end + 1)) {
+            try { meta = JSON.parse(text.slice(at, end + 1)); break; } catch { /* longer */ }
+          }
+          let b64 = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            b64 += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          }
+          return { panel, seconds, flying: s.renderer.rendererKind,
+                   said, march: meta?.render?.march ?? null, witness: meta?.witness ?? null,
+                   command: meta?.reproduction_command ?? null, png: btoa(b64) };
+        } finally {
+          URL.createObjectURL = make;
+          s.captureRenderer = null;
+        }
+      })()`, 1800000);
+      console.log(`still (${kind}): the panel's chips on ${JSON.stringify(got.panel.on)}, ` +
+                  `witness disabled ${got.panel.witnessDisabled}, rays row ${got.panel.rays}; ` +
+                  `"${got.said}" in ${got.seconds.toFixed(1)} s; flying ${got.flying} after; ` +
+                  `metadata march ${got.march}` +
+                  (got.witness ? `, ${got.witness.rays_per_pixel} rays, near ` +
+                                 `${got.witness.near_voxels}, floor ` +
+                                 `${JSON.stringify(got.witness.floor)}` : "") +
+                  `, command ${got.command ? "given" : "none"}`);
+      const ok = got.flying === "witness" && got.march === kind &&
+        got.panel.on.includes(kind) && (kind === "witness"
+          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command
+          : got.witness === null && Boolean(got.command));
+      if (outDir) {
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, `still-${kind}.png`), Buffer.from(got.png, "base64"));
+      }
+      if (!ok) {
+        console.log(`still (${kind}): wrong`);
+        await done(1);
+      }
+    }
+  }
 
   // At rest: the accumulation and the exposure settle.
   await sleep(REST_S);

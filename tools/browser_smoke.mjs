@@ -415,7 +415,7 @@ async function runScene(name, server, dataBase) {
     t.expect(text.startsWith(key + "\\0"), "the render metadata chunk");
     const meta = JSON.parse(text.slice(key.length + 1));
     delete meta.timestamp;
-    t.expect(t.toast() === "Saved a 320x180 still.", "the saved toast, got: " + t.toast());
+    t.expect(t.toast() === "Saved a 320x180 glimpse still.", "the saved toast, got: " + t.toast());
     t.expect(!s.ui.isOpen && s.paused, "the menu closed, still paused");
     return { detail: "PNG 320x180 with metadata\\n        " + JSON.stringify(meta),
              vary: bytes.length + " bytes, mean " + (sum / (px.length / 4) / 3).toFixed(2) };`,
@@ -433,8 +433,9 @@ async function runScene(name, server, dataBase) {
     const warn = document.querySelector("#menu .row.warn");
     t.expect(warn && warn.textContent === problem, "the panel to show it, got " + warn?.textContent);
     t.expect(t.button("Render with behold").disabled, "Render to be refused");
-    t.button("soar").click();
-    t.expect(s.captureRenderer === "soar", "soar chosen again");
+    t.button("glimpse").click();
+    t.expect(s.captureRenderer === "glimpse" && s.captureKind === "glimpse",
+             "glimpse chosen again");
     s.ui.close();
     return problem;`);
 

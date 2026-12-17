@@ -14,8 +14,52 @@ import {
   renderAccumulated, captureFrames, Readback,
 } from "../capture.js";
 import { autoExposureTarget } from "./exposure.js";
+import { mod360 } from "../spectral.js";
 
 export const capturing = {
+  /** The renderer a still from the capture panel is made with: the one
+   *  chosen there, else the one flown, "glimpse" or "witness" ("behold"
+   *  has its own run, viewer/beholding.js). */
+  get captureKind() {
+    return this.captureRenderer ?? this.renderer.rendererKind;
+  },
+
+  /**
+   * Why witness cannot make a still of this view, or null when it can. A
+   * still is drawn from the lighting held, so it must be for the field as
+   * it tiles and for the sun the view is under: a lighting is never drawn
+   * under another sun.
+   */
+  witnessStillWhyNot() {
+    const why = this.witnessUnavailable;
+    if (why) return why;
+    const w = this.renderer.witness;
+    if (!w) return "witness holds no lighting for this case yet: G loads or computes one";
+    const tiled = (on) => (on ? "tiled" : "untiled");
+    if (w.periodic !== this.renderer.periodic) {
+      return `witness's lighting is for the field ${tiled(w.periodic)}, and it ` +
+             `is ${tiled(this.renderer.periodic)} now`;
+    }
+    if (this.sunAzimuth !== mod360(w.sunAzimuth) || this.sunElevation !== w.sunElevation) {
+      return `witness's lighting is for the sun at azimuth ${w.sunAzimuth}°, ` +
+             `elevation ${w.sunElevation}°, and the sun is at azimuth ` +
+             `${this.sunAzimuth.toFixed(0)}°, elevation ` +
+             `${this.sunElevation.toFixed(1)}° now: under witness, Time of day ` +
+             "computes a lighting for another sun";
+    }
+    return null;
+  },
+
+  /** A witness still's look: High's parked look, metered (witness reads
+   *  its exposure; the haze and LOD are glimpse's and ride along unread),
+   *  marched with K.WITNESS_STILL at `rays` a pixel. */
+  _witnessStillLook(rays) {
+    if (!K.WITNESS_STILL_RAYS.includes(rays)) {
+      throw new Error(`a witness still takes ${K.WITNESS_STILL_RAYS.join(", ")} ` +
+                      `rays a pixel; got ${rays}`);
+    }
+    return { ...this._captureLook("high"), tier: "witness", rays, meter: true };
+  },
   /**
    * Whether any of the three look settings a capture tier owns is hand-set.
    * When it is, the capture panels select "Custom" by default: the session's
@@ -408,6 +452,20 @@ export const capturing = {
   async saveScreenshot() {
     const overlays = this.captureOverlays;
     if (this._capturing) return;
+    // The still's renderer, drawn for the still alone where it is not the
+    // one flown; witness's only from a lighting it may draw this view with.
+    const kind = this.captureKind;
+    if (!K.RENDERERS.includes(kind)) {
+      throw new Error(`saveScreenshot: a still is glimpse's or witness's; got ${kind}`);
+    }
+    if (kind === "witness") {
+      const why = this.witnessStillWhyNot();
+      if (why) {
+        this.ui.say(`No witness still: ${why}.`, 6);
+        return;
+      }
+    }
+    const flown = this.renderer.rendererKind;
     this._capturing = true;
     this._wake("capture");
     const size = this.captureDimensions();
@@ -424,15 +482,19 @@ export const capturing = {
         this.flyer.encodePass(enc, view, format, size));
     }
     // The capture's look, not the session's: a named tier is the pure parked
-    // preset (Custom carries the session's values). Built before the minimap
-    // below so the overlay draws the haze the picture actually has.
-    const look = this._captureLook(this.captureStillTier);
+    // preset (Custom carries the session's values); witness's is its own.
+    // Built before the minimap below so the overlay draws the haze the
+    // picture actually has.
+    const look = kind === "witness" ? this._witnessStillLook(this.witnessStillRays)
+                                    : this._captureLook(this.captureStillTier);
     if (overlays && this.minimap && this.minimapMode !== "off") {
       this.minimap.update(this.camera, this.scene, size, false, look.haze);
       stillOverlays.push((enc, view, format) =>
         this.minimap.encodePass(enc, view, format));
     }
     try {
+      // The live accumulation is spent by the still anyway (endOffline).
+      if (kind !== flown) this.renderer.setRendererKind(kind);
       look.exposure = await this._meterCaptureExposure(look, size);
       if (flyerDrawn) {
         // After the metering, so the flyer is exposed like the picture.
@@ -449,14 +511,16 @@ export const capturing = {
         this._captureViewKwargs(look), size,
         look.preset, stillOverlays,
         (fraction) => this.ui.showProgress(
-          `Rendering a ${size[0]}x${size[1]} still…`, fraction));
+          `Rendering a ${size[0]}x${size[1]} still…`, fraction),
+        kind === "witness" ? { frames: look.rays, witness: K.WITNESS_STILL } : {});
       this.ui.showProgress("Encoding…", 0.95);
       const blob = await imageDataToPng(image, this.renderMetadata(size, look));
       download(blob, timestampedName("cloudyview_soar", ".png"));
-      this.ui.say(`Saved a ${size[0]}x${size[1]} still.`, 3);
+      this.ui.say(`Saved a ${size[0]}x${size[1]} ${kind} still.`, 3);
     } catch (err) {
       this.ui.say(`Could not save the still: ${err.message}`, 5);
     } finally {
+      if (this.renderer.rendererKind !== flown) this.renderer.setRendererKind(flown);
       this.ui.hideProgress();
       this._capturing = false;
       // The capture owned the renderer's quality state and its accumulation;
