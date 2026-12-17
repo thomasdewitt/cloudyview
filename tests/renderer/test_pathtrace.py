@@ -5,6 +5,7 @@ must agree within noise. The GPU ones skip without a real adapter.
 """
 
 import dataclasses
+import math
 
 import numpy as np
 import pytest
@@ -346,6 +347,101 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     np.testing.assert_allclose(got, 0.5 * (rs + rp), atol=2e-6)
     assert abs(got[-1] - ((n - 1) / (n + 1)) ** 2) < 1e-6
     assert got[0] == pytest.approx(1.0)
+
+
+def sea_facets_quadrature(theta_o, alpha2, n=1.34):
+    """Over the hemisphere above a level sea, the facets' reflectance times
+    the cosine, as transport.wgsl's sea has it (Beckmann's slopes, Smith's
+    shadowing in Walter et al.'s rational form, Fresnel), for light leaving
+    toward theta_o: its integral, and of its z and x (toward's side)
+    components. Midpoint rule in the polar angle and azimuth."""
+    def visible(c):
+        c = np.clip(c, 1e-4, 1.0)
+        tangent = np.sqrt(1 - c * c) / c
+        a = 1 / (np.sqrt(alpha2) * np.maximum(tangent, 1e-30))
+        g = (3.535 * a + 2.181 * a * a) / (1 + 2.276 * a + 2.577 * a * a)
+        return np.where((tangent <= 1e-6) | (a >= 1.6), 1.0, g)
+    o = np.array([math.sin(theta_o), 0.0, math.cos(theta_o)])
+    th = (np.arange(3000) + 0.5) * (math.pi / 2) / 3000
+    ph = (np.arange(1440) + 0.5) * 2 * math.pi / 1440
+    t, p = np.meshgrid(th, ph, indexing="ij")
+    w = np.stack([np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t)], -1)
+    h = w + o
+    h /= np.linalg.norm(h, axis=-1, keepdims=True)
+    ci = np.clip(h @ o, 0, 1)
+    ct = np.sqrt(np.maximum(1 - (1 - ci ** 2) / n ** 2, 0))
+    fres = 0.5 * (((ci - n * ct) / (ci + n * ct)) ** 2
+                  + ((n * ci - ct) / (n * ci + ct)) ** 2)
+    c2 = np.maximum(h[..., 2] ** 2, 1e-8)
+    d = np.exp(-(1 - c2) / (c2 * alpha2)) / (math.pi * alpha2 * c2 * c2)
+    nz = max(o[2], 1e-3)
+    f = fres * d * visible(nz) * visible(w[..., 2]) / (4 * nz * w[..., 2])
+    f = np.where(w[..., 2] > 1e-4, f, 0.0)
+    dw = np.sin(t) * (math.pi / 2 / 3000) * (2 * math.pi / 1440)
+    fc = f * w[..., 2] * dw
+    return fc.sum(), (fc * w[..., 2]).sum(), (fc * w[..., 0]).sum()
+
+
+@gpu
+@pytest.mark.parametrize("theta_deg, alpha2", [
+    (0.0, 0.0286), (40.0, 0.0286), (75.0, 0.0286), (85.0, 0.0286),
+    (88.0, 0.0286), (85.0, 0.0644)])
+def test_the_seas_facets_are_drawn_by_their_reflectance(theta_deg, alpha2):
+    """transport.wgsl's mc_sea_onward off the facets (the water's body
+    black): over many draws its weights, and their z and x parts, are the
+    facets' reflectance times the cosine integrated over the hemisphere
+    (sea_facets_quadrature), from overhead to near grazing. Drawn among the
+    facets the ray sees, the weight is near even from draw to draw."""
+    import wgpu
+    from cloudyview.soar import shader
+    th = math.radians(theta_deg)
+    count = 1 << 20
+    code = shader.specialize(
+        shader.assemble("ocean") + "\n"
+        + (shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + f"""
+@group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
+@group(0) @binding(21) var<storage, read_write> out: array<vec4<f32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    if (gid.x < arrayLength(&out)) {{
+        var rng = mc_stream(gid.x, 7u, 11u);
+        let toward = vec3<f32>({math.sin(th):.9f}, 0.0, {math.cos(th):.9f});
+        let on = mc_sea_onward(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0),
+                               toward, {alpha2}, vec3<f32>(1.0), &rng);
+        out[gid.x] = vec4<f32>(on.dir, on.thr.x);
+    }}
+}}
+""", periodic=False, nested=False)
+    d = soar_gpu_adapter().request_device_sync()
+    buf = d.create_buffer(size=count * 16, usage=(wgpu.BufferUsage.STORAGE
+                                                  | wgpu.BufferUsage.COPY_SRC))
+    pipe = d.create_compute_pipeline(layout="auto", compute={
+        "module": d.create_shader_module(code=code), "entry_point": "main"})
+    group = d.create_bind_group(layout=pipe.get_bind_group_layout(0), entries=[
+        {"binding": 21, "resource": {"buffer": buf, "offset": 0,
+                                     "size": buf.size}}])
+    enc = d.create_command_encoder()
+    cp = enc.begin_compute_pass()
+    cp.set_pipeline(pipe)
+    cp.set_bind_group(0, group)
+    cp.dispatch_workgroups(count // 64)
+    cp.end()
+    d.queue.submit([enc.finish()])
+    got = np.frombuffer(d.queue.read_buffer(buf), np.float32).reshape(-1, 4)
+    got = got.astype(np.float64)
+    w = np.where(np.any(got[:, :3] != 0, axis=1), got[:, 3], 0.0)
+    assert np.all(np.isfinite(got)) and np.all(w >= 0)
+    want = sea_facets_quadrature(th, alpha2)
+    for k, x in enumerate((w, w * got[:, 2], w * got[:, 0])):
+        se = x.std() / math.sqrt(count)
+        assert abs(x.mean() - want[k]) < 4 * se + 2e-4 * abs(want[0]), \
+            (k, x.mean(), want[k], se)
+    # Off a facet (nine in ten draws; the body is black here) the weight
+    # spreads little: Fresnel's reflectance times the way on's share of the
+    # facets, over MC_SEA_REFLECT_SHARE.
+    facet = w > 0
+    assert facet.mean() > 0.85 * 0.9
+    assert w[facet].std() / w[facet].mean() < 0.6
 
 
 def wgsl_piece(source: str, name: str) -> str:
