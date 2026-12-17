@@ -9,6 +9,8 @@ Library usage:
 
     albedo = cv.peek(field)                            # (ny, nx) array
     img = cv.glimpse(field, camera=cam, size=(600, 400))   # (H, W, 3) array
+    light = cv.bake(field, sun_azimuth=120, sun_elevation=40)  # BakedLight
+    view = cv.witness(field, camera=cam, light=light)  # -> RadianceImage
     view = cv.behold(field, camera=cam, spp=1024)      # -> RadianceImage
     img = cv.to_image(view, exposure=2.0)              # (H, W, 3) array
 
@@ -43,6 +45,16 @@ def glimpse(*args, **kwargs):
     return import_module(".glimpse", __name__).glimpse(*args, **kwargs)
 
 
+def witness(*args, **kwargs):
+    """Lazily call :func:`cloudyview.witness.witness`."""
+    return import_module(".witness", __name__).witness(*args, **kwargs)
+
+
+def bake(*args, **kwargs):
+    """Lazily call :func:`cloudyview.witness.bake`."""
+    return import_module(".witness", __name__).bake(*args, **kwargs)
+
+
 def behold(*args, **kwargs):
     """Lazily call :func:`cloudyview.behold.behold`."""
     return import_module(".behold", __name__).behold(*args, **kwargs)
@@ -72,7 +84,7 @@ class _CloudyViewModule(ModuleType):
     the function.
     """
 
-    _public_renderers = frozenset(("peek", "glimpse", "behold"))
+    _public_renderers = frozenset(("peek", "glimpse", "witness", "behold"))
 
     def __setattr__(self, name, value):
         if name in self._public_renderers and isinstance(value, ModuleType):
@@ -88,4 +100,5 @@ __all__ = ["io", "optical_depth", "domain",
            "DomainGeometry", "compute_domain_geometry",
            "CloudField", "load", "Camera",
            "RadianceImage", "load_radiance", "to_image",
-           "peek", "glimpse", "behold", "save_image", "quantize_uint8"]
+           "peek", "glimpse", "witness", "bake", "behold", "save_image",
+           "quantize_uint8"]

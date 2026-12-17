@@ -143,7 +143,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
     with lwc = iwc, that is k_ice / (k_liq + k_ice) ~ 0.36 at the standard
     effective radii, not the 0.5 a mass weighting gives.
     """
-    from cloudyview.behold import _cloud
+    from cloudyview.scene import cloud as _cloud
     from cloudyview.field import CloudField
     from cloudyview.glimpse import _field_level
 

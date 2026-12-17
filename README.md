@@ -10,10 +10,11 @@ Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF
 
 ## Programmatic rendering: Overview
 
-For rendering with more fine-grained control, `cloudyview` may be installed to give three terminal commands for renders in three increasing levels of cost:
+For rendering with more fine-grained control, `cloudyview` may be installed to give four terminal commands for renders in four increasing levels of cost:
 
 - **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
 - **Glimpse** (`glimpse`): Fast volumetric ray marching with visually tuned heuristics, on GPU
+- **Witness** (`witness`): A Monte Carlo light bake on the GPU, then a ray march through it, in physical radiance; one bake serves any number of views
 - **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, air, haze and sea, in colour
 
 The source code for Soar is in `web/soar`.
@@ -109,6 +110,37 @@ The browser renders the same track in the tab ("Render it to video") — this
 is for a GPU under your own control, a render that survives the tab, and a
 terminal to watch it from.
 
+### Witness: Baked Light
+
+```bash
+witness example_cloud.nc --save-light example_cloud.light.npz
+witness example_cloud.nc --light example_cloud.light.npz --camera-azimuth 90
+```
+
+Walks photons from the sun through the field and the air about it, keeping
+the light scattered into every cell (the bake), then follows each pixel's
+rays through the field and that light, adding the first scattering of the
+sun's beam exactly (the march). The bake depends on the field, the sun and
+the air, not on the camera: `--save-light` keeps it, and `--light` renders
+another view from it without baking again. It takes behold's camera, sun,
+air and ice flags, writes `witness_example_cloud.png`, and with `--radiance`
+the radiance, which `develop` reads as it reads behold's.
+
+Where it differs from behold, it is light scattered more than once that is
+still going forward: cloud seen from below, and the light round the sun
+through thin cloud, come out darker. There is no sea yet (the floor is
+black), no nest, and the air has one relative humidity throughout.
+
+| Argument | Default | What it sets |
+|---|---|---|
+| `--light FILE` | — | Render from a light saved before; the sun, air and ice are then the light's |
+| `--save-light FILE` | — | Save the baked light |
+| `--photons` | `67108864` (2^26) | Photons from the sun. A low sun needs more |
+| `--margin` | the box's top over the tangent of the sun's elevation | Clear air about an open field, m |
+| `--air-grid` | `1000` | Width of the columns the air's light is kept in, m |
+| `--seed` | `0` | Another sample of the bake's noise |
+| `--size`, the camera, sun, air and ice flags, `--periodic`, the picture | as `behold` | |
+
 ### Behold: Path Tracing
 
 ```bash
@@ -147,7 +179,7 @@ develop behold_example_cloud.npz --exposure 0.5 -o darker.png
 pip install cloudyview
 ```
 
-`glimpse` and `behold` need a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
+`glimpse`, `witness` and `behold` need a GPU (WebGPU via wgpu-py; Metal on a Mac, Vulkan or D3D12
 elsewhere). The soar shader and the ocean and city tiles ship inside the
 package (`cloudyview/soar/`); the web app reaches the same files through
 symlinks under `web/soar/`, so the browser and the Python host compile one
@@ -188,6 +220,10 @@ cam = cv.Camera(position=(0, -0.8, -0.95),  # relative coords, ±1 = domain edge
 albedo = cv.peek(field)                           # (ny, nx) two-stream visual albedo
 img = cv.glimpse(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
 
+light = cv.bake(field, sun_azimuth=120, sun_elevation=40)  # slow, once
+view = cv.witness(field, camera=cam, light=light)      # a RadianceImage
+light.save("cloud.light.npz")      # cloudyview.soar.lightbake.BakedLight.load
+
 view = cv.behold(field, camera=cam, spp=1024)          # a RadianceImage
 view.save("view.npz")                                  # cv.load_radiance reads it
 dark = cv.to_image(view, exposure=0.5)                 # (H, W, 3) in [0, 1]
@@ -201,10 +237,15 @@ Notes:
 - Render functions never write files; use `cv.save_image` or matplotlib for
   output.
 - `cv.glimpse(...)` drives soar's WGSL ray marcher through wgpu,
-  and `cv.behold(...)` the path tracer.
+  `cv.witness(...)` the light bake and its march, and `cv.behold(...)` the
+  path tracer.
+- `cv.witness` keeps the field on the GPU between calls, so more views of
+  it cost only their march; `from cloudyview.witness import release` lets
+  it go. A field changed in place after its first bake or witness is still
+  rendered as it was until `release()`.
 - Library code raises exceptions and is quiet by default
   (`verbose=True` restores the CLI-style diagnostics).
-- The functions `cv.peek` / `cv.glimpse` / `cv.behold` shadow the
+- The functions `cv.peek` / `cv.glimpse` / `cv.witness` / `cv.behold` shadow the
   same-named submodules on the package namespace; the modules remain
   importable directly (e.g. `from cloudyview.glimpse import NestedLevel`).
 - A finer field nested inside a coarser one renders as
@@ -223,7 +264,7 @@ NetCDF files must contain:
 - **Temporal dimension**: One timestep is rendered; pick it with `--timestep N` on a multi-step file
 
 When autodetection is not enough — non-standard names, variables inside
-NetCDF groups, unusual dimension names — all three commands accept the same
+NetCDF groups, unusual dimension names — all the commands accept the same
 override flags: `--group`, `--liquid-water-var`, `--liquid-water-group`,
 `--ice-water-var`, `--ice-water-group`, `--coords-group`,
 `--x-coord`/`--y-coord`/`--z-coord`, and `--x-dim`/`--y-dim`/`--z-dim`.
@@ -258,7 +299,11 @@ peek my_cloud_data.nc
 # 2. Fast volumetric render
 glimpse my_cloud_data.nc
 
-# 3. Path-traced render
+# 3. Baked light, two views of it
+witness my_cloud_data.nc --save-light light.npz
+witness my_cloud_data.nc --light light.npz --camera-azimuth 180
+
+# 4. Path-traced render
 behold my_cloud_data.nc --spp 1024 --output ./renders
 ```
 
@@ -273,6 +318,19 @@ glimpse cloud.nc --quality max --camera-position 0 -0.9 -0.99 --camera-azimuth 0
 
 # Custom size (default 600x400)
 glimpse cloud.nc --size 1200 800
+```
+
+### Witness Examples
+
+```bash
+# Bake once, keep the light, and the radiance for develop
+witness cloud.nc --save-light cloud.light.npz --radiance
+
+# Another view of the same light: only the march runs
+witness cloud.nc --light cloud.light.npz --camera-azimuth 270 --camera-elevation 10
+
+# A low sun, with more photons for the clear air about the field
+witness cloud.nc --sun-elevation 12 --photons 268435456
 ```
 
 ### Behold Examples
@@ -291,8 +349,9 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ## Where things are
 
 - `cloudyview/` is the Python package: loading (`field.py`, `io.py`), the
-  three renderers (`peek.py`, `glimpse.py`, `behold.py`) and `track.py`,
-  which renders a recorded flight (`soar TRACK.json`).
+  four renderers (`peek.py`, `glimpse.py`, `witness.py`, `behold.py`),
+  what witness and behold share (`scene.py`), and `track.py`, which renders
+  a recorded flight (`soar TRACK.json`).
 - `cloudyview/soar/` is the renderer that `glimpse` and the browser share:
   the WGSL shader (`shader/`), its surface tiles, and the Python host that
   drives it through wgpu.
@@ -305,6 +364,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 
 - **Peek**: 2D column optical depth visualization
 - **Glimpse**: Fast volumetric ray marching with multi-scattering
+- **Witness**: A Monte Carlo light bake and a ray march through it, in physical radiance
 - **Behold**: Monte Carlo path tracing, in physical radiance
 
 ### Data Handling
@@ -313,7 +373,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - Comprehensive validation (checks dimensions, units and coordinates)
 - Support for both liquid and ice water phases
 - Works with different coordinate systems
-- Uneven vertical levels: `peek` and `behold` place them where they are;
+- Uneven vertical levels: `peek`, `witness` and `behold` place them where they are;
   `glimpse` and Soar space them evenly
 
 ### Radiative Transfer (Behold)

@@ -295,11 +295,11 @@ def test_behold_same_seed_same_picture():
 
 
 def test_behold_keeps_the_cloud_on_its_own_levels():
-    """Uneven levels: behold traces the extinction glimpse made, on the
-    field's own levels at their own heights, with the ice's share of each
-    level and the humidity cut to the same band."""
+    """Uneven levels: behold and witness take the extinction glimpse made, on
+    the field's own levels at their own heights, with the ice's share of each
+    level and the humidity cut to the same band (scene.cloud)."""
     import importlib
-    behold = importlib.import_module("cloudyview.behold")
+    from cloudyview import scene
     level_of = importlib.import_module("cloudyview.glimpse")._field_level
     field = _small_cloud()
     field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
@@ -307,7 +307,7 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     assert level.uneven
     np.testing.assert_array_equal(level.z, field.z[10:24])
     humidity = np.linspace(0.1, 0.9, field.lwc.size).reshape(field.shape)
-    sigma, share, rh = behold._cloud(field, level, humidity)
+    sigma, share, rh = scene.cloud(field, level, humidity)
     assert sigma is level.sigma
     np.testing.assert_array_equal(rh, humidity[..., 10:24])
     # Ice alone from level 20 (index 10 in the band), liquid alone below 17.
@@ -318,7 +318,7 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     assert np.all(share[0, 0] == 0)
 
     field.iwc[:] = 0
-    assert behold._cloud(field, level_of(field, "single"), 0.8)[1] is None
+    assert scene.cloud(field, level_of(field, "single"), 0.8)[1] is None
 
 
 def test_even_levels_need_no_table():

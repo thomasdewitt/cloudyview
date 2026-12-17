@@ -1,12 +1,15 @@
 # How cloudyview is put together
 
-cloudyview turns a 3D field of cloud water into pictures. There are three
+cloudyview turns a 3D field of cloud water into pictures. There are four
 renderers and one app:
 
 - **peek**: a 2D view from above, the two-stream albedo of each column.
   matplotlib, no GPU.
 - **glimpse**: a volumetric ray marcher on the GPU. Fast enough to fly
   through, with lighting tuned by eye against photographs.
+- **witness**: a Monte Carlo light bake on the GPU (`soar/lightbake.py`),
+  then a ray march through it (`soar/lightmarch.py`): radiance, as behold's,
+  for any number of views of one bake. No sea yet.
 - **behold**: a Monte Carlo path tracer on the GPU, with droplets, ice, air,
   haze and sea, in colour. It returns radiance (`radiance.py`), and
   `image.py` makes the picture.
@@ -17,7 +20,9 @@ renderers and one app:
 glimpse and soar are one renderer. The rest of this page is about that
 renderer. peek is one file. behold is `behold.py` over
 `soar/pathtracer.py`, whose shader, `soar/shader/pathtrace.wgsl`, says how it
-works.
+works. witness is `witness.py` over `soar/lightbake.py` and
+`soar/lightmarch.py`, whose shaders say how they work; witness and behold
+take the field, camera, sun and air the same way (`scene.py`).
 
 ## Where things are
 
@@ -26,7 +31,9 @@ cloudyview/               the Python package
   field.py, io.py         load a NetCDF file into a CloudField
   optical_depth.py        cloud water -> extinction
   camera.py               the Camera and its angle conventions
-  peek.py glimpse.py behold.py        the three renderers, each with its CLI
+  peek.py glimpse.py witness.py behold.py   the four renderers, each with its CLI
+  scene.py                what witness and behold share: the cloud, the air's
+                          defaults, the view, metadata, CLI arguments
   track.py                `soar TRACK.json`: a recorded flight, to video
   scattering.py           phase functions and albedos of droplets and ice
   atmosphere.py           the molecules and haze behold traces

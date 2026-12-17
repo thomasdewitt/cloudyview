@@ -39,8 +39,8 @@ def write_picture(view, path, args: argparse.Namespace) -> None:
 def cli(argv=None) -> None:
     parser = argparse.ArgumentParser(
         prog="develop", formatter_class=CloudyViewHelpFormatter,
-        description="Make a picture from a radiance image that glimpse, "
-                    "witness or behold saved with --radiance.",
+        description="Make a picture from a radiance image that witness "
+                    "or behold saved with --radiance.",
         epilog="examples:\n"
                "  develop view.npz\n"
                "  develop view.npz --exposure 0.5 -o dark.png")
