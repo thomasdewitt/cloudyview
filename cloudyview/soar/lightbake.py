@@ -89,6 +89,11 @@ LEVEL_COPIES = 8
 # lightbake.wgsl LB_PROFILE_PIECES: the most pieces a stretch of air is cut
 # into for its tally; a stretch that needs more voids the bake.
 PROFILE_PIECES = 65536
+# The largest share of a source's photons that may be cut off at
+# lightbake.wgsl's LB_MAX_EVENTS. Without air in a tiled field a photon all
+# but level above the cloud may truly go on that long, one in many millions;
+# more than this is a fault, and voids the bake.
+CUT_SHARE_MAX = 1e-6
 MU_BINS = 24
 PHI_BINS = 16
 LEVEL_TAIL = 9
@@ -1054,6 +1059,12 @@ class LightBaker:
                     events += int(words[6]) + (int(words[7]) << 32)
                     violations += int(words[4])
                     cut += int(words[8])
+                    if cut > CUT_SHARE_MAX * total:
+                        raise RuntimeError(
+                            f"{cut} of the {source}'s {total} photons were "
+                            f"still in flight after the most events one may "
+                            f"take (lightbake.wgsl LB_MAX_EVENTS), by round "
+                            f"{r}; the result is void")
                     largest = max(largest, int(words[9]))
                     if words[9] > UNIT_CEILING:
                         unit *= UNIT_TARGET / float(words[9])

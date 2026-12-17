@@ -955,11 +955,17 @@ fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
         lo.z = level_cell_face_z(c.z - k, lb.cell_voxels);
         hi.z = level_cell_face_z(c.z + k + 1, lb.cell_voxels);
     }
-    lo.z = max(lo.z, u.bmin.z);
-    hi.z = min(hi.z, u.bmax.z);
+    // The outermost cells end on the box's own faces, exactly. A face
+    // computed from the cell's index can round to just inside the box; a
+    // photon leaving there at a shallow angle would still have box ahead of
+    // it, enter it again and leave again, without end.
+    let past = c + vec3<i32>(k + 1) >= vec3<i32>(lb.cell_dims);
+    let first = c - vec3<i32>(k) <= vec3<i32>(0);
+    lo.z = select(lo.z, u.bmin.z, first.z);
+    hi.z = select(hi.z, u.bmax.z, past.z);
     if (!PERIODIC_DOMAIN) {
-        lo = max(lo, u.bmin);
-        hi = min(hi, u.bmax);
+        lo = select(lo, u.bmin, first);
+        hi = select(hi, u.bmax, past);
     }
     let d = (*ln).dir;
     let ahead = select(lo, hi, d > vec3<f32>(0.0));

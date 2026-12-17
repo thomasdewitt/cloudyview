@@ -16,7 +16,7 @@ import math
 import numpy as np
 import pytest
 
-from cloudyview import atmosphere, scattering
+from cloudyview import atmosphere, levels, scattering
 from cloudyview.soar import lightbake as lbk
 from tests.conftest import soar_gpu_adapter
 
@@ -586,3 +586,22 @@ def test_the_air_tally_by_level_and_column(device, which):
             assert abs(got_cell.sum() - in_grid) <= (
                 n_cell.sum() + 2) / PROFILE_UNIT + 2 * far * max(
                 n_cell.sum(), 1), (name, c, got_cell.sum(), in_grid)
+
+
+@gpu
+def test_a_photon_that_leaves_by_the_top_is_out(device):
+    """On these levels the top cell's face, reckoned from its index in
+    float32, is 0.1 mm short of the box's top. A photon leaving there at a
+    shallow angle must be out, and not enter the box again and again."""
+    z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
+    bottom, top = levels.box_z(z)
+    face = np.float32(z[-1]) + np.float32(0.5) * np.float32(z[-1] - z[-2])
+    assert face < np.float32(top)
+    sigma = np.full((32, 32, 24), 2e-3, np.float32)
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, bottom), bmax=(3200.0, 3200.0, top),
+        periodic=True, z_levels=z, device=device)
+    light = lbk.LightBaker(field).bake(
+        sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+        liquid=scattering.liquid(), air=hazy(), photons=1 << 14, rounds=2)
+    assert light.stats["sun"]["cut"] == 0
