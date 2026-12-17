@@ -182,7 +182,10 @@ AIR_DESC = lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.85))
 @pytest.mark.parametrize("sea", [False, True])
 def test_the_march_parameters_are_pythons(ice, air, sea):
     """marchParams against lightmarch.march_params, word for word, on the
-    same plain numbers (odd ones, so that no word is right by accident)."""
+    same plain numbers (odd ones, so that no word is right by accident).
+    Over the sea, the light into the water comes with air and only then, in
+    both; the ray on from the sea has a step of its own there."""
+    down = None if air is None else [0.0123, 0.04567, 0.0789]
     args = dict(
         size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
         cell_size=[61.7, 59.3, 47.1], cell_voxels=8, tau_divisor=2,
@@ -194,7 +197,8 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
         through=2, sun_disc=False, direct_tau=True, beam_thinned=False,
         even_gain=0.93, first_gain=1.07,
-        sea={"wind_speed": 6.3, "fov": 57.0} if sea else None,
+        sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
+        on_step_voxels=2.9 if sea else None,
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
@@ -215,7 +219,9 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "sunDisc": False, "directTau": True, "beamThinned": False,
         "evenGain": 0.93, "firstGain": 1.07,
         "peakShare": scattering.PEAK_SHARE,
-        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0},
+        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0,
+                                     "down": down},
+        "onStepVoxels": 2.9 if sea else None,
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,
@@ -223,10 +229,21 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
                 "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
                 "dims": [23, 19, 31]}}}
     got = run_node("""
-        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)) }));
+        const tried = (args) => { try { LM.marchParams(args); return "drawn"; }
+                                  catch (e) { return `refused: ${e.message}`; } };
+        const wrong = INPUT.sea && { ...INPUT,
+          sea: { ...INPUT.sea, down: INPUT.air ? null : [1, 2, 3] } };
+        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)),
+                                     wrong: wrong ? tried(wrong) : null }));
     """, js)
     np.testing.assert_array_equal(unb64(got["p"], np.uint32),
                                   want.view(np.uint32))
+    if sea:
+        with pytest.raises(ValueError, match="light into the water"):
+            lm.march_params(**{**args, "sea": {
+                **args["sea"], "down": None if air else [1.0, 2.0, 3.0]}})
+        assert got["wrong"].startswith("refused") and \
+            "light into the water" in got["wrong"]
 
 
 @pytest.mark.parametrize("ice", [False, True])
@@ -495,6 +512,32 @@ DEMO = {"id": "stand-in",
                 "bytes_uncompressed": 20 * 16 * 12, "crc32": 12345}}
 
 
+def test_the_light_into_the_water_is_pythons():
+    """lightmarch.js fresnel, seaDownWeights and seaDown against
+    lightmarch.py's: the weights to 1e-14, and the words the march gets
+    (float32) to the bit."""
+    rng = np.random.default_rng(5)
+    radiance = rng.uniform(0.0, 3.0, (6, lb.MU_BINS, lb.PHI_BINS, 3))
+    cosines = np.r_[-0.5, 0.0, 1e-9, rng.uniform(0.0, 1.0, 37), 1.0, 1.5]
+    got = run_node("""
+        console.log(JSON.stringify({
+          fresnel: out(Float64Array.from(INPUT.cosines, (c) => LM.fresnel(c))),
+          weights: out(LM.seaDownWeights(INPUT.muBins)),
+          down: LM.seaDown(b64(INPUT.radiance)) }));
+    """, {"radiance": b64(radiance), "cosines": cosines.tolist(),
+          "muBins": lb.MU_BINS})
+    np.testing.assert_allclose(unb64(got["fresnel"], np.float64),
+                               lm.fresnel(cosines), rtol=1e-14, atol=0)
+    np.testing.assert_allclose(unb64(got["weights"], np.float64),
+                               lm.sea_down_weights(lb.MU_BINS), rtol=1e-14,
+                               atol=0)
+    want = lm.sea_down(radiance)
+    np.testing.assert_allclose(got["down"], want, rtol=1e-14, atol=0)
+    np.testing.assert_array_equal(
+        np.asarray(got["down"], np.float32).view(np.uint32),
+        want.astype(np.float32).view(np.uint32))
+
+
 @pytest.mark.parametrize("wind_speed", [None, 5.0])
 def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     """The arrays to the bit, and what the light was made for, its floor
@@ -536,6 +579,9 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     assert rest["floor"] == ({"kind": "black"} if wind_speed is None else
                              {"kind": "sea", "wind_speed": wind_speed})
     assert header["floor"] == rest["floor"]
+    # The light into the water, which the file cannot make again: float64.
+    assert rest["seaDown"] == header["sea_down"] == [
+        float(v) for v in lm.sea_down(light.profile_radiance)]
     assert (rest["photons"], rest["rounds"], rest["seed"]) == (1 << 20, 8, 3)
     assert rest["hasIce"] is True
     assert rest["demo"] == DEMO
@@ -674,15 +720,16 @@ def test_the_page_says_which_floor():
 
 def test_a_new_sun_is_lit_as_the_case_was():
     """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
-    the sun and nothing else: the air, levels, photons, rounds, seed and the
-    sun's irradiance of the lighting held, the air made again by this page
-    and held to it. Without one, what cloudyview.witness's bake_volume
-    takes. The clear air about an untiled field follows the sun as
-    bake_volume sets it; a tiled one has none. A sun on or below the
-    horizon, and a lighting whose air this page makes differently, are
+    the sun and the photons, the reader's, and nothing else: the air,
+    levels, rounds, seed and the sun's irradiance of the lighting held, the
+    air made again by this page and held to it. Without one, what
+    cloudyview.witness's bake_volume takes. The clear air about an untiled
+    field follows the sun as bake_volume sets it; a tiled one has none. A
+    sun on or below the horizon, a lighting whose air this page makes
+    differently, and photons that are not a whole number of rounds are
     refused."""
     from cloudyview import scene as cv_scene
-    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+    from cloudyview.witness import DEFAULT_ROUNDS
     from cloudyview.radiance import SUN_IRRADIANCE
 
     air = Air(haze_dry=7e-5, relative_humidity=0.6)
@@ -700,15 +747,21 @@ def test_a_new_sun_is_lit_as_the_case_was():
         const sea = S.witnessWind("sea");
         console.log(JSON.stringify({
           like: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                        like: INPUT.like }),
+                        photons: 1_000_000, like: INPUT.like }),
           open: tried({ sun, periodic: false, bmax: INPUT.bmax, windSpeed: sea,
-                        like: INPUT.like }),
-          none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null }),
+                        photons: 1_000_000, like: INPUT.like }),
+          none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null,
+                        photons: 100_000_000 }),
           low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
-                       bmax: INPUT.bmax, windSpeed: sea }),
+                       bmax: INPUT.bmax, windSpeed: sea, photons: 1_000_000 }),
           off: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                       like: off }),
-          floorless: tried({ sun, periodic: true, bmax: INPUT.bmax }),
+                       photons: 1_000_000, like: off }),
+          floorless: tried({ sun, periodic: true, bmax: INPUT.bmax,
+                             photons: 1_000_000 }),
+          photonless: tried({ sun, periodic: true, bmax: INPUT.bmax,
+                              windSpeed: sea }),
+          uneven: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                          photons: 1_000_002, like: INPUT.like }),
         }));
     """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
           "bmax": bmax})
@@ -720,8 +773,9 @@ def test_a_new_sun_is_lit_as_the_case_was():
     assert got["floorless"].startswith("refused") and "floor" in got["floorless"]
     assert r["air"] == like_air
     assert r["margin"] == 0.0
-    for key in ("levelDz", "levels", "photons", "rounds", "seed", "sunIrradiance"):
+    for key in ("levelDz", "levels", "rounds", "seed", "sunIrradiance"):
         assert r[key] == like[key], key
+    assert r["photons"] == 1_000_000
     # bake_volume's margin: as far as the box's top casts its shadow.
     assert got["open"]["margin"] == pytest.approx(
         bmax[2] / math.tan(math.radians(30.0)), rel=1e-15)
@@ -730,11 +784,148 @@ def test_a_new_sun_is_lit_as_the_case_was():
         haze_dry=cv_scene.DEFAULT_HAZE,
         relative_humidity=cv_scene.DEFAULT_RELATIVE_HUMIDITY))
     assert (n["photons"], n["rounds"], n["seed"]) == (
-        DEFAULT_PHOTONS, DEFAULT_ROUNDS, 0)
+        100_000_000, DEFAULT_ROUNDS, 0)
     assert (n["levelDz"], n["levels"]) == (lb.LEVEL_DZ, lb.LEVELS)
     assert n["sunIrradiance"] == list(SUN_IRRADIANCE)
     assert got["low"].startswith("refused") and "horizon" in got["low"]
     assert got["off"].startswith("refused") and "air" in got["off"]
+    # 1,000,002 is not a whole number of the lighting held's 4 rounds.
+    for key in ("photonless", "uneven"):
+        assert got[key].startswith("refused") and "rounds" in got[key], key
+
+
+def test_the_sun_screen_offers_one_ten_and_a_hundred_million_photons():
+    """witnessscreen.js PHOTON_CHOICES: exactly a million, ten million and a
+    hundred million, each a whole number of the default rounds; the default
+    both hosts bake with is the middle one, and the demos' ready-made
+    lightings are made at the top one (tools/demo_light.py)."""
+    import importlib.util
+    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        console.log(JSON.stringify(S.PHOTON_CHOICES));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri()})
+    assert got == [1_000_000, 10_000_000, 100_000_000]
+    assert all(n % DEFAULT_ROUNDS == 0 for n in got)
+    assert DEFAULT_PHOTONS == got[1]
+    spec = importlib.util.spec_from_file_location(
+        "demo_light", REPO / "tools" / "demo_light.py")
+    demo_light = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo_light)
+    assert demo_light.DEMO_PHOTONS == got[2]
+
+
+def test_the_wait_is_never_promised_short():
+    """witnessscreen.js lightingWait, the sun screen's wait for a count of
+    photons from the case's computations here. None: nothing said. A count
+    computed: its mean time, "about". One count only: its time for fewer
+    photons, and for more its time outside the walk with the walk scaled,
+    "at most". Between two counts: the lesser of those, "at most". Beyond
+    them: the line through the two nearest, "about", never under the time
+    outside the walk. The times measured on congestus
+    (benchmarking/2026-12-17-browser-lighting/results.md) are never
+    promised short. Times that are not a computation's, or that fall with
+    more photons where a line is wanted, are refused."""
+    # congestus over the sea, sun 200/40: photons, seconds in all, the walk's.
+    measured = {1_000_000: (3.74, 2.20), 10_000_000: (8.43, 6.48),
+                100_000_000: (40.78, 39.02)}
+    counts = list(measured)
+    run = lambda n, t, w: {"photons": n, "seconds": t, "walkSeconds": w}
+    sets = {name: [run(n, *measured[n]) for n in ns] for name, ns in {
+        "1": [counts[0]], "10": [counts[1]], "100": [counts[2]],
+        "1+10": counts[:2], "1+100": [counts[0], counts[2]],
+        "10+100": counts[1:]}.items()}
+    cases = {f"congestus {k}": (v, counts) for k, v in sets.items()}
+    cases.update({
+        "none": ([], [1_000_000]),
+        # Exactly 2 s + 0.5 s a million beyond 10 M; 10 M twice.
+        "line": ([run(1_000_000, 2.5, 1.0), run(10_000_000, 7.0, 5.0),
+                  run(10_000_000, 7.0, 5.0)], [100_000_000]),
+        # The line through these falls to -1 s at a million: the time
+        # outside the walk, 2 s, is the least said.
+        "floor": ([run(10_000_000, 8.0, 6.0), run(100_000_000, 98.0, 96.0)],
+                  [1_000_000]),
+        "bad": ([run(1_000_000, 1.0, 2.0)], [1_000_000]),
+        "flat": ([run(1_000_000, 3.0, 2.0), run(2_000_000, 2.0, 1.0)],
+                 [4_000_000]),
+    })
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        const tried = (runs, n) => { try { return S.lightingWait(runs, n); }
+                                     catch (e) { return `refused: ${e.message}`; } };
+        const waits = {};
+        for (const [k, [runs, counts]] of Object.entries(INPUT.cases)) {
+          waits[k] = counts.map((n) => tried(runs, n));
+        }
+        console.log(JSON.stringify(waits));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "cases": cases})
+    # Never short of what congestus took, whatever was computed before.
+    for name in sets:
+        for n, wait in zip(counts, got[f"congestus {name}"]):
+            assert wait["seconds"] >= measured[n][0] - 1e-12, (name, n, wait)
+    assert got["congestus 10"] == [
+        {"seconds": 8.43, "kind": "at most"}, {"seconds": 8.43, "kind": "about"},
+        {"seconds": pytest.approx(1.95 + 6.48 * 10, rel=1e-12), "kind": "at most"}]
+    # Between a million and a hundred million: the million's walk scaled.
+    assert got["congestus 1+100"][1] == {
+        "seconds": pytest.approx(1.54 + 2.20 * 10, rel=1e-12), "kind": "at most"}
+    assert got["none"] == [None]
+    assert got["line"] == [{"seconds": pytest.approx(52.0, rel=1e-12),
+                            "kind": "about"}]
+    assert got["floor"] == [{"seconds": pytest.approx(2.0, rel=1e-12),
+                             "kind": "about"}]
+    for key in ("bad", "flat"):
+        assert got[key][0].startswith("refused"), key
+
+
+def test_a_block_of_allocations_that_fails_is_let_go_and_said():
+    """gpu.js openAllocations and closeAllocations, on a stand-in device:
+    the scopes are pushed and popped in pairs; an out-of-memory error or a
+    rejection destroys what the block made and throws AllocationFailed,
+    naming it; with neither, what was made is returned whole."""
+    got = run_node("""
+        const G = await import(INPUT.gpu);
+        const device = (validation, oom) => {
+          const stack = [];
+          return { stack, pushErrorScope: (kind) => stack.push(kind),
+                   popErrorScope: async () => {
+                     const kind = stack.pop();
+                     return kind === "validation" ? validation
+                          : kind === "out-of-memory" ? oom : "unbalanced"; } };
+        };
+        const made = () => [0, 1].map(() => ({ gone: false,
+                                               destroy() { this.gone = true; } }));
+        const run = async (validation, oom) => {
+          const d = device(validation, oom);
+          const things = made();
+          G.openAllocations(d);
+          const pushed = [...d.stack];
+          try {
+            const back = await G.closeAllocations(d, "the test's buffers", 2e9, things);
+            return { pushed, left: d.stack.length, back: back === things,
+                     gone: things.map((t) => t.gone) };
+          } catch (e) {
+            return { pushed, left: d.stack.length, failed: e.name, message: e.message,
+                     isAllocationFailed: e instanceof G.AllocationFailed,
+                     gone: things.map((t) => t.gone) };
+          }
+        };
+        console.log(JSON.stringify({
+          fine: await run(null, null),
+          oom: await run(null, { message: "no memory" }),
+          rejected: await run({ message: "bad size" }, null) }));
+    """, {"gpu": (WEB / "gpu.js").as_uri()})
+    for case in got.values():
+        assert case["pushed"] == ["out-of-memory", "validation"]
+        assert case["left"] == 0
+    assert got["fine"]["back"] and got["fine"]["gone"] == [False, False]
+    for key, words in (("oom", "out of memory"), ("rejected", "rejected")):
+        case = got[key]
+        assert case["isAllocationFailed"], key
+        assert words in case["message"] and "the test's buffers" in case["message"]
+        assert case["gone"] == [True, True], key
+    assert "2.00 GB" in got["oom"]["message"]
 
 
 def test_a_lighting_is_drawn_only_over_its_own_floor():

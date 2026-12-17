@@ -12,6 +12,7 @@ import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
+import { PHOTON_CHOICES } from "./witnessscreen.js";
 
 /** Where the mode lives between sessions. Shared with tutorial.js. */
 export const MODE_KEY = "soar.mode";
@@ -991,9 +992,21 @@ export class UI {
     } catch (err) {
       why = err.message;
     }
-    // The wait is said once this case has been computed here: before that
-    // this machine's time per photon is not known.
-    const wait = recipe ? app.sunScreenWait(recipe) : null;
+    // The photons, the reader's: fewer for a slower machine. The wait of
+    // each is said once this case has been computed here: before that this
+    // machine's time is not known.
+    const million = (n) => `${(n / 1e6).toLocaleString("en-US")} million`;
+    m.append(el("h3", null, "Photons"));
+    m.append(segmented(
+      PHOTON_CHOICES.map((n) => [million(n), String(n)]),
+      (v) => Number(v) === app.lightingPhotons,
+      (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
+    const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
+    m.append(el("div", "row note", waits.every(([, w]) => w)
+      ? `On this machine: ${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.`
+      : "More photons, less noise in the light, and a longer wait: a " +
+        "million suits a laptop, a hundred million a fast graphics card."));
+    const wait = recipe ? app.sunScreenWait(recipe.photons) : null;
     m.append(item("Compute photon density for this sun",
                   recipe ? `${recipe.photons.toLocaleString("en-US")} photons` +
                            (wait ? `, ${wait}` : "")

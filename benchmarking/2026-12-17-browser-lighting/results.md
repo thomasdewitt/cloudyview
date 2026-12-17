@@ -75,3 +75,63 @@ The sun screen's estimate of the wait (`sunScreenWait`) is proportional:
 seconds per photon from the case's last computation. The app computes at
 one count, so it is right from the second computation on; a choice of
 counts in the panel would need the a + b N form.
+
+## 2026-12-17 (Opus 5.5) — Where the fixed part went: each round's first batch
+
+`rounds_probe.mjs` (this folder) records every batch's report through the
+sun screen's own path: congestus over the sea at 5 m/s, the loop held, one
+computation at 250°/30° to warm the page, then the sun at 200°/40° at each
+count. 8 rounds, 1,048,576 lanes. The card was otherwise quiet for both
+runs.
+
+Before (at dd3d718), every odd round was one batch: the dispatches a batch
+sends (`perSubmit`) followed the last batch's time, a round's last batches
+have few lanes flying and are fast, so the count reached its cap of 4096
+and the next round's first batch ran its full lanes up to 4096 dispatches,
+far past its last photon. That batch was a single submission of up to
+5.7 s, during which the bar could not move nor Cancel act (a submission
+that long also risks the 2 s GPU watchdog some systems keep). Each round
+now starts at the count its predecessor's first batch, with every lane
+flying, led to (lightbake.js `roundSubmit`; Cirrus has the same rule for
+lightbake.py). Batching moves no photon: test_witness_browser stays equal
+to the bit against Python, whose batches are timed differently again.
+
+| photons | in all, before → after | walk, before → after | dispatches, before → after |
+|---|---|---|---|
+| 1,000,000 | 5.67 → 3.74 s | 4.15 → 2.20 s | 20,561 → 8,379 |
+| 3,000,000 | 6.94 → 5.46 s | 4.89 → 3.39 s | 16,148 → 9,360 |
+| 10,000,000 | 11.20 → 8.43 s | 9.28 → 6.48 s | 21,568 → 9,895 |
+| 30,000,000 | 17.81 → 15.41 s | 16.36 → 13.96 s | 15,828 → 13,304 |
+| 100,000,000 | 55.79 → 40.78 s | 46.78 → 39.02 s | 21,205 → 12,386 |
+
+One run a count. After, the rounds are even: 0.26 to 0.30 s each at a
+million (5 to 8 batches), 4.9 to 5.0 s each at a hundred million (58 to 64
+batches), and a round's first report comes 0.06 to 0.14 s in. Outside the
+walk, 1.5 to 2.1 s.
+
+The walk is not a + b N with one b: per million photons it costs 0.60 s
+from one to three million, 0.44 s from three to ten, 0.37 s from ten to
+thirty and 0.36 s from thirty to a hundred. At a million a round's 125,000
+photons fill an eighth of the lanes; from about ten million on (1.25
+million a round) they fill them, and the time per photon settles. So the
+sun screen's wait (witnessscreen.js `lightingWait`) uses a line only
+beyond the counts computed, where it can only promise more than it
+delivers, and says "at most" for a bound: from one count, its time for
+fewer photons, and its time outside the walk with the walk scaled for
+more (67 s for a hundred million from ten million's 8.4 s, which took
+40.8 s); between two counts, the lesser of those (a line between a
+million and a hundred million would say 7.1 s for ten million, which took
+8.4 s). tests/app/test_witness_js.py holds every wait against these times.
+
+## 2026-12-17 (Opus 5.5) — A lighting that does not fit the card
+
+Chrome's GPU process held 7.1 GB with congestus open under witness on its
+ready-made lighting, and 7.2 GB after each of four lightings computed in a
+row (1, 10, 1, 10 million): nothing leaks. With another process's bakes
+on the 16 GB card at the same time, two lightings ran out of memory
+(VK_ERROR_OUT_OF_DEVICE_MEMORY): building the witness screen, whose still
+then came out black, and in the bake, whose walk then sent invalid batches
+without end. Both are now ended by closeAllocations (gpu.js) with a
+sentence in the sun screen; checked in the page on dycoms by making one
+allocation oversize (a validation error takes the same path), not by
+filling the card.

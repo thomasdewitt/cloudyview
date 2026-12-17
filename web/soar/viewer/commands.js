@@ -148,6 +148,7 @@ export const commands = {
       rays_per_pixel: look.rays,
       step_voxels: K.WITNESS_STILL.stepVoxels,
       near_voxels: K.WITNESS_STILL.nearVoxels,
+      on_step_voxels: K.WITNESS_STILL.onStepVoxels,
       floor: light.floor,
       lighting: {
         sun: { azimuth: light.sunAzimuth, elevation: light.sunElevation },

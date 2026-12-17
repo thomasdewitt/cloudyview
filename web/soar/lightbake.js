@@ -28,7 +28,7 @@
 "use strict";
 
 import { BrickBuilder, brickDims } from "./bricks.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
+import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
@@ -70,7 +70,9 @@ export const GRID_MAX = 512;
 export const GRID_HEADROOM_M = 2000.0;
 export const GRID_CLEAR_MIN = 0.05;
 // witness.py's: the photons and rounds of a bake.
-export const DEFAULT_PHOTONS = 2 ** 26;
+// cloudyview.witness's DEFAULT_PHOTONS: the middle of the sun screen's
+// three counts (witnessscreen.js PHOTON_CHOICES).
+export const DEFAULT_PHOTONS = 10_000_000;
 export const DEFAULT_ROUNDS = 8;
 // The status words (lightbake.wgsl LbStatus).
 const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
@@ -835,11 +837,14 @@ export class LightBaker {
       magFilter: "linear", minFilter: "linear" });
     b.storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
                      GPUBufferUsage.COPY_DST;
-    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
-                                     size: b.cells * 4, usage: b.storageUsage });
     const bricks = await BrickBuilder.create(d, sources.bricks,
                                              { periodic: field.periodic });
+    openAllocations(d);
+    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
+                                     size: b.cells * 4, usage: b.storageUsage });
     bricks.build(field.volumeView, field.shape, b.cellVoxels, b.majorantBuf);
+    await closeAllocations(d, "the photon walk's majorant grid", b.cells * 4 * 3,
+                           [b.paramsBuf, b.majorantBuf]);
     b._majorants = null;
     return b;
   }
@@ -1004,7 +1009,10 @@ export class LightBaker {
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
     const lanes = Math.max(WORKGROUP, Math.min(lanesWanted, most32,
                                                65535 * WORKGROUP));
+    // The walk's buffers, from here to its groups: what fails to fit ends
+    // the walk (closeAllocations) before a batch is sent.
     const temporary = [];
+    openAllocations(d);
     const make = (label, size, usage = this.storageUsage) => {
       const buf = d.createBuffer({ label, size, usage });
       temporary.push(buf);
@@ -1032,6 +1040,8 @@ export class LightBaker {
     const foldGroup = this._group("lb_fold", {
       0: { buffer: this.paramsBuf }, 3: status, 4: tally[0], 5: tally[1],
       6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3] });
+    await closeAllocations(d, "the photon walk's buffers",
+                           temporary.reduce((t, buf) => t + buf.size, 0), temporary);
 
     const readStatus = async () => {
       await statusRead.mapAsync(GPUMapMode.READ);
@@ -1069,6 +1079,12 @@ export class LightBaker {
     const stats = { lanes, cellVoxels: this.cellVoxels, dispatches: 0,
                     events: 0, violations: 0, cut: 0, largestCounter: 0 };
     let perSubmit = 1;
+    // The batch a round begins with: as its predecessor's first batch sized
+    // it, with every lane flying. A round's last batches have few lanes
+    // flying and are fast; the size they lead to, carried into the next
+    // round, ran its full lanes up to 4096 dispatches past its last photon
+    // (benchmarking/2026-12-17-browser-lighting/results.md).
+    let roundSubmit = 1;
     let steps = STEPS;
     const tStart = performance.now();
     const perCell = [Math.ceil(Math.min(this.cells, ROW) / WORKGROUP),
@@ -1077,10 +1093,6 @@ export class LightBaker {
       let enc = d.createCommandEncoder();
       for (const buf of sums) enc.clearBuffer(buf);
       d.queue.submit([enc.finish()]);
-      // About 4 s of a walk over congestus does not grow with the photon
-      // count, at 8 rounds; where it goes is not measured yet
-      // (benchmarking/2026-12-17-browser-lighting/results.md, with a
-      // guess: the rounds' ends).
       for (let r = 0; r < rounds; r++) {
         units.push(unit);
         roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
@@ -1095,6 +1107,8 @@ export class LightBaker {
         let stepped = lanes;
         let spareLanes = 0;
         let got = 0;
+        perSubmit = roundSubmit;
+        let firstBatch = true;
         while (got < perRound) {
           const t0 = performance.now();
           enc = d.createCommandEncoder({ label: "lightbake-batch" });
@@ -1114,6 +1128,8 @@ export class LightBaker {
           // each where one alone is over it. Neither changes a photon.
           perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
                                                    Math.max(took, 1e-4)), 1), 4096);
+          if (firstBatch) roundSubmit = perSubmit;
+          firstBatch = false;
           if (perSubmit === 1 && took > 2 * budgetS && steps > 1) {
             steps = Math.max(1, Math.floor(steps * budgetS / took));
             roundParams(p, { perRound, first: r * perRound, unit, levelUnit,

@@ -712,7 +712,8 @@ fn lb_sea(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
     lb_level_add((*ln).photon, tail + LB_SLOT_FLOOR, w * lb.level_dz, rng);
     let d = (*ln).dir;
     let sea = mc_sea_surface((*ln).pos, d, false, 0.0, lb.sea_alpha2);
-    let on = mc_sea_onward(u.water_reflectance, sea.xyz, -d, sea.w, w, rng);
+    let on = mc_sea_onward(u.water_reflectance, sea.xyz, -d, sea.w, w,
+                           MC_SEA_REFLECT_SHARE, rng);
     if (all(on.dir == vec3<f32>(0.0))) {
         lb_finish(ln, rng);
         return;

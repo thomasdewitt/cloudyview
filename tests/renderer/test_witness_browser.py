@@ -85,15 +85,19 @@ def cases():
                     size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
     # The same field lit over the sea, whose light reaches the cloud and the
     # air, and drawn over it: the sea's glint past the cloud, and the cloud.
+    # A million photons, as the sun screen's counts are, not a power of two.
     out.append(dict(
         label="open, over the sea", periodic=False, shape=shape, bmin=bmin,
         bmax=bmax, z_levels=None, sigma=clouds(shape, 1), ice=None,
         air=(4e-5, 0.7), sun=sun,
         bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
-                  photons=1 << 20, rounds=4, seed=3, wind_speed=5.0),
+                  photons=1_000_000, rounds=4, seed=3, wind_speed=5.0),
         browser={},
+        # The first as flight marches it: the ray on from the sea at four
+        # times the view's step.
         views=[dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
-                    size=(48, 32), march=dict(seed=7, wind_speed=5.0)),
+                    size=(48, 32), march=dict(seed=7, wind_speed=5.0,
+                                              on_step_voxels=2.0)),
                dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
@@ -147,7 +151,7 @@ def browser_case(c, light_file=None) -> dict:
 
 
 CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
-         "wind_speed": "windSpeed"}
+         "wind_speed": "windSpeed", "on_step_voxels": "onStepVoxels"}
 
 
 def view_of(c, v) -> ViewState:
@@ -321,13 +325,25 @@ def test_the_pictures_agree(both, label):
 def test_a_light_from_a_file_is_drawn_the_same(both, label):
     """Python's light written to a file (lightfile.py) and read in the
     browser (lightfile.js) holds what the browser's own light holds, to the
-    byte, and draws Python's pictures to the bit."""
+    byte, and draws Python's pictures: to the bit in air over a black floor;
+    over the sea to within a millionth of the picture's largest value in
+    each channel. The sea's facets are drawn among those a ray sees
+    (transport.wgsl mc_visible_slopes: tan, atan2, pow, erf), which Tint and
+    naga compile to results that differ in the last place in some pixels
+    (2026-12-17: at most 1.5e-5 at 135, in up to 2.3 % of pixels). What the
+    march is handed is held to the bit by
+    test_the_hosts_hand_the_march_the_same, so this loses nothing a host
+    could hide behind. Far more than a last place would be the sampling's
+    early exit taken on one host and not the other."""
     c, (_, _, light, _, _, views), b = both[label]
     assert b["fileSame"] == {"flux": True, "j": True, "grid": True,
                              "profile": True}
     assert b["fileFloor"] == lightfile.floor_of(light) == b["floor"]
-    for ours, theirs in zip(views, b["fileViews"]):
+    for v, ours, theirs in zip(c["views"], views, b["fileViews"]):
         h, w = ours.radiance.shape[:2]
-        np.testing.assert_array_equal(
-            words(theirs["radiance"], np.float32).reshape(h, w, 3),
-            ours.radiance)
+        radiance = words(theirs["radiance"], np.float32).reshape(h, w, 3)
+        if v["march"].get("wind_speed") is None:
+            np.testing.assert_array_equal(radiance, ours.radiance)
+        else:
+            most = ours.radiance.reshape(-1, 3).max(axis=0)
+            assert np.all(np.abs(radiance - ours.radiance) <= 1e-6 * most)

@@ -272,10 +272,18 @@ async function enterViewerOnce(source) {
       // command stream is not what this code thinks it is, so the picture is
       // undefined and every later frame compounds it. Stop and say so rather
       // than carry on submitting into a state nobody can reason about.
-      onError: (message) => {
+      onError: (message, outOfMemory) => {
         console.error("uncaptured:", message);
         if (session.viewer) session.viewer.stop = true;
         if (session.viewer !== viewer) return;
+        if (outOfMemory) {
+          showFailure(
+            "The graphics card ran out of memory.", message,
+            "Rendering has stopped. Close other tabs and GPU-heavy " +
+            "applications, or try a field with a smaller grid size, then " +
+            "reload the page.");
+          return;
+        }
         showFailure(
           "The GPU rejected a command.", message,
           "This is a bug in cloudyview rather than anything you did. The " +

@@ -137,7 +137,7 @@ humidity throughout.
 |---|---|---|
 | `--light FILE` | — | Render from a light saved before; the sun, air, ice and sea are then the light's |
 | `--save-light FILE` | — | Save the baked light |
-| `--photons` | `67108864` (2^26) | Photons from the sun. A low sun needs more |
+| `--photons` | `10000000` | Photons from the sun. A low sun needs more |
 | `--margin` | the box's top over the tangent of the sun's elevation | Clear air about an open field, m |
 | `--air-grid` | `1000` | Width of the columns the air's light is kept in, m |
 | `--seed` | `0` | Another sample of the bake's noise |
