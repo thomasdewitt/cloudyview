@@ -1077,6 +1077,10 @@ export class LightBaker {
       let enc = d.createCommandEncoder();
       for (const buf of sums) enc.clearBuffer(buf);
       d.queue.submit([enc.finish()]);
+      // About 4 s of a walk over congestus does not grow with the photon
+      // count, at 8 rounds; where it goes is not measured yet
+      // (benchmarking/2026-12-17-browser-lighting/results.md, with a
+      // guess: the rounds' ends).
       for (let r = 0; r < rounds; r++) {
         units.push(unit);
         roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
