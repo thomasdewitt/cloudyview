@@ -120,27 +120,28 @@ witness example_cloud.nc --light example_cloud.light.npz --camera-azimuth 90 -o 
 Walks photons from the sun through the field and the air about it, keeping
 the light scattered into every cell (the bake), then follows each pixel's
 rays through the field and that light, adding the first scattering of the
-sun's beam exactly (the march). The bake depends on the field, the sun and
-the air, not on the camera: `--save-light` keeps it, and `--light` renders
-another view from it without baking again. It takes behold's camera, sun,
-air and ice flags, writes `witness_example_cloud.png`, and with `--radiance`
-the radiance, which `develop` reads as it reads behold's.
+sun's beam exactly (the march). The bake depends on the field, the sun, the
+air and the sea, not on the camera: `--save-light` keeps it, and `--light`
+renders another view from it without baking again. It takes behold's
+camera, sun, air, ice and sea flags, writes `witness_example_cloud.png`,
+and with `--radiance` the radiance, which `develop` reads as it reads
+behold's.
 
 It differs from behold in the light scattered more than once, which it takes
 to leave every point of cloud evenly: on four demo fields a picture's cloud
 summed to 0.90 to 1.11 times behold's, with thin edges too dark and the
-darkest bases too bright. There is no sea yet (the floor is black), no nest,
-and the air has one relative humidity throughout.
+darkest bases too bright. There is no nest, and the air has one relative
+humidity throughout.
 
 | Argument | Default | What it sets |
 |---|---|---|
-| `--light FILE` | — | Render from a light saved before; the sun, air and ice are then the light's |
+| `--light FILE` | — | Render from a light saved before; the sun, air, ice and sea are then the light's |
 | `--save-light FILE` | — | Save the baked light |
 | `--photons` | `67108864` (2^26) | Photons from the sun. A low sun needs more |
 | `--margin` | the box's top over the tangent of the sun's elevation | Clear air about an open field, m |
 | `--air-grid` | `1000` | Width of the columns the air's light is kept in, m |
 | `--seed` | `0` | Another sample of the bake's noise |
-| `--size`, the camera, sun, air and ice flags, `--periodic`, the picture | as `behold` | |
+| `--size`, the camera, sun, air, ice and sea flags, `--periodic`, the picture | as `behold` | |
 
 ### Behold: Path Tracing
 

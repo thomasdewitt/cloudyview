@@ -39,7 +39,12 @@ from .cli import (
 from .field import CloudField
 from .glimpse import _field_level
 from .radiance import RadianceImage
-from .scene import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_SIZE
+from .scene import (
+    DEFAULT_HAZE,
+    DEFAULT_RELATIVE_HUMIDITY,
+    DEFAULT_SIZE,
+    DEFAULT_WIND_SPEED,
+)
 from .soar.surfaces import surface_cell_m
 from .soar.uniforms import (
     DEFAULT_OCEAN_REFLECTANCE,
@@ -49,8 +54,6 @@ from .soar.uniforms import (
 )
 
 DEFAULT_SPP = 256
-# The wind over the sea (m/s), which sets the slopes of its small waves.
-DEFAULT_WIND_SPEED = 5.0
 
 
 def behold(
@@ -244,10 +247,7 @@ def cli(argv=None) -> None:
     scene.add_camera_and_sun_arguments(parser)
     world = parser.add_argument_group("air, ice and sea")
     scene.add_air_and_ice_arguments(world)
-    world.add_argument("--no-ocean", action="store_true",
-                       help="black below, in place of the sea")
-    world.add_argument("--wind-speed", type=float, default=DEFAULT_WIND_SPEED,
-                       help="over the sea, m/s")
+    scene.add_sea_arguments(world)
     scene.add_periodic_argument(world)
     add_picture_arguments(parser)
     add_dataset_selection_arguments(parser)

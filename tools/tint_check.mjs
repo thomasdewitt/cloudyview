@@ -115,6 +115,24 @@ const setup = `(async () => {
     jobs.push({ label: "bricks" + tag,
                 code: () => S.specializeShader(tracer.bricks, spec) });
   }
+  // witness's bake and march, joined as lightbake.js joins them, likewise.
+  const W = await import(base + "lightbake.js");
+  const witness = await W.loadWitnessSources(new URL("shader/", base));
+  for (const periodic of onOff) for (const unevenLevels of onOff) {
+    const spec = { periodic, nested: false, lightCache: false, unevenLevels };
+    const tag = (periodic ? " periodic" : "")
+      + (unevenLevels ? " unevenLevels" : "");
+    jobs.push({ label: "lightbake" + tag,
+                code: () => S.specializeShader(witness.bake, spec) });
+    // The march on screen (lm_screen) draws tone-mapped or linear (the
+    // exposure meter), with the motion guide or without.
+    for (const toneMap of onOff) for (const motionGuide of onOff) {
+      const screen = (toneMap ? "" : " linear") + (motionGuide ? " motionGuide" : "");
+      jobs.push({ label: "lightmarch" + tag + screen,
+                  code: () => S.specializeShader(witness.march,
+                                                 { ...spec, toneMap, motionGuide }) });
+    }
+  }
   const run = async (i) => {
     const { label, code } = jobs[i];
     device.pushErrorScope("validation");

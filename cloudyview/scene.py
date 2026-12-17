@@ -36,6 +36,8 @@ DEFAULT_SIZE = (960, 640)
 # optical depth from the ground to space of 0.14.
 DEFAULT_HAZE = 5e-5
 DEFAULT_RELATIVE_HUMIDITY = 0.8
+# The wind over the sea (m/s), which sets the slopes of its small waves.
+DEFAULT_WIND_SPEED = 5.0
 
 CONVENTIONS_HELP = """\
 Camera and sun conventions:
@@ -223,6 +225,18 @@ def add_air_and_ice_arguments(group, defaults=True) -> None:
     group.add_argument("--ice-roughness", choices=list(scattering.ROUGHNESS),
                        **default(scattering.DEFAULT_ROUGHNESS,
                                  "their surface; smooth ones make halos"))
+
+
+def add_sea_arguments(group, defaults=True) -> None:
+    """--no-ocean and --wind-speed. With `defaults` False the wind defaults
+    to None, and the help says the default instead."""
+    group.add_argument("--no-ocean", action="store_true",
+                       help="black below, in place of the sea")
+    group.add_argument(
+        "--wind-speed", type=float,
+        default=DEFAULT_WIND_SPEED if defaults else None,
+        help="over the sea, m/s" + (
+            "" if defaults else f" (default: {DEFAULT_WIND_SPEED:g})"))
 
 
 def add_periodic_argument(group, default=False) -> None:

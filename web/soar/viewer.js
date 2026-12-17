@@ -40,6 +40,8 @@ import {
   DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
 } from "./behold.js";
 import { commands } from "./viewer/commands.js";
+import { witnessing } from "./viewer/witnessing.js";
+import { sunscreen } from "./viewer/sunscreen.js";
 import { zen } from "./viewer/zen.js";
 
 export { autoExposureTarget } from "./viewer/exposure.js";
@@ -341,7 +343,7 @@ export class Viewer {
 // sees the same `this`.
 for (const methods of [
   load, autotier, loop, input, settings, exposure,
-  ice, overlays, capturing, beholding, commands, zen,
+  ice, overlays, capturing, beholding, commands, zen, witnessing, sunscreen,
 ]) {
   Object.defineProperties(Viewer.prototype,
                           Object.getOwnPropertyDescriptors(methods));
