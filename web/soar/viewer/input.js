@@ -264,6 +264,8 @@ export const input = {
       case "F3":
       case "`": e.preventDefault(); this.ui.cycleStats(); return;
       case "b": this.cycleFlyer(); return;
+      // glimpse <-> witness (viewer/witnessing.js).
+      case "g": this.toggleRenderer(); return;
       // Ice detection is a research control too, and it is the only one whose
       // key can start a load — so the gate is here, before anything is asked
       // of the file.

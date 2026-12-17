@@ -599,12 +599,16 @@ fn lm_air_ratio(p: vec3<f32>) -> vec3<f32> {
 
 // What a ray carries along: its radiance and its transmittances (the
 // similarity-scaled cloud's, the thinned cloud's and the exact one, each
-// times the air's).
+// times the air's); and, with MOTION_GUIDE, the motion guide of what the
+// camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
+// GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
+// floor's.
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
     thinned: vec3<f32>,
     exact: vec3<f32>,
+    guide: vec3<f32>,
 };
 
 // The air's light per unit length at height z toward the camera, along a
@@ -997,6 +1001,13 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             carry.scaled = carry.scaled * exp(-k * dt);
             carry.thinned = carry.thinned * exp(-(sigma * c + k_air) * dt);
             carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
+            if (MOTION_GUIDE && camera) {
+                // The step's opacity, the cloud's alone, at its sample's
+                // distance.
+                let w = exp(-depth) - exp(-(depth + sigma * dt));
+                let rho = guide_rho(t);
+                carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
+            }
             depth = depth + sigma * dt;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
@@ -1020,6 +1031,12 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
+    }
+    if (MOTION_GUIDE && camera && going && t_end < MC_FAR) {
+        // The floor, the sea's or the black one, takes what the cloud left.
+        let w = exp(-depth);
+        let rho = guide_rho(t_end);
+        carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
     }
     *held_carry = carry;
     // Where the ray met the sea, or -1.
@@ -1075,7 +1092,7 @@ struct LmSample {
 
 fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
     var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                        vec3<f32>(1.0));
+                        vec3<f32>(1.0), vec3<f32>(0.0));
     var depth = 0.0;
     var origin = u.cam_origin;
     var d = dir;
@@ -1117,4 +1134,35 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         sum = sum + vec4<f32>(s.carry.radiance, s.depth);
     }
     lm_out[pixel] = sum / f32(n * n);
+}
+
+// --- witness on screen ----------------------------------------------------------
+//
+// The sample of soar's frame (web/soar/witnessscreen.js), in place of
+// glimpse's march (march.wgsl fs_main) and into the same targets: one ray
+// through the pixel as camera_ray aims it, sub-pixel jitter included, drawn
+// from a stream of its own for each frame of the accumulation. The colour is
+// the radiance relative to the sun's, radiance x pi over the sun's
+// irradiance per channel, as cloudyview/image.py shows a picture; tone-mapped
+// as glimpse's is, or linear without TONE_MAP (the exposure meter). The
+// guide (MOTION_GUIDE) is the camera leg's (LmCarry).
+@fragment
+fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
+    let cr = camera_ray(frag_pos);
+    let px = vec2<u32>(frag_pos.xy);
+    var rng = mc_stream(px.y * u32(u.image_width) + px.x, cr.frame_index,
+                        lm.seed);
+    let s = lm_sample(cr.dir, &rng);
+    let relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
+    var out: MarchOut;
+    out.guide = vec4<f32>(0.0);
+    if (MOTION_GUIDE) {
+        out.guide = vec4<f32>(s.carry.guide, 0.0);
+    }
+    if (!TONE_MAP) {
+        out.color = vec4<f32>(relative, 1.0);
+        return out;
+    }
+    out.color = vec4<f32>(tone_map(relative, u.exposure, u.gamma), 1.0);
+    return out;
 }

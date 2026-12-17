@@ -18,6 +18,7 @@ tools/tint_check.mjs gives the command. Skips without them, and says why.
 """
 
 import base64
+import gzip
 import json
 import math
 import os
@@ -31,6 +32,7 @@ import pytest
 from cloudyview import radiance, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
+from cloudyview.soar import lightfile
 from cloudyview.soar import lightmarch as lm
 from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import ViewState, pack_uniforms
@@ -76,7 +78,10 @@ def cases():
         views=[dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2)),
                dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
-                    size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
+                    size=(32, 32), march=dict(sub=1, near_voxels=0.0)),
+               # The sea, looking down toward the sun's glint past the cloud.
+               dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
+                    size=(48, 32), march=dict(seed=7, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
     # with ice, and few lanes, so that the lanes are packed.
     shape = (32, 32, 24)
@@ -94,7 +99,9 @@ def cases():
         bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192),
         browser=dict(lanes=8192),
         views=[dict(camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0),
-                    size=(40, 40), march=dict(seed=5, step_voxels=0.25))]))
+                    size=(40, 40), march=dict(seed=5, step_voxels=0.25)),
+               dict(camera=([1600.0, 1600.0, 3000.0], 250.0, -40.0, 70.0),
+                    size=(32, 32), march=dict(seed=9, wind_speed=9.0))]))
     return out
 
 
@@ -106,7 +113,7 @@ def words(text, dtype=np.uint32):
     return np.frombuffer(base64.b64decode(text), dtype)
 
 
-def browser_case(c) -> dict:
+def browser_case(c, light_file=None) -> dict:
     bake = {k: v for k, v in c["bake"].items() if k != "lanes"}
     bake.update(c["browser"])
     bake.update(sunAzimuth=c["sun"][0], sunElevation=c["sun"][1],
@@ -117,13 +124,14 @@ def browser_case(c) -> dict:
         sigma=b64(c["sigma"].astype(np.float16)),
         ice=None if c["ice"] is None else b64(
             np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
-        bake=bake, views=[
+        bake=bake, lightFile=light_file, views=[
             dict(view=js_view(view_of(c, v)),
                  march={CAMEL.get(k, k): val for k, val in v["march"].items()})
             for v in c["views"]])
 
 
-CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels"}
+CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
+         "wind_speed": "windSpeed"}
 
 
 def view_of(c, v) -> ViewState:
@@ -177,9 +185,15 @@ def both(tmp_path_factory):
     meta.update(ice={"habit": scattering.DEFAULT_HABIT,
                      "roughness": scattering.DEFAULT_ROUGHNESS})
     work = tmp_path_factory.mktemp("witness")
+    python, files = {}, {}
+    for c in cases():
+        python[c["label"]] = baked = python_bake(c)
+        light = baked[2]
+        files[c["label"]] = base64.b64encode(gzip.compress(
+            lightfile.light_bytes(light, z_levels=c["z_levels"]))).decode()
     (work / "in.json").write_text(json.dumps({
         "phase": {"meta": meta, "data": b64(data)},
-        "cases": [browser_case(c) for c in cases()]}))
+        "cases": [browser_case(c, files[c["label"]]) for c in cases()]}))
     proc = subprocess.run(
         ["node", str(REPO / "tools" / "witness_parity.mjs"),
          "--web", str(REPO / "web"), "--cdp", CDP_PORT,
@@ -190,7 +204,7 @@ def both(tmp_path_factory):
                     + (proc.stderr or proc.stdout).strip()[-400:])
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
     browser = json.loads((work / "out.json").read_text())["results"]
-    return {c["label"]: (c, python_bake(c), browser[c["label"]])
+    return {c["label"]: (c, python[c["label"]], browser[c["label"]])
             for c in cases()}
 
 
@@ -233,6 +247,7 @@ def test_the_lights_agree(both, label):
     assert tuple(b["airGridLo"]) == light.air_grid_lo
     assert b["margin"] == light.margin
     assert (b["ice"] if b["ice"] is None else tuple(b["ice"])) == light.ice
+    assert b["phase"] == light.phase
     np.testing.assert_array_equal(words(b["complete"], np.uint8),
                                   light.complete.reshape(-1))
     assert b["stats"]["units"] == light.stats["sun"]["units"]
@@ -283,3 +298,18 @@ def test_the_pictures_agree(both, label):
               f"to the bit")
         np.testing.assert_allclose(radiance, ours.radiance, rtol=1e-4,
                                    atol=1e-6 * ours.radiance.max())
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_a_light_from_a_file_is_drawn_the_same(both, label):
+    """Python's light written to a file (lightfile.py) and read in the
+    browser (lightfile.js) holds what the browser's own light holds, to the
+    byte, and draws Python's pictures to the bit."""
+    c, (_, _, _, _, _, views), b = both[label]
+    assert b["fileSame"] == {"flux": True, "j": True, "grid": True,
+                             "profile": True}
+    for ours, theirs in zip(views, b["fileViews"]):
+        h, w = ours.radiance.shape[:2]
+        np.testing.assert_array_equal(
+            words(theirs["radiance"], np.float32).reshape(h, w, 3),
+            ours.radiance)

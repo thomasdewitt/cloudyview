@@ -5,8 +5,10 @@
         --tracer DIR --score DIR --grid 1000 --out FIGURE.png [--title demo]
 
 --tracer holds score_air.py's tracer_VIEW.npz, --score its
-witness_VIEW_tiled_gGRID.npy. One row a view (opening, under), each pair at
-one exposure: the app's automatic exposure (image.auto_exposure) on the
+witness_VIEW_RUN_gGRID.npy (RUN tiled, or an open field's margin), and
+--also, if given, another score_air run's witness to set beside it, under
+--also-title (with the sea: one whose light was baked over a black floor).
+One row a view (opening, under), each at one exposure: the app's automatic exposure (image.auto_exposure) on the
 tracer's picture. score_air renders with a sun of irradiance 1 in each
 channel, so both are scaled by the sun's (radiance.SUN_IRRADIANCE) first,
 which leaves their colour and their brightness against each other as they
@@ -32,6 +34,16 @@ def radiance(a):
                                    ).astype(np.float32))
 
 
+def witness_file(score, view, grid):
+    """score_air's witness picture of `view` in `score`: the one run at
+    this air grid."""
+    found = [f for f in sorted(score.glob(f"witness_{view}_*_g{grid:.0f}.npy"))]
+    if len(found) != 1:
+        raise SystemExit(f"{score}: {len(found)} witness pictures of {view} "
+                         f"at a {grid:.0f} m grid: {[f.name for f in found]}")
+    return found[0]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--tracer", type=Path, required=True)
@@ -40,18 +52,26 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--title", default="")
     ap.add_argument("--view", nargs="*", default=["opening", "under"])
+    ap.add_argument("--score-title", default=None)
+    ap.add_argument("--also", type=Path, default=None)
+    ap.add_argument("--also-title", default="witness, another run")
     args = ap.parse_args()
-    fig, axes = plt.subplots(len(args.view), 2, figsize=(7.2, 1.95 * len(args.view)),
+    cols = 2 if args.also is None else 3
+    fig, axes = plt.subplots(len(args.view), cols,
+                             figsize=(3.6 * cols, 1.95 * len(args.view)),
                              constrained_layout=True, squeeze=False)
     for row, view in enumerate(args.view):
         z = np.load(args.tracer / f"tracer_{view}.npz")
         tracer = radiance(z["mean"])
-        witness = radiance(np.load(
-            args.score / f"witness_{view}_tiled_g{args.grid:.0f}.npy"))
+        witness = radiance(np.load(witness_file(args.score, view, args.grid)))
         exposure = image.auto_exposure(tracer)
-        for col, (pic, name) in enumerate([
-                (tracer, f"path tracer, {int(z['spp'])} samples"),
-                (witness, f"witness, {args.grid:.0f} m air grid")]):
+        panels = [(tracer, f"path tracer, {int(z['spp'])} samples"),
+                  (witness, args.score_title
+                   or f"witness, {args.grid:.0f} m air grid")]
+        if args.also is not None:
+            panels.append((radiance(np.load(witness_file(
+                args.also, view, args.grid))), args.also_title))
+        for col, (pic, name) in enumerate(panels):
             ax = axes[row, col]
             ax.imshow(image.to_image(pic, exposure=exposure))
             ax.set_xticks([])

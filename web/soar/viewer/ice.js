@@ -28,7 +28,14 @@ export const ice = {
     }
     this._iceLoadingFor = scene;
     try {
-      const options = { progress };
+      // A demo's ice file keeps its gzip trailer beside the volume's, for
+      // checking a lighting against it (lightfile.js requireDemo).
+      const options = {
+        progress,
+        onTrailer: (trailer) => {
+          if (scene.demoTrailers) scene.demoTrailers.ice = trailer;
+        },
+      };
       // Two sources, one shape of load: a demo's fraction is a prebaked
       // file beside its volume, a file's is a second pass over the NetCDF.
       // The demo path deliberately does not import ./ingest — a baked
@@ -67,6 +74,11 @@ export const ice = {
    * immediate.
    */
   async toggleIceMode() {
+    // The false colour is drawn by glimpse's march; witness's has none.
+    if (!this.iceModeOn && this.renderer?.witnessActive) {
+      this.ui.say("Ice detection is drawn by glimpse. G switches to it.", 5);
+      return;
+    }
     if (this.iceModeOn) {                 // off is always free
       this.disableIceMode();
       this.ui.say("Ice detection off.", 4);
