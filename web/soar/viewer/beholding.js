@@ -371,10 +371,12 @@ export const beholding = {
     if (!run?.picture) return;
     // At the slider's value even where its redraw waits for a frame.
     this._beholdRedraw(run);
+    // What the file holds: the slider or a round can move on as it encodes.
+    const saving = { done: run.done, exposure: run.look.exposure };
     try {
       const blob = await imageDataToPng(run.picture, this.beholdMetadata(run));
       download(blob, timestampedName("cloudyview_behold", ".png"));
-      run.saved = { done: run.done, exposure: run.look.exposure };
+      run.saved = saving;
     } catch (err) {
       this.ui.say(`The picture could not be saved: ${err.message}`, 8);
       return;
