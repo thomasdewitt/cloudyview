@@ -734,6 +734,7 @@ fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r = f32(row) / f32(dims.y - 1u);
     let mu = r * r;
     // The direction whose lm_air_azimuth is the node's.
+    // @domain: lm_sun_azimuth is (1, 0) wherever the sun's own is near zero
     let s = normalize(lm_sun_azimuth());
     let a = MC_PI * f32(node) / f32(nodes - 1u);
     let side = sqrt(max(1.0 - mu * mu, 0.0));
