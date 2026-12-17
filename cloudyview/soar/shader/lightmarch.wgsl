@@ -232,7 +232,10 @@ fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
 // ray's origin; a ray that would meet the slab only past that misses it
 // (an empty stretch). Not from where the ray enters, as pathtrace.wgsl's
 // pt_span: a ray just off level met the slab's face thousands of km out,
-// where a float32 t is coarser than a step, and its march stood still.
+// where a float32 t is coarser than a step, and its march stood still. The
+// two rules differ only for such rays, and only without air: the air has
+// spent them long before (the four even demos' views are bit-identical),
+// and behold always has its air.
 fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
     let inv = safe_inv_dir(dir);
     if (PERIODIC_DOMAIN) {
