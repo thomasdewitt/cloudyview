@@ -40,8 +40,9 @@ TAU_DIVISOR = 2
 NEAR_VOXELS = 16.0
 # Rays per pixel side.
 SUB = 2
-# A ray stops when every transmittance is below this.
-CUTOFF = 1e-4
+# A ray stops when every transmittance is below this, and nothing behind it is
+# added but the sun's disc (no sky, no air past it).
+CUTOFF = 3e-3
 # Clear air is crossed in steps of at most this optical depth (its densest
 # channel) and this height (m).
 AIR_DTAU = 0.05

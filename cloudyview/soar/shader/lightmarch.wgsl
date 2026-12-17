@@ -114,7 +114,8 @@ struct LmParams {
     // Whether the sky is behind the cloud (else black).
     sky_on: u32,
     // One minus the cosine of the sun's angular radius. The transmittance
-    // below which a ray stops. Factors on the even and the first terms (1
+    // below which a ray stops, nothing behind it then added but the sun's
+    // disc. Factors on the even and the first terms (1
     // and 1; 0 turns one off). 1: march toward the sun from each point
     // instead of reading the bake's grid.
     sun_one_minus_cos: f32,
@@ -699,6 +700,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
             if (left_s < lm.cutoff && left_t < lm.cutoff) {
                 going = false;
+                carry.scaled = vec3<f32>(0.0);
             }
         }
     }
