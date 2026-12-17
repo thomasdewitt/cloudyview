@@ -323,14 +323,20 @@ export const settings = {
     this._wake("lens water");
   },
 
+  /**
+   * The menu's tiling switch. Under witness the other tiling is another
+   * lighting, so the sun screen opens with the field tiled the other way,
+   * to compute it (Cancel puts the tiling back). Returns whether the sun
+   * screen took the switch over: its panel is then up.
+   */
   togglePeriodic() {
     if (this.renderer.witnessActive) {
-      this.ui.say("witness's lighting is for this case as it tiles; G " +
-                  "switches to glimpse, which can change the tiling.", 6);
-      return;
+      this.openSunScreen({ periodic: !this.renderer.periodic });
+      return true;
     }
     this._setPeriodic(!this.renderer.periodic);
     this.ui.say(`Periodic domain ${this.renderer.periodic ? "on" : "off"}.`);
+    return false;
   },
 
   /** Wrap the field laterally, or stop wrapping it: renderer and camera. */

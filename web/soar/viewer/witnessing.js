@@ -161,12 +161,20 @@ export const witnessing = {
     this._showRenderer(kind);
   },
 
-  /** G: glimpse <-> witness, said on screen either way. Where the case has
-   *  no lighting yet, G opens the sun screen, which computes one. */
+  /** Whether witness has no lighting for the field as it tiles now, held
+   *  or ready-made: G then opens the sun screen. */
+  get witnessNeedsLighting() {
+    const held = this.renderer.witness;
+    if (held) return held.periodic !== this.renderer.periodic;
+    return !this.sceneLightings.length || !this.readyMadeFitsTiling;
+  },
+
+  /** G: glimpse <-> witness, said on screen either way. Where there is no
+   *  lighting for the field as it tiles, G opens the sun screen, which
+   *  computes one. */
   toggleRenderer() {
     const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
-    if (to === "witness" && !this.renderer.witness && !this.witnessUnavailable &&
-        !this.sceneLightings.length) {
+    if (to === "witness" && !this.witnessUnavailable && this.witnessNeedsLighting) {
       this.openSunScreen();
       return;
     }

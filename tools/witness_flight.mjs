@@ -4,7 +4,8 @@
 //
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
-//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--out DIR]
+//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--retile]
+//       [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -33,6 +34,12 @@
 // the lighting there were, then one runs to the end, timed (the walk alone,
 // and all of it up to witness drawing with the new lighting).
 //
+// --retile switches the tiling under witness from the menu, as a hand would:
+// the sun screen must open with the field tiled the other way and the panel
+// saying why; Cancel must put back the tiling, witness and its lighting;
+// then the photon density for the other tiling is computed, and witness must
+// draw with a lighting for the field as it now tiles (after --sun, if both).
+//
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
 // --tier) and moving.png (W held for MOVE_S, taken while still moving): the
@@ -59,6 +66,7 @@ const tier = option("--tier", "high");
 const outDir = option("--out", null);
 const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
 const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
+const retile = argv.includes("--retile");
 const CANCEL_AT = 0.25;
 const WARMUP = 3;
 const SAMPLES = 15;
@@ -67,7 +75,8 @@ const MOVE_S = 3;
 if (!demosDir || !demo) {
   console.error("usage: node tools/witness_flight.mjs --web web --demos DIR " +
                 "--demo ID [--cdp 9333] [--size WxH] [--floor sea|black] " +
-                "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--out DIR]");
+                "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--retile] " +
+                "[--out DIR]");
   process.exit(2);
 }
 if (outDir) mkdirSync(outDir, { recursive: true });
@@ -226,6 +235,68 @@ try {
     console.log(`sun screen: after it the Compute line says "${made.next}"`);
     if (!/about/.test(made.next ?? "")) {
       console.log("the Compute line does not say the wait after a computation");
+      await done(1);
+    }
+  }
+  if (retile) {
+    // The menu's row, clicked: from the pause menu, as a hand reaches it.
+    const ROW = `[...window.soar.ui.menu.querySelectorAll("button.item")].find(
+      (b) => b.firstChild?.textContent.startsWith("Periodic domain"))`;
+    const cancelled = await tab.eval(`(async () => {
+      const s = window.soar;
+      const before = { periodic: s.renderer.periodic, screen: s.renderer.witness,
+                       kind: s.renderer.rendererKind };
+      s.pause("main");
+      ${ROW}.click();
+      const opened = { panel: s.ui.panel, kind: s.renderer.rendererKind,
+                       periodic: s.renderer.periodic,
+                       note: s.sunScreenTilingNote(),
+                       readyMade: [...s.ui.menu.querySelectorAll("h3")]
+                         .some((h) => h.textContent === "Ready-made"),
+                       cancel: [...s.ui.menu.querySelectorAll("button.item")]
+                         .find((b) => b.firstChild?.textContent === "Cancel")
+                         ?.querySelector(".note")?.textContent };
+      s.ui.open("main");                      // leaving the screen cancels
+      const back = { periodic: s.renderer.periodic, kind: s.renderer.rendererKind,
+                     same: s.renderer.witness === before.screen };
+      return { before: { periodic: before.periodic, kind: before.kind }, opened, back };
+    })()`);
+    const o = cancelled.opened;
+    console.log(`retile: the switch under witness opened ${o.panel} with glimpse ` +
+                `drawing ${o.kind === "glimpse"}, the field ` +
+                `${o.periodic ? "tiled" : "untiled"} (was ` +
+                `${cancelled.before.periodic ? "tiled" : "untiled"}); ready-made ` +
+                `offered ${o.readyMade}`);
+    console.log(`retile: the panel says "${o.note}"; Cancel: "${o.cancel}"`);
+    const b = cancelled.back;
+    if (o.panel !== "witnessSun" || o.kind !== "glimpse" ||
+        o.periodic === cancelled.before.periodic || !o.note || o.readyMade ||
+        b.periodic !== cancelled.before.periodic || b.kind !== "witness" || !b.same) {
+      console.log(`retile: wrong: ${JSON.stringify(cancelled)}`);
+      await done(1);
+    }
+    console.log("retile: Cancel put back the tiling, witness and its lighting");
+    const made = await tab.eval(`(async () => {
+      const s = window.soar;
+      const was = s.renderer.periodic;
+      ${ROW}.click();
+      const t = performance.now();
+      await s.computeSunLighting();
+      const seconds = (performance.now() - t) / 1000;
+      if (s.sunScreen) throw new Error(s.sunScreen.error ?? "the sun screen is still open");
+      const w = s.renderer.witness;
+      const got = { was, periodic: s.renderer.periodic, witness: s.renderer.witnessActive,
+                    lit: w.periodic, margin: w.light.margin, seconds,
+                    walk: s.lastLighting.walkSeconds };
+      s.resume({ capture: false });
+      return got;
+    })()`, 1800000);
+    console.log(`retile: computed for the field ${made.periodic ? "tiled" : "untiled"}: ` +
+                `witness ${made.witness ? "draws" : "does not draw"} with a lighting ` +
+                `for it ${made.lit ? "tiled" : "untiled"}, margin ${made.margin} m; ` +
+                `the walk ${made.walk.toFixed(1)} s, ${made.seconds.toFixed(1)} s in all`);
+    if (made.periodic === made.was || !made.witness || made.lit !== made.periodic) {
+      console.log(`retile: wrong: ${JSON.stringify(made)}`);
       await done(1);
     }
   }

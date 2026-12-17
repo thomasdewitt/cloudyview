@@ -623,7 +623,8 @@ export class UI {
     add(appearance, "periodic",
         item(`Periodic domain: ${app.renderer.periodic ? "on" : "off"}`,
              "wrap the field laterally",
-             () => { app.togglePeriodic(); this.open("main"); }));
+             // Under witness the sun screen takes the switch over.
+             () => { if (!app.togglePeriodic()) this.open("main"); }));
     // No minimap, flyer or fullscreen row. Each was a row whose whole content
     // was a state and the key that cycles it, and the Controls panel is where
     // the keys are — so they are stated there, once, with their availability.
@@ -960,7 +961,10 @@ export class UI {
                 "The picture is glimpse's, to aim the sun by. witness's light " +
                 "is the photon density for the sun you choose."));
     if (s?.error) m.append(el("div", "row note", `Not done: ${s.error}`));
-    const lightings = app.sceneLightings;
+    const tiling = app.sunScreenTilingNote();
+    if (tiling) m.append(el("div", "row note", tiling));
+    // The case's own lightings are for its own tiling.
+    const lightings = app.readyMadeFitsTiling ? app.sceneLightings : [];
     if (lightings.length) {
       m.append(el("h3", null, "Ready-made"));
       lightings.forEach((block, i) => {
@@ -989,8 +993,15 @@ export class UI {
                          : why,
                   () => app.computeSunLighting()));
     m.append(el("div", "divider"));
-    m.append(item("Cancel", "Back to the sun and the lighting you had",
-                  () => this.open("main")));
+    m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
+  }
+
+  /** What the sun screen's Cancel puts back. */
+  _sunScreenBack() {
+    const s = this.app.sunScreen;
+    const tiling = s && s.before.periodic !== this.app.renderer.periodic;
+    return tiling ? "Back to the sun, the tiling and the lighting you had"
+                  : "Back to the sun and the lighting you had";
   }
 
   /** The sun screen while the photon density is computed: how far it is,
@@ -1002,7 +1013,8 @@ export class UI {
     if (c) {
       m.append(el("div", "row note",
                   `For the sun at elevation ${c.recipe.sunElevation.toFixed(1)}°, ` +
-                  `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°: ` +
+                  `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°, the field ` +
+                  `${this.app.renderer.periodic ? "tiled" : "untiled"}: ` +
                   `${c.recipe.photons.toLocaleString("en-US")} photons. The ` +
                   "picture is glimpse's until it is done."));
     }
@@ -1013,8 +1025,7 @@ export class UI {
     this._sunProgress = { stage, bar };
     this.refreshSunScreen();
     m.append(el("div", "divider"));
-    m.append(item("Cancel", "Back to the sun and the lighting you had",
-                  () => this.open("main")));
+    m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
   }
 
   /** Bring the computing panel's stage and bar up to the sun screen's. */
