@@ -67,6 +67,19 @@ def lumpy(shape, seed):
     return sigma
 
 
+def test_a_light_says_which_haze_it_was_asked_for():
+    # Two airs with the same haze extinction, made from different dry haze
+    # and humidity: the bake takes them alike, and a light tells them apart.
+    moist = atmosphere.Air(haze_dry=5e-5, relative_humidity=0.8)
+    dry = atmosphere.Air(
+        haze_dry=5e-5 * float(atmosphere.haze_growth(0.8)),
+        relative_humidity=0.0)
+    a, b = lbk.air_description(moist), lbk.air_description(dry)
+    assert math.isclose(a["haze"], b["haze"], rel_tol=1e-12)
+    assert (a["haze_dry"], a["relative_humidity"]) == (5e-5, 0.8)
+    assert a != b
+
+
 @gpu
 @pytest.mark.parametrize("periodic", [False, True])
 def test_the_suns_light_all_leaves_lossless_air(device, periodic):
