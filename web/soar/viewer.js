@@ -97,11 +97,13 @@ export class Viewer {
     // wrap and image settings — where behold path-traces one bare field.
     this.terminalRenderer = "glimpse";
     this.captureSize = null;
-    // Which renderer the capture panel's still uses: "soar", this view's
-    // own, or "behold", the path tracer (viewer/beholding.js), with the air
-    // it traces in at behold.py's defaults. beholdSpp is shared with the
-    // terminal panel's behold command.
-    this.captureRenderer = "soar";
+    // Which renderer the capture panel's still uses: null, the one flown;
+    // "glimpse" or "witness", whichever is flown; or "behold", the path
+    // tracer (viewer/beholding.js), with the air it traces in at behold.py's
+    // defaults. beholdSpp is shared with the terminal panel's behold
+    // command. witnessStillRays is a witness still's rays a pixel.
+    this.captureRenderer = null;
+    this.witnessStillRays = K.DEFAULT_WITNESS_STILL_RAYS;
     this.beholdHaze = BEHOLD_DEFAULT_HAZE;
     this.beholdHumidity = BEHOLD_DEFAULT_RELATIVE_HUMIDITY;
     this.beholdWind = BEHOLD_DEFAULT_WIND_SPEED;

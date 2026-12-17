@@ -778,6 +778,13 @@ export const QUALITY_TIERS_CHEAPEST_FIRST = ["minimal", "low", "medium", "high"]
 // starting tier before Renderer.init compiles anything); this is the answer
 // when there is no measurement, which is what the offline capture paths want.
 export const DEFAULT_QUALITY_TIER = "high";
+// witness's stills (the capture panel): its march with the near march on,
+// Max's settings, and rays a pixel beyond the live view's (a held High view
+// settles at QUALITY_PRESETS.high.parkedFrames, one ray a frame). The rays
+// are the still's to choose, from WITNESS_STILL_RAYS.
+export const WITNESS_STILL = Object.freeze({ stepVoxels: 0.5, nearVoxels: 16 });
+export const WITNESS_STILL_RAYS = Object.freeze([64, 256, 1024]);
+export const DEFAULT_WITNESS_STILL_RAYS = 256;
 // The tier auto quality gives witness, unmeasured. The probe and the governor
 // judge a tier by glimpse's frame budget, and witness's tiers are not yet
 // spaced by their cost: on an RTX 5080 the probe left witness at Minimal at

@@ -1271,14 +1271,18 @@ export class UI {
     const m = this.menu;
     m.append(this._header("capture", "Still image"));
 
-    // Which renderer makes the still: this view's own, or behold's path
+    // Which renderer makes the still: glimpse's march, witness's from the
+    // lighting held (the one flown until one is chosen), or behold's path
     // tracer, which follows the light where soar marches it.
     const running = app.beholdRun?.status === "running";
+    const busy = running ? { disabled: true, tip: "behold is rendering" } : null;
+    const whyNotWitness = app.witnessStillWhyNot();
     const head = [el("h3", null, "renderer"), segmented(
-      [["soar", "soar", running ? { disabled: true,
-                                    tip: "behold is rendering" } : {}],
+      [["glimpse", "glimpse", busy ?? {}],
+       ["witness", "witness", busy ?? (whyNotWitness
+         ? { disabled: true, tip: `${whyNotWitness}.` } : {})],
        ["behold", "behold"]],
-      (v) => v === app.captureRenderer,
+      (v) => v === app.captureKind,
       (v) => { app.captureRenderer = v; this.open("capture"); })];
 
     // The size is the running render's until it ends.
@@ -1300,6 +1304,10 @@ export class UI {
       return;
     }
     m.append(...head);
+    if (app.captureKind === "witness") {
+      this._captureWitness(whyNotWitness);
+      return;
+    }
 
     // A capture picks its own tier — the still leans expensive by default —
     // and marches what a PARKED view at that tier converges to, at the
@@ -1333,6 +1341,43 @@ export class UI {
                   "samples per pixel, then a PNG download · shortcut: P",
                   () => app.saveScreenshot()));
 
+    m.append(el("div", "row",
+      "For video: press R while flying to record a track."));
+    m.append(el("div", "divider"));
+    m.append(this._backButton());
+  }
+
+  /**
+   * The capture panel's still with witness chosen, below the renderer and
+   * size rows: its rays a pixel, the overlays switch, and Save, which says
+   * why not where witness cannot draw this view (`whyNot`).
+   */
+  _captureWitness(whyNot) {
+    const app = this.app;
+    const m = this.menu;
+    const row = el("div", "seg-row");
+    const group = el("div", "seg-group");
+    group.append(el("h3", null, "rays a pixel"));
+    group.append(segmented(
+      K.WITNESS_STILL_RAYS.map((n) => [n.toLocaleString("en-US"), String(n)]),
+      (v) => Number(v) === app.witnessStillRays,
+      (v) => { app.witnessStillRays = Number(v); this.open("capture"); }));
+    row.append(group, flipSwitch(
+      "Include flyer and minimap",
+      () => app.captureOverlays,
+      (v) => { app.captureOverlays = v; }));
+    m.append(row);
+    m.append(el("div", "row note",
+                "From the lighting held, in steps of " +
+                `${K.WITNESS_STILL.stepVoxels} voxel, with the near march: from ` +
+                "each point the shadow toward the sun is marched for its first " +
+                `${K.WITNESS_STILL.nearVoxels} voxels, not read from its grid, ` +
+                "so shadow edges are sharp."));
+    m.append(el("div", "divider"));
+    m.append(item("Save a still",
+                  whyNot ?? `${app.witnessStillRays.toLocaleString("en-US")} rays ` +
+                            "a pixel, then a PNG download · shortcut: P",
+                  () => app.saveScreenshot(), { disabled: Boolean(whyNot) }));
     m.append(el("div", "row",
       "For video: press R while flying to record a track."));
     m.append(el("div", "divider"));
