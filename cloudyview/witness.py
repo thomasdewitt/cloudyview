@@ -85,19 +85,28 @@ class _Held:
     """One field on the GPU as the bake and the march read it, and the
     march of the last light used on it."""
 
-    def __init__(self, field: CloudField, periodic: bool, verbose: bool):
+    def __init__(self, field: Optional[CloudField], periodic: bool,
+                 verbose: bool, volume: Optional[tuple] = None):
+        """Of `field`, or of `volume` (sigma, ice share or None, bmin, bmax,
+        z_levels or None): an extinction field as the GPU holds it."""
         from .soar.lightbake import FieldOnDevice, LightBaker
-        level = _field_level(field, "single", verbose=verbose)
-        sigma, share, _ = scene.cloud(field, level, DEFAULT_RELATIVE_HUMIDITY)
-        self.field = weakref.ref(field)
+        if field is not None:
+            level = _field_level(field, "single", verbose=verbose)
+            sigma, share, _ = scene.cloud(field, level,
+                                          DEFAULT_RELATIVE_HUMIDITY)
+            volume = (sigma, share, level.bmin, level.bmax, level.z)
+            self.field = weakref.ref(field)
+        else:
+            self.field = lambda: None
+        sigma, share, bmin, bmax, z_levels = volume
         self.periodic = bool(periodic)
-        self.bmin = tuple(float(v) for v in level.bmin)
-        self.bmax = tuple(float(v) for v in level.bmax)
+        self.bmin = tuple(float(v) for v in bmin)
+        self.bmax = tuple(float(v) for v in bmax)
         self.shape = sigma.shape
         self.has_ice = share is not None
         self.device = FieldOnDevice(sigma, bmin=self.bmin, bmax=self.bmax,
                                     periodic=periodic, ice_fraction=share,
-                                    z_levels=level.z)
+                                    z_levels=z_levels)
         self.baker = LightBaker(self.device)
         self.light: Optional[BakedLight] = None
         self.march = None
@@ -220,6 +229,54 @@ def bake(
     The field's GPU copy is kept for the next bake or witness of the same
     field: see :func:`witness`.
     """
+    _require_bake_args(relative_humidity, sun_elevation)
+    return _bake_held(
+        _held_for(field, periodic, verbose), sun_azimuth=sun_azimuth,
+        sun_elevation=sun_elevation, haze=haze,
+        relative_humidity=relative_humidity, ice_habit=ice_habit,
+        ice_roughness=ice_roughness, photons=photons, margin=margin,
+        air_grid_m=air_grid_m, seed=seed, progress=progress, verbose=verbose)
+
+
+def bake_volume(
+    sigma: np.ndarray,
+    *,
+    bmin,
+    bmax,
+    ice_fraction: Optional[np.ndarray] = None,
+    z_levels=None,
+    sun_azimuth: float = DEFAULT_SUN_AZIMUTH,
+    sun_elevation: float = DEFAULT_SUN_ELEVATION,
+    haze: float = DEFAULT_HAZE,
+    relative_humidity: float = DEFAULT_RELATIVE_HUMIDITY,
+    ice_habit: str = scattering.DEFAULT_HABIT,
+    ice_roughness: str = scattering.DEFAULT_ROUGHNESS,
+    periodic: bool = False,
+    photons: int = DEFAULT_PHOTONS,
+    margin: Optional[float] = None,
+    air_grid_m: float = GRID_M,
+    seed: int = 0,
+    progress: Optional[Callable[[float, float], None]] = None,
+    verbose: bool = False,
+) -> BakedLight:
+    """:func:`bake` of an extinction field as the GPU holds it rather than
+    of a CloudField: `sigma` (nx, ny, nz) in m^-1, which goes to the GPU in
+    half precision; the ice's share of it in [0, 1] (eight bits on the GPU),
+    or None; the box; and the levels' heights where they are uneven. A soar
+    demo's volume.bin.gz and ice.bin.gz are such a field
+    (tools/demo_light.py). The other arguments are bake's. The field is not
+    kept on the GPU afterwards."""
+    _require_bake_args(relative_humidity, sun_elevation)
+    held = _Held(None, periodic, verbose,
+                 volume=(sigma, ice_fraction, bmin, bmax, z_levels))
+    return _bake_held(
+        held, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation, haze=haze,
+        relative_humidity=relative_humidity, ice_habit=ice_habit,
+        ice_roughness=ice_roughness, photons=photons, margin=margin,
+        air_grid_m=air_grid_m, seed=seed, progress=progress, verbose=verbose)
+
+
+def _require_bake_args(relative_humidity, sun_elevation) -> None:
     if np.ndim(relative_humidity) != 0:
         raise ValueError("witness takes one relative humidity for the whole "
                          "air, a number from 0 to 1; behold also takes a "
@@ -227,7 +284,13 @@ def bake(
     if not sun_elevation > 0:
         raise ValueError(f"witness's air needs the sun above the horizon; "
                          f"got sun_elevation={sun_elevation}")
-    held = _held_for(field, periodic, verbose)
+
+
+def _bake_held(held: _Held, *, sun_azimuth, sun_elevation, haze,
+               relative_humidity, ice_habit, ice_roughness, photons, margin,
+               air_grid_m, seed, progress, verbose) -> BakedLight:
+    """bake()'s work on a field on the GPU."""
+    periodic = held.periodic
     if margin is None and not periodic:
         margin = held.bmax[2] / math.tan(math.radians(sun_elevation))
     liquid, ice = _phases(held.has_ice, (ice_habit, ice_roughness))

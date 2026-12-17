@@ -27,6 +27,13 @@ function writeLensWater(on) {
 
 export const settings = {
   setSun({ azimuth, elevation, zenith }) {
+    // witness is lit by its lighting's sun; another sun for it is the sun
+    // screen's (still to come), never a sun moved under it.
+    if (this.renderer?.witnessActive) {
+      this.ui.say("witness is lit by its lighting's sun, which stays where it " +
+                  "is. G switches to glimpse, whose sun moves freely.", 6);
+      return;
+    }
     if (azimuth != null) this.sunAzimuth = mod360(azimuth);
     if (zenith != null) elevation = 90.0 - zenith;
     if (elevation != null) {
@@ -49,8 +56,8 @@ export const settings = {
     this.setLightCache(on);
     this.markQualityCustom();
     this.ui.say(on
-      ? "Light cache on — baked sun shadows."
-      : "Light cache off — live sun march.", 4);
+      ? "Stored sun shadows on."
+      : "Stored sun shadows off — the sun is marched live.", 4);
   },
 
   setToneMapGamma(gamma) {
@@ -259,7 +266,7 @@ export const settings = {
     this.renderer.lightCacheMode = on ? "on" : "off";
     this.renderer.resetAccumulation();
     this._marchPending = true;
-    this._wake("light cache");
+    this._wake("stored sun shadows");
   },
 
   setParkedSpp(spp) {
@@ -316,6 +323,11 @@ export const settings = {
   },
 
   togglePeriodic() {
+    if (this.renderer.witnessActive) {
+      this.ui.say("witness's lighting is for this case as it tiles; G " +
+                  "switches to glimpse, which can change the tiling.", 6);
+      return;
+    }
     this._setPeriodic(!this.renderer.periodic);
     this.ui.say(`Periodic domain ${this.renderer.periodic ? "on" : "off"}.`);
   },

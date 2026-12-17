@@ -8,6 +8,7 @@ import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
+import { wantedRenderer } from "./witnessing.js";
 import { Minimap } from "../minimap.js";
 import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
@@ -288,6 +289,18 @@ export const load = {
     this.renderer.startLightBake(this._viewKwargs());
 
     this._beginAutoTier();
+
+    // witness where the page asks for it (?renderer, DEFAULT_RENDERER) and
+    // the case has a lighting for it. Where it cannot, glimpse flies and the
+    // reason is said; nothing of witness is loaded unasked.
+    if (wantedRenderer() === "witness") {
+      try {
+        await this.setRenderer("witness", progress);
+      } catch (err) {
+        console.error(err);
+        this.ui.say(`Flying glimpse: witness cannot draw this case. ${err.message}`, 10);
+      }
+    }
   },
 
   /**

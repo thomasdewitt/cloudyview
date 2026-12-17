@@ -11,16 +11,22 @@
 // is cut into submissions short enough for the page to stay alive, and
 // none of that changes a pixel.
 //
+// The light it draws is one object whether it was computed in the page
+// (marchLightOf of lightbake.js's BakedLight) or read from a file
+// (lightfile.js parseLight): what the march's textures are made from, in
+// the precision they hold it, and what it was made for.
+//
 // The floor is black: the sea in the march is not built here yet.
 
 "use strict";
 
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
-import { makeHalfWriter } from "./half.js";
+import { fromHalf, makeHalfWriter } from "./half.js";
 import { thinnest } from "./levels.js";
+import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, LUM, phaseBufferOf } from "./pathtracer.js";
-import { MU_BINS, PHI_BINS, dot3 } from "./lightbake.js";
+import { MU_BINS, PHI_BINS, cellGeometry, dot3 } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
 export const PARAMS_NBYTES = 272;
@@ -227,57 +233,136 @@ export function marchParams({
   return p;
 }
 
-/** A 3D rgba16float texture of `values` (Float32/64Array, three a texel in
- *  the order given), laid out with width `w`, height `h`, depth `depth`. */
-function halfTexture(device, label, values, [w, h, depth]) {
-  const n = w * h * depth;
-  const half = makeHalfWriter(4 * n);
-  for (let i = 0; i < n; i++) {
-    for (let c = 0; c < 3; c++) {
-      const v = values[3 * i + c];
-      half.set(4 * i + c, v);
+/** Halves (a Uint16Array) of `values`, as numpy's astype(float16). */
+function halves(values) {
+  const h = makeHalfWriter(values.length);
+  for (let i = 0; i < values.length; i++) h.set(i, values[i]);
+  return Uint16Array.from(h.bytes());
+}
+
+/**
+ * The march's light (the head of this file) of a light computed in the
+ * page, `light` a BakedLight: its flux over the sun's luminance, J and the
+ * air's grid in half precision, as LightMarcher (lightmarch.py) makes them.
+ */
+export function marchLightOf(light) {
+  if (!light.air) throw new Error("this light was computed without air");
+  const levels = light.profile.length / 3;
+  const scale32 = Math.fround(dot3(light.sunIrradiance, LUM));
+  // In the sun's own precision, as numpy divides it, then to halves.
+  const flux = halves(light.total().map((v) => v / scale32));
+  const [jm, jh] = airScattered(light.profileRadiance, levels, light.air.haze_g);
+  const j = new Float64Array(jm.length + jh.length);
+  j.set(jm, 0);
+  j.set(jh, jm.length);
+  // The grid as (level, y, x) texels.
+  const [gx, gy, gz] = light.airGridDims;
+  const grid = new Float32Array(gx * gy * gz * 3);
+  for (let x = 0; x < gx; x++) {
+    for (let y = 0; y < gy; y++) {
+      for (let z = 0; z < gz; z++) {
+        const from = ((x * gy + y) * gz + z) * 3;
+        const to = ((z * gy + y) * gx + x) * 3;
+        grid[to] = light.airGrid[from];
+        grid[to + 1] = light.airGrid[from + 1];
+        grid[to + 2] = light.airGrid[from + 2];
+      }
     }
   }
-  const bytes = half.bytes();
-  for (let i = 0; i < bytes.length; i++) {
-    if ((bytes[i] & 0x7c00) === 0x7c00) {
-      throw new Error(`${label} overflows half precision`);
+  return {
+    header: null, field: light.field,
+    shape: light.shape, bmin: light.bmin, bmax: light.bmax,
+    periodic: light.periodic, zLevels: light.field.zLevels,
+    hasIce: light.ice !== null, demo: null, floor: { kind: "black" },
+    sunAzimuth: light.sunAzimuth, sunElevation: light.sunElevation,
+    sunHalfAngleDeg: light.sunHalfAngleDeg, sunIrradiance: light.sunIrradiance,
+    cellVoxels: light.cellVoxels, cellDims: light.cellDims, phase: light.phase,
+    ice: light.ice, air: light.air, margin: light.margin,
+    levelDz: light.levelDz, levels,
+    airGridDims: light.airGridDims, airGridCell: light.airGridCell,
+    airGridLo: light.airGridLo, photons: light.photons, seed: light.stats.seed,
+    flux, j: halves(j), grid: halves(grid), profile: Float32Array.from(light.profile),
+  };
+}
+
+/** A 3D rgba16float texture of `texels` (halves, three a texel in the
+ *  texture's order), of width `w`, height `h` and depth `depth`. */
+function halfTexture(device, label, texels, [w, h, depth]) {
+  const n = w * h * depth;
+  if (texels.length !== 3 * n) {
+    throw new Error(`${label}: ${texels.length} halves for ${n} texels of three`);
+  }
+  const rgba = new Uint16Array(4 * n);
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 3; c++) {
+      const v = texels[3 * i + c];
+      if ((v & 0x7c00) === 0x7c00) throw new Error(`${label} overflows half precision`);
+      rgba[4 * i + c] = v;
     }
   }
   const tex = device.createTexture({
     label, size: [w, h, depth], dimension: "3d", format: "rgba16float",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-  device.queue.writeTexture({ texture: tex }, bytes,
+  device.queue.writeTexture({ texture: tex }, rgba,
                             { bytesPerRow: w * 8, rowsPerImage: h },
                             [w, h, depth]);
   return tex;
 }
 
+/** Raise unless the march's light `light` was made for `field` (a
+ *  FieldOnDevice): the field itself for a light computed in the page, its
+ *  shape, box, tiling, levels and ice for one from a file. */
+export function requireField(light, field) {
+  if (light.field) {
+    if (light.field !== field) throw new Error("this lighting is another field's");
+    return;
+  }
+  const same = (a, b) => a.length === b.length && a.every((x, k) => x === b[k]);
+  const z = field.zLevels ? Array.from(field.zLevels) : null;
+  const zl = light.zLevels ? Array.from(light.zLevels) : null;
+  if (!same(light.shape, field.shape) || !same(light.bmin, field.bmin) ||
+      !same(light.bmax, field.bmax) || light.periodic !== field.periodic ||
+      light.hasIce !== (field.iceView !== null) ||
+      (z === null) !== (zl === null) || (z && !same(z, zl))) {
+    throw new Error("this lighting was made for another field (its shape, box, " +
+                    "tiling, levels or ice differ)");
+  }
+}
+
 export class LightMarcher {
   /**
-   * The march's pipelines for one light (a BakedLight of `baker`), its
-   * flux and air on the GPU, and its grids. `sources` is
-   * loadWitnessSources'; `phase` the phase package the light was baked
-   * with, whose disc averages must be for the light's sun.
-   * `tauDivisor` is voxels per texel side of the grid of the optical depth
-   * toward the sun.
+   * The march's pipelines for one light on `field` (a FieldOnDevice),
+   * its flux and air on the GPU, its majorant grid and its grids. `light`
+   * is the march's light (the head of this file); `sources`
+   * loadWitnessSources'; `phase` the phase package the light was made
+   * with, whose disc averages must be for the light's sun. `tauDivisor` is
+   * voxels per texel side of the grid of the optical depth toward the sun;
+   * `majorantBuf`, the field's majorants at the light's cells when they are
+   * on the GPU already (a LightBaker's), else they are built here.
    */
-  static async create(baker, light, sources, phase, { tauDivisor = TAU_DIVISOR } = {}) {
+  static async create(field, light, sources, phase,
+                      { tauDivisor = TAU_DIVISOR, majorantBuf = null } = {}) {
     const m = new LightMarcher();
-    const f = baker.field;
+    const f = field;
     const d = f.device;
-    m.baker = baker;
     m.field = f;
     m.light = light;
     m.device = d;
-    light.require(f, light.sunAzimuth, light.sunElevation);
-    if (!light.air) throw new Error("this light was baked without air");
-    if (light.cellVoxels !== baker.cellVoxels) {
-      throw new Error("the bake's cells are not the baker's");
+    m.sources = sources;
+    requireField(light, f);
+    if (light.floor?.kind !== "black") {
+      throw new Error(`this lighting was made over ${JSON.stringify(light.floor)}, ` +
+                      "and witness here draws a black floor");
     }
+    const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
+                                periodic: f.periodic, cellVoxels: light.cellVoxels });
+    if (!geom.cellDims.every((n, k) => n === light.cellDims[k])) {
+      throw new Error("the lighting's cells are not the field's");
+    }
+    m.geom = geom;
     const meta = phase.meta;
     if ((meta.sha256 ?? null) !== light.phase) {
-      throw new Error("this phase package is not the one the light was baked with");
+      throw new Error("this phase package is not the one the lighting was made with");
     }
     if (meta.sun_half_angle_deg !== light.sunHalfAngleDeg) {
       throw new Error(`the phase package's disc averages are for a sun of ` +
@@ -285,13 +370,23 @@ export class LightMarcher {
                       `is ${light.sunHalfAngleDeg} deg`);
     }
     if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
-        baker.cellVoxels % tauDivisor) {
+        geom.cellVoxels % tauDivisor) {
       throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
-                      `must tile the cells (${baker.cellVoxels})`);
+                      `must tile the cells (${geom.cellVoxels})`);
     }
     m.tauDivisor = tauDivisor;
     m.hasIce = f.iceView !== null;
     m.meta = meta;
+    m.ownsMajorants = majorantBuf === null;
+    if (m.ownsMajorants) {
+      majorantBuf = d.createBuffer({
+        label: "witness-majorants", size: geom.cells * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const bricks = await BrickBuilder.create(d, sources.bricks,
+                                               { periodic: f.periodic });
+      bricks.build(f.volumeView, f.shape, geom.cellVoxels, majorantBuf);
+    }
+    m.majorantBuf = majorantBuf;
     const module = d.createShaderModule({
       label: "lightmarch",
       code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
@@ -334,12 +429,9 @@ export class LightMarcher {
       label: "lightmarch-capped", size: 16,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
 
-    // The flux over the sun's luminance, in float32 as numpy divides it.
     m.fluxScale = dot3(light.sunIrradiance, LUM);
-    const scale32 = Math.fround(m.fluxScale);
-    const total = light.total().map((v) => v / scale32);
     const [cx, cy, cz] = light.cellDims;
-    m.fluxTex = halfTexture(d, "witness-flux", total, [cz, cy, cx]);
+    m.fluxTex = halfTexture(d, "witness-flux", light.flux, [cz, cy, cx]);
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: wrap, addressModeW: wrap,
@@ -347,7 +439,7 @@ export class LightMarcher {
     m.skySampler = d.createSampler({
       addressModeU: "repeat", addressModeV: "clamp-to-edge",
       magFilter: "linear", minFilter: "linear" });
-    const levels = light.profile.length / 3;
+    const levels = light.levels;
     const profile = new Float32Array(levels * 4);
     for (let l = 0; l < levels; l++) {
       for (let c = 0; c < 3; c++) profile[4 * l + c] = light.profile[3 * l + c];
@@ -357,26 +449,10 @@ export class LightMarcher {
                                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(m.profileBuf, 0, profile);
     // J's texels: the molecules' levels, then the haze's; (z, mu, phi).
-    const [jm, jh] = airScattered(light.profileRadiance, levels, light.air.haze_g);
-    const j = new Float64Array(jm.length + jh.length);
-    j.set(jm, 0);
-    j.set(jh, jm.length);
-    m.airTex = halfTexture(d, "the air's light", j, [J_PHI_NODES, J_MU_NODES, 2 * levels]);
-    // The grid as (level, y, x) texels.
+    m.airTex = halfTexture(d, "the air's light", light.j,
+                           [J_PHI_NODES, J_MU_NODES, 2 * levels]);
     const [gx, gy, gz] = light.airGridDims;
-    const grid = new Float32Array(gx * gy * gz * 3);
-    for (let x = 0; x < gx; x++) {
-      for (let y = 0; y < gy; y++) {
-        for (let z = 0; z < gz; z++) {
-          const from = ((x * gy + y) * gz + z) * 3;
-          const to = ((z * gy + y) * gx + x) * 3;
-          grid[to] = light.airGrid[from];
-          grid[to + 1] = light.airGrid[from + 1];
-          grid[to + 2] = light.airGrid[from + 2];
-        }
-      }
-    }
-    m.gridTex = halfTexture(d, "the air's grid", grid, [gx, gy, gz]);
+    m.gridTex = halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
     m.airSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
       addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
@@ -426,10 +502,10 @@ export class LightMarcher {
                  grid = true } = {}) {
     const f = this.field;
     const light = this.light;
-    const b = this.baker;
     if (!THROUGH.includes(through)) {
       throw new Error(`through is one of ${THROUGH.join(", ")}; got ${through}`);
     }
+    const b = this.geom;
     return marchParams({
       size, sub, cellDims: b.cellDims, seed, cellSize: b.cellSize,
       stepM: stepVoxels * f.stepVoxel, sunIrradiance: light.sunIrradiance,
@@ -448,7 +524,7 @@ export class LightMarcher {
                               stepVoxel: f.stepVoxel, stepVoxels,
                               cellSize: b.cellSize, cellVoxels: b.cellVoxels,
                               zLevels: f.zLevels }),
-      air: light.air, levelDz: light.levelDz, levels: light.profile.length / 3,
+      air: light.air, levelDz: light.levelDz, levels: light.levels,
       airDtau, airDz, grid, gridLo: light.airGridLo, gridCell: light.airGridCell,
       gridDims: light.airGridDims,
     });
@@ -468,7 +544,7 @@ export class LightMarcher {
     const scene = f.sceneGroup();
     const group = d.createBindGroup({ layout: this.tauLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
-      { binding: 4, resource: { buffer: this.baker.majorantBuf } },
+      { binding: 4, resource: { buffer: this.majorantBuf } },
       { binding: 9, resource: tex.createView() },
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
     const p = this.params([1, 1], { sub: 1 });
@@ -541,16 +617,13 @@ export class LightMarcher {
     d.queue.submit([enc.finish()]);
     const raw = new Uint8Array(await this._read(buf));
     buf.destroy();
-    const half = makeHalfWriter(1);
     const out = new Float32Array(cx * cy * cz);
     const u16 = new Uint16Array(raw.buffer);
     for (let x = 0; x < cx; x++) {
       for (let y = 0; y < cy; y++) {
         for (let z = 0; z < cz; z++) {
           const at = ((x * cy + y) * row + z * TAU_TEXEL_BYTES) / 2;
-          half.store[0] = 0;
-          new Uint16Array(half.store.buffer)[0] = u16[at];
-          out[(x * cy + y) * cz + z] = half.store[0];
+          out[(x * cy + y) * cz + z] = fromHalf(u16[at]);
         }
       }
     }
@@ -565,7 +638,7 @@ export class LightMarcher {
       { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
       { binding: 2, resource: this.fluxSampler },
       { binding: 3, resource: { buffer: this.phaseBuf } },
-      { binding: 4, resource: { buffer: this.baker.majorantBuf } },
+      { binding: 4, resource: { buffer: this.majorantBuf } },
       { binding: 5, resource: this.field.dummy2d.createView() },
       { binding: 6, resource: this.skySampler },
       { binding: 7, resource: { buffer: out } },
@@ -583,7 +656,7 @@ export class LightMarcher {
     const light = this.light;
     if (Math.abs(view.sunAzimuth - light.sunAzimuth) > 1e-6 ||
         Math.abs(view.sunElevation - light.sunElevation) > 1e-6) {
-      throw new Error("the view's sun is not the bake's");
+      throw new Error("the view's sun is not the lighting's");
     }
     const words = this.field.writeUniforms(light.sunAzimuth, light.sunElevation, view);
     return [this.field.sceneGroup(this.tauTex.createView()), words];
@@ -645,9 +718,109 @@ export class LightMarcher {
     return { radiance, depth, seconds, params, uniforms, width: w, height: h };
   }
 
+  // -- the march on screen ---------------------------------------------------
+
+  /**
+   * The march on screen (lightmarch.wgsl lm_screen): one ray a pixel, where
+   * glimpse's camera_ray puts it, drawn by a render pipeline into `formats`
+   * (the sample's, then with `guide` the motion guide's), tone mapped as
+   * glimpse's sample is unless `toneMap` is false (the exposure meter's
+   * linear radiance). The pipeline, or a promise of it while it compiles; a
+   * build that failed is thrown again by every later request.
+   */
+  screenPipeline({ toneMap, guide, formats }) {
+    const key = `${toneMap}|${guide}|${formats.join("+")}`;
+    this._screen ??= new Map();
+    const held = this._screen.get(key);
+    if (held) {
+      if (held.error) throw held.error;
+      return held.pipeline ?? held.promise;
+    }
+    const d = this.device;
+    const f = this.field;
+    const module = d.createShaderModule({
+      label: `lm_screen(${key})`,
+      code: specializeShader(this.sources.march, {
+        periodic: f.periodic, nested: false, lightCache: false,
+        unevenLevels: f.uneven, toneMap, motionGuide: guide }),
+    });
+    const entry = { pipeline: null, promise: null, error: null };
+    entry.promise = d.createRenderPipelineAsync({
+      label: `lm_screen(${key})`,
+      layout: d.createPipelineLayout({
+        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, this._screenLayout()] }),
+      vertex: { module, entryPoint: "vs_main" },
+      fragment: { module, entryPoint: "lm_screen",
+                  targets: formats.map((format) => ({ format })) },
+      primitive: { topology: "triangle-list" },
+    }).then((pipeline) => {
+      entry.pipeline = pipeline;
+      return pipeline;
+    }, (err) => {
+      entry.error = new Error(`witness's march on screen (${key}) failed to ` +
+                              `build: ${err?.message || err}`);
+      console.error(`soar: ${entry.error.message}`);
+      throw entry.error;
+    });
+    this._screen.set(key, entry);
+    return entry.promise;
+  }
+
+  /** lm_screen's group 2: lm_pixel's, seen from the fragment stage,
+   *  without its output (binding 7). */
+  _screenLayout() {
+    if (this._screenLayoutHeld) return this._screenLayoutHeld;
+    const vis = GPUShaderStage.FRAGMENT;
+    const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
+    const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const samp = { sampler: { type: "filtering" } };
+    const ro = { buffer: { type: "read-only-storage" } };
+    this._screenLayoutHeld = this.device.createBindGroupLayout({
+      label: "lm_screen", entries: [
+        entry(0, { buffer: { type: "uniform" } }), entry(1, tex3d), entry(2, samp),
+        entry(3, ro), entry(4, ro),
+        entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
+        entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
+        entry(13, tex3d), entry(14, samp),
+        entry(15, { buffer: { type: "storage" } })] });
+    return this._screenLayoutHeld;
+  }
+
+  /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
+  screenGroup(paramsBuf, { beamThinned = true } = {}) {
+    return this.device.createBindGroup({ label: "lm_screen", layout: this._screenLayout(),
+      entries: [
+        { binding: 0, resource: { buffer: paramsBuf } },
+        { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
+        { binding: 2, resource: this.fluxSampler },
+        { binding: 3, resource: { buffer: this.phaseBuf } },
+        { binding: 4, resource: { buffer: this.majorantBuf } },
+        { binding: 5, resource: this.field.dummy2d.createView() },
+        { binding: 6, resource: this.skySampler },
+        { binding: 10, resource: { buffer: this.profileBuf } },
+        { binding: 11, resource: this.airTex.createView() },
+        { binding: 12, resource: this.airSampler },
+        { binding: 13, resource: this.gridTex.createView() },
+        { binding: 14, resource: this.gridSampler },
+        { binding: 15, resource: { buffer: this.cappedBuf } }] });
+  }
+
+  /** LmParams for lm_screen: params' (render's options), one ray a pixel.
+   *  The image's size is the uniform block's there (camera_ray). */
+  screenParams(opts = {}) {
+    return this.params([1, 1], { ...opts, sub: 1 });
+  }
+
+  /** How many times each loop has reached its cap (CAPPED's order) since
+   *  the counts were last cleared. */
+  async cappedCounts() {
+    return new Uint32Array(await this._read(this.cappedBuf)).slice(0, CAPPED.length);
+  }
+
   destroy() {
     retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf,
                              this.fluxTex, this.profileBuf, this.airTex,
-                             this.gridTex, this.phaseBuf, this.tauTex, this.evenTex);
+                             this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
+                             ...(this.ownsMajorants ? [this.majorantBuf] : []));
   }
 }

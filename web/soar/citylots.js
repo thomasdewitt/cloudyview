@@ -179,7 +179,7 @@ export class CityTile {
           throw new Error(
             `City tile texel ${i % n},${Math.floor(i / n)} has ${name} ` +
             `word ${ch[i]}: not a packed 12-bit word. The tile predates ` +
-            "the baked lots (tools/city_lots.py); re-bake it.");
+            "the lots made by tools/city_lots.py; make it again.");
         }
       }
     }

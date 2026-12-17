@@ -115,6 +115,18 @@ const setup = `(async () => {
     jobs.push({ label: "bricks" + tag,
                 code: () => S.specializeShader(tracer.bricks, spec) });
   }
+  // witness's bake and march, joined as lightbake.js joins them, likewise.
+  const W = await import(base + "lightbake.js");
+  const witness = await W.loadWitnessSources(new URL("shader/", base));
+  for (const periodic of onOff) for (const unevenLevels of onOff) {
+    const spec = { periodic, nested: false, lightCache: false, unevenLevels };
+    const tag = (periodic ? " periodic" : "")
+      + (unevenLevels ? " unevenLevels" : "");
+    jobs.push({ label: "lightbake" + tag,
+                code: () => S.specializeShader(witness.bake, spec) });
+    jobs.push({ label: "lightmarch" + tag,
+                code: () => S.specializeShader(witness.march, spec) });
+  }
   const run = async (i) => {
     const { label, code } = jobs[i];
     device.pushErrorScope("validation");

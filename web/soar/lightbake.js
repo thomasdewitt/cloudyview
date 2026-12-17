@@ -56,6 +56,9 @@ export const LEVEL_DZ = 250.0;
 export const LEVELS = 160;
 export const LEVEL_COPIES = 8;
 export const PROFILE_PIECES = 65536;
+// lightbake.py CUT_SHARE_MAX: the largest share of the sun's photons that
+// may be cut off at lightbake.wgsl's LB_MAX_EVENTS; more voids the bake.
+export const CUT_SHARE_MAX = 1e-6;
 export const MU_BINS = 24;
 export const PHI_BINS = 16;
 export const LEVEL_TAIL = 9;
@@ -494,13 +497,14 @@ export function gridFlux(gridSum, gridSq, { rounds, clear, gridCell, levelDz,
 
 const LAYOUTS = new WeakMap();
 
-/** Group 0 as uniforms.wgsl declares it, seen from compute, and the empty
- *  group 1: one of each per device, for the bake's and the march's
+/** Group 0 as uniforms.wgsl declares it, seen from compute and from the
+ *  fragment stage (the march on screen, lightmarch.wgsl lm_screen), and the
+ *  empty group 1: one of each per device, for the bake's and the march's
  *  pipelines alike. */
 export function witnessLayouts(device) {
   let out = LAYOUTS.get(device);
   if (out) return out;
-  const vis = GPUShaderStage.COMPUTE;
+  const vis = GPUShaderStage.COMPUTE | GPUShaderStage.FRAGMENT;
   const tex3d = { sampleType: "float", viewDimension: "3d" };
   const table = { sampleType: "unfilterable-float", viewDimension: "2d" };
   const scene = device.createBindGroupLayout({
@@ -614,13 +618,14 @@ export class FieldOnDevice {
     return words;
   }
 
-  /** Group 0: the uniform block, the field, the ice, and the optical depth
-   *  toward the sun at binding 7 when given. */
-  sceneGroup(lightTauView = null) {
+  /** Group 0: the uniform block (this field's own, or `uniformBuf`), the
+   *  field, the ice, and the optical depth toward the sun at binding 7 when
+   *  given. */
+  sceneGroup(lightTauView = null, uniformBuf = this.uniformBuf) {
     return this.device.createBindGroup({
       label: "witness-scene", layout: this.layouts.scene,
       entries: [
-        { binding: 0, resource: { buffer: this.uniformBuf } },
+        { binding: 0, resource: { buffer: uniformBuf } },
         { binding: 1, resource: this.volumeView },
         { binding: 2, resource: this.clampSampler },
         { binding: 3, resource: this.dummy2d.createView() },
@@ -819,8 +824,8 @@ export class LightBaker {
     const f = this.field;
     const d = this.device;
     if (!air) {
-      throw new Error("the browser's bake is witness's, in the air: give air " +
-                      "(witnessAir)");
+      throw new Error("the photon density is computed in the air here: give " +
+                      "air (witnessAir)");
     }
     if (!(Number.isInteger(rounds) && rounds >= 2)) {
       throw new Error("rounds is at least 2: the noise is their spread");
@@ -950,7 +955,8 @@ export class LightBaker {
     };
     const stopped = () => signal?.aborted;
     const stop = () => {
-      throw signal.reason ?? new DOMException("the bake was stopped", "AbortError");
+      throw signal.reason ?? new DOMException("computing the photon density was " +
+                                              "stopped", "AbortError");
     };
 
     const perRound = photons / rounds;
@@ -1042,18 +1048,24 @@ export class LightBaker {
         const words = await readStatus();
         if (words[S_OVERFLOW]) {
           throw new Error(`${words[S_OVERFLOW]} tally counters wrapped in round ` +
-                          `${r} of the sun's bake (unit ${unit.toPrecision(4)}); ` +
+                          `${r} of the photon density (unit ${unit.toPrecision(4)}); ` +
                           "the result is void");
         }
         if (words[S_CAPPED]) {
           throw new Error(`${words[S_CAPPED]} stretches of air in round ${r} of ` +
-                          `the sun's bake needed more than ${PROFILE_PIECES} ` +
+                          `the photon density needed more than ${PROFILE_PIECES} ` +
                           "pieces for their tally (lightbake.wgsl lb_profile); " +
                           "the result is void");
         }
         stats.events += words[S_EVENTS_LOW] + words[S_EVENTS_HIGH] * 2 ** 32;
         stats.violations += words[S_VIOLATIONS];
         stats.cut += words[S_CUT];
+        if (stats.cut > CUT_SHARE_MAX * photons) {
+          throw new Error(`${stats.cut} of the sun's ${photons} photons were ` +
+                          "still in flight after the most events one may take " +
+                          `(lightbake.wgsl LB_MAX_EVENTS), by round ${r}; ` +
+                          "the result is void");
+        }
         stats.largestCounter = Math.max(stats.largestCounter, words[S_LARGEST]);
         unit = rescaled(unit, words[S_LARGEST], false);
         await levelRead.mapAsync(GPUMapMode.READ);
@@ -1146,11 +1158,11 @@ export class BakedLight {
   /** Raise unless this light was baked on `field` for this sun. */
   require(field, sunAzimuth, sunElevation) {
     if (field !== this.field) {
-      throw new Error("this light was baked for another field");
+      throw new Error("this lighting was made for another field");
     }
     if (Math.abs(sunAzimuth - this.sunAzimuth) > 1e-6 ||
         Math.abs(sunElevation - this.sunElevation) > 1e-6) {
-      throw new Error(`this light was baked for the sun at azimuth ` +
+      throw new Error(`this lighting was made for the sun at azimuth ` +
                       `${this.sunAzimuth} deg, elevation ${this.sunElevation} deg; ` +
                       `asked for ${sunAzimuth}, ${sunElevation}`);
     }
@@ -1159,7 +1171,7 @@ export class BakedLight {
   /** Raise unless this light was baked in `air` (witnessAir's). */
   requireAir(air) {
     if (!sameAir(air, this.air)) {
-      throw new Error(`this light was baked in other air: ` +
+      throw new Error(`this lighting was made in other air: ` +
                       `${JSON.stringify(this.air)}; asked for ${JSON.stringify(air)}`);
     }
   }

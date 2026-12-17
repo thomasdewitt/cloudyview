@@ -338,3 +338,197 @@ def test_the_cap_toward_the_sun_is_pythons(name, periodic):
                               light=SimpleNamespace(sun_elevation=3.0))
     assert got == [lm.LightMarcher._tau_steps(marcher, s)
                    for s in (0.5, 0.25, 1.0)]
+
+
+def stand_in_light(*, periodic=False, ice=True):
+    """A BakedLight of random numbers in air, as a bake would give one: for
+    the file's tests, which need no GPU."""
+    from cloudyview.soar.lightbake import BakedLight
+    rng = np.random.default_rng(5)
+    cells, levels, grid = (5, 4, 3), 7, (6, 5, 9)
+    return BakedLight(
+        sun=rng.uniform(0.0, 900.0, (*cells, 3)).astype(np.float32),
+        sun_se=np.zeros((*cells, 3), np.float32), sky=None, sky_se=None,
+        complete=np.ones(cells, bool), cell_voxels=4, shape=(20, 16, 12),
+        bmin=(0.0, -5.0, 25.0), bmax=(2000.0, 1595.0, 1225.0),
+        periodic=periodic, fingerprint="f" * 64, sun_azimuth=100.0,
+        sun_elevation=51.5, sun_half_angle_deg=0.2665,
+        sun_irradiance=(1800.0, 1900.0, 1700.0), sky_fingerprint=None,
+        phase="a" * 64, photons={"sun": 1 << 20},
+        stats={"sun": {"photons": 1 << 20, "rounds": 8}, "seed": 3},
+        ice=("plates", "rough") if ice else None,
+        air=lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.7)),
+        margin=None if periodic else 1500.0, level_dz=250.0,
+        profile=rng.uniform(0.0, 1500.0, (levels, 3)),
+        profile_se=np.zeros(levels),
+        profile_radiance=rng.uniform(0.0, 200.0, (levels, lb.MU_BINS,
+                                                  lb.PHI_BINS, 3)),
+        air_grid=rng.uniform(0.0, 1500.0, (*grid, 3)).astype(np.float32),
+        air_grid_se=np.zeros(grid, np.float32),
+        air_grid_cell=(1000.0, 1000.0), air_grid_lo=(-1500.0, -1505.0))
+
+
+DEMO = {"id": "stand-in",
+        "volume": {"file": "volume.bin.gz", "bytes": 1234,
+                   "bytes_uncompressed": 20 * 16 * 12 * 2,
+                   "crc32": 3735928559},
+        "ice": {"file": "ice.bin.gz", "bytes": 99,
+                "bytes_uncompressed": 20 * 16 * 12, "crc32": 12345}}
+
+
+def test_a_light_file_reads_back_in_both_hosts(tmp_path):
+    from cloudyview.soar import lightfile
+    light = stand_in_light()
+    block = lightfile.write_light(tmp_path / "light.bin.gz", light, demo=DEMO)
+    packed = (tmp_path / "light.bin.gz").read_bytes()
+    assert block["bytes"] == len(packed)
+    header, arrays = lightfile.read_light(tmp_path / "light.bin.gz")
+    want = lightfile.march_arrays(light)
+    for name, values in want.items():
+        np.testing.assert_array_equal(arrays[name], values)
+        assert arrays[name].dtype == values.dtype
+    got = run_node("""
+        import("node:zlib").then(({ gunzipSync }) => {
+          const raw = gunzipSync(Buffer.from(INPUT.packed, "base64"));
+          return import(INPUT.lightfile).then((LF) => {
+            const l = LF.parseLight(new Uint8Array(raw));
+            const { flux, j, grid, profile, header, ...rest } = l;
+            console.log(JSON.stringify({ rest, sections: {
+              flux: out(flux), j: out(j), grid: out(grid),
+              profile: out(profile) } }));
+          });
+        });
+    """, {"packed": base64.b64encode(packed).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri()})
+    for name, values in want.items():
+        dtype = np.uint16 if values.dtype == np.float16 else values.dtype
+        np.testing.assert_array_equal(
+            unb64(got["sections"][name], dtype),
+            values.reshape(-1).view(dtype))
+    rest = got["rest"]
+    assert rest["shape"] == list(light.shape)
+    assert rest["cellDims"] == list(light.sun.shape[:3])
+    assert rest["levels"] == light.profile.shape[0]
+    assert rest["airGridDims"] == list(light.air_grid.shape[:3])
+    assert rest["air"] == light.air
+    assert rest["floor"] == {"kind": "black"}
+    assert rest["hasIce"] is True
+    assert rest["demo"] == DEMO
+
+
+@pytest.mark.parametrize("change, why", [
+    (None, None),
+    (("volume", "bytes", 1235), "volume file"),
+    (("ice", None, None), "ice"),
+    (("trailer", "volume", 1), "volume CRC-32"),
+    (("periodic", None, True), "tiling"),
+    # A demo without the key tiles, as the app reads it.
+    (("periodic", None, "absent"), "tiling"),
+])
+def test_a_light_names_its_demo(tmp_path, change, why):
+    """requireDemo: the field and the demo's files, sizes and CRC-32s."""
+    from cloudyview.soar import lightfile
+    light = stand_in_light()
+    lightfile.write_light(tmp_path / "light.bin.gz", light, demo=DEMO)
+    meta = {"periodic": False,
+            "volume": {"shape_xyz": list(light.shape),
+                       "bmin": list(light.bmin), "bmax": list(light.bmax),
+                       **{k: DEMO["volume"][k] for k in
+                          ("file", "bytes", "bytes_uncompressed")}},
+            "ice": {k: DEMO["ice"][k] for k in
+                    ("file", "bytes", "bytes_uncompressed")}}
+    trailers = {"volume": {"bytes": 1234, "crc32": 3735928559},
+                "ice": None}
+    if change is not None:
+        key, field, value = change
+        if key == "trailer":
+            trailers["volume"]["crc32"] += value
+        elif key == "periodic" and value == "absent":
+            del meta["periodic"]
+        elif key == "periodic":
+            meta["periodic"] = value
+        elif field is None:
+            meta[key] = None
+        else:
+            meta[key][field] = value
+    got = run_node("""
+        import("node:zlib").then(({ gunzipSync }) => import(INPUT.lightfile)
+          .then((LF) => {
+            const l = LF.parseLight(new Uint8Array(gunzipSync(
+              Buffer.from(INPUT.packed, "base64"))));
+            try {
+              LF.requireDemo(l, INPUT.meta, INPUT.trailers);
+              console.log(JSON.stringify(null));
+            } catch (e) { console.log(JSON.stringify(e.message)); }
+          }));
+    """, {"packed": base64.b64encode(
+              (tmp_path / "light.bin.gz").read_bytes()).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri(), "meta": meta,
+          "trailers": trailers})
+    if why is None:
+        assert got is None
+    else:
+        assert got is not None and why in got and "another version" in got
+
+
+def test_a_gzip_files_trailer_is_read_off_the_wire(tmp_path):
+    """gzipTrailerTap sees what lightfile.gzip_trailer reads from the file's
+    end, with the bytes coming in pieces, and passes them on whole."""
+    import gzip
+    from cloudyview.soar import lightfile
+    raw = np.random.default_rng(3).integers(0, 40, 300_000, np.uint8).tobytes()
+    path = tmp_path / "volume.bin.gz"
+    path.write_bytes(gzip.compress(raw, mtime=0))
+    got = run_node("""
+        const LF = await import(INPUT.lightfile);
+        const file = new Uint8Array(bytes(INPUT.file));
+        const tap = LF.gzipTrailerTap();
+        let at = 0;
+        const source = new ReadableStream({ pull(c) {
+          if (at >= file.length) { c.close(); return; }
+          c.enqueue(file.slice(at, at + 7001)); at += 7001; } });
+        const inflated = new Uint8Array(await new Response(source
+          .pipeThrough(tap.stream).pipeThrough(new DecompressionStream("gzip")))
+          .arrayBuffer());
+        console.log(JSON.stringify({ length: inflated.length, trailer: tap.trailer() }));
+    """, {"file": base64.b64encode(path.read_bytes()).decode(),
+          "lightfile": (WEB / "lightfile.js").as_uri()})
+    assert got["length"] == len(raw)
+    assert got["trailer"] == lightfile.gzip_trailer(path)
+
+
+def test_a_demo_names_its_lightings(tmp_path):
+    """demoLights: write_light's block as meta.json's "lights" carries it,
+    none for a demo without, and a refusal for a format it does not read."""
+    from cloudyview.soar import lightfile
+    block = lightfile.write_light(tmp_path / "light.bin.gz", stand_in_light(),
+                                  demo=DEMO)
+    got = run_node("""
+        const LF = await import(INPUT.lightfile);
+        const tried = (meta) => {
+          try { return LF.demoLights(meta); } catch (e) { return e.message; } };
+        console.log(JSON.stringify([tried({}), tried({ lights: [INPUT.block] }),
+          tried({ lights: [{ ...INPUT.block, format: "cloudyview.witness.light.2" }] }),
+          tried({ lights: [{ ...INPUT.block, compression: "zstd" }] })]));
+    """, {"block": block, "lightfile": (WEB / "lightfile.js").as_uri()})
+    assert got[0] == [] and got[1] == [block]
+    assert "cloudyview.witness.light.2" in got[2] and "gzip" in got[3]
+
+
+def test_the_page_says_which_renderer():
+    """?renderer=glimpse|witness, else DEFAULT_RENDERER; anything else is
+    refused, not flown as one of them."""
+    got = run_node("""
+        const W = await import(INPUT.witnessing);
+        const K = await import(INPUT.constants);
+        const tried = (q) => { try { return W.wantedRenderer(q); }
+                               catch (e) { return `refused: ${e.message}`; } };
+        console.log(JSON.stringify([K.DEFAULT_RENDERER, tried(""),
+          tried("?renderer=witness"), tried("?renderer=glimpse"),
+          tried("?renderer=behold")]));
+    """, {"witnessing": (WEB / "viewer" / "witnessing.js").as_uri(),
+          "constants": (WEB / "constants.js").as_uri()})
+    default, *asked = got
+    assert default in ("glimpse", "witness")
+    assert asked[:3] == [default, "witness", "glimpse"]
+    assert asked[3].startswith("refused") and "behold" in asked[3]
