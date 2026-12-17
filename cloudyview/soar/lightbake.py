@@ -9,12 +9,22 @@ the sun's unscattered beam.
 
     field = FieldOnDevice(sigma, bmin=..., bmax=..., periodic=...)
     light = LightBaker(field).bake(sun_azimuth=..., sun_elevation=...,
-                                   sun_irradiance=..., sky=..., liquid=...)
+                                   sun_irradiance=..., liquid=...,
+                                   air=atmosphere.Air(...), margin=...)
     light.save("cloud.light.npz")
     BakedLight.load("cloud.light.npz").require(field.fingerprint, ...)
 
 A BakedLight knows the field (a fingerprint of the field as the GPU holds
-it) and the sun it was made for, and require() raises when either differs.
+it), the sun and the air it was made for, and require() and require_air()
+raise when one differs.
+
+The light comes either from the sun and a sky table (sky=, no air: the box
+alone, lit on its faces), or from the sun above an atmosphere.Air (air=):
+the sky is then the sun's light scattered by the air, and the walk is the
+whole column over the box and a clear margin about it (the head of
+shader/lightbake.wgsl). With air the bake also keeps the air's profile: the
+flux averaged over the period at each height, which the march reads where
+there is no cloud.
 """
 
 from __future__ import annotations
@@ -30,15 +40,16 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .. import scattering
+from .. import atmosphere, levels, scattering
 from . import shader
+from .bricks import BrickBuilder
 from .pathtracer import SUN_HALF_ANGLE_DEG, phase_buffer
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # The tally's cell, in voxels a side (the majorant grid's brick).
 CELL_VOXELS = 4
-LANE_NBYTES = 96
-PARAMS_NBYTES = 128
+LANE_NBYTES = 128
+PARAMS_NBYTES = 240
 STATUS_NBYTES = 48
 WORKGROUP = 64
 # Threads of a per-cell pass per row of its dispatch (LB_ROW).
@@ -63,31 +74,67 @@ UNIT_TARGET = 2.0 ** 28
 UNIT_CEILING = 2.0 ** 30
 # The optical depth toward the sun: one texel per this many voxels a side
 # (the light cache's divisor), marched at this many voxels a step.
+# The air's profile: levels of this height (m) from the floor, this many
+# (to 40 km, past all but a thousandth of the molecules' optical depth); the
+# shader's copies of it (LB_LEVEL_COPIES); its bins of direction per level
+# (LB_MU_BINS even in the vertical cosine of the direction the light
+# travels, times LB_PHI_BINS even in its azimuth from the sun's, 0 to pi);
+# and the counters after each copy's levels (the weight that left by the
+# top, reached the floor, was let go at the period's wall: three channels
+# each).
+LEVEL_DZ = 250.0
+LEVELS = 160
+LEVEL_COPIES = 8
+# lightbake.wgsl LB_PROFILE_PIECES: the most pieces a stretch of air is cut
+# into for its tally; a stretch that needs more voids the bake.
+PROFILE_PIECES = 65536
+MU_BINS = 24
+PHI_BINS = 16
+LEVEL_TAIL = 9
+# The profile's fixed point: a copy's level reaches UNIT_TARGET in a round
+# when the photons' tallied track through it averages this (m).
+LEVEL_HEADROOM_M = 20000.0
+# The air's grid (shader/lightbake.wgsl's head): columns about this wide
+# (m), at most this many along an axis, on the profile's levels up to this
+# far above the box's top (m).
+GRID_M = 1000.0
+GRID_MAX = 512
+GRID_HEADROOM_M = 2000.0
+# A cell of the grid with less than this share of it clear of cloud takes the
+# profile's flux (its tally is too thin to read).
+GRID_CLEAR_MIN = 0.05
 LUM = np.array((0.2126, 0.7152, 0.0722))
 SOURCES = ("sun", "sky")
 FORMAT = 1
 
 
-def field_fingerprint_start(shape, bmin, bmax, periodic: bool):
-    """The hash a field's fingerprint grows from: its shape, box and
-    tiling. FieldOnDevice adds the field's bytes as it uploads them."""
+def field_fingerprint_start(shape, bmin, bmax, periodic: bool,
+                            z_levels=None):
+    """The hash a field's fingerprint grows from: its shape, box, tiling
+    and, where they are uneven, its levels' heights. FieldOnDevice adds the
+    field's bytes as it uploads them."""
     h = hashlib.sha256()
-    h.update(json.dumps({"shape": [int(v) for v in shape],
-                         "bmin": [float(v) for v in bmin],
-                         "bmax": [float(v) for v in bmax],
-                         "periodic": bool(periodic)},
-                        sort_keys=True).encode())
+    key = {"shape": [int(v) for v in shape],
+           "bmin": [float(v) for v in bmin],
+           "bmax": [float(v) for v in bmax],
+           "periodic": bool(periodic)}
+    if z_levels is not None:
+        key["z_levels"] = [float(v) for v in z_levels]
+    h.update(json.dumps(key, sort_keys=True).encode())
     return h
 
 
 class FieldOnDevice:
     """A field on the GPU as the bake and the march read it: the extinction
-    in half precision, the ice's share in eight bits, the box. Its
-    fingerprint is a hash of exactly those, taken as they are uploaded."""
+    in half precision, the ice's share in eight bits, the box, and the
+    levels' heights (`z_levels`, levels.py; None, or levels evenly spaced,
+    for levels even over the box). Its fingerprint is a hash of exactly
+    those, taken as they are uploaded."""
 
     def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
                  bmax: Sequence[float], periodic: bool,
-                 ice_fraction: Optional[np.ndarray] = None, device=None):
+                 ice_fraction: Optional[np.ndarray] = None,
+                 z_levels: Optional[Sequence[float]] = None, device=None):
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -111,8 +158,17 @@ class FieldOnDevice:
         if max(self.shape) > limit:
             raise ValueError(f"Volume {nx}x{ny}x{nz} exceeds this device's "
                              f"3D texture limit of {limit} on one axis.")
+        # Uneven levels are read at their own heights (UNEVEN_LEVELS): the
+        # bake's and the march's cells are groups of levels, as tall as the
+        # levels make them.
+        self.z_levels = None
+        if z_levels is not None:
+            z = levels.check_box(z_levels, self.bmin[2], self.bmax[2], nz)
+            if levels.uneven(z):
+                self.z_levels = z
+        self.uneven = self.z_levels is not None
         digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
-                                         self.periodic)
+                                         self.periodic, self.z_levels)
         self.vol_tex = d.create_texture(
             size=(nz, ny, nx), dimension="3d", format="r16float",
             usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
@@ -152,6 +208,10 @@ class FieldOnDevice:
         self.fingerprint = digest.hexdigest()
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))
+        # What the march's steps are counted in: the smallest voxel side, on
+        # uneven levels the horizontal one (lightmarch.wgsl lm_step_at
+        # shortens the steps where the levels are closer than that).
+        self.step_voxel = min(self.voxel[:2] if self.uneven else self.voxel)
 
         linear = {"mag_filter": "linear", "min_filter": "linear"}
         self.clamp_sampler = d.create_sampler(
@@ -166,11 +226,18 @@ class FieldOnDevice:
                                      np.zeros(1, np.float16), 2)
         self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
                                      np.zeros(4, np.float16), 8)
-        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): read
-        # only under UNEVEN_LEVELS, which these programs are not compiled
-        # with yet, so 1x1 stand-ins.
+        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): the
+        # field's when its levels are uneven, else a 1x1 stand-in, as for the
+        # nest's, which these programs never have.
         self.dummy_table = self.texture((1, 1, 1), "2d", "rgba32float",
                                         np.zeros(4, np.float32), 16)
+        self.level_table = self.dummy_table
+        if self.uneven:
+            table = levels.height_table(self.z_levels)
+            rows, width = table.shape[:2]
+            self.level_table = self.texture((width, rows, 1), "2d",
+                                            "rgba32float", table.tobytes(),
+                                            width * 16)
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
         # Group 0 as uniforms.wgsl declares it.
@@ -217,6 +284,16 @@ class FieldOnDevice:
                           dt_view=0.5 * small, dt_light=0.5 * small,
                           periodic=self.periodic, ocean_enabled=False)
 
+    def cell_faces_z(self, per: int, count: int) -> np.ndarray:
+        """The heights of the z faces of `count` cells of `per` levels
+        (count + 1,): on uneven levels the edges between layers
+        (volume.wgsl level_cell_face_z), the last perhaps past the box's
+        top."""
+        k = np.arange(count + 1)
+        if self.uneven:
+            return levels.height_at(self.z_levels, k * per - 0.5)
+        return self.bmin[2] + k * (self.voxel[2] * per)
+
     def write_uniforms(self, sun_azimuth: float, sun_elevation: float,
                        view: Optional[ViewState] = None) -> None:
         if view is None:
@@ -247,7 +324,7 @@ class FieldOnDevice:
                                             ).create_view()},
                 {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
                                             ).create_view()},
-                {"binding": 9, "resource": self.dummy_table.create_view()},
+                {"binding": 9, "resource": self.level_table.create_view()},
                 {"binding": 10, "resource": self.dummy_table.create_view()},
             ])
 
@@ -279,6 +356,24 @@ def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
         h.update(b"none" if p is None else
                  np.asarray(p.coalbedo, np.float64).tobytes())
     return h.hexdigest()
+
+
+def air_description(air: "atmosphere.Air") -> dict:
+    """The air as the bake and the march take it, in plain numbers: the
+    molecules' extinction at z = 0 (m^-1) and scale height (m); the haze's
+    extinction at z = 0 at its one relative humidity, its scale height, albedo
+    and g. Raises for a humidity field, which neither takes yet."""
+    if not isinstance(air, atmosphere.Air):
+        raise TypeError(f"air is an atmosphere.Air; got {type(air).__name__}")
+    if np.ndim(air.relative_humidity) != 0:
+        raise ValueError("witness takes one relative humidity for the whole "
+                         "air; a humidity field is not supported yet")
+    return {"rayleigh": [float(v) for v in air.rayleigh],
+            "rayleigh_height": float(air.rayleigh_height),
+            "haze": float(air.haze_most()),
+            "haze_height": float(air.haze_height),
+            "haze_albedo": [float(v) for v in air.haze_albedo],
+            "haze_g": float(air.haze_g)}
 
 
 @dataclass
@@ -314,6 +409,31 @@ class BakedLight:
     phase: str
     photons: dict
     stats: dict
+    # With air (else None): the air as air_description gives it, the clear
+    # margin about an open field (m), the profile's level height (m), and
+    # the profile itself, (levels, 3) in the units of `sun`, with the
+    # standard error of each level's luminance; and its radiance by the
+    # direction the light travels, (levels, MU_BINS, PHI_BINS, 3) in the
+    # units of `sun` per steradian (each bin's mean). Then the air's grid:
+    # its flux (nx, ny, levels, 3), the standard error of each cell's
+    # luminance, its columns' size (m) and its low corner (the period's).
+    air: Optional[dict] = None
+    margin: Optional[float] = None
+    level_dz: Optional[float] = None
+    profile: Optional[np.ndarray] = None
+    profile_se: Optional[np.ndarray] = None
+    profile_radiance: Optional[np.ndarray] = None
+    air_grid: Optional[np.ndarray] = None
+    air_grid_se: Optional[np.ndarray] = None
+    air_grid_cell: Optional[tuple] = None
+    air_grid_lo: Optional[tuple] = None
+
+    def require_air(self, air: Optional["atmosphere.Air"]) -> None:
+        """Raise unless this light was baked in this air (None: none)."""
+        want = None if air is None else air_description(air)
+        if want != self.air:
+            raise ValueError(f"this light was baked in other air: "
+                             f"{self.air}; asked for {want}")
 
     def require(self, fingerprint: str, sun_azimuth: float,
                 sun_elevation: float) -> None:
@@ -341,6 +461,12 @@ class BakedLight:
         if self.sky is not None:
             arrays["sky"] = self.sky
             arrays["sky_se"] = self.sky_se
+        if self.profile is not None:
+            arrays["profile"] = self.profile
+            arrays["profile_se"] = self.profile_se
+            arrays["profile_radiance"] = self.profile_radiance
+            arrays["air_grid"] = self.air_grid
+            arrays["air_grid_se"] = self.air_grid_se
         with open(path, "wb") as f:
             np.savez(f, **arrays)
 
@@ -352,6 +478,12 @@ class BakedLight:
                 raise ValueError(f"{path} is not a format-{FORMAT} light bake")
             sky = z["sky"] if "sky" in z else None
             sky_se = z["sky_se"] if "sky_se" in z else None
+            for name in ("profile", "profile_se", "profile_radiance",
+                         "air_grid", "air_grid_se"):
+                head[name] = z[name] if name in z else None
+            for name in ("air_grid_cell", "air_grid_lo"):
+                if name in head:
+                    head[name] = tuple(head[name])
             return cls(sun=z["sun"], sun_se=z["sun_se"], sky=sky,
                        sky_se=sky_se, complete=z["complete"],
                        shape=tuple(head.pop("shape")),
@@ -390,7 +522,7 @@ class LightBaker:
         self.cell_size = tuple(v * c for v in f.voxel)
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightbake.wgsl"),
-            periodic=f.periodic, nested=False))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
 
         vis = wgpu.ShaderStage.COMPUTE
         uni = {"type": "uniform"}
@@ -409,7 +541,8 @@ class LightBaker:
                 (6, {"buffer": rw}), (7, {"buffer": ro}),
                 (8, {"texture": {"sample_type": "float",
                                  "view_dimension": "2d"}}),
-                (9, {"sampler": {"type": "filtering"}})),
+                (9, {"sampler": {"type": "filtering"}}),
+                (17, {"buffer": rw})),
             "lb_pack": layout((2, {"buffer": rw}), (3, {"buffer": rw}),
                               (16, {"buffer": rw})),
             "lb_fold": layout(
@@ -417,13 +550,6 @@ class LightBaker:
                 (5, {"buffer": rw}), (6, {"buffer": rw}), (10, {"buffer": rw}),
                 (11, {"buffer": rw}), (12, {"buffer": rw}),
                 (13, {"buffer": rw})),
-            "lb_brick_max": layout((0, {"buffer": uni}), (1, {"buffer": rw}),
-                                   (15, {"buffer": rw})),
-            "lb_reach": layout((0, {"buffer": uni}), (14, {"buffer": rw}),
-                               (15, {"buffer": rw})),
-            "lb_reach_finish": layout((0, {"buffer": uni}),
-                                      (1, {"buffer": rw}),
-                                      (14, {"buffer": rw})),
         }
         self.pipelines = {
             name: d.create_compute_pipeline(
@@ -446,7 +572,12 @@ class LightBaker:
         # broken in this wgpu-py).
         self._fence = d.create_buffer(size=4, usage=storage)
         self.empty_fraction = None
-        self._build_majorants()
+        # Each cell's majorant, or minus its empty reach (the head of
+        # shader/lightbake.wgsl): bricks.wgsl's grid, the cells its bricks.
+        BrickBuilder(d, periodic=f.periodic).build(
+            f.vol_tex, f.shape, self.cell_voxels,
+            majorant_buf=self.majorant_buf)
+        self._wait()
 
     # -- plumbing -----------------------------------------------------------
 
@@ -494,39 +625,6 @@ class LightBaker:
 
     # -- the majorant grid --------------------------------------------------
 
-    def _build_majorants(self) -> None:
-        """Each cell's majorant, or minus its empty reach (the head of
-        shader/lightbake.wgsl), from the field's texture."""
-        d, f = self.device, self.field
-        f.write_uniforms(0.0, 45.0)
-        scene = f.scene_group()
-        a = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
-        b = d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
-        p = self._params()
-        self._write_params(p)
-        enc = d.create_command_encoder()
-        self._per_cell(enc, "lb_brick_max", self._group(
-            "lb_brick_max", {0: self.params_buf, 1: self.majorant_buf, 15: a}),
-            scene)
-        d.queue.submit([enc.finish()])
-        src, dst = a, b
-        for axis in range(3):
-            p.view(np.uint32)[29] = axis
-            self._write_params(p)
-            enc = d.create_command_encoder()
-            self._per_cell(enc, "lb_reach", self._group(
-                "lb_reach", {0: self.params_buf, 14: src, 15: dst}), scene)
-            d.queue.submit([enc.finish()])
-            src, dst = dst, src
-        enc = d.create_command_encoder()
-        self._per_cell(enc, "lb_reach_finish", self._group(
-            "lb_reach_finish", {0: self.params_buf, 1: self.majorant_buf,
-                                14: src}), scene)
-        d.queue.submit([enc.finish()])
-        self._wait()
-        a.destroy()
-        b.destroy()
-
     def majorants(self) -> np.ndarray:
         """The majorant grid as the walk reads it, (cx, cy, cz) float32: a
         majorant (m^-1), or minus the empty reach."""
@@ -540,9 +638,40 @@ class LightBaker:
         for k, n in enumerate(self.cell_dims):
             lo = f.bmin[k] + np.arange(n) * self.cell_size[k]
             hi = np.minimum(lo + self.cell_size[k], f.bmax[k])
+            if k == 2 and f.uneven:
+                faces = f.cell_faces_z(self.cell_voxels, n)
+                lo, hi = faces[:-1], np.minimum(faces[1:], f.bmax[2])
             lengths.append(hi - lo)
         return (lengths[0][:, None, None] * lengths[1][None, :, None]
                 * lengths[2][None, None, :])
+
+    def _grid_clear(self, dims, cell, lo, dz) -> np.ndarray:
+        """The clear volume of each of the air's grid cells (m^3), dims:
+        its volume less its overlap with the cells of the box that have
+        cloud (majorant above 0), which add nothing to the grid; the rest
+        of the air's light is tallied where it was flown (lb_profile)."""
+        f = self.field
+        bounds = []
+        for k, n in enumerate(self.cell_dims):
+            a = f.bmin[k] + np.arange(n) * self.cell_size[k]
+            b = a + self.cell_size[k]
+            if k == 2 and f.uneven:
+                faces = f.cell_faces_z(self.cell_voxels, n)
+                a, b = faces[:-1], faces[1:]
+            bounds.append((a, np.minimum(b, f.bmax[k])))
+        edges = [lo[0] + np.arange(dims[0] + 1) * cell[0],
+                 lo[1] + np.arange(dims[1] + 1) * cell[1],
+                 np.arange(dims[2] + 1) * dz]
+        # Each axis's overlaps (m), cells by the grid's bins.
+        overlap = [np.clip(np.minimum(b[:, None], e[None, 1:])
+                           - np.maximum(a[:, None], e[None, :-1]), 0.0, None)
+                   for (a, b), e in zip(bounds, edges)]
+        cloudy = (self.majorants() > 0).astype(np.float32)
+        t = np.tensordot(cloudy, overlap[2].astype(np.float32), ([2], [0]))
+        t = np.tensordot(t.astype(np.float64), overlap[1], ([1], [0]))
+        t = np.tensordot(t, overlap[0], ([0], [0]))       # (gz, gy, gx)
+        clear = cell[0] * cell[1] * dz - t.transpose(2, 1, 0)
+        return np.maximum(clear, 0.0)
 
     def _shadow_area(self, d: np.ndarray) -> float:
         """The box's shadow on a plane normal to the beam direction d."""
@@ -552,11 +681,43 @@ class LightBaker:
             return float(faces[2] * abs(d[2]))
         return float(np.dot(faces, np.abs(d)))
 
+    @staticmethod
+    def _profile(rounds: np.ndarray, levels: int, level_dz: float,
+                 per_weight: float, period) -> tuple:
+        """The air's profile from each round's summed counters (rounds,
+        3 levels MU_BINS PHI_BINS + LEVEL_TAIL), in weight metres: the flux
+        per level (levels, 3), its luminance's standard error, the radiance
+        by direction (levels, MU_BINS, PHI_BINS, 3), and what left the
+        column, per unit of the period's area (the sun's irradiance on the
+        ground plane goes in: these, and what the cloud and haze absorb, add
+        up to it). `per_weight` is the irradiance-times-area one unit of
+        weight a photon stands for."""
+        n = rounds.shape[0]
+        area = float(period[0] * period[1])
+        words = 3 * levels * MU_BINS * PHI_BINS
+        bins = rounds[:, :words].reshape(n, levels, MU_BINS, PHI_BINS, 3) * (
+            per_weight / (area * level_dz))
+        flux = bins.sum(axis=(2, 3))
+        mean = flux.mean(axis=0)
+        lum = flux @ LUM
+        se = lum.std(axis=0, ddof=1) / math.sqrt(n)
+        # Every bin has the same solid angle.
+        radiance = bins.mean(axis=0) * (MU_BINS * PHI_BINS / (4 * math.pi))
+        tail = rounds[:, words:].mean(axis=0) * per_weight / (
+            area * level_dz)
+        leaving = {"top": tail[0:3].tolist(), "floor": tail[3:6].tolist(),
+                   "wall": tail[6:9].tolist()}
+        return (mean.astype(np.float32), se.astype(np.float32),
+                radiance.astype(np.float32), leaving)
+
     def bake(self, *, sun_azimuth: float, sun_elevation: float,
              sun_irradiance, liquid: "scattering.PhaseFunction",
              ice: Optional["scattering.PhaseFunction"] = None,
              sky: Optional[np.ndarray] = None,
-             photons: int = 1 << 26, sky_photons: Optional[int] = None,
+             air: Optional["atmosphere.Air"] = None,
+             margin: Optional[float] = None,
+             level_dz: float = LEVEL_DZ, levels: int = LEVELS,
+             grid_m: float = GRID_M, photons: int = 1 << 26, sky_photons: Optional[int] = None,
              rounds: int = 8, lanes: int = DEFAULT_LANES, seed: int = 0,
              weight_roulette: float = 0.1,
              sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,
@@ -567,8 +728,18 @@ class LightBaker:
 
         `sun_irradiance` is the sun's irradiance per channel on a plane
         facing it; the flux comes out in its units. `sky` is the sky's
-        radiance over the upper hemisphere (PathTracer.set_sky's table), in
-        the same units per steradian; None bakes the sun alone. `liquid` and
+        radiance over the upper hemisphere (rows from the horizon to the
+        zenith, columns in azimuth from +y toward +x), in the same units per
+        steradian; None bakes the sun alone.
+
+        `air` puts the field in an atmosphere.Air instead (one relative
+        humidity), above a black floor at z = 0: the sun's irradiance is
+        then the one above the air, there is no sky table, and the walk is
+        the column (the head of shader/lightbake.wgsl). An open field then
+        needs `margin`, the clear air kept about it on every side (m); a
+        tiled one has none. The air's profile has `levels` levels of
+        `level_dz` metres from the floor, and its grid columns about
+        `grid_m` wide. `liquid` and
         `ice` are what the cloud scatters with; `ice` is needed by a field
         with an ice fraction. `band0_only` (a test) tallies the sun's
         unscattered beam instead, each photon ending at its first real
@@ -591,6 +762,30 @@ class LightBaker:
         if e.shape != (3,) or np.any(e < 0) or not np.all(np.isfinite(e)):
             raise ValueError("sun_irradiance is three finite non-negative "
                              "numbers")
+        air_desc = None
+        if air is not None:
+            air_desc = air_description(air)
+            if sky is not None:
+                raise ValueError("with air the sky is the air's: give no sky "
+                                 "table")
+            if band0_only:
+                raise ValueError("band0_only is a test without air")
+            if f.bmin[2] < 0:
+                raise ValueError("the air stands on the floor at z = 0: the "
+                                 "box must be above it")
+            if sun_elevation <= 0:
+                raise ValueError("with air the sun must be above the horizon")
+            if f.periodic:
+                if margin not in (None, 0, 0.0):
+                    raise ValueError("a tiled field has no margin")
+                margin = 0.0
+            elif margin is None or not margin >= 0:
+                raise ValueError("an open field in air needs margin=, the "
+                                 "clear air about it (m)")
+            if not (level_dz > 0 and int(levels) >= 1):
+                raise ValueError("level_dz > 0 and levels >= 1")
+        elif margin is not None:
+            raise ValueError("margin is for a field in air")
         sky_photons = photons if sky_photons is None else sky_photons
         work = {"sun": int(photons)}
         sky_tex, sky_fp = f.dummy_2d, None
@@ -629,10 +824,24 @@ class LightBaker:
         area = {"sun": self._shadow_area(-toward)}
         ext = np.subtract(f.bmax, f.bmin)
         area["sky"] = float(ext[0] * ext[1])
+        if air is not None:
+            period = ext[:2] + 2.0 * margin
+            domain_lo = np.asarray(f.bmin[:2]) - margin
+            # Sun photons start over the period: its area across the beam.
+            area["sun"] = float(period[0] * period[1] * toward[2])
+            if not grid_m > 0:
+                raise ValueError("grid_m is a width (m), more than 0")
+            grid_xy = [int(min(max(round(v / grid_m), 1), GRID_MAX))
+                       for v in period]
+            grid_cell = period / np.asarray(grid_xy)
+            grid_dims = (*grid_xy, int(min(levels, math.ceil(
+                (f.bmax[2] + GRID_HEADROOM_M) / level_dz))))
         if area["sun"] <= 0:
             raise ValueError("the sun casts no shadow of the box")
         volumes = self.cell_volumes()
-        cell_volume = float(np.prod(self.cell_size))
+        # The tally's headroom is set by the largest cell.
+        cell_volume = (float(volumes.max()) if f.uneven
+                       else float(np.prod(self.cell_size)))
 
         p = self._params()
         ints = p.view(np.uint32)
@@ -647,6 +856,25 @@ class LightBaker:
         p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
         p[25] = 1.0 / (e_ref * area["sky"])
         p[27] = area["sun"]
+        n_levels = int(levels) if air is not None else 0
+        level_words = LEVEL_COPIES * (3 * n_levels * MU_BINS * PHI_BINS
+                                      + LEVEL_TAIL)
+        if air is not None:
+            p[32:35] = air_desc["rayleigh"]
+            p[35] = air_desc["rayleigh_height"]
+            p[36:39] = air_desc["haze_albedo"]
+            p[39] = air_desc["haze"]
+            p[40] = air_desc["haze_height"]
+            p[41] = air_desc["haze_g"]
+            ints[42] = 1
+            p[43] = margin
+            p[44:46] = period
+            p[46:48] = domain_lo
+            p[48] = level_dz
+            ints[49] = n_levels
+            p[52:54] = grid_cell
+            ints[55] = level_words
+            ints[56:59] = grid_dims
 
         lanes = int(lanes)
         lane_bufs = [d.create_buffer(size=lanes * LANE_NBYTES,
@@ -657,10 +885,17 @@ class LightBaker:
                  for _ in range(3)]
         sums = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
                 for _ in range(4)]
+        # The air's grid follows the profile's words in the same buffer.
+        grid_cells = int(np.prod(grid_dims)) if air is not None else 0
+        n_grid_levels = grid_dims[2] if air is not None else 0
+        level_buf = d.create_buffer(
+            size=4 * max(level_words + 3 * grid_cells, 1),
+            usage=self.storage_usage)
         step_groups = [self._group("lb_step", {
             0: self.params_buf, 1: self.majorant_buf, 2: buf, 3: status,
             4: tally[0], 5: tally[1], 6: tally[2], 7: phase_buf,
-            8: sky_tex, 9: self.sky_sampler}) for buf in lane_bufs]
+            8: sky_tex, 9: self.sky_sampler, 17: level_buf})
+            for buf in lane_bufs]
         pack_groups = [self._group("lb_pack", {
             2: lane_bufs[k], 3: status, 16: lane_bufs[1 - k]})
             for k in range(2)]
@@ -681,6 +916,17 @@ class LightBaker:
                 unit = UNIT_TARGET / (UNIT_HEADROOM * cell_volume * per_round
                                       / area[source])
                 units = []
+                level_unit = UNIT_TARGET * LEVEL_COPIES / (
+                    per_round * LEVEL_HEADROOM_M)
+                level_rounds = []
+                # As the profile's: a level's cell reaches UNIT_TARGET when
+                # the photons' track through the level averages
+                # LEVEL_HEADROOM_M, spread over its columns.
+                grid_unit = UNIT_TARGET * max(
+                    grid_cells // max(n_grid_levels, 1), 1) / (
+                    per_round * LEVEL_HEADROOM_M)
+                grid_sum = np.zeros((max(grid_cells, 1), 3))
+                grid_sq = np.zeros(max(grid_cells, 1))
                 enc = d.create_command_encoder()
                 for buf in sums:
                     enc.clear_buffer(buf)
@@ -692,12 +938,15 @@ class LightBaker:
                     ints[7] = per_round
                     ints[11] = r * per_round
                     p[23] = unit
+                    p[50] = level_unit
+                    p[54] = grid_unit
                     units.append(unit)
                     self._write_params(p)
                     cur = 0
                     enc = d.create_command_encoder()
                     enc.clear_buffer(lane_bufs[cur])
                     enc.clear_buffer(status)
+                    enc.clear_buffer(level_buf)
                     d.queue.submit([enc.finish()])
                     stepped, spare_lanes, got = lanes, 0, 0
                     while got < per_round:
@@ -757,12 +1006,33 @@ class LightBaker:
                             f"{int(words[3])} tally counters wrapped in "
                             f"round {r} of the {source}'s bake (unit "
                             f"{unit:.4g}); the result is void")
+                    if words[10]:
+                        raise RuntimeError(
+                            f"{int(words[10])} stretches of air in round {r} "
+                            f"of the {source}'s bake needed more than "
+                            f"{PROFILE_PIECES} pieces for their tally "
+                            f"(lightbake.wgsl lb_profile); the result is void")
                     events += int(words[6]) + (int(words[7]) << 32)
                     violations += int(words[4])
                     cut += int(words[8])
                     largest = max(largest, int(words[9]))
                     if words[9] > UNIT_CEILING:
                         unit *= UNIT_TARGET / float(words[9])
+                    if n_levels:
+                        both = self._read(level_buf, np.uint32)
+                        counts = both[:level_words].reshape(LEVEL_COPIES, -1)
+                        top = int(counts.max())
+                        level_rounds.append(
+                            counts.astype(np.float64).sum(axis=0) / level_unit)
+                        if top > UNIT_CEILING or 0 < top < UNIT_TARGET / 64:
+                            level_unit *= UNIT_TARGET / float(top)
+                        counts = both[level_words:].reshape(grid_cells, 3)
+                        top = int(counts.max())
+                        one = counts.astype(np.float64) / grid_unit
+                        grid_sum += one
+                        grid_sq += (one @ LUM) ** 2
+                        if top > UNIT_CEILING or 0 < top < UNIT_TARGET / 64:
+                            grid_unit *= UNIT_TARGET / float(top)
                 seconds = time.perf_counter() - t_start
                 s = [self._read(buf, np.float32).astype(np.float64).reshape(
                     self.cell_dims) for buf in sums]
@@ -775,6 +1045,33 @@ class LightBaker:
                     * rounds / (rounds - 1)
                 se = np.sqrt(var / rounds) * conv
                 out[source] = (flux.astype(np.float32), se.astype(np.float32))
+                if n_levels and source == "sun":
+                    per_weight = e_ref * area[source] / per_round
+                    out["air"] = self._profile(
+                        np.stack(level_rounds), n_levels, level_dz,
+                        per_weight, period)
+                    # The grid: weight metres over each cell's clear
+                    # volume to flux, the mean over rounds and the standard
+                    # error of its luminance. A cell with less than
+                    # GRID_CLEAR_MIN of it clear takes the profile's flux.
+                    clear = self._grid_clear(grid_dims, grid_cell, domain_lo,
+                                             level_dz).reshape(-1)
+                    full = grid_cell[0] * grid_cell[1] * level_dz
+                    seen = clear >= GRID_CLEAR_MIN * full
+                    conv = np.where(seen, per_weight / np.maximum(clear, 1.0),
+                                    0.0)
+                    mean = grid_sum / rounds
+                    var = np.maximum(grid_sq / rounds - (mean @ LUM) ** 2,
+                                     0.0) * rounds / (rounds - 1)
+                    flux = mean * conv[:, None]
+                    level = np.broadcast_to(
+                        out["air"][0][None, None, :grid_dims[2]],
+                        (*grid_dims, 3)).reshape(-1, 3)
+                    flux[~seen] = level[~seen]
+                    out["grid"] = (
+                        flux.reshape(*grid_dims, 3).astype(np.float32),
+                        (np.sqrt(var / rounds) * conv).reshape(
+                            grid_dims).astype(np.float32))
                 stats[source] = {
                     "photons": total, "rounds": rounds, "seconds": seconds,
                     "events": events, "dispatches": dispatches,
@@ -782,11 +1079,17 @@ class LightBaker:
                     "largest_counter": largest,
                     "units": [float(v) for v in units]}
         finally:
-            for buf in (*lane_bufs, status, *tally, *sums, phase_buf):
+            for buf in (*lane_bufs, status, *tally, *sums, phase_buf,
+                        level_buf):
                 buf.destroy()
 
         majorant = self.majorants()
         sky_flux, sky_se = out.get("sky", (None, None))
+        profile, profile_se, profile_radiance = None, None, None
+        grid, grid_se = out.get("grid", (None, None))
+        if "air" in out:
+            profile, profile_se, profile_radiance, leaving = out["air"]
+            stats["sun"]["leaving"] = leaving
         return BakedLight(
             sun=out["sun"][0], sun_se=out["sun"][1], sky=sky_flux,
             sky_se=sky_se, complete=majorant >= 0,
@@ -799,4 +1102,13 @@ class LightBaker:
             phase=describe_phase(liquid, ice, tables),
             photons={k: int(v) for k, v in work.items()},
             stats=dict(stats, band0_only=bool(band0_only),
-                       weight_roulette=float(weight_roulette), seed=int(seed)))
+                       weight_roulette=float(weight_roulette), seed=int(seed)),
+            air=air_desc, margin=None if air is None else float(margin),
+            level_dz=None if air is None else float(level_dz),
+            profile=profile, profile_se=profile_se,
+            profile_radiance=profile_radiance, air_grid=grid,
+            air_grid_se=grid_se,
+            air_grid_cell=None if air is None else tuple(
+                float(v) for v in grid_cell),
+            air_grid_lo=None if air is None else tuple(
+                float(v) for v in domain_lo))

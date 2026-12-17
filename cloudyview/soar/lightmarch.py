@@ -4,11 +4,13 @@ the GPU (shader/lightmarch.wgsl, whose head says what each point gives off).
     field = FieldOnDevice(sigma, bmin=..., bmax=..., periodic=...)
     baker = LightBaker(field)
     light = baker.bake(...)
-    march = LightMarcher(baker, light, liquid=..., ice=..., sky=...)
+    march = LightMarcher(baker, light, liquid=..., ice=...)
     image = march.render(view)              # MarchResult: linear radiance
 
 The march is cheap and the bake is not: one LightMarcher renders any number
-of views of its field under its bake's sun.
+of views of its field under its bake's sun. A light baked in air (lightbake.py) is marched in the same
+air, which the bake's light carries; one baked with a sky table takes that
+table again here (sky=).
 """
 
 from __future__ import annotations
@@ -20,14 +22,14 @@ from typing import Optional
 
 import numpy as np
 
-from .. import scattering
+from .. import levels, scattering
 from . import shader
-from .lightbake import (LUM, SUBMIT_BUDGET_S, BakedLight, LightBaker,
-                        describe_phase, require_normalised)
+from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
+                        LightBaker, describe_phase, require_normalised)
 from .pathtracer import phase_buffer
 from .uniforms import ViewState
 
-PARAMS_NBYTES = 176
+PARAMS_NBYTES = 272
 # The march's step, in voxels (the smallest side); the march toward the sun
 # takes the same.
 STEP_VOXELS = 0.5
@@ -38,8 +40,86 @@ TAU_DIVISOR = 2
 NEAR_VOXELS = 16.0
 # Rays per pixel side.
 SUB = 2
-# A ray stops when every transmittance is below this.
-CUTOFF = 1e-4
+# A ray stops when every transmittance is below this, and nothing behind it is
+# added but the sun's disc (no sky, no air past it).
+CUTOFF = 3e-3
+# Clear air is crossed in steps of at most this optical depth (its densest
+# channel) and this height (m).
+AIR_DTAU = 0.05
+AIR_DZ = 250.0
+# clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
+PERIODIC_MAX_RANGE_M = 4.0e5
+# The loops the shader counts when they reach their caps (lm_capped).
+CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
+          "the air", "lm_ray's along the view ray")
+# Points per side of each of the profile's bins in the integral of a phase
+# function over it (air_scattered), and the directions J is found for: so
+# many even in the vertical cosine from -1 to 1 and in the azimuth from the
+# sun's from 0 to pi, ends included (so that straight up and down are
+# directions of the table, the same at every azimuth).
+BIN_POINTS = 8
+J_MU_NODES = MU_BINS + 1
+J_PHI_NODES = PHI_BINS + 1
+
+
+def _bin_directions(mu, phi) -> np.ndarray:
+    """Unit vectors of vertical cosine mu and azimuth phi from the sun's
+    (the sun's azimuth along x), broadcast together, (..., 3)."""
+    mu, phi = np.broadcast_arrays(mu, phi)
+    r = np.sqrt(np.maximum(1.0 - mu * mu, 0.0))
+    return np.stack([r * np.cos(phi), r * np.sin(phi), mu], axis=-1)
+
+
+def air_scattered(radiance: np.ndarray, haze_g: float,
+                  points: int = BIN_POINTS) -> tuple:
+    """J, the light the air scatters per unit of its extinction, from the
+    bake's profile by direction, `radiance` (levels, MU_BINS, PHI_BINS, 3):
+        J(w) = sum over bins of L_bin * (integral over the bin of p(w . w')),
+    toward the table's directions w (the direction the scattered light
+    travels; J_MU_NODES x J_PHI_NODES of them, air_nodes), for the
+    molecules' phase function and the haze's (Henyey-Greenstein of
+    `haze_g`), each (levels, J_MU_NODES, J_PHI_NODES, 3). A bin is the two
+    sides of the sun's vertical plane together, and its integral is the
+    mean of p over points x points on each side."""
+    nm, nf = MU_BINS, PHI_BINS
+    if radiance.shape[1:] != (nm, nf, 3):
+        raise ValueError(f"the profile's radiance is (levels, {nm}, {nf}, 3); "
+                         f"got {radiance.shape}")
+    out = _bin_directions(*air_nodes())
+    at = (np.arange(points) + 0.5) / points
+    mu = (np.arange(nm)[:, None] + at[None, :]) * 2.0 / nm - 1.0
+    phi = (np.arange(nf)[:, None] + at[None, :]) * np.pi / nf
+    side = np.array([1.0, -1.0])
+    inward = _bin_directions(mu[:, :, None, None, None],
+                             (side[:, None, None]
+                              * phi[None, :, :])[None, None])
+    # (nm, points, 2, nf, points, 3) -> per bin (nm, nf), 2 points^2 each.
+    inward = inward.transpose(0, 3, 1, 2, 4, 5).reshape(nm * nf, -1, 3)
+    solid = 4.0 * np.pi / (nm * nf)
+    tables = []
+    for phase in ("molecules", "haze"):
+        kernel = np.empty((J_MU_NODES * J_PHI_NODES, nm * nf))
+        for i, w in enumerate(out.reshape(-1, 3)):
+            c = inward @ w
+            if phase == "molecules":
+                p = 3.0 / (16.0 * np.pi) * (1.0 + c * c)
+            else:
+                g = haze_g
+                p = (1.0 - g * g) / (4.0 * np.pi * np.maximum(
+                    1.0 + g * g - 2.0 * g * c, 1e-12) ** 1.5)
+            kernel[i] = p.mean(axis=1) * solid
+        levels = radiance.shape[0]
+        j = np.einsum("ob,lbc->loc", kernel,
+                      radiance.reshape(levels, nm * nf, 3).astype(np.float64))
+        tables.append(j.reshape(levels, J_MU_NODES, J_PHI_NODES, 3))
+    return tables[0], tables[1]
+
+
+def air_nodes() -> tuple:
+    """The directions of air_scattered's table: the vertical cosine
+    (J_MU_NODES, 1) and the azimuth from the sun's (1, J_PHI_NODES)."""
+    return (np.linspace(-1.0, 1.0, J_MU_NODES)[:, None],
+            np.linspace(0.0, np.pi, J_PHI_NODES)[None, :])
 # Points of the sun's disc in its average of a phase function: rings
 # (Gauss-Legendre in the square of the radius, so that each ring's share
 # of the disc is its weight) times points per ring.
@@ -106,6 +186,9 @@ class LightMarcher:
         wgpu, d = f.wgpu, f.device
         self.wgpu, self.device = wgpu, d
         light.require(f.fingerprint, light.sun_azimuth, light.sun_elevation)
+        if light.air is not None and sky is not None:
+            raise ValueError("this light was baked in air, whose sky is its "
+                             "own: give no sky table")
         if light.cell_voxels != baker.cell_voxels:
             raise ValueError("the bake's cells are not the baker's")
         if describe_phase(liquid, ice, phase_buffer([liquid, ice])) \
@@ -121,7 +204,7 @@ class LightMarcher:
         self.liquid, self.ice = liquid, ice
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightmarch.wgsl"),
-            periodic=f.periodic, nested=False))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -136,6 +219,15 @@ class LightMarcher:
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "buffer": {"type": "storage"}},
+            {"binding": 10, "visibility": vis,
+             "buffer": {"type": "read-only-storage"}},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 12, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 13, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 14, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -156,6 +248,10 @@ class LightMarcher:
         self.params_buf = d.create_buffer(
             size=PARAMS_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.capped_buf = d.create_buffer(
+            size=16, usage=(wgpu.BufferUsage.STORAGE
+                            | wgpu.BufferUsage.COPY_SRC
+                            | wgpu.BufferUsage.COPY_DST))
 
         # The flux, sun and sky together, over the sun's luminance.
         self.flux_scale = float(np.asarray(light.sun_irradiance) @ LUM)
@@ -184,6 +280,41 @@ class LightMarcher:
         self.sky_sampler = d.create_sampler(
             address_mode_u="repeat", address_mode_v="clamp-to-edge",
             mag_filter="linear", min_filter="linear")
+        profile = np.zeros((1, 4), np.float32)
+        self.air_tex = self.grid_tex = f.dummy_3d
+        if light.air is not None:
+            profile = np.zeros((light.profile.shape[0], 4), np.float32)
+            profile[:, :3] = light.profile
+            self.air_j = air_scattered(light.profile_radiance,
+                                       light.air["haze_g"])
+            # (z, mu, phi) texels: the molecules' levels, then the haze's.
+            j = np.concatenate(self.air_j, axis=0)
+            texels = np.zeros(j.shape[:3] + (4,), np.float16)
+            texels[..., :3] = j
+            if not np.all(np.isfinite(texels)):
+                raise ValueError("the air's light overflows half precision")
+            depth, rows, cols = j.shape[:3]
+            self.air_tex = f.texture((cols, rows, depth), "3d", "rgba16float",
+                                     np.ascontiguousarray(texels), cols * 8)
+            # The grid as (level, y, x) texels.
+            grid = light.air_grid.transpose(2, 1, 0, 3)
+            texels = np.zeros(grid.shape[:3] + (4,), np.float16)
+            texels[..., :3] = grid
+            if not np.all(np.isfinite(texels)):
+                raise ValueError("the air's grid overflows half precision")
+            nz, ny, nx = grid.shape[:3]
+            self.grid_tex = f.texture((nx, ny, nz), "3d", "rgba16float",
+                                      np.ascontiguousarray(texels), nx * 8)
+        self.profile_buf = d.create_buffer_with_data(
+            data=profile, usage=wgpu.BufferUsage.STORAGE)
+        self.air_sampler = d.create_sampler(
+            address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
+            address_mode_w="clamp-to-edge", mag_filter="linear",
+            min_filter="linear")
+        self.grid_sampler = d.create_sampler(
+            address_mode_u=wrap, address_mode_v=wrap,
+            address_mode_w="clamp-to-edge", mag_filter="linear",
+            min_filter="linear")
         self.phase_tables = phase_buffer([
             disc_averaged(liquid, light.sun_half_angle_deg),
             None if ice is None else disc_averaged(ice,
@@ -202,6 +333,7 @@ class LightMarcher:
             {"binding": 9, "visibility": vis, "storage_texture": {
                 "access": "write-only", "format": "rgba16float",
                 "view_dimension": "3d"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.tau_pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -256,8 +388,11 @@ class LightMarcher:
             {"binding": 4, "resource": {
                 "buffer": self.baker.majorant_buf, "offset": 0,
                 "size": self.baker.majorant_buf.size}},
-            {"binding": 9, "resource": tex.create_view()}])
+            {"binding": 9, "resource": tex.create_view()},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}}])
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
+        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         planes, x0 = 1, 0
         while x0 < cx:
@@ -279,7 +414,39 @@ class LightMarcher:
             x0 += n
             planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
                              1024))
-        return tex, time.perf_counter() - t0
+        seconds = time.perf_counter() - t0
+        self._check_capped("the grid of the optical depth toward the sun")
+        return tex, seconds
+
+    def _check_capped(self, what: str):
+        """Raise if any of the shader's capped loops reached its cap
+        (lm_capped) since the counts were last cleared."""
+        counts = np.frombuffer(self.device.queue.read_buffer(self.capped_buf),
+                               np.uint32)
+        hit = [f"{int(c)} x {name}" for c, name in zip(counts, CAPPED) if c]
+        if hit:
+            raise RuntimeError(f"{what}: loops reached their caps ("
+                               + "; ".join(hit) + "); the result is void")
+
+    def _tau_steps(self, step_voxels: float) -> int:
+        """lm_tau_to's cap: more steps than the longest path toward the sun
+        in the field needs, a step for each march step and three for each
+        cell it crosses (each jump past empty cells crosses one)."""
+        f = self.field
+        ext = np.asarray(f.bmax, np.float64) - np.asarray(f.bmin, np.float64)
+        if f.periodic:
+            mu = math.sin(math.radians(self.light.sun_elevation))
+            path = (PERIODIC_MAX_RANGE_M if mu * PERIODIC_MAX_RANGE_M <= ext[2]
+                    else ext[2] / mu)
+        else:
+            path = float(np.linalg.norm(ext))
+        step = step_voxels * f.step_voxel
+        cell = float(np.min(self.baker.cell_size))
+        if f.uneven:
+            thin = levels.thinnest(f.z_levels)
+            step *= min(1.0, thin / f.step_voxel)
+            cell = min(cell, self.baker.cell_voxels * thin)
+        return int(math.ceil(path / step) + 3 * math.ceil(path / cell) + 64)
 
     def read_tau(self) -> np.ndarray:
         """The grid of the optical depth toward the sun, (cx, cy, cz)
@@ -306,7 +473,8 @@ class LightMarcher:
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
-                near_voxels=NEAR_VOXELS) -> np.ndarray:
+                near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
+                air_dz=AIR_DZ, grid=True) -> np.ndarray:
         """LmParams, as the head of shader/lightmarch.wgsl lays it out."""
         f, light = self.field, self.light
         p = np.zeros(PARAMS_NBYTES // 4, np.float32)
@@ -316,7 +484,7 @@ class LightMarcher:
         ints[4:7] = self.baker.cell_dims
         ints[7] = seed
         p[8:11] = self.baker.cell_size
-        p[11] = step_voxels * min(f.voxel)
+        p[11] = step_voxels * f.step_voxel
         p[12:15] = light.sun_irradiance
         p[15] = self.flux_scale
         p[16:19] = 1.0 - np.asarray(self.liquid.coalbedo, np.float64)
@@ -337,7 +505,28 @@ class LightMarcher:
         ints[37] = 1 if beam_thinned else 0
         p[38] = scattering.PEAK_SHARE
         ints[39] = self.baker.cell_voxels // self.tau_divisor
-        p[40] = near_voxels * min(f.voxel)
+        ints[66] = self.baker.cell_voxels
+        p[40] = near_voxels * f.step_voxel
+        ints[41] = self._tau_steps(step_voxels)
+        air = light.air
+        if air is not None:
+            p[44:47] = air["rayleigh"]
+            p[47] = air["rayleigh_height"]
+            p[48:51] = air["haze_albedo"]
+            p[51] = air["haze"]
+            p[52] = air["haze_height"]
+            p[53] = air["haze_g"]
+            ints[54] = 1
+            p[55] = light.level_dz
+            ints[56] = light.profile.shape[0]
+            p[57] = air_dtau
+            p[58] = air_dz
+            if grid:
+                cell = np.asarray(light.air_grid_cell, np.float64)
+                p[60:62] = light.air_grid_lo
+                p[62:64] = cell * light.air_grid.shape[:2]
+                p[64] = light.level_dz * light.air_grid.shape[2]
+                ints[65] = 1
         return p
 
     def render(self, view: ViewState, *, sub: int = SUB,
@@ -345,7 +534,8 @@ class LightMarcher:
                through: str = "thinned", beam_thinned: bool = True,
                sun_disc: bool = True, direct_tau: bool = False,
                near_voxels: float = NEAR_VOXELS, even_gain: float = 1.0,
-               first_gain: float = 1.0) -> MarchResult:
+               first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
+               air_dz: float = AIR_DZ, grid: bool = True) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The defaults are witness's. The rest are for measuring what each
@@ -355,7 +545,10 @@ class LightMarcher:
         marches toward the sun from each point all the way, and
         `near_voxels` is how far it marches before reading the grid
         otherwise (0: the grid alone);
-        the gains scale the even and the first terms.
+        the gains scale the even and the first terms (the air's too);
+        `air_dtau` and `air_dz` are the largest steps through clear air;
+        `grid` False takes the air's light from the profile alone, without
+        the air's grid.
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -386,13 +579,24 @@ class LightMarcher:
             {"binding": 6, "resource": self.sky_sampler},
             {"binding": 7, "resource": {"buffer": out, "offset": 0,
                                         "size": out.size}},
+            {"binding": 10, "resource": {"buffer": self.profile_buf,
+                                         "offset": 0,
+                                         "size": self.profile_buf.size}},
+            {"binding": 11, "resource": self.air_tex.create_view()},
+            {"binding": 12, "resource": self.air_sampler},
+            {"binding": 13, "resource": self.grid_tex.create_view()},
+            {"binding": 14, "resource": self.grid_sampler},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}},
         ])
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
             direct_tau=direct_tau, even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
-            near_voxels=near_voxels)
+            near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
+            grid=grid)
+        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         rows, y0 = 8, 0
         while y0 < h:
@@ -418,5 +622,6 @@ class LightMarcher:
         pix = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
             h, w, 4)
         out.destroy()
+        self._check_capped("the march")
         return MarchResult(radiance=pix[..., :3].copy(),
                            depth=pix[..., 3].copy(), seconds=seconds)

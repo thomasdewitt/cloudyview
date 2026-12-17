@@ -1,0 +1,170 @@
+"""witness's march in air (shader/lightmarch.wgsl, the head's "The air").
+
+The table of the light the air scatters (lightmarch.air_scattered) is checked
+against what it must be: the flux over 4 pi for a phase function that
+scatters evenly, the phase function itself for light from one direction.
+Then the march over an empty tiled box: along vertical rays, above, below
+and through the box, the radiance is an integral that numpy does here from
+the air's closed forms and the bake's own table, the first scattering of
+the beam and the rest apart. The GPU ones skip without a real adapter.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from cloudyview import atmosphere, scattering
+from cloudyview.soar import lightbake as lbk
+from cloudyview.soar import lightmarch as lmh
+from cloudyview.soar.uniforms import ViewState
+from tests.conftest import soar_gpu_adapter
+
+gpu = pytest.mark.skipif(soar_gpu_adapter() is None,
+                         reason="needs a real GPU adapter")
+VOXEL = 50.0
+FLOOR_Z = 1000.0
+SHAPE = (16, 16, 8)
+SUN = (150.0, 35.0)
+E = (1.0, 1.0, 1.0)
+
+
+@pytest.fixture(scope="module")
+def device():
+    if soar_gpu_adapter() is None:
+        pytest.skip("needs a real GPU adapter")
+    import wgpu
+    return wgpu.gpu.request_adapter_sync(
+        power_preference="high-performance").request_device_sync()
+
+
+def hazy():
+    return atmosphere.Air(haze_dry=0.3 / atmosphere.HAZE_HEIGHT_M
+                          / float(atmosphere.haze_growth(0.6)),
+                          relative_humidity=0.6)
+
+
+def test_even_scattering_gives_the_flux_over_four_pi():
+    rng = np.random.default_rng(3)
+    radiance = rng.random((5, lbk.MU_BINS, lbk.PHI_BINS, 3))
+    _, haze = lmh.air_scattered(radiance, 0.0)
+    assert haze.shape == (5, lmh.J_MU_NODES, lmh.J_PHI_NODES, 3)
+    flux = radiance.sum(axis=(1, 2)) * 4.0 * math.pi / (
+        lbk.MU_BINS * lbk.PHI_BINS)
+    np.testing.assert_allclose(haze, np.broadcast_to(
+        (flux / (4.0 * math.pi))[:, None, None, :], haze.shape), rtol=1e-9)
+
+
+@pytest.mark.parametrize("g", [0.0, 0.7])
+def test_light_from_one_bin_is_scattered_by_the_phase_function(g):
+    # All the light in one bin far from the directions it is scattered
+    # into: J is the bin's radiance times its solid angle times p at the
+    # angle between the bin's middle and the direction, to within p's
+    # change over the bin.
+    nm, nf = lbk.MU_BINS, lbk.PHI_BINS
+    radiance = np.zeros((1, nm, nf, 3))
+    radiance[0, 5, 3] = 1.0
+    molecules, haze = lmh.air_scattered(radiance, g)
+    solid = 4.0 * math.pi / (nm * nf)
+    src = lmh._bin_directions((5 + 0.5) * 2.0 / nm - 1.0,
+                              (3 + 0.5) * math.pi / nf)
+    w = lmh._bin_directions(*lmh.air_nodes())
+    mirror = src * np.array([1.0, -1.0, 1.0])
+    for out in [(20, 10), (12, 16), (24, 0), (2, 0)]:
+        c = np.array([w[out] @ src, w[out] @ mirror])
+        p_hg = (1 - g * g) / (4 * math.pi * (1 + g * g - 2 * g * c) ** 1.5)
+        p_r = 3.0 / (16.0 * math.pi) * (1 + c * c)
+        np.testing.assert_allclose(haze[0, out[0], out[1], 0],
+                                   solid * p_hg.mean(), rtol=0.03)
+        np.testing.assert_allclose(molecules[0, out[0], out[1], 0],
+                                   solid * p_r.mean(), rtol=0.03)
+
+
+def column(air: atmosphere.Air, light: lbk.BakedLight, march: lmh.LightMarcher,
+           z0: float, up: bool) -> tuple:
+    """The radiance along a vertical ray from height z0, from numpy: the
+    first scattering of the beam and the rest, J from the bake's table."""
+    desc = light.air
+    rayleigh = np.asarray(desc["rayleigh"])
+    albedo = np.asarray(desc["haze_albedo"])
+    dz = 0.5
+    # Up to where no air is left (the march takes the air above the
+    # profile's top in closed form, J as at the top).
+    zs = (np.arange(z0, 120000.0, dz) + 0.5 * dz if up
+          else np.arange(z0, 0.0, -dz) - 0.5 * dz)
+    molecules = rayleigh * np.exp(-zs / desc["rayleigh_height"])[:, None]
+    haze = desc["haze"] * np.exp(-zs / desc["haze_height"])[:, None]
+    k = molecules + haze
+    seen = np.exp(-(np.cumsum(k * dz, axis=0) - 0.5 * k * dz))
+    # The light scattered toward the camera travels down a ray looking up:
+    # the table's first row of directions, straight down.
+    row = 0 if up else lmh.J_MU_NODES - 1
+    level = np.clip(zs / light.level_dz - 0.5, 0, light.profile.shape[0] - 1)
+    lo = np.floor(level).astype(int)
+    hi = np.minimum(lo + 1, light.profile.shape[0] - 1)
+    f = (level - lo)[:, None]
+    jm, jh = (j[:, row, 0] for j in march.air_j)
+    rest = (molecules * (jm[lo] * (1 - f) + jm[hi] * f)
+            + haze * albedo * (jh[lo] * (1 - f) + jh[hi] * f))
+    sun = lbk.sun_direction(*SUN)
+    mu = sun[2] if up else -sun[2]
+    toward_sun = (rayleigh * desc["rayleigh_height"]
+                  * np.exp(-zs / desc["rayleigh_height"])[:, None]
+                  + desc["haze"] * desc["haze_height"]
+                  * np.exp(-zs / desc["haze_height"])[:, None]) / sun[2]
+    g = desc["haze_g"]
+    p_hg = (1 - g * g) / (4 * math.pi * (1 + g * g - 2 * g * mu) ** 1.5)
+    p_r = 3.0 / (16.0 * math.pi) * (1 + mu * mu)
+    first = (molecules * p_r + haze * albedo * p_hg) * np.exp(-toward_sun)
+    return ((first * seen).sum(axis=0) * dz, (rest * seen).sum(axis=0) * dz)
+
+
+@gpu
+def test_clear_air_on_vertical_rays_is_the_integral(device):
+    p = scattering.liquid()
+    sigma = np.zeros(SHAPE, np.float32)
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, FLOOR_Z),
+        bmax=(SHAPE[0] * VOXEL, SHAPE[1] * VOXEL,
+              FLOOR_Z + SHAPE[2] * VOXEL), periodic=True, device=device)
+    baker = lbk.LightBaker(field)
+    air = hazy()
+    light = baker.bake(sun_azimuth=SUN[0], sun_elevation=SUN[1],
+                       sun_irradiance=E, liquid=p, air=air,
+                       photons=1 << 22, rounds=4)
+    march = lmh.LightMarcher(baker, light, liquid=p)
+    light.require_air(air)
+    # Above the box, below it, and through it each way.
+    for z0, up in [(200.0, False), (3000.0, True), (200.0, True),
+                   (3000.0, False)]:
+        view = ViewState(camera_position=[400.0, 400.0, z0], azimuth=0.0,
+                         elevation=90.0 if up else -90.0, fov=0.5,
+                         output_size=(8, 8), render_size=(8, 8),
+                         sun_azimuth=SUN[0], sun_elevation=SUN[1])
+        first, rest = column(air, light, march, z0, up)
+        # Each pixel's rays read the air at their own jittered points: the
+        # image's mean (every ray within a quarter degree of vertical).
+        got_first = march.render(view, even_gain=0.0).radiance.mean(
+            axis=(0, 1))
+        got_rest = march.render(view, first_gain=0.0).radiance.mean(
+            axis=(0, 1))
+        np.testing.assert_allclose(got_first, first, rtol=0.01,
+                                   err_msg=f"first, from {z0} m, up {up}")
+        np.testing.assert_allclose(got_rest, rest, rtol=0.01,
+                                   err_msg=f"rest, from {z0} m, up {up}")
+
+
+@gpu
+def test_a_light_baked_in_air_takes_no_sky_table(device):
+    p = scattering.liquid()
+    sigma = np.zeros((8, 8, 4), np.float32)
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, FLOOR_Z),
+        bmax=(8 * VOXEL, 8 * VOXEL, FLOOR_Z + 4 * VOXEL), periodic=True,
+        device=device)
+    baker = lbk.LightBaker(field)
+    light = baker.bake(sun_azimuth=SUN[0], sun_elevation=SUN[1],
+                       sun_irradiance=E, liquid=p, air=hazy(),
+                       photons=1 << 16, rounds=2)
+    with pytest.raises(ValueError, match="sky"):
+        lmh.LightMarcher(baker, light, liquid=p, sky=np.zeros((4, 8, 3)))

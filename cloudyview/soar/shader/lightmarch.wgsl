@@ -39,6 +39,41 @@
 // attenuation, (1 - exp(-k dt)) / k, so that a step through thick cloud
 // gives off what a slab of that depth would and not more.
 //
+// The air. With lm.air_on the field stands in the bake's air (lightbake.wgsl,
+// the head's "The air"): molecules and haze above the black floor z =
+// u.surface_z, the sun's irradiance given above them. The beam at a point is
+// then also dimmed by the air above it toward the sun (lm_air_sun), and the
+// ray goes on past the box, to the floor or out of the air, through air that
+// gives off, per unit length,
+//   - the first scattering of the beam (the cloud's shadow included, read
+//     from lm_tau's grid where the ray toward the sun crosses the box):
+//         (beta_m p_Rayleigh + beta_h omega_h p_HG) D,
+//     with D as the cloud's march takes it in the box, and outside it the
+//     exact beam, exp(-tau_sun): the profile below holds all the light that
+//     has scattered, the light through the cloud's peak too;
+//   - the rest of the air's light, scattered by each phase function from
+//     where it comes: (beta_m J_m + beta_h omega_h J_h), J the light the air
+//     scatters toward the camera per unit of its extinction, worked out by
+//     the host from the bake's profile of the air by direction (the light
+//     averaged over the period at each height; lightbake.wgsl's head) and
+//     read from lm_air_tex (lm_air_scattered). In the cells with cloud J
+//     is scaled by the cell's flux over the profile's at that height, so
+//     that the cloud's shadows and its light are in it, and the profile
+//     gives only how the light is spread over directions. Everywhere else
+//     up to the air's grid's top (lightbake.wgsl's head) J is scaled the
+//     same way by the grid's flux, which is coarse: the box's empty cells
+//     keep none, since the bake crosses a cell more than one away from
+//     cloud in one step with its neighbours (lb_fly). Over the grid's top
+//     level the scale goes to 1, and above it the profile is taken as it
+//     is.
+// The air dims everything behind it by its optical depth, exactly in every
+// transmittance (the air has no peak to thin). Clear air is crossed in
+// steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
+// is left behind at the top of the profile, past which its light is taken
+// in closed form, the beam and J as at the top, over the rest of the air's
+// optical depth. Nothing comes from beyond the air or from the floor: there
+// is no sky table.
+//
 // Output: linear radiance per pixel, in the units of the sun's irradiance
 // per steradian, the mean of lm.sub x lm.sub rays through the pixel; and the
 // mean optical depth of the cloud along those rays, for masks.
@@ -79,7 +114,8 @@ struct LmParams {
     // Whether the sky is behind the cloud (else black).
     sky_on: u32,
     // One minus the cosine of the sun's angular radius. The transmittance
-    // below which a ray stops. Factors on the even and the first terms (1
+    // below which a ray stops, nothing behind it then added but the sun's
+    // disc. Factors on the even and the first terms (1
     // and 1; 0 turns one off). 1: march toward the sun from each point
     // instead of reading the bake's grid.
     sun_one_minus_cos: f32,
@@ -94,11 +130,41 @@ struct LmParams {
     peak_share: f32,
     tau_per_cell: u32,
     // How far toward the sun (m) the optical depth is marched before the
-    // grid is read (lm_tau_sun). Three spares.
+    // grid is read (lm_tau_sun). The most steps lm_tau_to may take: more
+    // than the longest path toward the sun in the field needs (the host's).
+    // Two spares.
     near_m: f32,
-    spare0: u32,
+    tau_steps: u32,
     spare1: u32,
     spare2: u32,
+    // The air (lightbake.py's air_description): the molecules' extinction
+    // at z = 0 per channel (m^-1) and their scale height (m); the haze's
+    // albedo per channel and its extinction at z = 0; its scale height and
+    // g; whether there is air; the profile's level height (m).
+    rayleigh: vec3<f32>,
+    rayleigh_height: f32,
+    haze_albedo: vec3<f32>,
+    haze: f32,
+    haze_height: f32,
+    haze_g: f32,
+    air_on: u32,
+    level_dz: f32,
+    // The profile's levels; the largest step through clear air in optical
+    // depth (in its densest channel) and in height (m). A spare.
+    levels: u32,
+    air_dtau: f32,
+    air_dz: f32,
+    spare3: u32,
+    // The air's grid: its low corner and extent in x and y (m, the
+    // period's), its top above the floor (m), whether there is one. The
+    // flux grid's cells' side in levels (the bake's cell_voxels), which on
+    // uneven levels says where they are in height. A spare.
+    grid_lo: vec2<f32>,
+    grid_extent: vec2<f32>,
+    grid_top: f32,
+    grid_on: u32,
+    cell_voxels: u32,
+    spare5: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -123,11 +189,32 @@ struct LmParams {
 // out as the field's texture, (nz, ny, nx) texels, texel i at box fraction
 // (i + 0.5) / n, which is where volume.wgsl's sample_light_cache reads it.
 @group(2) @binding(9) var lm_tau_out: texture_storage_3d<rgba16float, write>;
+// The bake's profile of the air: per level (lm.level_dz from the floor), the
+// flux averaged over the period, in the sun's units.
+@group(2) @binding(10) var<storage, read> lm_profile: array<vec4<f32>>;
+// J (the head of the file) per level, by the direction the scattered light
+// travels: x its azimuth from the sun's, 0 to pi, y its vertical cosine, -1
+// to 1, texel centres even over each with the ends on the first and last
+// (lightmarch.py's air_nodes); z the level, the molecules' lm.levels and then
+// the haze's, texel centres at the levels' middles.
+@group(2) @binding(11) var lm_air_tex: texture_3d<f32>;
+@group(2) @binding(12) var lm_air_samp: sampler;
+// The air's grid's flux (x, y, level), and its sampler: x and y repeat when
+// the field is tiled and are held at the edge when it is open.
+@group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
+@group(2) @binding(14) var lm_air_grid_samp: sampler;
+// Loops that reached their caps, counted (they must stay 0: the host raises):
+// lm_tau_to's, lm_air_segment's, and the view ray's in lm_ray.
+@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 4>;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
 // c >= 1 - omega f >= 1/2 is below 1e-55), and the march toward it stops.
 const LM_TAU_CAP: f32 = 256.0;
+// The most steps of a view ray's march, and of one stretch of it through the
+// air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
+const LM_VIEW_STEPS: u32 = 1000000u;
+const LM_AIR_STEPS: u32 = 100000u;
 
 fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
     if (d.z <= 0.0) {
@@ -156,7 +243,11 @@ fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
 // The bake's flux at p (in the sun's units), trilinear between cell centres.
 fn lm_flux_at(p: vec3<f32>) -> vec3<f32> {
     let q = wrap_to_domain(p);
-    let g = (q - u.bmin) / lm_cells_extent();
+    var g = (q - u.bmin) / lm_cells_extent();
+    if (UNEVEN_LEVELS) {
+        g.z = (level_coord_z(q.z).x + 0.5)
+            / f32(lm.cell_dims.z * lm.cell_voxels);
+    }
     let uvw = vec3<f32>(g.z, g.y, g.x);
     return textureSampleLevel(lm_flux, lm_flux_samp, uvw, 0.0).rgb
          * lm.flux_scale;
@@ -174,8 +265,11 @@ fn lm_cells_extent() -> vec3<f32> {
 fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     let dims = vec3<i32>(lm.cell_dims);
-    let c = clamp(vec3<i32>(floor((q - u.bmin) / lm.cell_size)),
-                  vec3<i32>(0), dims - vec3<i32>(1));
+    var at = vec3<i32>(floor((q - u.bmin) / lm.cell_size));
+    if (UNEVEN_LEVELS) {
+        at.z = level_cell_z(q.z, lm.cell_voxels);
+    }
+    let c = clamp(at, vec3<i32>(0), dims - vec3<i32>(1));
     let m = lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
                         * lm.cell_dims.z + u32(c.z)];
     if (m > 0.0) {
@@ -184,6 +278,10 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let k = i32(-m);
     var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * lm.cell_size;
     var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * lm.cell_size;
+    if (UNEVEN_LEVELS) {
+        lo.z = level_cell_face_z(c.z - k, lm.cell_voxels);
+        hi.z = level_cell_face_z(c.z + k + 1, lm.cell_voxels);
+    }
     lo.z = max(lo.z, u.bmin.z);
     hi.z = min(hi.z, u.bmax.z);
     if (!PERIODIC_DOMAIN) {
@@ -197,12 +295,25 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
 }
 
 // The optical depth from p along d to where d leaves the field (its top,
-// when tiled), by the midpoint rule on steps of lm.step, jumping past empty
-// cells: the field is linear between voxel centres, so a step that does not
-// cross a centre's plane is exact, and one that does nearly so. No step limit but the cap on the depth itself; a far
-// cloud shades as a near one does.
+// when tiled), by the midpoint rule on steps of lm_step_at, jumping past
+// empty cells: the field is linear between voxel centres, so a step that
+// does not cross a centre's plane is exact, and one that does nearly so. No
+// limit but the cap on the depth itself (a far cloud shades as a near one
+// does) and lm.tau_steps, which no path in the field needs: reaching it is
+// counted, and the host raises.
 fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
     return lm_tau_to(p, d, MC_FAR);
+}
+
+// The march's step at p: lm.step, on uneven levels a multiple of the
+// horizontal voxel, shortened where the levels are closer together than
+// that, continuously in height (volume.wgsl level_steps, whose ratio to
+// the uniform block's step it takes).
+fn lm_step_at(p: vec3<f32>) -> f32 {
+    if (!UNEVEN_LEVELS) {
+        return lm.step;
+    }
+    return lm.step * level_steps_at(p).x / u.dt_view;
 }
 
 // lm_tau_toward, stopping after `limit` (m) along d.
@@ -211,18 +322,29 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
     let t1 = min(span.y, limit);
     var t = max(span.x, 0.0);
     var tau = 0.0;
-    for (var n = 0u; n < 16000000u; n = n + 1u) {
+    for (var n = 0u; n <= lm.tau_steps; n = n + 1u) {
         if (t >= t1 || tau > LM_TAU_CAP) {
             break;
         }
-        let run = lm_empty_run(p + d * t, d);
+        if (n == lm.tau_steps) {
+            atomicAdd(&lm_capped[0], 1u);
+            break;
+        }
+        let q = p + d * t;
+        let run = lm_empty_run(q, d);
         if (run > 0.0) {
             // The far face of the empty cells; a hair past it when rounding
-            // leaves the point in the same cell.
-            t = t + max(run, 1e-4 * lm.step);
+            // leaves the point in the same cell. The hair is at least four
+            // of the float spacings of t and of the point. A fixed one
+            // (1e-4 of a step) is lost in t's rounding past some 30 km, and
+            // where the wrap leaves the point a fraction of a millimetre
+            // inside a face (a wide tiled field's seam), t stops: stratified
+            // under a sun 4.5 degrees up.
+            let big = max(t, max(max(abs(q.x), abs(q.y)), abs(q.z)));
+            t = t + max(run, max(1e-4 * lm.step, 4.8e-7 * big));
             continue;
         }
-        let h = min(lm.step, t1 - t);
+        let h = min(lm_step_at(p + d * t), t1 - t);
         tau = tau + sample_sigma(p + d * (t + 0.5 * h)) * h;
         t = t + h;
     }
@@ -255,9 +377,203 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec3<f32>(f32(tex.z), f32(tex.y), f32(tex.x));
     let g = vec3<f32>(f32(x), f32(gid.y), f32(gid.x));
-    let p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+    var p = u.bmin + ((g + 0.5) / dims) * (u.bmax - u.bmin);
+    if (UNEVEN_LEVELS) {
+        // Texels even in level index, as sample_light_cache reads them.
+        p.z = level_frac_height((g.z + 0.5) / dims.z);
+    }
     textureStore(lm_tau_out, vec3<u32>(gid.x, gid.y, x),
                  vec4<f32>(lm_tau_toward(p, u.sun_dir), 0.0, 0.0, 0.0));
+}
+
+// --- the air -----------------------------------------------------------------------
+
+// The air's scattering per channel at height z: the molecules' and the
+// haze's extinction (the haze's scattering is its extinction times its
+// albedo).
+fn lm_molecules(z: f32) -> vec3<f32> {
+    return lm.rayleigh * exp(-z / lm.rayleigh_height);
+}
+
+fn lm_haze(z: f32) -> f32 {
+    return lm.haze * exp(-z / lm.haze_height);
+}
+
+// The air's optical depth per channel over s metres of a ray from height z0
+// with vertical direction cosine mu (MC_FAR: all of it).
+fn lm_air_tau(z0: f32, mu: f32, s: f32) -> vec3<f32> {
+    return lm.rayleigh * mc_air_mass(z0, mu, lm.rayleigh_height, s)
+         + vec3<f32>(lm.haze * mc_air_mass(z0, mu, lm.haze_height, s));
+}
+
+// The air's transmittance toward the sun from height z.
+fn lm_air_sun(z: f32) -> vec3<f32> {
+    if (lm.air_on == 0u) {
+        return vec3<f32>(1.0);
+    }
+    return exp(-lm_air_tau(z, u.sun_dir.z, MC_FAR));
+}
+
+// The bake's profile at height z, linear between the levels' middles.
+fn lm_air_profile(z: f32) -> vec3<f32> {
+    let n = i32(lm.levels);
+    let f = max((z - u.surface_z) / lm.level_dz - 0.5, 0.0);
+    let a = min(i32(floor(f)), n - 1);
+    let b = min(a + 1, n - 1);
+    return mix(lm_profile[a].rgb, lm_profile[b].rgb, f - floor(f));
+}
+
+// The cloud's part of the beam at a point of clear air (the head of the
+// file): in the box as the march's beam is, by lm_tau_sun; outside it the
+// exact beam, its optical depth read from lm_tau's grid where the ray toward
+// the sun meets the box.
+fn lm_cloud_beam(p: vec3<f32>, in_box: bool) -> vec3<f32> {
+    if (in_box) {
+        let tau = lm_tau_sun(p);
+        if (lm.beam_thinned != 0u) {
+            var ice = 0.0;
+            if (lm.has_ice != 0u) {
+                ice = clamp(ice_fraction_at(p), 0.0, 1.0);
+            }
+            return exp(-lm_thin(ice) * tau);
+        }
+        return vec3<f32>(exp(-tau));
+    }
+    let span = lm_span(p, u.sun_dir);
+    if (span.y > max(span.x, 0.0)) {
+        return vec3<f32>(exp(-sample_light_cache(p + u.sun_dir
+                                                 * max(span.x, 0.0)).r));
+    }
+    return vec3<f32>(1.0);
+}
+
+// J at height z for a camera ray along dir (the scattered light travels
+// along -dir): block 0 the molecules', 1 the haze's.
+fn lm_air_scattered(z: f32, dir: vec3<f32>, block: u32) -> vec3<f32> {
+    var s = u.sun_dir.xy;
+    if (dot(s, s) < 1e-12) {
+        s = vec2<f32>(1.0, 0.0);
+    }
+    var a = 0.0;
+    if (dot(dir.xy, dir.xy) > 1e-12) {
+        a = atan2(abs(dir.x * s.y - dir.y * s.x), -dot(dir.xy, s));
+    }
+    let n = f32(lm.levels);
+    let zf = clamp((z - u.surface_z) / lm.level_dz - 0.5, 0.0, n - 1.0);
+    let nodes = vec2<f32>(textureDimensions(lm_air_tex, 0).xy);
+    let at = vec2<f32>(a / MC_PI, 0.5 - 0.5 * dir.z) * (nodes - 1.0) + 0.5;
+    let uvw = vec3<f32>(at / nodes, (zf + 0.5 + f32(block) * n) / (2.0 * n));
+    return textureSampleLevel(lm_air_tex, lm_air_samp, uvw, 0.0).rgb;
+}
+
+// What J is scaled by at p in clear air (the head of the file): the air's
+// grid's flux over the profile's at p's height, per channel, going to 1
+// over the grid's top level.
+fn lm_air_grid_ratio(p: vec3<f32>) -> vec3<f32> {
+    let z = p.z - u.surface_z;
+    if (lm.grid_on == 0u || z >= lm.grid_top) {
+        return vec3<f32>(1.0);
+    }
+    let uvw = vec3<f32>((p.xy - lm.grid_lo) / lm.grid_extent, z / lm.grid_top);
+    let grid = textureSampleLevel(lm_air_grid, lm_air_grid_samp, uvw, 0.0).rgb;
+    let level = lm_air_profile(p.z);
+    let ratio = select(vec3<f32>(1.0), grid / max(level, vec3<f32>(1e-30)),
+                       level > vec3<f32>(1e-30));
+    return mix(vec3<f32>(1.0), ratio,
+               clamp((lm.grid_top - z) / lm.level_dz, 0.0, 1.0));
+}
+
+// What J is scaled by at p, a point of a cell with cloud (the head of the
+// file): the cell's flux over the profile's at p's height, per channel.
+fn lm_air_ratio(p: vec3<f32>) -> vec3<f32> {
+    let level = lm_air_profile(p.z);
+    return select(vec3<f32>(1.0), lm_flux_at(p) / max(level, vec3<f32>(1e-30)),
+                  level > vec3<f32>(1e-30));
+}
+
+// What a ray carries along: its radiance and its transmittances (the
+// similarity-scaled cloud's, the thinned cloud's and the exact one, each
+// times the air's).
+struct LmCarry {
+    radiance: vec3<f32>,
+    scaled: vec3<f32>,
+    thinned: vec3<f32>,
+    exact: vec3<f32>,
+};
+
+// The air's light per unit length at height z toward the camera, along a
+// camera ray `dir`: its first scattering of the beam `beam` (already through
+// the air above) and the rest, J times `ratio` (lm_air_ratio).
+fn lm_air_light(z: f32, dir: vec3<f32>, beam: vec3<f32>,
+                ratio: vec3<f32>) -> vec3<f32> {
+    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);
+    let m = lm_molecules(z);
+    let h = lm_haze(z) * lm.haze_albedo;
+    let first = (m * mc_rayleigh(mu) + h * mc_hg(mu, lm.haze_g)) * beam;
+    let rest = (m * lm_air_scattered(z, dir, 0u)
+                + h * lm_air_scattered(z, dir, 1u)) * ratio;
+    return lm.first_gain * first + lm.even_gain * rest;
+}
+
+// Clear air over [ta, tb] along the ray: its light added through the scaled
+// transmittance (as a sky behind the cloud is seen), and every transmittance
+// dimmed by its optical depth. Steps of at most lm.air_dtau in the densest
+// channel's optical depth and lm.air_dz in height, each read at a point
+// `jitter` of the way along it. In the box (empty cells) the beam's
+// optical depth is lm_tau_sun's; above the profile's top the rest of the
+// air is taken in closed form. Returns false when the ray is spent (below
+// lm.cutoff) or out of the air.
+fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
+                  jitter: f32, in_box: bool, carry: ptr<function, LmCarry>) -> bool {
+    let top = u.surface_z + lm.level_dz * f32(lm.levels);
+    var t = ta;
+    for (var n = 0u; n <= LM_AIR_STEPS; n = n + 1u) {
+        if (t >= tb) {
+            return true;
+        }
+        if (n == LM_AIR_STEPS) {
+            atomicAdd(&lm_capped[1], 1u);
+            return false;
+        }
+        let z = origin.z + dir.z * t;
+        if (z >= top && dir.z >= 0.0) {
+            // The rest of the air, in closed form: its light per unit of
+            // its extinction as at z, over its optical depth to space.
+            let tau_rest = lm_air_tau(z, dir.z, MC_FAR);
+            let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
+            let light = lm_air_light(z, dir, lm.sun_irradiance * lm_air_sun(z),
+                                     vec3<f32>(1.0));
+            (*carry).radiance = (*carry).radiance + (*carry).scaled
+                * light / max(k, vec3<f32>(1e-30)) * (1.0 - exp(-tau_rest));
+            let rest = exp(-tau_rest);
+            (*carry).scaled = (*carry).scaled * rest;
+            (*carry).thinned = (*carry).thinned * rest;
+            (*carry).exact = (*carry).exact * rest;
+            return false;
+        }
+        let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
+        let most = max(max(k.x, k.y), k.z);
+        let h = min(min(lm.air_dtau / max(most, 1e-12),
+                        lm.air_dz / max(abs(dir.z), 1e-6)), tb - t);
+        let tm = t + jitter * h;
+        let p = origin + dir * tm;
+        let beam = lm.sun_irradiance * lm_air_sun(p.z) * lm_cloud_beam(p, in_box);
+        let light = lm_air_light(p.z, dir, beam, lm_air_grid_ratio(p));
+        let tau = lm_air_tau(z, dir.z, h);
+        // (1 - exp(-tau)) / (tau / h): the step's emission, attenuated over it.
+        let held = lm_held(tau / h, h);
+        (*carry).radiance = (*carry).radiance + (*carry).scaled * held * light;
+        let through = exp(-tau);
+        (*carry).scaled = (*carry).scaled * through;
+        (*carry).thinned = (*carry).thinned * through;
+        (*carry).exact = (*carry).exact * through;
+        t = t + h;
+        let left = max((*carry).scaled, (*carry).exact);
+        if (max(max(left.x, left.y), left.z) < lm.cutoff) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // (1 - exp(-k dt)) / k, per channel, without cancellation for small k dt.
@@ -298,8 +614,12 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let tau = textureLoad(light_tau, vec3<i32>(j.z, j.y, j.x), 0).r;
                 var ice = 0.0;
                 if (lm.has_ice != 0u) {
-                    let at = u.bmin + (vec3<f32>(j) + 0.5)
+                    var at = u.bmin + (vec3<f32>(j) + 0.5)
                            / vec3<f32>(tex.zyx) * (u.bmax - u.bmin);
+                    if (UNEVEN_LEVELS) {
+                        at.z = level_frac_height((f32(j.z) + 0.5)
+                                                 / f32(tex.x));
+                    }
                     ice = clamp(ice_fraction_at(at), 0.0, 1.0);
                 }
                 beam = beam + exp(-lm_thin(ice) * tau) - exp(-tau);
@@ -308,24 +628,41 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let raw = textureLoad(lm_flux, vec3<i32>(vec3<u32>(gid.x, gid.y, gid.z)), 0).rgb;
-    let even = max(raw - lm.sun_irradiance / lm.flux_scale * beam
+    var centre = u.bmin.z + (f32(cells.z) + 0.5) * lm.cell_size.z;
+    if (UNEVEN_LEVELS) {
+        let k = i32(cells.z);
+        centre = 0.5 * (level_cell_face_z(k, lm.cell_voxels)
+                        + level_cell_face_z(k + 1, lm.cell_voxels));
+    }
+    let air = lm_air_sun(min(centre, u.bmax.z));
+    let even = max(raw - lm.sun_irradiance * air / lm.flux_scale * beam
                    / max(count, 1.0), vec3<f32>(0.0));
     textureStore(lm_even_out, gid, vec4<f32>(even, 0.0));
 }
 
 // One ray: (radiance, the cloud's optical depth along it).
 fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
-    var radiance = vec3<f32>(0.0);
-    // The transmittances: the similarity-scaled cloud's and the thinned
-    // cloud's, per channel, and the exact one.
-    var scaled = vec3<f32>(1.0);
-    var thinned = vec3<f32>(1.0);
-    var exact = 1.0;
+    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
+                        vec3<f32>(1.0));
     var depth = 0.0;
+    let air = lm.air_on != 0u;
+    // Where the ray leaves the air: the floor, or (up) wherever the
+    // segment finds the air spent.
+    var t_end = MC_FAR;
+    if (air && dir.z < 0.0) {
+        t_end = max((u.surface_z - origin.z) / dir.z, 0.0);
+    }
+    var going = true;
     let span = lm_span(origin, dir);
     let t0 = max(span.x, 0.0);
-    let t1 = span.y;
+    let t1 = min(span.y, t_end);
+    // How far along the ray the march has come.
+    var t_done = 0.0;
     if (t1 > t0) {
+        if (air) {
+            going = lm_air_segment(origin, dir, 0.0, t0, jitter, false, &carry);
+        }
+        t_done = t0;
         // The scattering angle is the same all along the ray.
         let x = mc_one_minus_dot(dir, u.sun_dir);
         let p_liquid = lm.liquid_albedo * mc_phase_eval(0u, x);
@@ -337,10 +674,17 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
         let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
         let forward_liquid = lm.liquid_albedo * lm.liquid_g;
         let forward_ice = lm.ice_albedo * lm.ice_g;
-        let dt = lm.step;
-        var i = 0.0;
-        for (var n = 0u; n < 1000000u; n = n + 1u) {
-            let t = t0 + (i + jitter) * dt;
+        // Step [a, a + dt] is sampled at a + jitter dt; dt is lm_step_at a,
+        // so on uneven levels the steps tile the ray with the sample's place
+        // in each the same.
+        var a = t0;
+        for (var n = 0u; going && n <= LM_VIEW_STEPS; n = n + 1u) {
+            if (n == LM_VIEW_STEPS) {
+                atomicAdd(&lm_capped[2], 1u);
+                break;
+            }
+            let dt = lm_step_at(origin + dir * a);
+            let t = a + jitter * dt;
             if (t >= t1) {
                 break;
             }
@@ -348,12 +692,37 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
             let run = lm_empty_run(p, dir);
             if (run > 0.0) {
                 // Past the empty cells, to the first step beyond them.
-                i = max(i + 1.0, ceil((t + run - t0) / dt - jitter));
+                let b = a + dt * max(1.0, ceil(run / dt));
+                t_done = min(b, t1);
+                if (air) {
+                    going = lm_air_segment(origin, dir, a, t_done, jitter,
+                                           true, &carry);
+                }
+                a = b;
                 continue;
             }
-            i = i + 1.0;
+            a = a + dt;
+            t_done = a;
             let sigma = sample_sigma(p);
+            var k_air = vec3<f32>(0.0);
+            var air_light = vec3<f32>(0.0);
+            var sun_air = vec3<f32>(1.0);
+            if (air) {
+                k_air = lm_molecules(p.z) + vec3<f32>(lm_haze(p.z));
+                sun_air = lm_air_sun(p.z);
+            }
             if (sigma <= 0.0) {
+                if (air) {
+                    let beam = lm.sun_irradiance * sun_air
+                             * lm_cloud_beam(p, true);
+                    air_light = lm_air_light(p.z, dir, beam, lm_air_ratio(p));
+                    carry.radiance = carry.radiance
+                                   + carry.scaled * lm_held(k_air, dt) * air_light;
+                    let through = exp(-k_air * dt);
+                    carry.scaled = carry.scaled * through;
+                    carry.thinned = carry.thinned * through;
+                    carry.exact = carry.exact * through;
+                }
                 continue;
             }
             var ice = 0.0;
@@ -371,41 +740,53 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
             if (lm.beam_thinned != 0u) {
                 beam = exp(-c * tau_sun);
             }
-            let k = sigma * (1.0 - mix(forward_liquid, forward_ice, ice));
-            let even = sigma * mix(even_liquid, even_ice, ice)
-                     * lm_flux_at(p) / LM_FOUR_PI;
+            beam = beam * sun_air;
+            let flux = lm_flux_at(p);
+            if (air) {
+                air_light = lm_air_light(p.z, dir, lm.sun_irradiance * beam,
+                                         lm_air_ratio(p));
+            }
+            let k = sigma * (1.0 - mix(forward_liquid, forward_ice, ice)) + k_air;
+            let even = sigma * mix(even_liquid, even_ice, ice) * flux / LM_FOUR_PI;
             let first = sigma * mix(p_liquid, p_ice, ice)
                       * lm.sun_irradiance * beam;
-            radiance = radiance + lm.even_gain * scaled * lm_held(k, dt) * even;
+            carry.radiance = carry.radiance
+                + carry.scaled * lm_held(k, dt) * (lm.even_gain * even + air_light);
             if (lm.through == 0u) {
-                radiance = radiance + lm.first_gain * thinned
-                         * lm_held(sigma * c, dt) * first;
+                carry.radiance = carry.radiance + lm.first_gain * carry.thinned
+                         * lm_held(sigma * c + k_air, dt) * first;
             } else if (lm.through == 1u) {
-                radiance = radiance + lm.first_gain * scaled
+                carry.radiance = carry.radiance + lm.first_gain * carry.scaled
                          * lm_held(k, dt) * first;
             } else {
-                radiance = radiance + lm.first_gain * exact
-                         * lm_held(vec3<f32>(sigma), dt) * first;
+                carry.radiance = carry.radiance + lm.first_gain * carry.exact
+                         * lm_held(vec3<f32>(sigma) + k_air, dt) * first;
             }
-            scaled = scaled * exp(-k * dt);
-            thinned = thinned * exp(-sigma * c * dt);
-            exact = exact * exp(-sigma * dt);
+            carry.scaled = carry.scaled * exp(-k * dt);
+            carry.thinned = carry.thinned * exp(-(sigma * c + k_air) * dt);
+            carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
             depth = depth + sigma * dt;
-            if (max(max(scaled.x, scaled.y), scaled.z) < lm.cutoff
-                && max(max(thinned.x, thinned.y), thinned.z) < lm.cutoff) {
-                break;
+            let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
+            let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
+            if (left_s < lm.cutoff && left_t < lm.cutoff) {
+                going = false;
+                carry.scaled = vec3<f32>(0.0);
             }
         }
     }
+    if (air && going) {
+        going = lm_air_segment(origin, dir, t_done, t_end, jitter, false,
+                               &carry);
+    }
     if (lm.sky_on != 0u) {
-        radiance = radiance + scaled * lm_sky_radiance(dir);
+        carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
     }
     if (lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
-        radiance = radiance + exact * lm.sun_irradiance
+        carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
     }
-    return vec4<f32>(radiance, depth);
+    return vec4<f32>(carry.radiance, depth);
 }
 
 // The ray through image point `at` (pixels, y = 0 at the top), as

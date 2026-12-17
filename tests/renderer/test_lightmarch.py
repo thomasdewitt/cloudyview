@@ -35,10 +35,11 @@ def device():
 
 
 def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
-            photons=1 << 16):
+            photons=1 << 16, bmin=(0.0, 0.0, 0.0)):
     shape = np.array(sigma.shape)
     field = lbk.FieldOnDevice(
-        sigma, bmin=(0.0, 0.0, 0.0), bmax=tuple(shape * voxel),
+        sigma, bmin=tuple(bmin),
+        bmax=tuple(np.asarray(bmin) + shape * np.asarray(voxel)),
         periodic=periodic, ice_fraction=None, device=device)
     baker = lbk.LightBaker(field)
     liquid = scattering.liquid()
@@ -194,3 +195,41 @@ def test_a_march_refuses_what_its_light_was_not_baked_for(device):
     with pytest.raises(ValueError, match="integrates"):
         m.baker.bake(sun_azimuth=30.0, sun_elevation=40.0,
                      sun_irradiance=SUN, liquid=four_pi, photons=1 << 12)
+
+
+@gpu
+def test_a_long_clear_path_toward_a_low_sun(device):
+    """lm_tau_to over tens of km in a wide tiled field, as stratified is
+    (102 km across, a sun 4.5 degrees up): voxels 1.6 km wide and 25 m
+    tall, a thin layer in every other row of cells, so the rows between are
+    empty cells next to cloud and a ray toward a sun 2 degrees up crosses
+    the field's seam in them up to 90 km out. A texel between two layers
+    sees each layer above it whole: its optical depth is their sigma times
+    their depth over the sine of the elevation, exactly (the field is linear
+    between voxel centres). With a fixed hair past each empty run (1e-4 of
+    a step, 1.25 mm here), a point the wrap put a fraction of a millimetre
+    inside the seam got a run shorter than half t's float spacing past 32
+    km, t stopped, and the march spun to its cap: a GPU hang on stratified
+    at 4.5 degrees. The cap is now counted and raises, so the old code
+    fails here instead of hanging."""
+    shape, voxel = (64, 64, 128), (1600.0, 1600.0, 25.0)
+    sigma = np.zeros(shape, np.float32)
+    layers = shape[2] // 8
+    for m in range(layers):
+        sigma[:, :, 8 * m + 1:8 * m + 3] = 1e-4     # voxels 8m+1 and 8m+2
+    el = 2.0
+    m, _ = marcher(device, sigma, voxel, True, 277.0, el,
+                   bmin=(-50.0, -50.0, 0.0))
+    tau = m.read_tau()
+    assert tau.shape == (32, 32, 64)        # texels of two voxels a side
+    one = 1e-4 * 2 * voxel[2] / math.sin(math.radians(el))
+    # Texel j's centre is on voxel face 2j + 1; those on 8m + 5 and 8m + 7
+    # are clear of the layers' ramps, between layer m and m + 1.
+    face = 2 * np.arange(tau.shape[2]) + 1
+    want = (layers - 1 - face // 8) * one
+    clear = ((face % 8 == 5) | (face % 8 == 7)) & (want > 0)
+    # The grid holds half floats.
+    np.testing.assert_allclose(tau[:, :, clear],
+                               np.broadcast_to(want[clear],
+                                               tau[:, :, clear].shape),
+                               rtol=2e-3)
