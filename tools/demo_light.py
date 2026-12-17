@@ -87,6 +87,7 @@ def main():
         ice_fraction=f["ice_fraction"], z_levels=f["z_levels"],
         periodic=f["periodic"], sun_azimuth=az, sun_elevation=el,
         haze=args.haze, relative_humidity=args.relative_humidity,
+        ocean=False,           # the light's file does not record its floor yet
         photons=args.photons, seed=args.seed, verbose=True)
     seconds = time.perf_counter() - t0
     # More than CUT_SHARE_MAX of them cut short has voided the light already.
