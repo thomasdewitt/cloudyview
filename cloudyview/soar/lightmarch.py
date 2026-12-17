@@ -8,9 +8,9 @@ the GPU (shader/lightmarch.wgsl, whose head says what each point gives off).
     image = march.render(view)              # MarchResult: linear radiance
 
 The march is cheap and the bake is not: one LightMarcher renders any number
-of views of its field under its bake's sun. A light baked in air (lightbake.py) is marched in the same
-air, which the bake's light carries; one baked with a sky table takes that
-table again here (sky=).
+of views of its field under its bake's sun. A light baked in air
+(lightbake.py) is marched in the same air, which the bake's light carries;
+one baked with a sky table takes that table again here (sky=).
 """
 
 from __future__ import annotations
@@ -120,6 +120,8 @@ def air_nodes() -> tuple:
     (J_MU_NODES, 1) and the azimuth from the sun's (1, J_PHI_NODES)."""
     return (np.linspace(-1.0, 1.0, J_MU_NODES)[:, None],
             np.linspace(0.0, np.pi, J_PHI_NODES)[None, :])
+
+
 # Points of the sun's disc in its average of a phase function: rings
 # (Gauss-Legendre in the square of the radius, so that each ring's share
 # of the disc is its weight) times points per ring.
