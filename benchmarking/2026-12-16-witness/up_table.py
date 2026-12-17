@@ -14,7 +14,8 @@ reference's (median, 99th percentile, largest), and in two rings, within
 10 degrees of the sun and within 3 degrees of the horizon; and the disc's
 own pixels.
 
---phase times: at --time-size, one ray a pixel, the march's own seconds
+--phase times: at --time-size, one ray a pixel and a near march of --near
+voxels (0, the app's High), the march's own seconds
 (the median of --repeats after a warm one) with the table and without, at
 "sky" (from 12.5 m up, 30 degrees up away from the sun, 60 degree field),
 "cloud" (the demo's opening view) and "water" (as above). Needs the card
@@ -87,6 +88,9 @@ def main():
     ap.add_argument("--photons", type=int, default=1 << 24)
     ap.add_argument("--time-size", type=int, nargs=2, default=[1920, 1080])
     ap.add_argument("--repeats", type=int, default=7)
+    ap.add_argument("--near", type=float, default=0.0,
+                    help="the near march (voxels) for --phase times: 0 is "
+                         "the app's High")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -179,9 +183,10 @@ def main():
         for name, v in views.items():
             row = {}
             for up in (False, True):
-                m.render(v, sub=1, up=up, wind_speed=WIND)
-                s = [m.render(v, sub=1, seed=k + 1, up=up,
-                              wind_speed=WIND).seconds
+                m.render(v, sub=1, up=up, wind_speed=WIND,
+                         near_voxels=args.near)
+                s = [m.render(v, sub=1, seed=k + 1, up=up, wind_speed=WIND,
+                              near_voxels=args.near).seconds
                      for k in range(args.repeats)]
                 row["table" if up else "marched"] = float(np.median(s))
             out["times"][name] = row
