@@ -8,7 +8,7 @@ import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
-import { wantedRenderer } from "./witnessing.js";
+import { NO_LIGHTING, wantedRenderer } from "./witnessing.js";
 import { Minimap } from "../minimap.js";
 import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
@@ -293,7 +293,11 @@ export const load = {
     // witness where the page asks for it (?renderer, DEFAULT_RENDERER) and
     // the case has a lighting for it. Where it cannot, glimpse flies and the
     // reason is said; nothing of witness is loaded unasked.
-    if (wantedRenderer() === "witness") {
+    if (wantedRenderer() === "witness" && !this.witnessUnavailable &&
+        !this.sceneLightings.length) {
+      // Nothing is computed unasked: G opens the sun screen.
+      this.ui.say(`Flying glimpse: ${NO_LIGHTING}`, 10);
+    } else if (wantedRenderer() === "witness") {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {

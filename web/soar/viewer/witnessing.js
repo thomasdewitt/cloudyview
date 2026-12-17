@@ -1,11 +1,11 @@
 // Viewer methods (witnessing): which march makes the picture, glimpse's or
 // witness's, and witness's lighting: the ready-made ones a demo names in its
 // meta.json ("lights"), fetched, checked against the demo and prepared
-// (witnessscreen.js) only when witness is asked for.
+// (witnessscreen.js) only when witness is asked for, or one computed for
+// another sun on the sun screen (viewer/sunscreen.js).
 //
-// witness is lit by its lighting's sun. Moving the sun under it is the sun
-// screen's work, still to come; until then the sun stays where the lighting
-// has it, and saying so is the control's answer.
+// witness is lit by its lighting's sun. The sun is never moved under it:
+// another sun is another lighting, and that is the sun screen's work.
 
 "use strict";
 
@@ -36,6 +36,11 @@ export function wantedWitnessFloor(search = location.search) {
   return asked;
 }
 
+/** What is said where witness is asked for and the case has no lighting. */
+export const NO_LIGHTING =
+  "this case has no ready-made lighting for witness. G chooses a sun for it " +
+  "and computes its photon density.";
+
 export const witnessing = {
   /** The lightings this scene's demo names: [] for a file, or a demo
    *  without any. */
@@ -43,24 +48,62 @@ export const witnessing = {
     return this.scene?.demoMeta ? demoLights(this.scene.demoMeta) : [];
   },
 
-  /** Why witness cannot draw this scene, or null when it can (its
-   *  lighting may still have to be loaded). */
+  /** Why witness cannot draw this scene with any lighting, or null when
+   *  it can (a lighting may still have to be loaded or computed). */
   get witnessUnavailable() {
     if (!this.scene) return "nothing is loaded yet.";
-    const problem = witnessProblem(this.scene);
-    if (problem) return problem;
-    if (!this.sceneLightings.length) {
-      return "this case has no ready-made lighting yet, and choosing a sun " +
-        "for witness is still to come.";
-    }
-    return null;
+    return witnessProblem(this.scene);
   },
 
   /**
-   * Hold witness for the demo's first lighting: fetch it, read the ice
-   * fraction where it has ice, check both against the demo's files, and
-   * compute what is not shipped (WitnessScreen.create). Once per scene;
-   * a second call waits for the first. `progress(message, share)`.
+   * A WitnessScreen of `scene` lit by `light` (the march's light), tiled as
+   * the lighting was made, over the floor the page asks for; not held yet.
+   * The scene's ice fraction is read first where the lighting has ice.
+   * `progress(message, share)`.
+   */
+  async _screenFor(scene, light, progress = null) {
+    if (light.hasIce && !scene.iceTexture) {
+      await this.readIceFraction(scene, (message, share) => progress?.(message, share));
+    }
+    progress?.("Preparing the lighting…", 0);
+    return WitnessScreen.create(this.device, scene, light,
+                                { periodic: light.periodic,
+                                  floor: wantedWitnessFloor() });
+  },
+
+  /** The demo's ready-made lighting `index`, fetched, checked against the
+   *  demo's files and prepared: a WitnessScreen, not held yet. */
+  async _readyMadeScreen(scene, index, progress = null) {
+    const block = this.sceneLightings[index];
+    if (!block) throw new Error(`this case has no ready-made lighting ${index}`);
+    progress?.("Loading the lighting…", 0);
+    const light = await fetchLight(`${scene.demoBase}/${block.file}`, {
+      onProgress: (share) => progress?.("Loading the lighting…", share) });
+    requireDemo(light, scene.demoMeta, scene.demoTrailers);
+    const screen = await this._screenFor(scene, light, progress);
+    screen.lightingIndex = index;
+    return screen;
+  },
+
+  /** Hold `screen` as witness's lighting, letting the one held before go. */
+  async _holdScreen(screen) {
+    this.renderer.setWitness(screen);
+    this.renderer.onWitnessProblem = (message) => this.ui.say(message, 10);
+    await this.renderer.prepareWitness();
+  },
+
+  /** Draw with `kind`'s march, as it stands: the checks are the caller's. */
+  _showRenderer(kind) {
+    this.renderer.setRendererKind(kind);
+    // The two cost differently: the tier is measured again.
+    this._beginAutoTier();
+    this._wake("renderer");
+  },
+
+  /**
+   * Hold witness for the demo's first lighting (_readyMadeScreen). Once
+   * per scene; a second call waits for the first. `progress(message,
+   * share)`.
    */
   async _holdWitness(progress = null) {
     const scene = this.scene;
@@ -71,29 +114,14 @@ export const witnessing = {
     }
     const why = this.witnessUnavailable;
     if (why) throw new Error(why);
-    const block = this.sceneLightings[0];
+    if (!this.sceneLightings.length) throw new Error(NO_LIGHTING);
     const promise = (async () => {
-      progress?.("Loading the lighting…", 0);
-      const light = await fetchLight(`${scene.demoBase}/${block.file}`, {
-        onProgress: (share) => progress?.("Loading the lighting…", share) });
-      if (light.hasIce && !scene.iceTexture) {
-        await this.readIceFraction(scene, (message, share) => progress?.(message, share));
-      }
-      if (this.scene !== scene) return;
-      requireDemo(light, scene.demoMeta, scene.demoTrailers);
-      progress?.("Preparing the lighting…", 0);
-      // Tiled as the lighting was made: the case's own tiling, which
-      // requireDemo held it to.
-      const screen = await WitnessScreen.create(this.device, scene, light,
-                                                { periodic: light.periodic,
-                                                  floor: wantedWitnessFloor() });
+      const screen = await this._readyMadeScreen(scene, 0, progress);
       if (this.scene !== scene) {
         screen.destroy();
         return;
       }
-      this.renderer.setWitness(screen);
-      this.renderer.onWitnessProblem = (message) => this.ui.say(message, 10);
-      await this.renderer.prepareWitness();
+      await this._holdScreen(screen);
     })();
     this._witnessLoading = { scene, promise };
     try {
@@ -130,15 +158,18 @@ export const witnessing = {
                         "is outside the sun the viewer flies under");
       }
     }
-    this.renderer.setRendererKind(kind);
-    // The two cost differently: the tier is measured again.
-    this._beginAutoTier();
-    this._wake("renderer");
+    this._showRenderer(kind);
   },
 
-  /** G: glimpse <-> witness, said on screen either way. */
+  /** G: glimpse <-> witness, said on screen either way. Where the case has
+   *  no lighting yet, G opens the sun screen, which computes one. */
   toggleRenderer() {
     const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
+    if (to === "witness" && !this.renderer.witness && !this.witnessUnavailable &&
+        !this.sceneLightings.length) {
+      this.openSunScreen();
+      return;
+    }
     const say = (message, share) => this.ui.say(
       `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
     this.setRenderer(to, say).then(() => {

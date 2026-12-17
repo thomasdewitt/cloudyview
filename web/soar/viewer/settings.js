@@ -27,11 +27,12 @@ function writeLensWater(on) {
 
 export const settings = {
   setSun({ azimuth, elevation, zenith }) {
-    // witness is lit by its lighting's sun; another sun for it is the sun
-    // screen's (still to come), never a sun moved under it.
+    // witness is lit by its lighting's sun; another sun for it is another
+    // lighting, the sun screen's (viewer/sunscreen.js), never a sun moved
+    // under it.
     if (this.renderer?.witnessActive) {
-      this.ui.say("witness is lit by its lighting's sun, which stays where it " +
-                  "is. G switches to glimpse, whose sun moves freely.", 6);
+      this.ui.say("witness is lit by its lighting's sun. Time of day changes " +
+                  "it, computing photon density for another sun.", 6);
       return;
     }
     if (azimuth != null) this.sunAzimuth = mod360(azimuth);

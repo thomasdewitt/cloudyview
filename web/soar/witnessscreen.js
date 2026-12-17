@@ -8,6 +8,10 @@
 // depth toward the sun and the even term's flux (LightMarcher.create), which
 // are not shipped in the lighting's file.
 //
+// A lighting is a demo's ready-made one (lightfile.js), or one computed here
+// for a sun the viewer chose (computeLighting, from lightingRecipe): the
+// photon density of the same walk as lightbake.py's, in the page.
+//
 // The floor is the sea, the path tracer's, in a wind of behold's default
 // speed; or black, for tests (WITNESS_FLOORS). The light itself is made over
 // a black floor, so the sea's light does not reach the clouds. There is no
@@ -16,10 +20,11 @@
 "use strict";
 
 import * as K from "./constants.js";
-import { FieldOnDevice, loadWitnessSources } from "./lightbake.js";
-import { CAPPED, LightMarcher, TAU_DIVISOR } from "./lightmarch.js";
-import { loadPhasePackage } from "./pathtracer.js";
-import { DEFAULT_WIND_SPEED } from "./behold.js";
+import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
+         LightBaker, loadWitnessSources, sameAir, witnessAir } from "./lightbake.js";
+import { CAPPED, LightMarcher, TAU_DIVISOR, marchLightOf } from "./lightmarch.js";
+import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
+import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 
 /** In flight, the loops that reached their caps are read every this many
@@ -38,6 +43,97 @@ export function witnessProblem(scene) {
     return "witness draws one field, and this scene has a nest.";
   }
   return null;
+}
+
+const SHADERS = new URL("./shader/", import.meta.url);
+const PHASE = new URL("./phase/default.json", import.meta.url).href;
+
+/**
+ * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
+ * degrees) is made with: LightBaker.bake's options but the phase and the
+ * progress. Where the case has a lighting already, `like` (the march's light:
+ * a ready-made one, or one computed here), its air, levels, photons, rounds,
+ * seed and the sun's irradiance, so that only the sun changes; else
+ * behold's air and lightbake.js's defaults. The clear air about an untiled
+ * field (`periodic` false, the box's top `bmax[2]`) follows the sun, as
+ * cloudyview.witness's bake_volume sets it: as far as the box's top casts
+ * its shadow.
+ */
+export function lightingRecipe({ sun, periodic, bmax, like = null }) {
+  if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
+    throw new Error("witness's photon density needs the sun above the horizon; " +
+                    `got elevation ${sun.elevation} deg`);
+  }
+  let air;
+  if (like) {
+    // Made again from its two numbers, so that the air is this page's
+    // arithmetic, held to the air the lighting was made in.
+    air = witnessAir({ hazeDry: like.air.haze_dry,
+                       relativeHumidity: like.air.relative_humidity });
+    if (!sameAir(air, like.air)) {
+      throw new Error("the air of this case's lighting is not the air this page " +
+                      `makes of it: ${JSON.stringify(like.air)}`);
+    }
+  } else {
+    air = witnessAir({ hazeDry: DEFAULT_HAZE,
+                       relativeHumidity: DEFAULT_RELATIVE_HUMIDITY });
+  }
+  return {
+    sunAzimuth: sun.azimuth, sunElevation: sun.elevation, air,
+    margin: periodic ? 0.0 : bmax[2] / Math.tan(sun.elevation * Math.PI / 180),
+    levelDz: like ? like.levelDz : LEVEL_DZ,
+    levels: like ? like.levels : LEVELS,
+    photons: like ? like.photons : DEFAULT_PHOTONS,
+    rounds: like ? like.rounds : DEFAULT_ROUNDS,
+    seed: like ? like.seed : 0,
+    sunIrradiance: like ? [...like.sunIrradiance] : [...SUN_IRRADIANCE],
+  };
+}
+
+/**
+ * witness's lighting of `scene`, tiled as `periodic`, computed in the page
+ * from `recipe` (lightingRecipe's): { light, seconds, stats }, the march's
+ * light (checked against a field as a file's is), the walk's time and its
+ * statistics. The ice fraction must be on the scene already where the case
+ * has one. onProgress(share) after every batch; `signal` stops the walk
+ * after the batch in flight, and the call then throws its reason.
+ */
+export async function computeLighting(device, scene, recipe,
+                                      { periodic, signal = null, onProgress = null }) {
+  const problem = witnessProblem(scene);
+  if (problem) throw new Error(problem);
+  const hasIce = scene.iceAvailable;
+  if (hasIce && !scene.iceTexture) {
+    throw new Error("this case has an ice fraction, and it has not been read");
+  }
+  const field = new FieldOnDevice(device, {
+    volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
+    bmax: scene.bmax, periodic, zLevels: scene.zLevels,
+    iceView: hasIce ? scene.iceView : null });
+  let baker = null;
+  try {
+    const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
+                                                loadPhasePackage(PHASE)]);
+    baker = await LightBaker.create(field, sources);
+    const t0 = performance.now();
+    const baked = await baker.bake({
+      ...recipe, phase, signal,
+      onProgress: ({ photons, total }) => onProgress?.(photons / total) });
+    const seconds = (performance.now() - t0) / 1000;
+    if (baked.stats.violations) {
+      throw new Error(`${baked.stats.violations} reads of the cloud were above ` +
+                      "the bound they are sampled against, so the photon " +
+                      "density would be wrong there");
+    }
+    // The field it was computed on is let go here: the march holds its own,
+    // and checks this light against it by shape, box, tiling, levels and
+    // ice, as it does a file's.
+    const light = { ...marchLightOf(baked), field: null };
+    return { light, seconds, stats: baked.stats };
+  } finally {
+    baker?.destroy();
+    field.destroy();
+  }
 }
 
 export class WitnessScreen {
@@ -73,10 +169,8 @@ export class WitnessScreen {
     w.windSpeed = floor === "sea" ? DEFAULT_WIND_SPEED : null;
     if (floor === "sea") w.field.setSea(scene.oceanView);
     try {
-      const base = new URL("./shader/", import.meta.url);
-      const [sources, phase] = await Promise.all([
-        loadWitnessSources(base),
-        loadPhasePackage(new URL("./phase/default.json", import.meta.url).href)]);
+      const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
+                                                  loadPhasePackage(PHASE)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
                                             { tauDivisor: TAU_DIVISOR });
     } catch (err) {
