@@ -64,7 +64,14 @@ STEPS = 32
 # A round's tickets: the counter, past its end by up to a lane each, stays
 # in 32 bits.
 MAX_ROUND_PHOTONS = 1 << 31
+# How long a batch of dispatches aims to take (s). The count a batch takes is
+# the last one's scaled to this, up to SUBMIT_CAP, and each round begins at
+# the count of its own first batch, which steps every lane: a round's packed
+# tail is fast, and carried into the next round's full lanes its count ran
+# past the round's last photon (in the browser's bake of a million photons
+# on congestus, 1.8 s of 5.7, 2026-12-17).
 SUBMIT_BUDGET_S = 0.25
+SUBMIT_CAP = 4096
 # The longest the host waits for the device before it takes the device as
 # lost (s). wgpu-native does not report a lost context (a dispatch that would
 # not yield, NVRM Xid 109): its read never returns.
@@ -1140,7 +1147,7 @@ class LightBaker:
                 for buf in sums:
                     enc.clear_buffer(buf)
                 d.queue.submit([enc.finish()])
-                per_submit, dispatches, events = 1, 0, 0
+                full_submit, dispatches, events = 1, 0, 0
                 violations, cut, largest = 0, 0, 0
                 t_start = time.perf_counter()
                 for r in range(rounds):
@@ -1156,6 +1163,7 @@ class LightBaker:
                     enc.clear_buffer(level_buf)
                     d.queue.submit([enc.finish()])
                     stepped, spare_lanes, got = lanes, 0, 0
+                    per_submit, first = full_submit, True
                     while got < per_round:
                         t0 = time.perf_counter()
                         enc = d.create_command_encoder()
@@ -1178,7 +1186,9 @@ class LightBaker:
                                      time.perf_counter() - t_start)
                         per_submit = int(min(max(
                             per_submit * SUBMIT_BUDGET_S / max(took, 1e-4),
-                            1), 4096))
+                            1), SUBMIT_CAP))
+                        if first:
+                            full_submit, first = per_submit, False
                         flying = lanes + spare_lanes - resting
                         if (got < per_round and stepped > PACK_FLOOR
                                 and flying <= PACK_SHARE * stepped):
