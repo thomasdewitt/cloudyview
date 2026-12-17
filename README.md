@@ -114,7 +114,7 @@ terminal to watch it from.
 
 ```bash
 witness example_cloud.nc --save-light example_cloud.light.npz
-witness example_cloud.nc --light example_cloud.light.npz --camera-azimuth 90
+witness example_cloud.nc --light example_cloud.light.npz --camera-azimuth 90 -o east.png
 ```
 
 Walks photons from the sun through the field and the air about it, keeping
@@ -126,10 +126,11 @@ another view from it without baking again. It takes behold's camera, sun,
 air and ice flags, writes `witness_example_cloud.png`, and with `--radiance`
 the radiance, which `develop` reads as it reads behold's.
 
-Where it differs from behold, it is light scattered more than once that is
-still going forward: cloud seen from below, and the light round the sun
-through thin cloud, come out darker. There is no sea yet (the floor is
-black), no nest, and the air has one relative humidity throughout.
+It differs from behold in the light scattered more than once, which it takes
+to leave every point of cloud evenly: on four demo fields a picture's cloud
+summed to 0.90 to 1.11 times behold's, with thin edges too dark and the
+darkest bases too bright. There is no sea yet (the floor is black), no nest,
+and the air has one relative humidity throughout.
 
 | Argument | Default | What it sets |
 |---|---|---|
@@ -222,7 +223,7 @@ img = cv.glimpse(field, camera=cam, size=(600, 400))   # (H, W, 3) in [0, 1]
 
 light = cv.bake(field, sun_azimuth=120, sun_elevation=40)  # slow, once
 view = cv.witness(field, camera=cam, light=light)      # a RadianceImage
-light.save("cloud.light.npz")      # cloudyview.soar.lightbake.BakedLight.load
+light.save("cloud.light.npz")                          # cv.load_light reads it
 
 view = cv.behold(field, camera=cam, spp=1024)          # a RadianceImage
 view.save("view.npz")                                  # cv.load_radiance reads it
@@ -301,7 +302,7 @@ glimpse my_cloud_data.nc
 
 # 3. Baked light, two views of it
 witness my_cloud_data.nc --save-light light.npz
-witness my_cloud_data.nc --light light.npz --camera-azimuth 180
+witness my_cloud_data.nc --light light.npz --camera-azimuth 180 -o south.png
 
 # 4. Path-traced render
 behold my_cloud_data.nc --spp 1024 --output ./renders
@@ -327,7 +328,7 @@ glimpse cloud.nc --size 1200 800
 witness cloud.nc --save-light cloud.light.npz --radiance
 
 # Another view of the same light: only the march runs
-witness cloud.nc --light cloud.light.npz --camera-azimuth 270 --camera-elevation 10
+witness cloud.nc --light cloud.light.npz --camera-azimuth 270 --camera-elevation 10 -o west.png
 
 # A low sun, with more photons for the clear air about the field
 witness cloud.nc --sun-elevation 12 --photons 268435456
@@ -373,8 +374,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - Comprehensive validation (checks dimensions, units and coordinates)
 - Support for both liquid and ice water phases
 - Works with different coordinate systems
-- Uneven vertical levels: `peek`, `witness` and `behold` place them where they are;
-  `glimpse` and Soar space them evenly
+- Uneven vertical levels, each read at its own height
 
 ### Radiative Transfer (Behold)
 
@@ -399,7 +399,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 - `matplotlib>=3.3`: 2D plotting
 - `xarray>=0.18`: NetCDF file handling with labeled arrays
 - `netCDF4>=1.5`: NetCDF4 file support
-- `wgpu>=0.30`: WebGPU for glimpse and behold (needs a GPU at run time)
+- `wgpu>=0.30`: WebGPU for glimpse, witness and behold (needs a GPU at run time)
 
 ## Scattering tables
 

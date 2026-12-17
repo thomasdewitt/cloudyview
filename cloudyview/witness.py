@@ -8,7 +8,7 @@ Library:
     for azimuth in (0, 90, 180):
         view = cv.witness(field, cv.Camera(azimuth=azimuth), light=light)
         cv.save_image(cv.to_image(view), f"cloud_{azimuth}.png")
-    light.save("cloud.light.npz")      # BakedLight.load() reads it back
+    light.save("cloud.light.npz")      # cv.load_light() reads it back
 
 Command line:
     witness cloud.nc [--size W H] [--radiance] [--save-light F | --light F]
@@ -23,10 +23,12 @@ exactly. So one bake serves any number of cameras, and one radiance image
 any number of exposures (develop, image.py).
 
 It takes the field, camera, sun, air and ice as behold does, under the same
-names and defaults, and returns radiance in behold's unit. Where it differs
-from behold's exact answer, it is light scattered more than once that is
-still going forward: cloud seen from below, and light round the sun through
-thin cloud, come out darker (benchmarking/2026-12-16-witness/results.md).
+names and defaults, and returns radiance in behold's unit. It
+differs from behold's answer in the light scattered more than once, which
+it takes to leave every point of cloud evenly: on four demo fields a
+picture's cloud summed to 0.90 to 1.11 times behold's, with thin edges too
+dark and the darkest bases too bright
+(benchmarking/2026-12-16-witness/results.md).
 There is no sea yet: the floor at z = 0 is black. There is no nest. The air
 has one relative humidity throughout.
 
@@ -212,8 +214,8 @@ def bake(
     BakedLight
         The light, and what it was baked for: the field (a fingerprint of
         it as the GPU holds it), the sun, the air and the ice. Its save()
-        and BakedLight.load() keep it in a file, for witness(light=) in
-        another session.
+        keeps it in a file and cv.load_light() reads that back, for
+        witness(light=) in another session.
 
     The field's GPU copy is kept for the next bake or witness of the same
     field: see :func:`witness`.
@@ -289,7 +291,7 @@ def witness(
         Viewpoint; Camera() when omitted. Position is in relative
         coordinates, where z = -1 is the floor at z = 0.
     light : BakedLight, optional
-        A light from :func:`bake` (or BakedLight.load) for this field.
+        A light from :func:`bake` (or cv.load_light) for this field.
         Without one, witness bakes it first, from the keywords below.
     size : (width, height)
         Image size in pixels.
@@ -452,7 +454,7 @@ def cli(argv=None) -> None:
             """
             Examples:
               witness cloud.nc --save-light cloud.light.npz
-              witness cloud.nc --light cloud.light.npz --camera-azimuth 90
+              witness cloud.nc --light cloud.light.npz --camera-azimuth 90 -o east.png
               witness cloud.nc --sun-elevation 20 --photons 268435456 --radiance
               develop witness_cloud.npz --exposure 0.5
             """

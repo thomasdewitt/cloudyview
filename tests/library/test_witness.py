@@ -10,7 +10,6 @@ import pytest
 
 import cloudyview as cv
 from cloudyview import scene
-from cloudyview.soar.lightbake import BakedLight
 
 # The package attribute is the function; the module holds bake, release, cli.
 W = importlib.import_module("cloudyview.witness")
@@ -108,7 +107,7 @@ def test_a_saved_light_gives_the_picture_the_one_in_memory_gives(baked,
     here = cv.witness(field, camera, light=light, size=SIZE)
     light.save(tmp_path / "light.npz")
     W.release()
-    loaded = BakedLight.load(tmp_path / "light.npz")
+    loaded = cv.load_light(tmp_path / "light.npz")
     assert loaded.ice == ("8 columns", "severe")
     there = cv.witness(small_cloud(), camera, light=loaded, size=SIZE)
     assert np.array_equal(here.radiance, there.radiance)
@@ -251,8 +250,13 @@ def test_the_command_bakes_saves_reuses_and_develops(tmp_path, monkeypatch):
 
     W.release()
     W.cli(common + ["--light", str(light), "--camera-azimuth", "90",
-                    "--exposure", "2", "--radiance"])
-    turned = cv.load_radiance(out / "witness_cloud.npz")
+                    "--exposure", "2", "--radiance",
+                    "-o", str(out / "east.png")])
+    # A name ending in .png is the picture's own, and the first is left be.
+    assert (out / "east.png").is_file()
+    assert np.array_equal(cv.load_radiance(out / "witness_cloud.npz").radiance,
+                          first.radiance)
+    turned = cv.load_radiance(out / "east.npz")
     assert turned.metadata["sun"]["elevation"] == 40.0
     assert turned.metadata["camera"]["azimuth"] == 90.0
     assert not np.array_equal(first.radiance, turned.radiance)

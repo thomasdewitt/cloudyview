@@ -55,6 +55,11 @@ def bake(*args, **kwargs):
     return import_module(".witness", __name__).bake(*args, **kwargs)
 
 
+def load_light(path):
+    """Read a light saved with BakedLight.save (``cv.bake(...).save(path)``)."""
+    return import_module(".soar.lightbake", __name__).BakedLight.load(path)
+
+
 def behold(*args, **kwargs):
     """Lazily call :func:`cloudyview.behold.behold`."""
     return import_module(".behold", __name__).behold(*args, **kwargs)
@@ -100,5 +105,5 @@ __all__ = ["io", "optical_depth", "domain",
            "DomainGeometry", "compute_domain_geometry",
            "CloudField", "load", "Camera",
            "RadianceImage", "load_radiance", "to_image",
-           "peek", "glimpse", "witness", "bake", "behold", "save_image",
-           "quantize_uint8"]
+           "peek", "glimpse", "witness", "bake", "load_light", "behold",
+           "save_image", "quantize_uint8"]

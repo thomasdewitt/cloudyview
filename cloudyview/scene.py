@@ -130,8 +130,9 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
         camera: Optional[dict], load: Optional[dict],
         picture: Optional[argparse.Namespace]) -> None:
     """A command's run: load the file, render it with `render(field,
-    camera)`, and write `<name>_<input-stem>.png` in `output`, and with
-    `radiance` the radiance beside it as .npz. Arguments that are None
+    camera)`, and write `<name>_<input-stem>.png` in the folder `output`, or
+    the picture `output` itself where that ends in .png, and with `radiance`
+    the radiance beside it as .npz. Arguments that are None
     were not given and are left to the library's defaults."""
     from .develop import write_picture
 
@@ -142,12 +143,13 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
     camera = Camera(**{k: v for k, v in (camera or {}).items()
                        if v is not None})
     view = render(field, camera)
-    folder = Path(output) if output else Path(".")
-    folder.mkdir(parents=True, exist_ok=True)
-    stem = folder / f"{name}_{Path(filename).stem}"
+    png = Path(output) if output else Path(".")
+    if png.suffix != ".png":
+        png = png / f"{name}_{Path(filename).stem}.png"
+    png.parent.mkdir(parents=True, exist_ok=True)
     if radiance:
-        print(f"  Saved: {view.save(stem.with_name(stem.name + '.npz'))}")
-    write_picture(view, stem.with_name(stem.name + ".png"), picture)
+        print(f"  Saved: {view.save(png.with_name(png.name[:-4] + '.npz'))}")
+    write_picture(view, png, picture)
     print(f"  Complete ({time.perf_counter() - start:.1f} s)")
 
 
@@ -156,7 +158,9 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
 
 def add_file_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("filename", help="Path to the input NetCDF file")
-    parser.add_argument("--output", help="Folder to write to (default: here)")
+    parser.add_argument("--output", "-o",
+                        help="folder to write to, or the picture's own name, "
+                             "ending in .png (default: here)")
     parser.add_argument("--radiance", action="store_true",
                         help="also save the radiance, for `develop`")
 
