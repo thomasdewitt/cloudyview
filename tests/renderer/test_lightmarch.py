@@ -235,7 +235,7 @@ def test_no_march_toward_the_sun_past_its_bound(device):
     a march all the way over thousands of voxels runs for seconds and can
     lose the device: render refuses one past SUN_MARCH_MAX_VOXELS, and says
     what to do instead. A tiled field 3.2 km thick under a sun 2 degrees up
-    is 3,669 voxels of 25 m from floor to top toward it; a box 800 m tall,
+    is 3,668 voxels of 25 m from floor to top toward it; a box 800 m tall,
     not tiled, under a sun 40 degrees up, its height over the sine."""
     sigma = np.zeros((16, 16, 128), np.float32)
     sigma[:, :, 60:64] = 1e-4
