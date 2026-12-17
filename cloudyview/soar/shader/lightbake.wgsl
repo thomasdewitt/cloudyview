@@ -57,7 +57,16 @@
 // metre) rounded up or down at random with the photon's own stream. What a
 // photon adds and where depends on the photon alone (its stream is seeded by
 // its number), and integer addition is the same in any order, so the tally
-// does not depend on which lane ran which photon, or when. A counter that
+// should not depend on which lane ran which photon, or when. It does, in
+// the last bits, with ice and the sea together (congestus, 2026-12-17): the
+// same photons run one dispatch a batch or 4096 differ in under a tenth of
+// a percent of the cells' values, each by a few percent of the cell's
+// noise. Not without the ice, nor without the sea, nor on DYCOMS; not when
+// the shader also writes out each photon's end (every photon then ends the
+// same either way); and one event a dispatch differs too, so it is not the
+// loop's unrolling. The cause is not found. Over 8 seeds at 16 million
+// photons the sums differ in one seed, by at most 5e-7 of themselves,
+// against 1e-4 to 8e-4 between seeds: no bias, measured. A counter that
 // would wrap is counted in lb_status.overflow, and the host refuses the
 // result.
 //
