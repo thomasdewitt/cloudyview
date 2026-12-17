@@ -176,8 +176,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  air: Optional[dict] = None) -> np.ndarray:
     """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
     plain numbers alone, so that another host can be held to it word for
-    word. ints[2], the first row (or plane) of a dispatch, is left for the
-    host to set before each one.
+    word. ints[2] and ints[67], the first row (or plane) and the first
+    column of a dispatch, are left for the host to set before each one.
 
     `size` is the image's (width, height); `step_voxel` the field's voxel a
     march step is measured in (FieldOnDevice.step_voxel), `step_voxels` and
@@ -678,26 +678,38 @@ class LightMarcher:
             grid=grid, wind_speed=wind_speed, fov=view.fov)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
-        rows, y0 = 8, 0
+        # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
+        # SUBMIT_BUDGET_S: whole rows while 8 of them fit it, else columns
+        # of 8 rows (a dispatch too long to yield loses the device's
+        # context).
+        ints = params.view(np.uint32)
+        rows, cols, y0 = 8, w, 0
         while y0 < h:
             n = min(rows, h - y0)
-            params.view(np.uint32)[2] = y0
-            d.queue.write_buffer(self.params_buf, 0, params.tobytes())
-            t1 = time.perf_counter()
-            enc = d.create_command_encoder()
-            cp = enc.begin_compute_pass()
-            cp.set_pipeline(self.pipeline)
-            cp.set_bind_group(0, scene)
-            cp.set_bind_group(1, f.empty_group)
-            cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(w / 8), math.ceil(n / 8), 1)
-            cp.end()
-            d.queue.submit([enc.finish()])
-            self.baker._wait()
-            took = time.perf_counter() - t1
+            x0 = 0
+            while x0 < w:
+                c = min(cols, w - x0)
+                ints[2], ints[67] = y0, x0
+                d.queue.write_buffer(self.params_buf, 0, params.tobytes())
+                t1 = time.perf_counter()
+                enc = d.create_command_encoder()
+                cp = enc.begin_compute_pass()
+                cp.set_pipeline(self.pipeline)
+                cp.set_bind_group(0, scene)
+                cp.set_bind_group(1, f.empty_group)
+                cp.set_bind_group(2, group)
+                cp.dispatch_workgroups(math.ceil(c / 8), math.ceil(n / 8), 1)
+                cp.end()
+                d.queue.submit([enc.finish()])
+                self.baker._wait()
+                took = time.perf_counter() - t1
+                x0 += c
+                fit = n * c * SUBMIT_BUDGET_S / max(took, 1e-4)   # pixels
+                if fit >= 8 * w:
+                    rows, cols = -(-int(min(fit / w, h)) // 8) * 8, w
+                else:
+                    rows, cols = 8, max(8, int(fit) // 64 * 8)
             y0 += n
-            rows = int(min(max(8, n * SUBMIT_BUDGET_S / max(took, 1e-4)), h))
-            rows = -(-rows // 8) * 8
         seconds = time.perf_counter() - t0
         pix = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(
             h, w, 4)

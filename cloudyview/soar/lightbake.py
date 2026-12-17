@@ -33,6 +33,8 @@ import dataclasses
 import hashlib
 import json
 import math
+import queue
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,6 +64,10 @@ STEPS = 32
 # in 32 bits.
 MAX_ROUND_PHOTONS = 1 << 31
 SUBMIT_BUDGET_S = 0.25
+# The longest the host waits for the device before it takes the device as
+# lost (s). wgpu-native does not report a lost context (a dispatch that would
+# not yield, NVRM Xid 109): its read never returns.
+WAIT_LIMIT_S = 120.0
 PACK_SHARE = 0.5
 PACK_FLOOR = 4096
 REACH_CAP = 32
@@ -216,6 +222,48 @@ def round_params(p: np.ndarray, *, source: str, per_round: int, first: int,
     p[50] = level_unit
     p[54] = grid_unit
     return p
+
+
+class _Reader:
+    """A thread that reads buffers from the device for a caller who waits
+    at most WAIT_LIMIT_S for each."""
+
+    def __init__(self):
+        self.jobs = queue.SimpleQueue()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            q, buf, box, done = self.jobs.get()
+            try:
+                box.append(q.read_buffer(buf))
+            except BaseException as e:                 # handed to the caller
+                box.append(e)
+            done.set()
+
+    def read(self, q, buf):
+        box, done = [], threading.Event()
+        self.jobs.put((q, buf, box, done))
+        if not done.wait(WAIT_LIMIT_S):
+            raise RuntimeError(
+                f"the device has not answered in {WAIT_LIMIT_S:g} s: its "
+                f"context is probably lost (look for an NVRM Xid in the "
+                f"kernel log), and nothing it returns can be trusted")
+        if isinstance(box[0], BaseException):
+            raise box[0]
+        return box[0]
+
+
+_READER = None
+
+
+def read_waiting(q, buf):
+    """queue.read_buffer(buf), raising if the device does not answer within
+    WAIT_LIMIT_S."""
+    global _READER
+    if _READER is None:
+        _READER = _Reader()
+    return _READER.read(q, buf)
 
 
 class FieldOnDevice:
@@ -743,11 +791,12 @@ class LightBaker:
         self.device.queue.write_buffer(self.params_buf, 0, p.tobytes())
 
     def _wait(self) -> None:
-        """Return when the device has finished what was submitted."""
-        self.device.queue.read_buffer(self._fence)
+        """Return when the device has finished what was submitted; raise if
+        it has not within WAIT_LIMIT_S."""
+        read_waiting(self.device.queue, self._fence)
 
     def _read(self, buf, dtype) -> np.ndarray:
-        return np.frombuffer(self.device.queue.read_buffer(buf), dtype)
+        return np.frombuffer(read_waiting(self.device.queue, buf), dtype)
 
     # -- the majorant grid --------------------------------------------------
 

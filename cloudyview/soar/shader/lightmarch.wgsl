@@ -179,13 +179,14 @@ struct LmParams {
     // The air's grid: its low corner and extent in x and y (m, the
     // period's), its top above the floor (m), whether there is one. The
     // flux grid's cells' side in levels (the bake's cell_voxels), which on
-    // uneven levels says where they are in height. A spare.
+    // uneven levels says where they are in height. The first column of
+    // this dispatch (lm_pixel).
     grid_lo: vec2<f32>,
     grid_extent: vec2<f32>,
     grid_top: f32,
     grid_on: u32,
     cell_voxels: u32,
-    spare5: u32,
+    col_base: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -903,7 +904,7 @@ fn lm_camera_ray(at: vec2<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(8, 8, 1)
 fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
+    let x = gid.x + lm.col_base;
     let y = gid.y + lm.row_base;
     if (x >= lm.image_size.x || y >= lm.image_size.y) {
         return;

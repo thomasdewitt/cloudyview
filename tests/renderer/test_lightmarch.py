@@ -375,3 +375,22 @@ def test_without_the_sea_the_floor_stays_black(device):
     v = view((0.0, 0.0, 50.0), 40.0, -30.0, 20.0, (16, 12), 40.0, 30.0)
     assert np.all(m.render(v).radiance == 0.0)
     assert np.all(m.render(v, wind_speed=5.0).radiance.sum(axis=-1) > 0.0)
+
+
+@gpu
+def test_a_picture_does_not_depend_on_its_tiles(device, monkeypatch):
+    """render() sizes its dispatches to SUBMIT_BUDGET_S: whole rows while 8
+    of them fit it, else columns of 8 rows (a dispatch too long to yield
+    loses the device's context). With a budget too small for any of that,
+    every dispatch is 8 x 8 pixels, the last of a row and of a column cut
+    short by the picture's edge, and the picture is the same to the bit."""
+    rng = np.random.default_rng(5)
+    sigma = rng.uniform(0.0, 0.02, (16, 16, 8)).astype(np.float32)
+    m, _ = marcher(device, sigma, (50.0, 50.0, 25.0), True, 30.0, 40.0)
+    v = view((400.0, -300.0, 100.0), 20.0, 10.0, 50.0, (60, 44), 30.0, 40.0)
+    whole = m.render(v, sub=2)
+    monkeypatch.setattr(lmh, "SUBMIT_BUDGET_S", 1e-9)
+    tiled = m.render(v, sub=2)
+    assert np.any(whole.depth > 0.5)
+    assert np.array_equal(whole.radiance, tiled.radiance)
+    assert np.array_equal(whole.depth, tiled.depth)
