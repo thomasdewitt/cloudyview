@@ -288,7 +288,9 @@ class LightMarcher:
         if describe_phase(liquid, ice, phase_buffer([liquid, ice])) \
                 != light.phase:
             raise ValueError("these phase functions and albedos are not the "
-                             "ones the light was baked with")
+                             "ones the light was baked with, or the light "
+                             "was baked before its angles were drawn from "
+                             "the channels' mean phase function")
         require_normalised(liquid, "liquid")
         if ice is not None:
             require_normalised(ice, "ice")
