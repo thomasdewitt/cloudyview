@@ -306,16 +306,20 @@ def test_fresnel_matches_its_formula():
     from cloudyview.soar import shader
     n = 1.34
     c = np.linspace(0.0, 1.0, 257).astype(np.float32)
-    code = ((shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + """
-@group(0) @binding(0) var<storage, read> mc_phase: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+    # transport.wgsl as the programs have it, after the ocean's module (its
+    # sea reads the wave tile); the test's own bindings clear of group 0's.
+    code = shader.specialize(
+        shader.assemble("ocean") + "\n"
+        + (shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + """
+@group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
+@group(0) @binding(21) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x < arrayLength(&out)) {
         out[gid.x] = mc_fresnel(out[gid.x], 1.34);
     }
 }
-""")
+""", periodic=False, nested=False)
     d = soar_gpu_adapter().request_device_sync()
     module = d.create_shader_module(code=code)
     buf = d.create_buffer_with_data(
@@ -325,8 +329,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         "module": module, "entry_point": "main"})
     # mc_phase is declared, since transport.wgsl reads it, and not used.
     group = d.create_bind_group(layout=pipe.get_bind_group_layout(0), entries=[
-        {"binding": 1, "resource": {"buffer": buf, "offset": 0,
-                                    "size": buf.size}}])
+        {"binding": 21, "resource": {"buffer": buf, "offset": 0,
+                                     "size": buf.size}}])
     enc = d.create_command_encoder()
     cp = enc.begin_compute_pass()
     cp.set_pipeline(pipe)

@@ -71,8 +71,22 @@
 // steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
 // is left behind at the top of the profile, past which its light is taken
 // in closed form, the beam and J as at the top, over the rest of the air's
-// optical depth. Nothing comes from beyond the air or from the floor: there
-// is no sky table.
+// optical depth. Nothing comes from beyond the air: there is no sky table.
+//
+// The sea. With lm.sea_on the floor is the sea, as the path tracer has it
+// (transport.wgsl's sea, which pathtrace.wgsl's pt_meet_sea calls too); the
+// bake's floor stays black, so the sea's light does not reach the cloud
+// through the bake. A ray that meets the sea adds the sun's light off it, the
+// water's body and the facets that face halfway between the sun and the ray
+// (mc_sea_sunlit), through the cloud's and the air's optical depth toward
+// the sun (lm_cloud_beam, exact, and lm_air_sun). Then it goes on, as the
+// tracer's path does, either off a facet drawn from the slopes'
+// distribution or out of the water's body, with the tracer's chances; and
+// that one ray is marched through the air and the cloud like a camera ray,
+// but without the sun's disc, whose light off the sea is the sun's term
+// just added. Each of a pixel's rays draws its own facet: the march's rays
+// per pixel are the jitter over the slopes. The sea is seen as the sky
+// behind a cloud is, through the similarity-scaled cloud.
 //
 // Output: linear radiance per pixel, in the units of the sun's irradiance
 // per steradian, the mean of lm.sub x lm.sub rays through the pixel; and the
@@ -132,11 +146,12 @@ struct LmParams {
     // How far toward the sun (m) the optical depth is marched before the
     // grid is read (lm_tau_sun). The most steps lm_tau_to may take: more
     // than the longest path toward the sun in the field needs (the host's).
-    // Two spares.
+    // The sea's slopes' total mean square (Cox and Munk's for the wind, the
+    // host's), and a pixel's angle (radians) at the picture's middle.
     near_m: f32,
     tau_steps: u32,
-    spare1: u32,
-    spare2: u32,
+    sea_alpha2: f32,
+    pixel_angle: f32,
     // The air (lightbake.py's air_description): the molecules' extinction
     // at z = 0 per channel (m^-1) and their scale height (m); the haze's
     // albedo per channel and its extinction at z = 0; its scale height and
@@ -150,11 +165,12 @@ struct LmParams {
     air_on: u32,
     level_dz: f32,
     // The profile's levels; the largest step through clear air in optical
-    // depth (in its densest channel) and in height (m). A spare.
+    // depth (in its densest channel) and in height (m). Whether the floor
+    // is the sea (1) or black (0).
     levels: u32,
     air_dtau: f32,
     air_dz: f32,
-    spare3: u32,
+    sea_on: u32,
     // The air's grid: its low corner and extent in x and y (m, the
     // period's), its top above the floor (m), whether there is one. The
     // flux grid's cells' side in levels (the bake's cell_voxels), which on
@@ -644,16 +660,20 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(lm_even_out, gid, vec4<f32>(even, 0.0));
 }
 
-// One ray: (radiance, the cloud's optical depth along it).
-fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
-    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                        vec3<f32>(1.0));
+// One ray, carrying `held_carry` in and out: what it gathers is added to
+// the carry's radiance and its transmittances are dimmed by what it crosses.
+// Returns the cloud's optical depth along it, and how far along it met the
+// sea (-1 if it did not). The sun's disc is seen only by a `camera` ray.
+fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
+          held_carry: ptr<function, LmCarry>) -> vec2<f32> {
+    var carry = *held_carry;
     var depth = 0.0;
     let air = lm.air_on != 0u;
+    let sea = lm.sea_on != 0u;
     // Where the ray leaves the air: the floor, or (up) wherever the
     // segment finds the air spent.
     var t_end = MC_FAR;
-    if (air && dir.z < 0.0) {
+    if ((air || sea) && dir.z < 0.0) {
         t_end = max((u.surface_z - origin.z) / dir.z, 0.0);
     }
     var going = true;
@@ -793,12 +813,37 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32) -> vec4<f32> {
     if (lm.sky_on != 0u) {
         carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
     }
-    if (lm.sun_disc != 0u
+    if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
     }
-    return vec4<f32>(carry.radiance, depth);
+    *held_carry = carry;
+    // Where the ray met the sea, or -1.
+    var t_sea = -1.0;
+    if (sea && going && dir.z < 0.0) {
+        t_sea = t_end;
+    }
+    return vec2<f32>(depth, t_sea);
+}
+
+// A ray along `dir` meets the sea at `at_sea` carrying `carry`: the sun's
+// light off the sea added (the head of the file), and the way on drawn.
+// Returns the way on, zero when the ray ends there.
+fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
+               rng: ptr<function, vec4<u32>>) -> vec3<f32> {
+    let toward = -dir;
+    let sea = mc_sea_surface(at_sea, dir, true, lm.pixel_angle, lm.sea_alpha2);
+    let lit = mc_sea_sunlit(u.water_reflectance, sea.xyz, toward, u.sun_dir,
+                            sea.w);
+    (*carry).radiance = (*carry).radiance + (*carry).scaled * lm.sun_irradiance
+        * lm_air_sun(at_sea.z) * lm_cloud_beam(at_sea, false) * lit;
+    let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
+                           vec3<f32>(1.0), rng);
+    (*carry).scaled = (*carry).scaled * on.thr;
+    (*carry).thinned = (*carry).thinned * on.thr;
+    (*carry).exact = (*carry).exact * on.thr;
+    return on.dir;
 }
 
 // The ray through image point `at` (pixels, y = 0 at the top), as
@@ -829,7 +874,28 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cell = vec2<f32>(f32(j % n), f32(j / n));
         let at = vec2<f32>(f32(x), f32(y))
                + (cell + vec2<f32>(mc_rand(&rng), mc_rand(&rng))) / f32(n);
-        sum = sum + lm_ray(u.cam_origin, lm_camera_ray(at), mc_rand(&rng));
+        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
+                            vec3<f32>(1.0));
+        var origin = u.cam_origin;
+        var dir = lm_camera_ray(at);
+        var depth = 0.0;
+        // The camera's ray and, if it meets the sea, the one ray on from it
+        // (upward, so it cannot meet the sea again).
+        for (var leg = 0u; leg < 2u; leg = leg + 1u) {
+            let met = lm_ray(origin, dir, mc_rand(&rng), leg == 0u, &carry);
+            if (leg == 0u) {
+                depth = met.x;
+            }
+            if (met.y < 0.0) {
+                break;
+            }
+            origin = origin + dir * met.y;
+            dir = lm_meet_sea(origin, dir, &carry, &rng);
+            if (all(dir == vec3<f32>(0.0))) {
+                break;
+            }
+        }
+        sum = sum + vec4<f32>(carry.radiance, depth);
     }
     lm_out[pixel] = sum / f32(n * n);
 }

@@ -1,14 +1,15 @@
-// Monte Carlo transport: what the path tracer (pathtrace.wgsl) and the light
-// bake share. shader.py's assemble_transport(program) joins this file after
-// the ocean's module and before the program, so it may call what the module
-// has (nothing here does yet) and the program may call anything here.
+// Monte Carlo transport: what the path tracer (pathtrace.wgsl), the light
+// bake and witness's march share. shader.py's assemble_transport(program)
+// joins this file after the ocean's module and before the program, so it may
+// call what the module has (the sea's functions, at the end, do) and the
+// program may call anything here.
 //
 // What a program must declare, at any group and binding:
 //
 //   var<storage, read> mc_phase: array<vec4<f32>>;     the phase tables
 //
 // and nothing else: every other function here takes plain values, and none
-// reads a uniform, a lane or a texture.
+// but the sea's reads a uniform, a lane or a texture.
 //
 // Colour. Everything is three channels, red, green and blue, each a band
 // 0.05 um wide centred on 0.65, 0.55 and 0.45 um (cloudyview.radiance). A
@@ -426,4 +427,126 @@ fn mc_beckmann_sample(n: vec3<f32>, alpha2: f32,
     // @domain: 1 + a squared tangent, at least 1
     let root = sqrt(1.0 + tan2);
     return mc_about(n, tan2 / (root * (root + 1.0)), MC_TWO_PI * mc_rand(s));
+}
+
+// --- the sea ---------------------------------------------------------------------
+//
+// The sea where a ray meets it, as the path tracer and witness's march both
+// take it: the wave tile's mean normal over the ray's footprint (ocean.wgsl),
+// the wind's unresolved slopes below it as Beckmann facets, and the water's
+// body under them. Unlike the rest of this file, these read the wave tile and
+// the uniform block's surface rows.
+
+// Water's refractive index across the visible, one for every channel: 1.34,
+// sea water's at 20 C (Mobley 1994, Light and Water), which changes by under
+// 1% from 450 to 650 nm. Its reflectance at normal incidence,
+// ((n - 1) / (n + 1))^2. The slope variance of the whole wave tile
+// (ocean.wgsl's fif_slope_variance at its last level).
+const MC_WATER_N: f32 = 1.34;
+const MC_SEA_F0: f32 = 0.0211118;
+const MC_SEA_TILE_VARIANCE: f32 = 0.009703;
+// The share of rays that go on from the sea by reflection off a facet; the
+// rest go on from the water below it (mc_sea_onward).
+const MC_SEA_REFLECT_SHARE: f32 = 0.9;
+
+// What the body of the water sends back, per channel, of light that crosses
+// the surface on the way in at cosine c_in to the vertical and on the way out
+// at c_out: `water` (u.water_reflectance) at normal incidence, and less
+// toward grazing by what the surface reflects instead, each way. Over pi it
+// is the body's BRDF. Its light crosses the mean surface, so the cosines are
+// to the vertical and not to the wave tile's normal.
+fn mc_sea_body(water: vec3<f32>, c_in: f32, c_out: f32) -> vec3<f32> {
+    return water * (1.0 - mc_fresnel(c_in, MC_WATER_N))
+         * (1.0 - mc_fresnel(c_out, MC_WATER_N)) / (1.0 - MC_SEA_F0);
+}
+
+// The sea at `at_sea`, met by a ray along `d`: the mean normal of the ray's
+// footprint (xyz) and the variance of the slopes below it (w), the wind's
+// total `sea_alpha2` less what the tile resolves at that footprint. A camera
+// ray's footprint is its pixel's, `pixel_angle` across (radians); any later
+// ray's is taken wide, the whole tile, the same anywhere. A camera ray's own
+// origin may have been moved (pathtrace.wgsl's pt_aim, pt_path), so where it
+// meets the sea, and how far that is, are reckoned from the camera.
+fn mc_sea_surface(at_sea: vec3<f32>, d: vec3<f32>, camera: bool,
+                  pixel_angle: f32, sea_alpha2: f32) -> vec4<f32> {
+    var lod = u.tile_max_lod;
+    var tile_xy = at_sea.xy;
+    if (camera) {
+        let t_camera = (u.surface_z - u.cam_origin.z) / d.z;
+        tile_xy = u.cam_origin.xy + d.xy * t_camera;
+        lod = clamp(log2(max(t_camera * pixel_angle / u.tile_cell, 1.0)),
+                    0.0, u.tile_max_lod);
+    }
+    var normal = ocean_wave_normal_mipped(tile_xy, lod);
+    if (dot(normal, -d) <= 1e-3) {
+        normal = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let alpha2 = max(sea_alpha2 - (MC_SEA_TILE_VARIANCE
+                                   - fif_slope_variance_removed(lod)), 1e-4);
+    return vec4<f32>(normal, alpha2);
+}
+
+// What the sea of mean normal `normal` and slope variance `alpha2` sends
+// toward `toward` of the sun's irradiance from `sun`, per steradian: the
+// water's body, and the facets that face halfway between the two.
+fn mc_sea_sunlit(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
+                 sun: vec3<f32>, alpha2: f32) -> vec3<f32> {
+    let n_out = max(dot(normal, toward), 1e-3);
+    let seen = mc_facets_visible(n_out, alpha2);
+    let up_out = max(toward.z, 0.0);
+    let up_sun = max(sun.z, 0.0);
+    var lit = mc_sea_body(water, up_sun, up_out) / MC_PI * up_sun;
+    let n_sun = dot(normal, sun);
+    if (n_sun > 0.0) {
+        // @domain: the sum of two unit vectors less than 180 degrees apart (both above the surface)
+        let half = normalize(toward + sun);
+        let n_half = max(dot(normal, half), 1e-4);
+        lit = lit + vec3<f32>(mc_fresnel(dot(toward, half), MC_WATER_N)
+                              * mc_beckmann(n_half, alpha2) * seen
+                              * mc_facets_visible(n_sun, alpha2)
+                              / (4.0 * n_out));
+    }
+    return lit;
+}
+
+// The way on from the sea for a ray that came in along -toward, carrying
+// `thr`: with the chance MC_SEA_REFLECT_SHARE off a facet drawn from the
+// slopes' distribution, otherwise out of the water, cosine-weighted about
+// the vertical. The direction (zero when the drawn facet sends the ray
+// nowhere it can go, and the ray ends) and what the ray carries on.
+struct McSeaOnward {
+    dir: vec3<f32>,
+    thr: vec3<f32>,
+};
+
+fn mc_sea_onward(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
+                 alpha2: f32, thr: vec3<f32>,
+                 rng: ptr<function, vec4<u32>>) -> McSeaOnward {
+    var on = McSeaOnward(vec3<f32>(0.0), thr);
+    if (mc_rand(rng) < MC_SEA_REFLECT_SHARE) {
+        let n_out = max(dot(normal, toward), 1e-3);
+        let seen = mc_facets_visible(n_out, alpha2);
+        let facet = mc_beckmann_sample(normal, alpha2, rng);
+        let out_facet = dot(toward, facet);
+        let onward = 2.0 * out_facet * facet - toward;
+        let n_on = dot(normal, onward);
+        if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
+            on.thr = thr
+                * (mc_fresnel(out_facet, MC_WATER_N) * seen
+                   * mc_facets_visible(n_on, alpha2) * out_facet
+                   / (n_out * max(dot(normal, facet), 1e-4)
+                      * MC_SEA_REFLECT_SHARE));
+            // @domain: the reflection of a unit vector in a unit facet normal
+            on.dir = normalize(onward);
+        }
+    } else {
+        // The body's value over pi, times the cosine, over the density
+        // cos / pi.
+        on.dir = mc_about(vec3<f32>(0.0, 0.0, 1.0),
+                          1.0 - sqrt(max(mc_rand(rng), 0.0)),
+                          MC_TWO_PI * mc_rand(rng));
+        on.thr = thr * mc_sea_body(water, on.dir.z, max(toward.z, 0.0))
+               / (1.0 - MC_SEA_REFLECT_SHARE);
+    }
+    return on;
 }

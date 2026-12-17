@@ -265,3 +265,65 @@ def test_a_long_clear_path_toward_a_low_sun(device):
                                np.broadcast_to(want[clear],
                                                tau[:, :, clear].shape),
                                rtol=2e-3)
+
+
+@gpu
+@pytest.mark.parametrize("wind, look_down", [(5.0, 20.0), (12.0, 3.0)])
+def test_the_sea_is_the_tracers(device, wind, look_down):
+    """With nothing else in the scene (an empty tiled field, no air, a sky of
+    one radiance), the march's sea is the path tracer's: the sun's light off
+    the facets and the water's body, and the sky that the one ray on from
+    the sea finds, off a facet or out of the water. Steep and grazing, light
+    and strong wind. Each pixel's mean agrees within the tracer's noise and
+    the march's own (its rays per pixel draw the facets), and the sea's
+    whole within a few of the tracer's standard errors of it."""
+    from cloudyview.atmosphere import Air
+    from cloudyview.soar.pathtracer import PathTracer
+    from cloudyview.soar.uniforms import SceneState
+    sky_radiance, sun_az, sun_el, size = 0.05, 40.0, 30.0, (64, 48)
+    sigma = np.zeros((16, 16, 8), np.float32)
+    voxel = (50.0, 50.0, 25.0)
+    m, _ = marcher(device, sigma, voxel, True, sun_az, sun_el,
+                   sky=np.full((16, 32, 3), sky_radiance),
+                   bmin=(0.0, 0.0, 500.0))
+    v = view((0.0, 0.0, 50.0), sun_az, -look_down, 40.0, size, sun_az,
+             sun_el)
+    mine = m.render(v, wind_speed=wind, sub=16,
+                    sun_disc=False).radiance.astype(np.float64)
+    pt = PathTracer(periodic=True, device=device)
+    pt.upload_volume(sigma, ice_fraction=None)
+    pt.set_phase(scattering.liquid(), None,
+                 peak_share=scattering.PEAK_SHARE)
+    bmax = [0.0 + 16 * 50.0, 16 * 50.0, 500.0 + 8 * 25.0]
+    state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=bmax, dt_view=12.5,
+                       dt_light=12.5, periodic=True, ocean_enabled=True)
+    r = pt.render(state, v, spp=512, air=Air.none(), sun_irradiance=SUN,
+                  seed=5, wind_speed=wind,
+                  escape_radiance=(sky_radiance,) * 3)
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    w, h = size
+    rows = (np.arange(h) + 0.5)[:, None] * np.ones((1, w))
+    cols = np.ones((h, 1)) * (np.arange(w) + 0.5)[None, :]
+    d = ray_directions(v, np.stack([cols, rows], axis=-1))
+    sea = d[..., 2] < -0.01
+    assert sea.sum() > 1000
+    mine_l, theirs, se = mine @ lum, r.mean @ lum, r.luminance_se
+    whole_se = np.sqrt(np.sum(se[sea] ** 2))
+    assert abs(mine_l[sea].sum() - theirs[sea].sum()) < 4.0 * whole_se + \
+        1e-3 * theirs[sea].sum()
+    z = (mine_l - theirs) / np.maximum(se, 1e-12)
+    assert abs(np.median(z[sea])) < 0.5
+    assert np.mean(np.abs(z[sea]) > 5.0) < 0.03
+
+
+@gpu
+def test_without_the_sea_the_floor_stays_black(device):
+    """A ray going down past the cloud finds nothing at the floor unless the
+    render has the sea: without air and without a wind, a view down at an
+    empty field is black, and with one it is not."""
+    sigma = np.zeros((16, 16, 8), np.float32)
+    m, _ = marcher(device, sigma, (50.0, 50.0, 25.0), True, 40.0, 30.0,
+                   bmin=(0.0, 0.0, 500.0))
+    v = view((0.0, 0.0, 50.0), 40.0, -30.0, 20.0, (16, 12), 40.0, 30.0)
+    assert np.all(m.render(v).radiance == 0.0)
+    assert np.all(m.render(v, wind_speed=5.0).radiance.sum(axis=-1) > 0.0)
