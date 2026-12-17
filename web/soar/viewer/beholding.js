@@ -72,6 +72,22 @@ export const beholding = {
     return run && run.scene === this.scene ? run : null;
   },
 
+  /**
+   * Whether leaving the page would lose a picture: a run is going, or its
+   * picture is not the one last saved (its samples or its exposure have
+   * moved since). A finished picture is not downloaded by itself, so the
+   * page asks before it goes (viewer/input.js, beforeunload).
+   */
+  get beholdUnsaved() {
+    const run = this.beholdRun;
+    if (!run) return false;
+    if (run.status === "starting" || run.status === "running") return true;
+    if (!run.picture) return false;
+    const saved = run.saved;
+    return !(saved && saved.done === run.done &&
+             saved.exposure === run.look.exposure);
+  },
+
   /** A note on what behold leaves out of this scene, or null. */
   get beholdNote() {
     return this.scene?.nested
@@ -150,7 +166,7 @@ export const beholding = {
         frameIndex: 0,
       },
       done: 0, seconds: 0, checkpoint: null, error: null,
-      mean: null, exposureByHand: false, picture: null,
+      mean: null, exposureByHand: false, picture: null, saved: null,
     };
     await this._traceBehold();
   },
@@ -358,6 +374,7 @@ export const beholding = {
     try {
       const blob = await imageDataToPng(run.picture, this.beholdMetadata(run));
       download(blob, timestampedName("cloudyview_behold", ".png"));
+      run.saved = { done: run.done, exposure: run.look.exposure };
     } catch (err) {
       this.ui.say(`The picture could not be saved: ${err.message}`, 8);
       return;

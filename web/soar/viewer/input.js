@@ -135,6 +135,14 @@ export const input = {
       this._wake("blur");
     }, { signal });
 
+    // The browser's own leave-page prompt, while a behold run is going or
+    // its picture has not been saved (beholdUnsaved, viewer/beholding.js).
+    window.addEventListener("beforeunload", (e) => {
+      if (!this.beholdUnsaved) return;
+      e.preventDefault();
+      e.returnValue = true;   // Chrome and Edge before 119 ask only on this
+    }, { signal });
+
     // The canvas's size check lives inside _frame, which does not run while
     // the loop is asleep — so the loop has to be woken from outside it. One
     // observer for the CSS box (window resize, entering fullscreen, the
