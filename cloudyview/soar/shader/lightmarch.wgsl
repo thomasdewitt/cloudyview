@@ -1075,7 +1075,10 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
 // scaled to the column by the air's grid, times the body's BRDF toward
 // the camera (mc_sea_body's, its way in already in lm.sea_down); the way on
 // is then always off a facet. Without air the body takes a ray, as the
-// path tracer's does.
+// path tracer's does: nothing renders the sea without air (cv.witness and
+// the browser bake in air), but it is the march's one clean test of the sea
+// against the tracer (test_lightmarch.py: test_the_sea_is_the_tracers and
+// the glint under a thin cloud).
 fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
                rng: ptr<function, vec4<u32>>) -> vec3<f32> {
     let toward = -dir;

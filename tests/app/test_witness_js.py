@@ -86,7 +86,7 @@ def test_the_constants_are_pythons():
             "GRID_CLEAR_MIN"]
     march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
              "SUB", "CUTOFF", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
-             "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
+             "SUN_MARCH_MAX_VOXELS", "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
     got = run_node("""
         console.log(JSON.stringify({
           bake: Object.fromEntries(INPUT.bake.map((k) => [k, LB[k]])),
@@ -472,6 +472,64 @@ def test_the_cap_toward_the_sun_is_pythons(name, periodic):
                               light=SimpleNamespace(sun_elevation=3.0))
     assert got == [lm.LightMarcher._tau_steps(marcher, s)
                    for s in (0.5, 0.25, 1.0)]
+
+
+SUNS = [(100.0, 51.5), (277.0, 2.0), (0.0, 89.9), (45.0, 0.05), (180.0, 90.0)]
+
+
+@pytest.mark.parametrize("name", list(FIELDS))
+@pytest.mark.parametrize("periodic", [False, True])
+def test_the_longest_path_toward_the_sun_is_pythons(name, periodic):
+    """sunPathVoxels against LightMarcher.sun_path_voxels, for suns high,
+    low, straight up and along an axis, tiled or not, on even and uneven
+    levels."""
+    f = FIELDS[name]
+    fake = fake_baker(f["shape"], f["bmin"], f["bmax"], f["z_levels"],
+                      periodic=periodic)
+    fake.field.step_voxel = min(fake.field.voxel[:2] if fake.field.uneven
+                                else fake.field.voxel)
+    got = run_node("""
+        const f = INPUT.field;
+        console.log(JSON.stringify(INPUT.suns.map(([az, el]) => LM.sunPathVoxels({
+          bmin: f.bmin, bmax: f.bmax, periodic: INPUT.periodic, sunAzimuth: az,
+          sunElevation: el, stepVoxel: INPUT.stepVoxel, zLevels: f.z_levels }))));
+    """, {"field": f, "periodic": periodic, "suns": SUNS,
+          "stepVoxel": fake.field.step_voxel})
+    want = [lm.LightMarcher.sun_path_voxels(SimpleNamespace(
+        field=fake.field, light=SimpleNamespace(sun_azimuth=az, sun_elevation=el)))
+        for az, el in SUNS]
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_no_march_toward_the_sun_past_its_bound_in_the_browser():
+    """As lightmarch.py's render: a march all the way, or a near march, past
+    SUN_MARCH_MAX_VOXELS is refused, in params, which the app's frame and
+    render both go through, and names what to do instead; the app's own
+    near march of 16 is not. Python's test's field: tiled, 3.2 km thick
+    under a sun 2 degrees up, 25 m voxels, is 3,668 voxels."""
+    got = run_node("""
+        const reach = LM.sunPathVoxels({ bmin: [0, 0, 0], bmax: [400, 400, 3200],
+          periodic: true, sunAzimuth: 277, sunElevation: 2, stepVoxel: 25 });
+        const tries = [{ directTau: true }, { nearVoxels: LM.SUN_MARCH_MAX_VOXELS + 1 },
+                       { nearVoxels: 16 }, { directTau: true, short: true },
+                       { nearVoxels: 1e6, short: true }];
+        const said = tries.map(({ short, ...opts }) => {
+          // A stand-in marcher: the bound is checked before anything else.
+          const m = { field: {}, light: {}, sunPathVoxels: () => short ? 1999 : reach };
+          try { LM.LightMarcher.prototype.params.call(m, [16, 16], opts); return null; }
+          catch (err) { return err.message; }
+        });
+        console.log(JSON.stringify({ reach, said }));
+    """, {})
+    assert got["reach"] == pytest.approx(
+        3200.0 / math.sin(math.radians(2.0)) / 25.0, rel=1e-12)
+    refused = [m for m in got["said"] if m and "SUN_MARCH_MAX_VOXELS" in m]
+    assert len(refused) == 2
+    assert all("nearVoxels = 128" in m and "tauDivisor: 1" in m for m in refused)
+    assert "march 3668 voxels" in refused[0] and "march 2001 voxels" in refused[1]
+    # Within the bound, params goes on (and the stand-in fails further on).
+    assert all(m is None or "SUN_MARCH_MAX_VOXELS" not in m
+               for m in got["said"][2:])
 
 
 def stand_in_light(*, periodic=False, ice=True, wind_speed=None):
