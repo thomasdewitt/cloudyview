@@ -70,7 +70,9 @@ export const GRID_MAX = 512;
 export const GRID_HEADROOM_M = 2000.0;
 export const GRID_CLEAR_MIN = 0.05;
 // witness.py's: the photons and rounds of a bake.
-export const DEFAULT_PHOTONS = 2 ** 26;
+// cloudyview.witness's DEFAULT_PHOTONS: the middle of the sun screen's
+// three counts (witnessscreen.js PHOTON_CHOICES).
+export const DEFAULT_PHOTONS = 10_000_000;
 export const DEFAULT_ROUNDS = 8;
 // The status words (lightbake.wgsl LbStatus).
 const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
@@ -1069,6 +1071,12 @@ export class LightBaker {
     const stats = { lanes, cellVoxels: this.cellVoxels, dispatches: 0,
                     events: 0, violations: 0, cut: 0, largestCounter: 0 };
     let perSubmit = 1;
+    // The batch a round begins with: as its predecessor's first batch sized
+    // it, with every lane flying. A round's last batches have few lanes
+    // flying and are fast; the size they lead to, carried into the next
+    // round, ran its full lanes up to 4096 dispatches past its last photon
+    // (benchmarking/2026-12-17-browser-lighting/results.md).
+    let roundSubmit = 1;
     let steps = STEPS;
     const tStart = performance.now();
     const perCell = [Math.ceil(Math.min(this.cells, ROW) / WORKGROUP),
@@ -1077,10 +1085,6 @@ export class LightBaker {
       let enc = d.createCommandEncoder();
       for (const buf of sums) enc.clearBuffer(buf);
       d.queue.submit([enc.finish()]);
-      // About 4 s of a walk over congestus does not grow with the photon
-      // count, at 8 rounds; where it goes is not measured yet
-      // (benchmarking/2026-12-17-browser-lighting/results.md, with a
-      // guess: the rounds' ends).
       for (let r = 0; r < rounds; r++) {
         units.push(unit);
         roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
@@ -1095,6 +1099,8 @@ export class LightBaker {
         let stepped = lanes;
         let spareLanes = 0;
         let got = 0;
+        perSubmit = roundSubmit;
+        let firstBatch = true;
         while (got < perRound) {
           const t0 = performance.now();
           enc = d.createCommandEncoder({ label: "lightbake-batch" });
@@ -1114,6 +1120,8 @@ export class LightBaker {
           // each where one alone is over it. Neither changes a photon.
           perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
                                                    Math.max(took, 1e-4)), 1), 4096);
+          if (firstBatch) roundSubmit = perSubmit;
+          firstBatch = false;
           if (perSubmit === 1 && took > 2 * budgetS && steps > 1) {
             steps = Math.max(1, Math.floor(steps * budgetS / took));
             roundParams(p, { perRound, first: r * perRound, unit, levelUnit,

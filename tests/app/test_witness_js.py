@@ -674,15 +674,16 @@ def test_the_page_says_which_floor():
 
 def test_a_new_sun_is_lit_as_the_case_was():
     """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
-    the sun and nothing else: the air, levels, photons, rounds, seed and the
-    sun's irradiance of the lighting held, the air made again by this page
-    and held to it. Without one, what cloudyview.witness's bake_volume
-    takes. The clear air about an untiled field follows the sun as
-    bake_volume sets it; a tiled one has none. A sun on or below the
-    horizon, and a lighting whose air this page makes differently, are
+    the sun and the photons, the reader's, and nothing else: the air,
+    levels, rounds, seed and the sun's irradiance of the lighting held, the
+    air made again by this page and held to it. Without one, what
+    cloudyview.witness's bake_volume takes. The clear air about an untiled
+    field follows the sun as bake_volume sets it; a tiled one has none. A
+    sun on or below the horizon, a lighting whose air this page makes
+    differently, and photons that are not a whole number of rounds are
     refused."""
     from cloudyview import scene as cv_scene
-    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+    from cloudyview.witness import DEFAULT_ROUNDS
     from cloudyview.radiance import SUN_IRRADIANCE
 
     air = Air(haze_dry=7e-5, relative_humidity=0.6)
@@ -700,15 +701,21 @@ def test_a_new_sun_is_lit_as_the_case_was():
         const sea = S.witnessWind("sea");
         console.log(JSON.stringify({
           like: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                        like: INPUT.like }),
+                        photons: 1_000_000, like: INPUT.like }),
           open: tried({ sun, periodic: false, bmax: INPUT.bmax, windSpeed: sea,
-                        like: INPUT.like }),
-          none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null }),
+                        photons: 1_000_000, like: INPUT.like }),
+          none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null,
+                        photons: 100_000_000 }),
           low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
-                       bmax: INPUT.bmax, windSpeed: sea }),
+                       bmax: INPUT.bmax, windSpeed: sea, photons: 1_000_000 }),
           off: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                       like: off }),
-          floorless: tried({ sun, periodic: true, bmax: INPUT.bmax }),
+                       photons: 1_000_000, like: off }),
+          floorless: tried({ sun, periodic: true, bmax: INPUT.bmax,
+                             photons: 1_000_000 }),
+          photonless: tried({ sun, periodic: true, bmax: INPUT.bmax,
+                              windSpeed: sea }),
+          uneven: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                          photons: 1_000_002, like: INPUT.like }),
         }));
     """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
           "bmax": bmax})
@@ -720,8 +727,9 @@ def test_a_new_sun_is_lit_as_the_case_was():
     assert got["floorless"].startswith("refused") and "floor" in got["floorless"]
     assert r["air"] == like_air
     assert r["margin"] == 0.0
-    for key in ("levelDz", "levels", "photons", "rounds", "seed", "sunIrradiance"):
+    for key in ("levelDz", "levels", "rounds", "seed", "sunIrradiance"):
         assert r[key] == like[key], key
+    assert r["photons"] == 1_000_000
     # bake_volume's margin: as far as the box's top casts its shadow.
     assert got["open"]["margin"] == pytest.approx(
         bmax[2] / math.tan(math.radians(30.0)), rel=1e-15)
@@ -730,11 +738,88 @@ def test_a_new_sun_is_lit_as_the_case_was():
         haze_dry=cv_scene.DEFAULT_HAZE,
         relative_humidity=cv_scene.DEFAULT_RELATIVE_HUMIDITY))
     assert (n["photons"], n["rounds"], n["seed"]) == (
-        DEFAULT_PHOTONS, DEFAULT_ROUNDS, 0)
+        100_000_000, DEFAULT_ROUNDS, 0)
     assert (n["levelDz"], n["levels"]) == (lb.LEVEL_DZ, lb.LEVELS)
     assert n["sunIrradiance"] == list(SUN_IRRADIANCE)
     assert got["low"].startswith("refused") and "horizon" in got["low"]
     assert got["off"].startswith("refused") and "air" in got["off"]
+    # 1,000,002 is not a whole number of the lighting held's 4 rounds.
+    for key in ("photonless", "uneven"):
+        assert got[key].startswith("refused") and "rounds" in got[key], key
+
+
+def test_the_sun_screen_offers_one_ten_and_a_hundred_million_photons():
+    """witnessscreen.js PHOTON_CHOICES: exactly a million, ten million and a
+    hundred million, each a whole number of the default rounds; the default
+    both hosts bake with is the middle one, and the demos' ready-made
+    lightings are made at the top one (tools/demo_light.py)."""
+    import importlib.util
+    from cloudyview.witness import DEFAULT_PHOTONS, DEFAULT_ROUNDS
+
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        console.log(JSON.stringify(S.PHOTON_CHOICES));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri()})
+    assert got == [1_000_000, 10_000_000, 100_000_000]
+    assert all(n % DEFAULT_ROUNDS == 0 for n in got)
+    assert DEFAULT_PHOTONS == got[1]
+    spec = importlib.util.spec_from_file_location(
+        "demo_light", REPO / "tools" / "demo_light.py")
+    demo_light = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo_light)
+    assert demo_light.DEMO_PHOTONS == got[2]
+
+
+def test_the_wait_is_never_promised_short():
+    """witnessscreen.js lightingWait, the sun screen's wait for a count of
+    photons from the case's computations here. None: nothing said. One:
+    that count's own time, "about"; fewer photons, "at most" that time;
+    more, the time outside the walk held fixed and the rest scaled, which
+    is never less than a + b photons with a at least the time outside the
+    walk. Two counts or more: a + b photons fitted through them, a not
+    below zero. Times that are not a computation's are refused."""
+    runs = {
+        "none": ([], [1_000_000]),
+        "one": ([{"photons": 10_000_000, "seconds": 11.0, "walkSeconds": 9.0}],
+                [1_000_000, 10_000_000, 100_000_000]),
+        # Exactly 2 s + 0.5 s a million, at two counts and one twice.
+        "line": ([{"photons": 1_000_000, "seconds": 2.5, "walkSeconds": 1.0},
+                  {"photons": 10_000_000, "seconds": 7.0, "walkSeconds": 5.0},
+                  {"photons": 10_000_000, "seconds": 7.0, "walkSeconds": 5.0}],
+                 [1_000_000, 100_000_000]),
+        # A fit through these would start below zero.
+        "steep": ([{"photons": 1_000_000, "seconds": 1.0, "walkSeconds": 0.5},
+                   {"photons": 2_000_000, "seconds": 3.0, "walkSeconds": 2.5}],
+                  [4_000_000]),
+        "bad": ([{"photons": 1_000_000, "seconds": 1.0, "walkSeconds": 2.0}],
+                [1_000_000]),
+        "flat": ([{"photons": 1_000_000, "seconds": 3.0, "walkSeconds": 2.0},
+                  {"photons": 2_000_000, "seconds": 2.0, "walkSeconds": 1.0}],
+                 [4_000_000]),
+    }
+    got = run_node("""
+        const S = await import(INPUT.screen);
+        const tried = (runs, n) => { try { return S.lightingWait(runs, n); }
+                                     catch (e) { return `refused: ${e.message}`; } };
+        const waits = {};
+        for (const [k, [runs, counts]] of Object.entries(INPUT.runs)) {
+          waits[k] = counts.map((n) => tried(runs, n));
+        }
+        console.log(JSON.stringify(waits));
+    """, {"screen": (WEB / "witnessscreen.js").as_uri(), "runs": runs})
+    assert got["none"] == [None]
+    lo, same, hi = got["one"]
+    assert same == {"seconds": 11.0, "kind": "about"}
+    assert lo == {"seconds": 11.0, "kind": "at most"}
+    assert hi["kind"] == "about"
+    assert hi["seconds"] == pytest.approx(2.0 + 9.0 * 10, rel=1e-14)
+    assert [w["kind"] for w in got["line"]] == ["about", "about"]
+    assert [w["seconds"] for w in got["line"]] == pytest.approx(
+        [2.5, 52.0], rel=1e-12)
+    # Through the origin: b = sum(n t) / sum(n^2) = 7 / 5 s a million.
+    assert got["steep"][0]["seconds"] == pytest.approx(4 * 7 / 5, rel=1e-12)
+    for key in ("bad", "flat"):
+        assert got[key][0].startswith("refused"), key
 
 
 def test_a_lighting_is_drawn_only_over_its_own_floor():

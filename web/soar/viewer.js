@@ -21,6 +21,7 @@
 
 import * as K from "./constants.js";
 import { loadShaders } from "./shader.js";
+import { DEFAULT_PHOTONS } from "./lightbake.js";
 import { TrackRecorder } from "./track.js";
 import { UI } from "./ui.js";
 import { mod360 } from "./spectral.js";
@@ -104,6 +105,9 @@ export class Viewer {
     // command. witnessStillRays is a witness still's rays a pixel.
     this.captureRenderer = null;
     this.witnessStillRays = K.DEFAULT_WITNESS_STILL_RAYS;
+    // The photons the sun screen computes a lighting with
+    // (witnessscreen.js PHOTON_CHOICES).
+    this.lightingPhotons = DEFAULT_PHOTONS;
     this.beholdHaze = BEHOLD_DEFAULT_HAZE;
     this.beholdHumidity = BEHOLD_DEFAULT_RELATIVE_HUMIDITY;
     this.beholdWind = BEHOLD_DEFAULT_WIND_SPEED;

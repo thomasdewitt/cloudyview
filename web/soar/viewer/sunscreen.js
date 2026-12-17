@@ -18,7 +18,9 @@
 
 "use strict";
 
-import { computeLighting, lightingRecipe, witnessWind } from "../witnessscreen.js";
+import {
+  PHOTON_CHOICES, computeLighting, lightingRecipe, lightingWait, witnessWind,
+} from "../witnessscreen.js";
 import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
@@ -86,15 +88,31 @@ export const sunscreen = {
     return null;
   },
 
-  /** About how long computing `recipe` takes on this machine, in words, or
-   *  null before a computation for this case has said how long one takes
-   *  here. Scaled by the photons from the last, whole wait included. */
-  sunScreenWait(recipe) {
-    const perPhoton = this.scene?.lightingSecondsPerPhoton;
-    if (!perPhoton) return null;
-    const s = perPhoton * recipe.photons;
-    return s < 90 ? `about ${Math.max(1, Math.round(s))} s`
-                  : `about ${Math.round(s / 60)} min`;
+  /** How long a lighting of `photons` takes on this machine for this case,
+   *  in words ("about 12 s"), or null before a computation for this case
+   *  has said how long one takes here (lightingWait). */
+  sunScreenWait(photons) {
+    let wait;
+    try {
+      wait = lightingWait(this.scene?.lightingRuns ?? [], photons);
+    } catch (err) {
+      // A label, not worth the sun screen: said in the console, not shown.
+      console.error(`soar: the lighting's wait: ${err.message}`);
+      return null;
+    }
+    if (!wait) return null;
+    const s = wait.seconds;
+    return `${wait.kind} ` + (s < 90 ? `${Math.max(1, Math.round(s))} s`
+                                     : `${Math.round(s / 60)} min`);
+  },
+
+  /** Choose the photons the sun screen computes with (PHOTON_CHOICES). */
+  setLightingPhotons(photons) {
+    if (!PHOTON_CHOICES.includes(photons)) {
+      throw new Error(`a lighting takes ${PHOTON_CHOICES.join(", ")} photons; ` +
+                      `got ${photons}`);
+    }
+    this.lightingPhotons = photons;
   },
 
   /** What the screen would compute for the sun as it is now
@@ -105,6 +123,7 @@ export const sunscreen = {
       sun: { azimuth: this.sunAzimuth, elevation: this.sunElevation },
       periodic: this.renderer.periodic, bmax: this.scene.bmax,
       windSpeed: witnessWind(wantedWitnessFloor()),
+      photons: this.lightingPhotons,
       like: this.renderer.witness?.light ?? null });
   },
 
@@ -159,8 +178,9 @@ export const sunscreen = {
   },
 
   /**
-   * Compute witness's lighting for the sun as it is now, with the same
-   * photons, air and levels as the lighting held (sunScreenRecipe), and
+   * Compute witness's lighting for the sun as it is now, with the photons
+   * chosen (lightingPhotons) and the air and levels of the lighting held
+   * (sunScreenRecipe), and
    * fly witness with it. The progress panel says how far it is; its
    * Cancel stops it.
    */
@@ -215,10 +235,12 @@ export const sunscreen = {
         sun: { azimuth: recipe.sunAzimuth, elevation: recipe.sunElevation },
         photons: recipe.photons, walkSeconds: made.seconds,
         seconds: (performance.now() - t0) / 1000, stats: made.stats };
-      // What the next sun's wait will be about (sunScreenWait). Kept on the
+      // What the next lighting's wait will be (sunScreenWait). Kept on the
       // case, not the viewer: a photon's walk costs what the case's cloud
-      // makes it, and the grid's fixed part is the case's size.
-      scene.lightingSecondsPerPhoton = (performance.now() - t1) / 1000 / recipe.photons;
+      // makes it, and the fixed part is the case's size.
+      (scene.lightingRuns ??= []).push({
+        photons: recipe.photons, seconds: (performance.now() - t1) / 1000,
+        walkSeconds: made.stats.seconds });
       const held = screen;
       screen = null;
       await this._leaveSunScreenWith(held);

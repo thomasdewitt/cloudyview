@@ -30,7 +30,13 @@ sys.path.insert(0, str(REPO))
 
 from cloudyview import scene                               # noqa: E402
 from cloudyview.soar import lightfile                      # noqa: E402
-from cloudyview.witness import DEFAULT_PHOTONS, bake_volume  # noqa: E402
+from cloudyview.witness import bake_volume                 # noqa: E402
+
+
+# A demo's ready-made lighting is the top of the three counts the sun
+# screen offers (web/soar/witnessscreen.js PHOTON_CHOICES): it is made once,
+# here, and read at once by everyone who opens the demo.
+DEMO_PHOTONS = 100_000_000
 
 
 def demo_field(demo_dir: Path) -> dict:
@@ -67,7 +73,7 @@ def main():
     ap.add_argument("demo", type=Path, help="a demo's directory")
     ap.add_argument("--sun", type=float, nargs=2, required=True,
                     metavar=("AZIMUTH", "ELEVATION"))
-    ap.add_argument("--photons", type=int, default=DEFAULT_PHOTONS)
+    ap.add_argument("--photons", type=int, default=DEMO_PHOTONS)
     ap.add_argument("--haze", type=float, default=scene.DEFAULT_HAZE)
     ap.add_argument("--relative-humidity", type=float,
                     default=scene.DEFAULT_RELATIVE_HUMIDITY)

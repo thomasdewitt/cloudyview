@@ -85,12 +85,13 @@ def cases():
                     size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
     # The same field lit over the sea, whose light reaches the cloud and the
     # air, and drawn over it: the sea's glint past the cloud, and the cloud.
+    # A million photons, as the sun screen's counts are, not a power of two.
     out.append(dict(
         label="open, over the sea", periodic=False, shape=shape, bmin=bmin,
         bmax=bmax, z_levels=None, sigma=clouds(shape, 1), ice=None,
         air=(4e-5, 0.7), sun=sun,
         bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
-                  photons=1 << 20, rounds=4, seed=3, wind_speed=5.0),
+                  photons=1_000_000, rounds=4, seed=3, wind_speed=5.0),
         browser={},
         views=[dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
                     size=(48, 32), march=dict(seed=7, wind_speed=5.0)),

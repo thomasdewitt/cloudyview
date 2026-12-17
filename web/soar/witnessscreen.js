@@ -61,21 +61,33 @@ export function witnessProblem(scene) {
 const SHADERS = new URL("./shader/", import.meta.url);
 const PHASE = new URL("./phase/default.json", import.meta.url).href;
 
+// The photons the sun screen offers a lighting, the reader's choice: a
+// million for a slow machine, a hundred million for a fast one. The demos'
+// ready-made lightings are made at the top one (tools/demo_light.py), and
+// the choice starts at lightbake.js's DEFAULT_PHOTONS, the middle.
+export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
+
 /**
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
  * degrees) is made with: LightBaker.bake's options but the phase and the
- * progress. Where the case has a lighting already, `like` (the march's light:
- * a ready-made one, or one computed here), its air, levels, photons, rounds,
- * seed and the sun's irradiance, so that only the sun changes; else
- * behold's air and lightbake.js's defaults. The clear air about an untiled
- * field (`periodic` false, the box's top `bmax[2]`) follows the sun, as
- * cloudyview.witness's bake_volume sets it: as far as the box's top casts
- * its shadow. The floor is the one witness draws, `windSpeed`
- * (witnessWind's: null black, else the sea's wind).
+ * progress. `photons` is the reader's (PHOTON_CHOICES). Where the case has a
+ * lighting already, `like` (the march's light: a ready-made one, or one
+ * computed here), its air, levels, rounds, seed and the sun's irradiance,
+ * so that only the sun and the photons change; else behold's air and
+ * lightbake.js's defaults. The clear air about an untiled field (`periodic`
+ * false, the box's top `bmax[2]`) follows the sun, as cloudyview.witness's
+ * bake_volume sets it: as far as the box's top casts its shadow. The floor
+ * is the one witness draws, `windSpeed` (witnessWind's: null black, else
+ * the sea's wind).
  */
-export function lightingRecipe({ sun, periodic, bmax, windSpeed, like = null }) {
+export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, like = null }) {
   if (windSpeed === undefined) {
     throw new Error("a lighting is made over the floor witness draws: give windSpeed");
+  }
+  const rounds = like ? like.rounds : DEFAULT_ROUNDS;
+  if (!(Number.isInteger(photons) && photons >= rounds && photons % rounds === 0)) {
+    throw new Error(`a lighting's photons are a whole number of its ${rounds} ` +
+                    `rounds; got ${photons}`);
   }
   if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
     throw new Error("witness's photon density needs the sun above the horizon; " +
@@ -100,12 +112,65 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, like = null }) 
     margin: periodic ? 0.0 : bmax[2] / Math.tan(sun.elevation * Math.PI / 180),
     levelDz: like ? like.levelDz : LEVEL_DZ,
     levels: like ? like.levels : LEVELS,
-    photons: like ? like.photons : DEFAULT_PHOTONS,
-    rounds: like ? like.rounds : DEFAULT_ROUNDS,
+    photons,
+    rounds,
     seed: like ? like.seed : 0,
     sunIrradiance: like ? [...like.sunIrradiance] : [...SUN_IRRADIANCE],
     windSpeed,
   };
+}
+
+/**
+ * How long a lighting of `photons` takes on this machine, from `runs`, the
+ * case's computations here ({ photons, seconds, walkSeconds }: Compute to
+ * witness drawing, and the walk's part of it): { seconds, kind }, kind
+ * "about" or "at most", or null with no run to go by. The time is taken as
+ * a + b photons.
+ *
+ * From two counts or more, a and b are fitted through every run. From one,
+ * b is that count's time less a fixed part, over its photons: toward more
+ * photons the fixed part is what the runs spent outside the walk (the walk
+ * holds some too, so it is the least the fixed part can be, and the wait
+ * is never promised short); toward fewer, the time measured is what it
+ * cannot exceed.
+ */
+export function lightingWait(runs, photons) {
+  if (!(Number.isInteger(photons) && photons > 0)) {
+    throw new Error(`lightingWait: photons are a positive whole number; got ${photons}`);
+  }
+  for (const r of runs) {
+    if (!(r.photons > 0 && r.seconds > 0 && r.walkSeconds >= 0 &&
+          r.walkSeconds <= r.seconds)) {
+      throw new Error(`lightingWait: not a computation's times: ${JSON.stringify(r)}`);
+    }
+  }
+  if (!runs.length) return null;
+  const mean = (f, rs) => rs.reduce((t, r) => t + f(r), 0) / rs.length;
+  const counts = new Set(runs.map((r) => r.photons));
+  if (counts.size === 1) {
+    const [n1] = counts;
+    const t1 = mean((r) => r.seconds, runs);
+    if (photons === n1) return { seconds: t1, kind: "about" };
+    if (photons < n1) return { seconds: t1, kind: "at most" };
+    const outside = mean((r) => r.seconds - r.walkSeconds, runs);
+    return { seconds: outside + (t1 - outside) * photons / n1, kind: "about" };
+  }
+  // Least squares, a and b.
+  const n = mean((r) => r.photons, runs);
+  const t = mean((r) => r.seconds, runs);
+  const snn = mean((r) => (r.photons - n) ** 2, runs);
+  const snt = mean((r) => (r.photons - n) * (r.seconds - t), runs);
+  let b = snt / snn;
+  let a = t - b * n;
+  if (a < 0) {
+    a = 0;
+    b = mean((r) => r.photons * r.seconds, runs) / mean((r) => r.photons ** 2, runs);
+  }
+  if (!(b > 0)) {
+    throw new Error("lightingWait: this case's computations took no longer for " +
+                    `more photons: ${JSON.stringify(runs)}`);
+  }
+  return { seconds: a + b * photons, kind: "about" };
 }
 
 /**
