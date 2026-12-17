@@ -1155,19 +1155,17 @@ export class UI {
     // Which renderer makes the still: this view's own, or behold's path
     // tracer, which follows the light where soar marches it.
     const running = app.beholdRun?.status === "running";
-    m.append(el("h3", null, "renderer"));
-    m.append(segmented(
+    const head = [el("h3", null, "renderer"), segmented(
       [["soar", "soar", running ? { disabled: true,
                                     tip: "behold is rendering" } : {}],
        ["behold", "behold"]],
       (v) => v === app.captureRenderer,
-      (v) => { app.captureRenderer = v; this.open("capture"); }));
+      (v) => { app.captureRenderer = v; this.open("capture"); })];
 
     // The size is the running render's until it ends.
     const sizeOpts = running ? { disabled: true, tip: "behold is rendering" }
                              : {};
-    m.append(el("h3", null, "size"));
-    m.append(segmented(
+    head.push(el("h3", null, "size"), segmented(
       [["Window", "window", sizeOpts],
        ...K.CAPTURE_SIZE_PRESETS.map(([label, size]) =>
          [label, size.join("x"), sizeOpts])],
@@ -1177,10 +1175,12 @@ export class UI {
         this.open("capture");
       }));
 
+    // behold's settings go in a column of their own, beside its picture.
     if (app.captureRenderer === "behold") {
-      this._captureBehold();
+      this._captureBehold(head);
       return;
     }
+    m.append(...head);
 
     // A capture picks its own tier — the still leans expensive by default —
     // and marches what a PARKED view at that tier converges to, at the
@@ -1221,11 +1221,12 @@ export class UI {
   }
 
   /**
-   * The capture panel with behold chosen: its settings, the picture as it
-   * refines, and Render, Stop and Resume. viewer/beholding.js runs it and
-   * calls refreshBehold as it goes.
+   * The capture panel with behold chosen: the renderer and size rows
+   * (`head`) and its own settings on the left; on the right the picture as
+   * it refines, its exposure, and Render, Stop, Resume and Save.
+   * viewer/beholding.js runs it and calls refreshBehold as it goes.
    */
-  _captureBehold() {
+  _captureBehold(head) {
     const app = this.app;
     const m = this.menu;
     const run = app.beholdShown;
@@ -1240,6 +1241,7 @@ export class UI {
     cols.append(left, right);
     m.append(cols);
 
+    left.append(...head);
     left.append(el("h3", null, "samples per pixel"));
     left.append(segmented(
       K.BEHOLD_SPP_CHOICES.map((n) => [String(n), n, busy
@@ -1303,7 +1305,29 @@ export class UI {
     const bar = el("div", "behold-bar");
     bar.append(el("span"));
     right.append(preview, bar, status);
-    this._behold = { preview, status, bar, shown: null,
+
+    // The exposure: the picture is remade from its radiance as the slider
+    // moves, during the render and after it. Auto is the metered exposure,
+    // metered again at each round's end; moving the slider sets it by hand.
+    // refreshBehold keeps the slider on the meter while auto is on.
+    let exposure = null;
+    if (run?.mean) {
+      const auto = el("button", "mini");
+      auto.addEventListener("click", () => {
+        if (run.exposureByHand) app.setBeholdAutoExposure();
+        else run.exposureByHand = true;
+        this.refreshBehold();
+      });
+      exposure = sliderRow(["Exposure (auto: ", auto, ")"], {
+        min: K.EXPOSURE_LIMITS[0], max: K.EXPOSURE_LIMITS[1], step: 0.05,
+        value: run.look.exposure, format: (v) => v.toFixed(2),
+        onInput: (v) => { app.setBeholdExposure(v); this.refreshBehold(); },
+      });
+      exposure.classList.add("behold-exposure");
+      exposure.auto = auto;
+      right.append(exposure);
+    }
+    this._behold = { preview, status, bar, exposure, shown: null,
                      state: run?.status ?? null };
 
     const buttons = el("div", "behold-actions");
@@ -1319,14 +1343,15 @@ export class UI {
              () => app.resumeBehold());
       action("Save what is there", `${run.done} samples a pixel, as a PNG`,
              () => app.saveBehold(), { disabled: !run.picture });
-      action("Start again", "with the settings above, from here",
+      action("Start again", "with the settings on the left, from here",
              () => { app.discardBehold(); app.startBehold(); });
     } else if (run?.status === "done") {
-      action("Save again", null, () => app.saveBehold());
-      action("Render another", "with the settings above, from here",
+      action("Save the picture", "as a PNG, at this exposure",
+             () => app.saveBehold());
+      action("Render another", "with the settings on the left, from here",
              () => { app.discardBehold(); app.startBehold(); });
     } else {
-      action("Render with behold", `${where}, then a PNG download`,
+      action("Render with behold", where,
              () => { app.discardBehold(); app.startBehold(); },
              { disabled: Boolean(problem) });
     }
@@ -1346,17 +1371,20 @@ export class UI {
 
   /**
    * Bring the behold part of the capture panel up to date: the picture, the
-   * bar and the status line where only they changed, the whole panel where
-   * the run moved on (its buttons are different). Off the capture panel
-   * there is nothing to show: a run goes on while the menu is open, and the
-   * panel shows where it has got to when it is opened again.
+   * bar, the status line and the exposure where only they changed, the
+   * whole panel where the run moved on (its buttons are different). Off the
+   * capture panel there is nothing to show: a run goes on while the menu is
+   * open, and the panel shows where it has got to when it is opened again.
    */
   refreshBehold() {
     const app = this.app;
     const run = app.beholdShown;
     if (!this.beholdOnPanel) return;
     const view = this._behold;
-    if ((run?.status ?? null) !== view.state) {
+    // A new state has other buttons, and the first radiance brings the
+    // exposure slider: both rebuild the panel.
+    if ((run?.status ?? null) !== view.state ||
+        Boolean(run?.mean) !== Boolean(view.exposure)) {
       this.open("capture");
       return;
     }
@@ -1365,6 +1393,15 @@ export class UI {
       view.shown = run.picture;
     }
     view.preview.classList.toggle("empty", !run?.picture);
+    if (view.exposure) {
+      // Where the meter has it, or where the hand left it; not under a hand
+      // still on the slider, whose value it already is.
+      if (run.look.exposure !== null) {
+        view.exposure.setValue(run.look.exposure);
+      }
+      view.exposure.auto.textContent = run.exposureByHand ? "off" : "on";
+      view.exposure.auto.classList.toggle("on", !run.exposureByHand);
+    }
     const fraction = !run ? 0 : run.status === "running"
       ? run.fraction ?? 0 : run.done / run.spp;
     view.bar.hidden = !run;

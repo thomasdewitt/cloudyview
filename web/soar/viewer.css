@@ -749,12 +749,13 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 
 /* --- the capture panel with behold: settings left, the picture right --- */
 
+/* The columns start a heading's space below the title, as a heading would. */
 .behold-cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
   column-gap: 26px;
   align-items: start;
-  margin-top: 10px;
+  margin-top: 18px;
 }
 @media (max-width: 760px) { .behold-cols { grid-template-columns: 1fr; } }
 .behold-cols .col > h3:first-child { margin-top: 0; }
@@ -799,5 +800,8 @@ canvas.behold-preview {
   display: block;
 }
 .behold-status:empty { display: none; }
+.behold-exposure { margin-top: 4px; }
 .behold-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.behold-actions .item { width: auto; flex: 1 1 auto; }
+/* One row however many there are (three when stopped), their notes wrapping:
+   two rows would make the docked panel scroll at 1600x1000. */
+.behold-actions .item { width: auto; flex: 1 1 0; min-width: 0; }

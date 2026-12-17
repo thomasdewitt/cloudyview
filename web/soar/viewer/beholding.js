@@ -5,9 +5,15 @@
 //
 // One run at a time, held in `this.beholdRun`: what it traces (fixed when it
 // starts, so a stopped run resumes the same picture whatever the camera has
-// done since), how far it has got, and the picture so far. The picture is
-// refined at the end of each round; a stop keeps the last round's end, and
-// Resume carries on from there.
+// done since), how far it has got, and its mean radiance so far, kept from
+// the end of each round. A stop keeps the last round's end, and Resume
+// carries on from there.
+//
+// The picture is made from that radiance at an exposure, and remade at once
+// when the exposure moves, during the render or after it: one radiance
+// image, many exposures. The exposure starts where image.py's automatic
+// exposure puts it for the radiance so far, metered again at each round's
+// end until the visitor moves the slider.
 
 "use strict";
 
@@ -16,7 +22,7 @@ import {
   PathTracer, loadTracerSources, loadPhasePackage, resolveFilm,
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
-import { airNumbers, beholdPicture } from "../behold.js";
+import { airNumbers, beholdPicture, beholdExposure } from "../behold.js";
 import { imageDataToPng, download, timestampedName } from "../capture.js";
 import { uneven } from "../levels.js";
 
@@ -124,9 +130,8 @@ export const beholding = {
       position: [...cam.position], azimuth: cam.azimuth,
       elevation: cam.elevation, fov: cam.fov, surfacePosition: null,
     };
-    // The picture's look is the app's: its tone curve and contrast, and the
-    // exposure a soar still of this view would take, which the trace meters
-    // before it starts (_traceBeholdRun).
+    // The picture's tone curve and contrast are the app's. Its exposure is
+    // metered on its own radiance at the first round's end (_beholdDevelop).
     const look = {
       exposure: null, gamma: this.toneMapGamma,
       whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
@@ -144,7 +149,8 @@ export const beholding = {
         sunAzimuth: this.sunAzimuth, sunElevation: this.sunElevation,
         frameIndex: 0,
       },
-      done: 0, seconds: 0, checkpoint: null, picture: null, error: null,
+      done: 0, seconds: 0, checkpoint: null, error: null,
+      mean: null, exposureByHand: false, picture: null,
     };
     await this._traceBehold();
   },
@@ -208,16 +214,6 @@ export const beholding = {
     };
     say("behold: getting ready…", 0);
     try {
-      // The exposure a soar still of this view at this size takes
-      // (viewer/capturing.js): the still tier's, metered where that tier
-      // meters, and the session's under Custom. The live exposure would not
-      // do: it glides toward the meter's target and may not have reached
-      // it. Metered once; a resumed run keeps it.
-      if (run.look.exposure === null) {
-        say("behold: metering the exposure…", 0);
-        run.look.exposure = await this._meterCaptureExposure(
-          this._captureLook(this.captureStillTier), run.size);
-      }
       if (this.scene.iceAvailable && !this.scene.iceTexture) {
         say("behold: reading the ice fraction…", 0);
         await this.readIceFraction(this.scene, () => {});
@@ -246,22 +242,21 @@ export const beholding = {
         onCheckpoint: (cp) => {
           run.checkpoint = cp;
           run.done = cp.base;
-          run.picture = this._beholdImage(
-            resolveFilm(cp.film, pixels, FILM_SCALE).mean, run);
+          this._beholdDevelop(
+            run, resolveFilm(cp.film, pixels, FILM_SCALE).mean);
           this.ui.refreshBehold();
         },
       });
       if (result.violations) {
         // Wrong where the bound was broken, so neither kept nor resumed.
         run.checkpoint = null;
+        run.mean = null;
         run.picture = null;
         throw new Error(`${result.violations} reads of the cloud were above ` +
                         "the bound they are sampled against, so the picture " +
                         "would be wrong there");
       }
-      if (result.film) {
-        run.picture = this._beholdImage(result.mean, run);
-      }
+      if (result.film) this._beholdDevelop(run, result.mean);
       run.done = result.spp;
       if (result.complete) {
         run.status = "done";
@@ -290,19 +285,76 @@ export const beholding = {
       this._lastTime = performance.now();
       this.ui.refreshBehold();
     }
-    if (run.status === "done") await this.saveBehold();
   },
 
-  /** The picture of a mean radiance image, as an ImageData. */
-  _beholdImage(mean, run) {
+  /**
+   * Keep `mean`, the run's mean radiance so far, and make its picture: at
+   * the exposure image.py's automatic exposure picks for it, unless the
+   * visitor has set one. Kept in float32, as behold's RadianceImage keeps
+   * it, so the CLI meters the same numbers.
+   */
+  _beholdDevelop(run, mean) {
+    run.mean = Float32Array.from(mean);
+    this._beholdMeter(run);
+    this._beholdRedraw(run);
+  },
+
+  /** Meter the run's exposure on its radiance, unless the hand set it. */
+  _beholdMeter(run) {
+    if (run.exposureByHand) return;
+    // A picture with no light at all is black at any exposure, so there is
+    // nothing to meter, and the number stays as it was: the app's default
+    // until there is light.
+    run.look.exposure = beholdExposure(run.mean, run.look.whitePoint) ??
+      run.look.exposure ?? K.DEFAULT_EXPOSURE;
+  },
+
+  /** Remake the run's picture from its radiance at its exposure. */
+  _beholdRedraw(run) {
     const [w, h] = run.size;
-    return new ImageData(beholdPicture(mean, w, h, run.look), w, h);
+    run.picture = new ImageData(
+      beholdPicture(run.mean, w, h, run.look), w, h);
   },
 
-  /** Download the run's picture as a PNG with what made it. */
+  /**
+   * The exposure slider: the picture is remade from the radiance at once,
+   * at most once a frame, and no round's metering moves it again.
+   */
+  setBeholdExposure(exposure) {
+    const run = this.beholdShown;
+    if (!run?.mean) return;
+    run.look.exposure = exposure;
+    run.exposureByHand = true;
+    this._beholdRedrawSoon(run);
+  },
+
+  /** Back to the metered exposure, metered now and at each round's end. */
+  setBeholdAutoExposure() {
+    const run = this.beholdShown;
+    if (!run?.mean) return;
+    run.exposureByHand = false;
+    this._beholdMeter(run);
+    this._beholdRedraw(run);
+    this.ui.refreshBehold();
+  },
+
+  _beholdRedrawSoon(run) {
+    if (this._beholdRedrawFrame) return;
+    this._beholdRedrawFrame = requestAnimationFrame(() => {
+      this._beholdRedrawFrame = 0;
+      if (!run.mean || run !== this.beholdShown) return;
+      this._beholdRedraw(run);
+      this.ui.refreshBehold();
+    });
+  },
+
+  /** Download the run's picture, at its exposure now, as a PNG with what
+   *  made it. */
   async saveBehold() {
     const run = this.beholdShown;
     if (!run?.picture) return;
+    // At the slider's value even where its redraw waits for a frame.
+    this._beholdRedraw(run);
     try {
       const blob = await imageDataToPng(run.picture, this.beholdMetadata(run));
       download(blob, timestampedName("cloudyview_behold", ".png"));

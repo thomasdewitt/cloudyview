@@ -572,8 +572,9 @@ async function runScene(name, server, dataBase) {
       300000);
 
     // The file carries its levels' heights, so behold can trace it: a small
-    // picture at the fewest samples, stopped after its first round, resumed
-    // to the end, and saved with what made it.
+    // picture at the fewest samples, stopped after its first round, its
+    // exposure metered on its own radiance and then set by hand, resumed to
+    // the end, and saved at that exposure with what made it.
     await step(name, "render a still with behold, stop and resume it", `
       s.pause();
       s.captureSize = [160, 90];
@@ -585,23 +586,41 @@ async function runScene(name, server, dataBase) {
       const n = t.blobs.length;
       // Stop at the first round's end, where the picture is first made: a
       // render this small could finish before a click after it landed.
-      s._beholdImage = (mean, run) => {
+      s._beholdDevelop = (run, mean) => {
         t.button("Stop").click();
-        return Object.getPrototypeOf(s)._beholdImage.call(s, mean, run);
+        return Object.getPrototypeOf(s)._beholdDevelop.call(s, run, mean);
       };
       t.button("Render with behold").click();
       t.expect(s.beholdRun?.status === "running", "a render running");
       await t.until(() => s.beholdRun.status !== "running", 240000, "the stop");
-      delete s._beholdImage;
+      delete s._beholdDevelop;
       const run = s.beholdRun;
       t.expect(run.status === "stopped", "stopped, got " + run.status + " " + run.error);
       t.expect(run.done === 6 && run.picture, "the first round's 6 samples a pixel and its picture, got " + run.done);
       t.expect(document.querySelector("#menu .behold-status").textContent.startsWith("Stopped at"),
                "the status line to say so");
       const kept = run.done;
+      // The exposure is image.py's automatic one, on this picture's radiance.
+      const B = await import(new URL("behold.js", location.href).href);
+      t.expect(run.mean instanceof Float32Array && run.mean.length === 160 * 90 * 3,
+               "the run's radiance kept");
+      const metered = B.beholdExposure(run.mean, run.look.whitePoint);
+      t.expect(!run.exposureByHand && run.look.exposure === metered,
+               "the metered exposure " + metered + ", got " + run.look.exposure);
+      // The slider remakes the picture from the radiance, and holds.
+      const slider = document.querySelector("#menu .behold-exposure input");
+      t.expect(slider, "an exposure slider");
+      const before = run.picture;
+      slider.value = "7";
+      slider.dispatchEvent(new Event("input"));
+      t.expect(run.look.exposure === 7 && run.exposureByHand, "the slider's exposure");
+      await t.until(() => run.picture !== before, 5000, "the picture remade");
       t.button("Resume").click();
       await t.until(() => s.beholdRun.status !== "running", 240000, "the rest of the samples");
       t.expect(s.beholdRun.status === "done", "done, got " + s.beholdRun.status + " " + s.beholdRun.error);
+      t.expect(s.beholdRun.look.exposure === 7, "the hand's exposure kept through the rounds, got " + s.beholdRun.look.exposure);
+      t.expect(t.blobs.length === n, "no download before Save");
+      t.button("Save the picture").click();
       await t.until(() => t.blobs.length > n, 10000, "the download; the toast says: " + t.toast());
       t.expect(/^cloudyview_behold_.*\\.png$/.test(t.downloads.at(-1)), "a .png filename, got " + t.downloads.at(-1));
       const blob = t.blobs.at(-1);
@@ -616,10 +635,13 @@ async function runScene(name, server, dataBase) {
       const meta = JSON.parse(text.slice(key.length + 1));
       t.expect(meta.render.renderer === "behold-web" && meta.render.spp === 64 && meta.render.complete,
                "the metadata of a whole behold render, got " + JSON.stringify(meta.render));
+      t.expect(meta.render.exposure === 7 && meta.reproduction_command.includes(" --exposure 7 "),
+               "the slider's exposure saved, got " + meta.render.exposure);
       t.expect(meta.reproduction_command.startsWith("behold ${NC_NAME} --spp 64 --size 160 90"),
                "the behold command, got " + meta.reproduction_command);
       s.ui.close();
-      return { detail: "stopped at " + kept + ", resumed, PNG 160x90\\n        " + meta.reproduction_command,
+      return { detail: "stopped at " + kept + ", metered " + metered.toFixed(3) +
+                       ", set to 7, resumed, PNG 160x90\\n        " + meta.reproduction_command,
                vary: bytes.length + " bytes" };`,
       600000);
   }
