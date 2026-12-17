@@ -418,15 +418,125 @@ fn mc_beckmann(c: f32, alpha2: f32) -> f32 {
     return exp(-(1.0 - c2) / (c2 * a2)) / (MC_PI * a2 * c2 * c2);
 }
 
-// A facet normal about the unit mean normal `n`, drawn with density
-// mc_beckmann times its cosine from `n` (which integrates to 1 over the
-// hemisphere).
-fn mc_beckmann_sample(n: vec3<f32>, alpha2: f32,
-                      s: ptr<function, vec4<u32>>) -> vec3<f32> {
-    let tan2 = -alpha2 * log(max(1.0 - mc_rand(s), 1e-30));
-    // @domain: 1 + a squared tangent, at least 1
-    let root = sqrt(1.0 + tan2);
-    return mc_about(n, tan2 / (root * (root + 1.0)), MC_TWO_PI * mc_rand(s));
+// erf, within 1.5e-7 (Abramowitz and Stegun 7.1.26).
+fn mc_erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.3275911 * abs(x));
+    let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+                     - 0.284496736) * t + 0.254829592) * t) * exp(-x * x);
+    return select(-y, y, x >= 0.0);
+}
+
+const MC_INV_SQRT_PI: f32 = 0.5641895835477563;
+
+// The inverse of erf on (-1, 1) (Giles 2012, single precision).
+fn mc_erfinv(x: f32) -> f32 {
+    var w = -log(max((1.0 - x) * (1.0 + x), 1e-30));
+    var p: f32;
+    if (w < 5.0) {
+        w = w - 2.5;
+        p = 2.81022636e-08;
+        p = 3.43273939e-07 + p * w;
+        p = -3.5233877e-06 + p * w;
+        p = -4.39150654e-06 + p * w;
+        p = 0.00021858087 + p * w;
+        p = -0.00125372503 + p * w;
+        p = -0.00417768164 + p * w;
+        p = 0.246640727 + p * w;
+        p = 1.50140941 + p * w;
+    } else {
+        // @domain: w is 5 or more in this branch
+        w = sqrt(w) - 3.0;
+        p = -0.000200214257;
+        p = 0.000100950558 + p * w;
+        p = 0.00134934322 + p * w;
+        p = -0.00367342844 + p * w;
+        p = 0.00573950773 + p * w;
+        p = -0.0076224613 + p * w;
+        p = 0.00943887047 + p * w;
+        p = 1.00167406 + p * w;
+        p = 2.83297682 + p * w;
+    }
+    return p * x;
+}
+
+// Smith's share of the facets seen from cosine c, as mc_facets_visible,
+// but exactly: the share mc_beckmann_visible draws by.
+fn mc_facets_visible_exact(c: f32, alpha2: f32) -> f32 {
+    let cc = clamp(c, 1e-4, 1.0);
+    let tangent = sqrt(max(1.0 - cc * cc, 0.0)) / cc;
+    if (tangent <= 1e-6) {
+        return 1.0;
+    }
+    let a = 1.0 / (sqrt(max(alpha2, 1e-8)) * tangent);
+    let lambda = 0.5 * (mc_erf(a) - 1.0)
+               + exp(-a * a) * MC_INV_SQRT_PI / (2.0 * a);
+    return 1.0 / (1.0 + lambda);
+}
+
+// Beckmann's slopes (of unit roughness) that a direction at angle theta from
+// the mean normal sees, in proportion to how much of each it sees, the
+// direction's azimuth along +x: Heitz and d'Eon's (2014) sampling, by the
+// numerical inversion of its x part that Mitsuba uses. u1 and u2 in [0, 1).
+fn mc_visible_slopes(theta: f32, u1: f32, u2: f32) -> vec2<f32> {
+    if (theta < 1e-4) {
+        let r = sqrt(max(-log(max(1.0 - u1, 1e-30)), 0.0));
+        return r * vec2<f32>(cos(MC_TWO_PI * u2), sin(MC_TWO_PI * u2));
+    }
+    let tan_t = tan(theta);
+    let cot_t = 1.0 / tan_t;
+    let inv_sqrt_pi = MC_INV_SQRT_PI;
+    // The x part's distribution, in erf's domain, is inverted between lo
+    // and hi from a fitted first guess, by Newton's steps kept in the
+    // bracket.
+    var lo = -1.0;
+    var hi = mc_erf(cot_t);
+    let x = max(u1, 1e-6);
+    let fit = 1.0 + theta * (-0.876 + theta * (0.4265 - 0.0594 * theta));
+    var b = hi - (1.0 + hi) * pow(max(1.0 - x, 0.0), fit);
+    let norm = 1.0 / (1.0 + hi + inv_sqrt_pi * tan_t * exp(-cot_t * cot_t));
+    for (var it = 0u; it < 9u; it = it + 1u) {
+        if (!(b >= lo && b <= hi)) {
+            b = 0.5 * (lo + hi);
+        }
+        let inv = mc_erfinv(b);
+        let value = norm * (1.0 + b + inv_sqrt_pi * tan_t * exp(-inv * inv))
+                  - x;
+        if (abs(value) < 1e-5) {
+            break;
+        }
+        if (value > 0.0) {
+            hi = b;
+        } else {
+            lo = b;
+        }
+        b = b - value / (norm * (1.0 - inv * tan_t));
+    }
+    return vec2<f32>(mc_erfinv(b), mc_erfinv(2.0 * max(u2, 1e-6) - 1.0));
+}
+
+// A facet normal about the unit mean normal `n`, drawn among the facets a
+// direction `o` sees, in proportion to how much of each it sees: density
+// mc_beckmann(m.n) max(o.m, 0) / (o.n) times mc_facets_visible_exact(o.n)
+// over m, for slope variance alpha2. o is above the mean plane.
+fn mc_beckmann_visible(n: vec3<f32>, o: vec3<f32>, alpha2: f32, u1: f32,
+                       u2: f32) -> vec3<f32> {
+    let c = dot(o, n);
+    var tx = o - c * n;
+    let s = length(tx);
+    if (s > 1e-6) {
+        tx = tx / s;
+    } else {
+        // @domain: a unit vector across a unit normal not along it
+        tx = normalize(cross(n, select(vec3<f32>(1.0, 0.0, 0.0),
+                                       vec3<f32>(0.0, 0.0, 1.0),
+                                       abs(n.z) < 0.9)));
+    }
+    let ty = cross(n, tx);
+    let alpha = sqrt(max(alpha2, 1e-8));
+    // The slopes of unit roughness for o stretched by alpha, then scaled.
+    let slope = alpha * mc_visible_slopes(atan2(alpha * s, c), u1, u2);
+    // @domain: the mean normal plus a tangent offset, never zero
+    return normalize(n - slope.x * tx - slope.y * ty);
 }
 
 // --- the sea ---------------------------------------------------------------------
@@ -510,32 +620,39 @@ fn mc_sea_sunlit(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
 }
 
 // The way on from the sea for a ray that came in along -toward, carrying
-// `thr`: with the chance MC_SEA_REFLECT_SHARE off a facet drawn from the
-// slopes' distribution, otherwise out of the water, cosine-weighted about
-// the vertical. The direction (zero when the drawn facet sends the ray
-// nowhere it can go, and the ray ends) and what the ray carries on.
+// `thr`: with the chance `reflect_share` (MC_SEA_REFLECT_SHARE, or 1 for a
+// caller that takes the water's body otherwise) off a facet drawn among
+// those the ray sees (mc_beckmann_visible), otherwise out of the water,
+// cosine-weighted about the vertical. Off a facet the weight is Fresnel's
+// reflectance times the share of the facets the way on sees, near even from
+// draw to draw (and the ratio of mc_facets_visible's rational form to the
+// exact one the draw follows, within half a percent of 1). The direction
+// (zero when the reflection goes below the mean plane or the horizon, and
+// the ray ends) and what the ray carries on.
 struct McSeaOnward {
     dir: vec3<f32>,
     thr: vec3<f32>,
 };
 
 fn mc_sea_onward(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
-                 alpha2: f32, thr: vec3<f32>,
+                 alpha2: f32, thr: vec3<f32>, reflect_share: f32,
                  rng: ptr<function, vec4<u32>>) -> McSeaOnward {
     var on = McSeaOnward(vec3<f32>(0.0), thr);
-    if (mc_rand(rng) < MC_SEA_REFLECT_SHARE) {
+    if (mc_rand(rng) < reflect_share) {
         let n_out = max(dot(normal, toward), 1e-3);
-        let seen = mc_facets_visible(n_out, alpha2);
-        let facet = mc_beckmann_sample(normal, alpha2, rng);
+        let u1 = mc_rand(rng);
+        let facet = mc_beckmann_visible(normal, toward, alpha2, u1,
+                                        mc_rand(rng));
         let out_facet = dot(toward, facet);
         let onward = 2.0 * out_facet * facet - toward;
         let n_on = dot(normal, onward);
         if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
             on.thr = thr
-                * (mc_fresnel(out_facet, MC_WATER_N) * seen
-                   * mc_facets_visible(n_on, alpha2) * out_facet
-                   / (n_out * max(dot(normal, facet), 1e-4)
-                      * MC_SEA_REFLECT_SHARE));
+                * (mc_fresnel(out_facet, MC_WATER_N)
+                   * mc_facets_visible(n_out, alpha2)
+                   * mc_facets_visible(n_on, alpha2)
+                   / (mc_facets_visible_exact(n_out, alpha2)
+                      * reflect_share));
             // @domain: the reflection of a unit vector in a unit facet normal
             on.dir = normalize(onward);
         }
@@ -546,7 +663,7 @@ fn mc_sea_onward(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
                           1.0 - sqrt(max(mc_rand(rng), 0.0)),
                           MC_TWO_PI * mc_rand(rng));
         on.thr = thr * mc_sea_body(water, on.dir.z, max(toward.z, 0.0))
-               / (1.0 - MC_SEA_REFLECT_SHARE);
+               / (1.0 - reflect_share);
     }
     return on;
 }

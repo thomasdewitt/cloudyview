@@ -22,6 +22,8 @@ it (the profile alone).
 --view opening is the demo's opening view; --view under looks across the
 air under the cloud: from the box's middle, half way up to the cloud's
 base, 2 degrees down, square to the sun.
+--view downDEG (down10, down30, down85) looks at the sea from 300 m over
+the box's middle, toward the sun, DEG degrees down.
 
 The scores, per channel: the ratio of sums (witness / tracer) and the
 correlation over pixels, over the whole picture and in each kind of pixel,
@@ -65,7 +67,7 @@ from cloudyview.behold import (DEFAULT_HAZE,                       # noqa: E402
                                DEFAULT_RELATIVE_HUMIDITY)
 from cloudyview.soar.lightbake import (LUM, FieldOnDevice,         # noqa: E402
                                        LightBaker)
-from cloudyview.soar.lightmarch import LightMarcher                # noqa: E402
+from cloudyview.soar.lightmarch import STEP_VOXELS, LightMarcher  # noqa: E402
 from cloudyview.soar.pathtracer import SUN_HALF_ANGLE_DEG          # noqa: E402
 from cloudyview.soar.uniforms import (SceneState, ViewState,       # noqa: E402
                                       camera_basis, camera_world_origin)
@@ -154,8 +156,15 @@ def view_of(which, spec, sigma, bmin, bmax, width):
         position = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]),
                     0.5 * base]
         azimuth, elevation, fov = (sun["azimuth"] + 90.0) % 360.0, -2.0, 70.0
+    elif which.startswith("down"):
+        # sea_settings.py's: from 300 m over the box's middle, toward the
+        # sun, DOWN degrees down, 16 by 9.
+        size = (width, width * 9 // 16)
+        position = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]),
+                    300.0]
+        azimuth, elevation, fov = sun["azimuth"], -float(which[4:]), 60.0
     else:
-        raise SystemExit(f"--view is opening or under, not {which}")
+        raise SystemExit(f"--view is opening, under or downDEG, not {which}")
     view = ViewState(
         camera_position=position, azimuth=azimuth, elevation=elevation,
         fov=fov, output_size=size, render_size=size,
@@ -273,7 +282,8 @@ def main():
     ap.add_argument("--rounds", type=int, default=8)
     ap.add_argument("--sub", type=int, default=2)
     ap.add_argument("--view", nargs="*", default=["opening"],
-                    help="opening and/or under (the head of the file)")
+                    help="opening, under, down10, down30 and/or down85 (the head "
+                         "of the file, view_of)")
     ap.add_argument("--open", action="store_true",
                     help="take a demo that tiles as one open field")
     ap.add_argument("--sun-elevation", type=float, default=None,
@@ -297,6 +307,9 @@ def main():
     ap.add_argument("--wind", type=float, default=None,
                     help="m/s: the floor is the sea, in both")
     ap.add_argument("--march-seeds", type=int, default=0)
+    ap.add_argument("--on-step", type=float, default=None,
+                    help="the ray on from the sea's step over the camera "
+                         "ray's (LightMarcher.render's on_step_voxels)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -401,11 +414,15 @@ def main():
                   f"{np.median(rel):.4f} median, {np.quantile(rel, 0.99):.4f}"
                   f" 99%", flush=True)
         march = LightMarcher(baker, light, liquid=liquid, ice=ice)
+        on = {}
+        if args.on_step is not None:
+            on["on_step_voxels"] = args.on_step * STEP_VOXELS
         for name, view in views.items():
             tracer, tracer_se = tracers[name]
             for with_grid in ([True] if grid_m is None else [True, False]):
-                r = march.render(view, sub=args.sub, wind_speed=args.wind, **(
-                    {} if grid_m is None else {"grid": with_grid}))
+                r = march.render(view, sub=args.sub, wind_speed=args.wind,
+                                 **on, **({} if grid_m is None
+                                          else {"grid": with_grid}))
                 wit = r.radiance.astype(np.float64)
                 tag = f"{name}_{bake}" + ("" if with_grid else "_profile")
                 np.save(args.out / f"witness_{tag}.npy", r.radiance)
@@ -430,7 +447,7 @@ def main():
                         == runs[0]:
                     lum = [wit @ LUM] + [
                         march.render(view, sub=args.sub, seed=k + 1,
-                                     wind_speed=args.wind, **(
+                                     wind_speed=args.wind, **on, **(
                                          {} if grid_m is None
                                          else {"grid": True})).radiance
                         @ LUM for k in range(args.march_seeds)]
