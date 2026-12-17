@@ -77,10 +77,25 @@ KINDS = ("cloud", "thin", "clear sky", "floor", "floor in shade",
          "floor in sun")
 
 
-def load(demo: str, demo_src: Path):
+def even_levels(a, zc, lo, hi, dz):
+    """`a` on levels centred at zc, linear in z onto even levels of side
+    about dz over [lo, hi]."""
+    n = int(round((hi - lo) / dz))
+    znew = lo + (np.arange(n) + 0.5) * (hi - lo) / n
+    i = np.clip(np.searchsorted(zc, znew) - 1, 0, len(zc) - 2)
+    w = np.clip((znew - zc[i]) / (zc[i + 1] - zc[i]), 0.0, 1.0)
+    w = w.astype(np.float32)
+    out = np.empty(a.shape[:2] + (n,), np.float32)
+    for xs in _x_slabs(out.shape):
+        out[xs] = a[xs][..., i] * (1 - w) + a[xs][..., i + 1] * w
+    return out
+
+
+def load(demo: str, demo_src: Path, even: bool = False):
     """The demo's extinction on its own (even) levels, the ice's share of it
     (None where there is no ice), its box, whether it tiles, its entry in
-    prebake_demos and its smallest voxel side."""
+    prebake_demos and its smallest voxel side. With `even`, a demo on uneven
+    levels is taken linearly onto even ones of its finest spacing."""
     import prebake_demos as pb
     spec = next(s for s in pb.DEMOS if s["id"] == demo)
     if spec.get("src") is None:
@@ -95,7 +110,8 @@ def load(demo: str, demo_src: Path):
         raise RuntimeError(f"the extinction has {sigma.shape[2]} levels and "
                            f"the field {band.size} inside its box")
     dz = np.diff(z[band])
-    if dz.max() > dz.min() * (1 + 1e-4):
+    uneven = dz.max() > dz.min() * (1 + 1e-4)
+    if uneven and not even:
         raise SystemExit(f"{demo}'s levels are uneven ({dz.min():.1f} to "
                          f"{dz.max():.1f} m): score only even-level demos")
     share = None
@@ -112,6 +128,13 @@ def load(demo: str, demo_src: Path):
             share = None
     bmin = [float(v) for v in level.bmin]
     bmax = [float(v) for v in level.bmax]
+    if uneven:
+        zc = z[band]
+        sigma = even_levels(sigma, zc, bmin[2], bmax[2], dz.min())
+        if share is not None:
+            share = even_levels(share, zc, bmin[2], bmax[2], dz.min())
+        print(f"{demo}: uneven levels ({dz.min():.1f} to {dz.max():.1f} m) "
+              f"taken onto {sigma.shape[2]} even ones", flush=True)
     return sigma, share, bmin, bmax, periodic, spec, float(min(level.dx))
 
 
@@ -269,6 +292,8 @@ def main():
     ap.add_argument("--tracer", type=Path, default=None,
                     help="an earlier run's directory: its tracer_VIEW.npz")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--even", action="store_true",
+                    help="take a demo on uneven levels onto even ones")
     ap.add_argument("--wind", type=float, default=None,
                     help="m/s: the floor is the sea, in both")
     ap.add_argument("--march-seeds", type=int, default=0)
@@ -276,7 +301,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
 
     sigma, share, bmin, bmax, periodic, spec, step = load(
-        args.demo, args.main / "data" / "demos")
+        args.demo, args.main / "data" / "demos", even=args.even)
     periodic = periodic and not args.open
     if args.sun_elevation is not None:
         spec = dict(spec, sun=dict(spec["sun"],
