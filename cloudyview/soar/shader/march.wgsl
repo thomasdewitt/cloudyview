@@ -372,11 +372,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 }
             }
             was_in_nest = level.in_nest;
-            // THE A/B BRANCH: under the fitted lighting the camera ray's
-            // extinction is the similarity-scaled one. Off, the factor is
-            // exactly 1.
-            let fitted = fit.flags.x > 0.5;
-            let sigma = level.sigma * select(1.0, fit.params.y, fitted);
+            let sigma = level.sigma;
 
             // Distance LOD: the step is at least t * u.view_lod_tan, a fixed
             // angle, so distant cloud is marched at angular and not metric
@@ -474,44 +470,6 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 tau_sun = light_march_tau(p, sun_shadow, t * u.light_lod_tan,
                                           step_shadow_jitter);
             }
-            // THE A/B BRANCH: the fitted lighting, in place of every term
-            // from here to the surface bounce.
-            if (fitted) {
-                var light: vec2<f32>;
-                if (fit.flags.x > 1.5) {
-                    // The offline cache, and the direct beam from this
-                    // march's own optical depth toward the sun.
-                    let c = (wrap_to_domain(p) - u.bmin) / (u.bmax - u.bmin)
-                          * fit.mc.xyz;
-                    var stored: vec2<f32>;
-                    if (PERIODIC_DOMAIN) {
-                        stored = textureSampleLevel(
-                            fit_mc, vol_wrap_samp,
-                            vec3<f32>(c.z, c.y, c.x), 0.0).rg;
-                    } else {
-                        stored = textureSampleLevel(
-                            fit_mc, vol_samp,
-                            vec3<f32>(c.z, c.y, c.x), 0.0).rg;
-                    }
-                    light = vec2<f32>(exp(-tau_sun) + stored.x, stored.y);
-                } else {
-                    // The device cache's fitted illumination, and the
-                    // direct beam likewise.
-                    let lit = sample_light_fit(p);
-                    light = vec2<f32>(exp(-tau_sun) + lit.x,
-                                      lit.y * fit.params.z);
-                }
-                let sky_tint = u.ambient_tint
-                    * (dot(u.cloud_sun, LUMA_WEIGHTS)
-                       / max(dot(u.ambient_tint, LUMA_WEIGHTS), 1e-6));
-                let emitted = fit.params.x * ISO_PHASE
-                    * (fit.flags.y * light.x * u.cloud_sun
-                       + fit.flags.z * light.y * sky_tint);
-                col = col + ice_recolor(
-                    transmittance * (1.0 - exp(-d_tau)) * air_t * emitted,
-                    phase_tint, ice_on);
-            }
-            if (!fitted) {
             let light_transfer_split_strength = u.light_split;
             // The deep-shadow gate, in log tau (see DEEP_SHADOW_TAU_START).
             // It is computed whatever the strengths of the deep-shadow terms
@@ -839,7 +797,6 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                     transmittance * d_tau * bounce * air_t * BOUNCE_TINT,
                     phase_tint, ice_on);
             }
-            }   // THE A/B BRANCH: end of `if (!fitted)`
 
             // This step's attenuation, computed once for the in-scatter and
             // for the transmittance update.
@@ -942,19 +899,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
         } else if (ice_on) {
             sky = alien_sky(dir, sun, u.sky_disc);
         } else {
-            // THE A/B BRANCH: under the illumination lightings the cloud
-            // along the ray was thinned to view_scale of itself, which is
-            // right for light that has been scattered about and wrong for
-            // the sun's own disc: that is dimmed by the whole optical
-            // depth, the thinned transmittance to the power 1 / view_scale.
-            var disc = u.sky_disc;
-            if (fit.flags.x > 0.5) {
-                // @domain: a transmittance above TRANSMITTANCE_CUTOFF, positive
-                disc = disc * pow(transmittance, 1.0 / fit.params.y - 1.0);
-            }
             sky = sky_radiance(
                 dir, sun,
-                u.sky_horizon, u.sky_bloom, disc
+                u.sky_horizon, u.sky_bloom, u.sky_disc
             );
         }
         col = col + transmittance * sky;

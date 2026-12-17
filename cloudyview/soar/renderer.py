@@ -15,10 +15,7 @@ transpose.
 from __future__ import annotations
 
 import dataclasses
-import json
 import math
-import os
-from pathlib import Path
 import time
 from typing import Optional, Tuple
 
@@ -46,14 +43,7 @@ INITIAL_BAND_PIXELS = 65536
 # sample: its round-off is ~0.03 8-bit levels, unbiased, and it averages away.
 SAMPLE_FORMAT = "rgba16float"
 # The baked light cache: optical depth to the sun and optical depth overhead.
-LIGHT_CACHE_FORMAT = "rgba16float"   # THE A/B BRANCH: was rg16float
-# THE A/B BRANCH: the illumination's uniform block (uniforms.wgsl's
-# FitLighting): three rows of four floats, twelve rays, the network's 129
-# rows. The tiers' rays and weights are tiers_fit.py's.
-FIT_TABLE_PATH = Path(__file__).parent / "shader" / "fit_tiers.json"
-FIT_NBYTES = (3 + 12 + 129) * 16
-# The gain on the fitted light (web/soar/renderer.js has the same number).
-FIT_GAIN = 0.29
+LIGHT_CACHE_FORMAT = "rg16float"
 # The running mean. It is a feedback loop: this pass's output is the next
 # pass's input, so its round-off does not average away, it accumulates. In
 # half precision the mean drifts darker with the number of passes (~10 8-bit
@@ -184,23 +174,6 @@ class SoarRenderer:
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self._accum_buf = device.create_buffer(
             size=16, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        # THE A/B BRANCH: the fitted lighting, off until set_fit() says.
-        self._fit_buf = device.create_buffer(
-            size=FIT_NBYTES,
-            usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self._fit_mc_dummy = self._dummy_volume()
-        self._fit_table = json.loads(FIT_TABLE_PATH.read_text())
-        # CLOUDYVIEW_FIT="mode,sun,sky,tier[,gain]" sets it for everything
-        # this process renders, witness and the bakers too: mode 0 the
-        # tuned lighting, 1 the baked illumination of tier 1, 2 or 3.
-        env = os.environ.get("CLOUDYVIEW_FIT")
-        if env:
-            parts = env.split(",")
-            self.set_fit(mode=int(parts[0]), sun=parts[1] == "1",
-                         sky=parts[2] == "1", tier=int(parts[3]),
-                         gain=float(parts[4]) if len(parts) > 4 else FIT_GAIN)
-        else:
-            self.set_fit(mode=0)
 
         self._vol_sampler = device.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
@@ -394,9 +367,6 @@ class SoarRenderer:
              "sampler": {"type": "filtering"}},
             {"binding": 7, "visibility": vis, "texture": tex3d},
             {"binding": 8, "visibility": vis, "texture": tex3d},
-            {"binding": 9, "visibility": vis,
-             "buffer": {"type": "uniform"}},
-            {"binding": 10, "visibility": vis, "texture": tex3d},
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
@@ -638,29 +608,8 @@ class SoarRenderer:
                 {"binding": 6, "resource": self._vol_wrap_sampler},
                 {"binding": 7, "resource": self._light_tau_tex.create_view()},
                 {"binding": 8, "resource": self._ice_frac_tex.create_view()},
-                {"binding": 9, "resource": {"buffer": self._fit_buf,
-                                            "offset": 0, "size": FIT_NBYTES}},
-                # The offline cache is the browser's to load; a stand-in.
-                {"binding": 10,
-                 "resource": self._fit_mc_dummy.create_view()},
             ])
         return self._bind_group
-
-    def set_fit(self, *, mode: int, sun: bool = True, sky: bool = True,
-                tier: int = 2, gain: float = FIT_GAIN) -> None:
-        """THE A/B BRANCH: the lighting (uniforms.wgsl's FitLighting): 0 the
-        tuned one, 1 the illumination the bake fits with `tier`'s rays.
-        Call it before the first render: the light cache is baked with the
-        tier in force then."""
-        t = self._fit_table
-        chosen = t["tiers"][str(tier)]
-        block = np.zeros(FIT_NBYTES // 4, np.float32)
-        block[0:4] = (mode, sun, sky, tier)
-        block[4:8] = (gain, t["view_scale"], t["open_sky"], 0.0)
-        block[8:12] = (1.0, 1.0, 1.0, 0.0)
-        block[12:60] = np.asarray(chosen["rays"], np.float32).ravel()
-        block[60:] = chosen["net"]
-        self.device.queue.write_buffer(self._fit_buf, 0, block.tobytes())
 
     def _check_scene(self, state: SceneState) -> None:
         """The surface, periodicity and nest are compiled in at construction.

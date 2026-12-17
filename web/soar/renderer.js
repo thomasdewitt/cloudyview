@@ -223,16 +223,7 @@ fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
 
 /** The light cache's texture format: red is the optical depth to the sun,
  *  green the optical depth of the cloud overhead. */
-// THE A/B BRANCH (ab-fitted-lighting): four channels, was rg16float. Blue and
-// alpha are the optical depths straight up and straight down.
-const LIGHT_CACHE_FORMAT = "rgba16float";
-// THE A/B BRANCH: the illumination's uniform block (uniforms.wgsl's
-// FitLighting): three rows of four floats, twelve rays, the network's 129
-// rows. The gain puts the first fitted light at the tuned lighting's mean
-// cloud brightness on the congestus still (cloudyview/soar/renderer.py has
-// the same number).
-const FIT_FLOATS = (3 + 12 + 129) * 4;
-const FIT_GAIN = 0.29;
+const LIGHT_CACHE_FORMAT = "rg16float";
 /** The lighting method the bake is compiled with; see _bakePipeline. */
 const BAKE_LIGHTING = Object.freeze({ lightCache: false });
 
@@ -345,19 +336,6 @@ export class Renderer {
     // rendering offline; see beginOffline.
     this._offline = null;
 
-    // THE A/B BRANCH: the fitted lighting's block. Off, and its table empty,
-    // until init() has read the table.
-    this.fitBuf = device.createBuffer({
-      label: "soar-fit-lighting", size: FIT_FLOATS * 4,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this._fitBlock = new Float32Array(FIT_FLOATS);
-    this.fit = { mode: 1, sun: true, sky: true, tier: 2,
-                 gain: FIT_GAIN, loaded: false, offline: null };
-    this._fitTiers = null;
-    this._fitMcTex = null;
-    this._fitBlock.set([1, 1, 1, 0], 8);
-
     this.uniformBuf = device.createBuffer({
       label: "soar-uniforms",
       size: K.UNIFORM_NBYTES,
@@ -404,9 +382,6 @@ export class Renderer {
         { binding: 7, visibility: rayVis,
           texture: { sampleType: "float", viewDimension: "3d" } },
         { binding: 8, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 9, visibility: rayVis, buffer: {} },
-        { binding: 10, visibility: rayVis,
           texture: { sampleType: "float", viewDimension: "3d" } },
       ],
     });
@@ -462,8 +437,8 @@ export class Renderer {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     device.queue.writeTexture(
-      { texture: this._lightTauDummy }, new Uint16Array([0, 0, 0, 0]),
-      { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1]);
+      { texture: this._lightTauDummy }, new Uint16Array([0, 0]),
+      { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
     // Binding 8 (ice-detection mode): the scene's ice-fraction
     // volume when it has one, this zero stand-in otherwise. The mode flag is
     // packed into u.ice_mode only when a real texture is bound.
@@ -629,12 +604,6 @@ export class Renderer {
   async init() {
     this._shaderModules.push(this._module(this._shaderSpec()));
 
-    // THE A/B BRANCH: the tiers' rays and networks, beside the shader files.
-    this._fitTiers = await (await fetch(
-      new URL("./shader/fit_tiers.json", import.meta.url))).json();
-    this.fit.loaded = true;
-    this.setFit();
-
     const problems = [];
     for (const module of this._shaderModules) {
       const info = await module.getCompilationInfo?.();
@@ -706,84 +675,8 @@ export class Renderer {
             (this._lightTauTex ?? this._lightTauDummy).createView() },
         { binding: 8, resource:
             scene.iceView ?? this._iceDummy.createView() },
-        { binding: 9, resource: { buffer: this.fitBuf } },
-        { binding: 10, resource:
-            (this._fitMcTex ?? this._lightTauDummy).createView() },
       ],
     });
-  }
-
-  /**
-   * THE A/B BRANCH: the demo's offline light cache, if it has one
-   * (light_mc.json and light_mc.bin beside its volume; see
-   * benchmarking/2026-11-28-full-monte-carlo/offline_cache.py). After it,
-   * setFit({ mode: 2 }) lights the march from it.
-   */
-  async loadOfflineLight(baseUrl) {
-    const head = await fetch(`${baseUrl}/light_mc.json`);
-    if (!head.ok) return false;
-    const info = await head.json();
-    const [cx, cy, cz] = info.cells_xyz;
-    const bytes = new Uint8Array(
-      await (await fetch(`${baseUrl}/${info.file}`)).arrayBuffer());
-    if (bytes.length !== cx * cy * cz * 4) {
-      throw new Error(`${baseUrl}/${info.file} is ${bytes.length} bytes, not `
-                      + `the ${cx * cy * cz * 4} of ${cx} x ${cy} x ${cz} cells`);
-    }
-    const tex = this.device.createTexture({
-      label: "soar-offline-light", size: [cz, cy, cx], dimension: "3d",
-      format: "rg16float",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    // In slabs along x, the texture's depth: one write of the whole thing
-    // is over what a queue takes at once.
-    const slab = cz * cy * 4;
-    const step = Math.max(1, Math.floor((1 << 26) / slab));
-    for (let x0 = 0; x0 < cx; x0 += step) {
-      const n = Math.min(step, cx - x0);
-      this.device.queue.writeTexture(
-        { texture: tex, origin: [0, 0, x0] },
-        bytes.subarray(x0 * slab, (x0 + n) * slab),
-        { bytesPerRow: cz * 4, rowsPerImage: cy }, [cz, cy, n]);
-    }
-    this._fitMcTex = tex;
-    this._fitBlock.set([...info.scale_xyz, 0], 8);
-    this.fit.offline = { sun: info.sun };
-    this.refreshBindGroup();
-    this.setFit();
-    return true;
-  }
-
-  /**
-   * THE A/B BRANCH: change the lighting's switches and start the picture
-   * again: `mode` (0 the tuned lighting, 1 the illumination this device
-   * bakes, 2 the offline cache), `tier` (1, 2 or 3: the rays the bake fits
-   * with), `sun`, `sky`, `gain`. Those not named stay. A new tier starts
-   * the light cache's bake again. Returns the switches as they now are.
-   */
-  setFit(patch = {}) {
-    const tierBefore = this.fit.tier;
-    Object.assign(this.fit, patch);
-    const f = this.fit;
-    if (f.mode === 2 && !f.offline) f.mode = 1;   // no offline cache here
-    const block = this._fitBlock;
-    block.set([f.mode, f.sun ? 1 : 0, f.sky ? 1 : 0, f.tier, f.gain], 0);
-    const tiers = this._fitTiers;
-    if (tiers) {
-      block.set([tiers.view_scale, tiers.open_sky], 5);
-      // Tier 0 is no tier: the bake leaves the illumination out, which is
-      // the bake the tuned lighting had (for timing one against the other).
-      const chosen = tiers.tiers[f.tier];
-      block.fill(0, 12);
-      if (chosen) {
-        block.set(chosen.rays.flat(), 12);
-        block.set(chosen.net, 60);
-      }
-    }
-    this.device.queue.writeBuffer(this.fitBuf, 0, block);
-    if (f.tier !== tierBefore) this.invalidateLightCache();
-    this._resetAccumulation();
-    return { ...f };
   }
 
   /** Whether this scene and tier draw the city's steam live (after the
