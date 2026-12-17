@@ -89,15 +89,13 @@ def main():
         haze=args.haze, relative_humidity=args.relative_humidity,
         photons=args.photons, seed=args.seed, verbose=True)
     seconds = time.perf_counter() - t0
-    stats = light.stats["sun"]
-    if stats["cut"]:
-        raise SystemExit(f"{stats['cut']} photons were cut short: the light "
-                         "is not complete")
+    # More than CUT_SHARE_MAX of them cut short has voided the light already.
+    cut = light.stats["sun"]["cut"]
     out.mkdir(parents=True, exist_ok=True)
     block = lightfile.write_light(out / f"light-{az:g}-{el:g}.bin.gz", light,
                                   z_levels=f["z_levels"], demo=files)
-    print(f"{f['meta']['id']}: {args.photons:,} photons in {seconds:.1f} s; "
-          f"{block['bytes'] / 1e6:.1f} MB gzipped, "
+    print(f"{f['meta']['id']}: {args.photons:,} photons ({cut} cut short) in "
+          f"{seconds:.1f} s; {block['bytes'] / 1e6:.1f} MB gzipped, "
           f"{block['bytes_uncompressed'] / 1e6:.1f} MB inflated")
     print(json.dumps(block, indent=1))
 

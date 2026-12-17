@@ -113,7 +113,7 @@ async (input) => {
       airGrid: toB64(light.airGrid), airGridSe: toB64(light.airGridSe),
       airGridDims: light.airGridDims, airGridCell: light.airGridCell,
       airGridLo: light.airGridLo, margin: light.margin, air: light.air,
-      ice: light.ice, stats: light.stats,
+      ice: light.ice, phase: light.phase, stats: light.stats,
       progress: { last: progress.at(-1), total: light.photons.sun,
                   rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
       views: [],

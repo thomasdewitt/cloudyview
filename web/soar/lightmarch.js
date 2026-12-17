@@ -26,7 +26,7 @@ import { fromHalf, makeHalfWriter } from "./half.js";
 import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
-import { MU_BINS, PHI_BINS, cellGeometry, dot3 } from "./lightbake.js";
+import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3 } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
 export const PARAMS_NBYTES = 272;
@@ -367,7 +367,8 @@ export class LightMarcher {
     requireField(light, f);
     if (light.floor?.kind !== "black") {
       throw new Error(`this lighting was made over ${JSON.stringify(light.floor)}, ` +
-                      "and witness here draws a black floor");
+                      "and witness here reads only lightings made over a black " +
+                      "floor");
     }
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
@@ -376,7 +377,7 @@ export class LightMarcher {
     }
     m.geom = geom;
     const meta = phase.meta;
-    if ((meta.sha256 ?? null) !== light.phase) {
+    if (await describePhase(phase, f.iceView !== null) !== light.phase) {
       throw new Error("this phase package is not the one the lighting was made with");
     }
     if (meta.sun_half_angle_deg !== light.sunHalfAngleDeg) {

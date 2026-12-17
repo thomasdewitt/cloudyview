@@ -80,7 +80,8 @@ def test_the_constants_are_pythons():
             "WORKGROUP", "ROW", "DEFAULT_LANES", "STEPS", "MAX_ROUND_PHOTONS",
             "PACK_SHARE", "PACK_FLOOR", "UNIT_HEADROOM", "UNIT_TARGET",
             "UNIT_CEILING", "LEVEL_DZ", "LEVELS", "LEVEL_COPIES",
-            "PROFILE_PIECES", "MU_BINS", "PHI_BINS", "LEVEL_TAIL",
+            "PROFILE_PIECES", "CUT_SHARE_MAX", "MU_BINS", "PHI_BINS",
+            "LEVEL_TAIL",
             "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
             "GRID_CLEAR_MIN"]
     march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
@@ -136,6 +137,22 @@ def test_the_phase_tables_are_pythons(package, ice):
         None if crystals is None else crystals.without_peak(
             scattering.PEAK_SHARE)])
     assert base64.b64decode(got[1]) == want.tobytes()
+
+
+@pytest.mark.parametrize("ice", [False, True])
+def test_the_phase_is_named_as_python_names_it(package, ice):
+    """describePhase is lightbake.describe_phase: a lighting made by either
+    host is read by the other's march."""
+    got = run_node("""
+        const data = new Float32Array(
+          Buffer.from(INPUT.data, "base64").buffer.slice(0));
+        console.log(JSON.stringify(await LB.describePhase(
+          { meta: INPUT.meta, data }, INPUT.ice)));
+    """, {**package, "ice": ice})
+    liquid = scattering.liquid()
+    crystals = scattering.ice() if ice else None
+    assert got == lb.describe_phase(liquid, crystals,
+                                    pt.phase_buffer([liquid, crystals]))
 
 
 def test_a_missing_table_is_named(package):

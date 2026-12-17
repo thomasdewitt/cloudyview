@@ -259,6 +259,30 @@ export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
 }
 
 /** The words of the air's profile buffer before its grid. */
+/**
+ * What the cloud scatters with, as lightbake.py's describe_phase names it: a
+ * SHA-256 of the bake's tables as the GPU reads them (phaseBufferOf of
+ * liquid and, with `hasIce`, ice) and then each one's coalbedo as float64,
+ * or "none" for absent ice. A lighting carries it, and a march over another
+ * phase function refuses the lighting. Hex.
+ */
+export async function describePhase(pkg, hasIce) {
+  const tables = phaseBufferOf(pkg, ["liquid", hasIce ? "ice" : null]);
+  const coalbedo = (c) => new Uint8Array(Float64Array.from(c).buffer);
+  const parts = [new Uint8Array(tables.buffer, tables.byteOffset, tables.byteLength),
+                 coalbedo(pkg.meta.liquid_coalbedo),
+                 hasIce ? coalbedo(pkg.meta.ice_coalbedo)
+                        : new TextEncoder().encode("none")];
+  const bytes = new Uint8Array(parts.reduce((n, a) => n + a.length, 0));
+  let at = 0;
+  for (const a of parts) {
+    bytes.set(a, at);
+    at += a.length;
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export function levelWords(levels) {
   return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL);
 }
@@ -1139,7 +1163,7 @@ export class LightBaker {
         shape: [...f.shape], bmin: [...f.bmin], bmax: [...f.bmax],
         periodic: f.periodic, field: f, sunAzimuth, sunElevation,
         sunHalfAngleDeg, sunIrradiance: e,
-        phase: meta.sha256 ?? null,
+        phase: await describePhase(phase, hasIce),
         // ice_name's: the package's habit and roughness, or "custom".
         ice: !hasIce ? null
           : meta.ice ? [meta.ice.habit, meta.ice.roughness] : "custom",

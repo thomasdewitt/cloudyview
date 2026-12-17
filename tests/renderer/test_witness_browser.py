@@ -247,6 +247,7 @@ def test_the_lights_agree(both, label):
     assert tuple(b["airGridLo"]) == light.air_grid_lo
     assert b["margin"] == light.margin
     assert (b["ice"] if b["ice"] is None else tuple(b["ice"])) == light.ice
+    assert b["phase"] == light.phase
     np.testing.assert_array_equal(words(b["complete"], np.uint8),
                                   light.complete.reshape(-1))
     assert b["stats"]["units"] == light.stats["sun"]["units"]
