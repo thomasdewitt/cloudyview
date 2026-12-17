@@ -245,3 +245,92 @@ def test_light_leaving_the_box_past_the_tiles_side_is_back_in_it(device,
     np.testing.assert_array_equal(back.air_grid_se, se)
     assert (back.air_grid_cell, back.air_grid_lo) == (
         light.air_grid_cell, light.air_grid_lo)
+
+
+
+def single_scattered(rayleigh: float, height: float, mu0: float,
+                     levels: int, level_dz: float, mu_cut: float) -> np.ndarray:
+    """The scalar flux of light scattered once by molecules alone, travelling
+    at least mu_cut from level (|mu| >= mu_cut), averaged over each level,
+    per unit of the sun's irradiance: a plane-parallel exponential
+    atmosphere over a floor that takes all it gets. From a height z' the
+    light reaching z along cosine mu is k(z') exp(-tau(z') / mu0) p
+    exp(-|tau(z') - tau(z)| / mu) / mu per unit height; over the azimuth
+    Rayleigh's phase function is A + B mu^2, and the integral of
+    mu^(n-2) exp(-a / mu) over mu from mu_cut to 1 is
+    E_n(a) - mu_cut^(n-1) E_n(a / mu_cut)."""
+    from scipy import integrate, special
+    a = 3 / 8 * (1 + 0.5 * (1 - mu0 ** 2))
+    b = 3 / 8 * (1.5 * mu0 ** 2 - 0.5)
+
+    def tau(z):
+        return rayleigh * height * math.exp(-z / height)
+
+    def over_mu(n, d):
+        if d == 0.0:
+            # E_1 - E_1(d / mu_cut) -> ln(1 / mu_cut); E_3(0) = 1/2.
+            return -math.log(mu_cut) if n == 1 else 0.5 * (1 - mu_cut ** 2)
+        return special.expn(n, d) - mu_cut ** (n - 1) * special.expn(
+            n, d / mu_cut)
+
+    def phi(z):
+        tz = tau(z)
+
+        def f(zp):
+            d = abs(tau(zp) - tz)
+            beam = rayleigh * math.exp(-zp / height - tau(zp) / mu0)
+            return beam * (a * over_mu(1, d) + b * over_mu(3, d))
+        below = integrate.quad(f, 0.0, z, limit=200)[0] if z > 0 else 0.0
+        above = integrate.quad(f, z, z + 30 * height, limit=200)[0]
+        return below + above
+
+    x, w = np.polynomial.legendre.leggauss(6)
+    out = np.zeros(levels)
+    for k in range(levels):
+        zs = (k + 0.5 + 0.5 * x) * level_dz
+        out[k] = 0.5 * float(np.sum(w * [phi(z) for z in zs]))
+    return out
+
+
+@gpu
+def test_thin_air_over_long_stretches_is_single_scattering(device):
+    # Molecules alone at a thousandth of their extinction (optical depth
+    # 2e-4 overall in blue): the profile holds light scattered once, within
+    # a part in a thousand, and a photon's stretches run for tens to
+    # thousands of km. lb_profile found each piece's level and column from a
+    # point a millimetre ahead; far along a long stretch the millimetre was
+    # lost in the rounding of t or of the height, a ray coming down near
+    # level stopped on a bound, and its loop ran to its cap (65,536 pieces)
+    # and left the rest untallied: 13 stretches here, and a stratified bake
+    # 40 times slow. The cap is now counted and raises, so that loop fails
+    # here. What it lost is light within some 5 degrees of level, where in
+    # air this thin a photon's path in its level runs to thousands of km and
+    # the estimate has too heavy a tail to compare in a test. Compared: the
+    # light more than 14.5 degrees from level (the profile's direction bins
+    # with |mu| >= 0.25).
+    air = atmosphere.Air(haze_dry=0.0, relative_humidity=0.6,
+                         rayleigh=tuple(1e-3 * np.asarray(atmosphere.RAYLEIGH)))
+    sigma = np.zeros((16, 16, 8), np.float32)
+    field = field_on(device, sigma, periodic=True)
+    light = lbk.LightBaker(field).bake(
+        sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+        liquid=scattering.liquid(), air=air, photons=1 << 26, rounds=8,
+        seed=7)
+    s = light.stats["sun"]
+    assert s["violations"] == 0 and s["cut"] == 0
+    mu0 = math.sin(math.radians(SUN[1]))
+    mu_cut = 0.25
+    edges = np.linspace(-1.0, 1.0, lbk.MU_BINS + 1)
+    steep = (edges[:-1] >= mu_cut - 1e-9) | (edges[1:] <= -mu_cut + 1e-9)
+    solid = 4 * math.pi / (lbk.MU_BINS * lbk.PHI_BINS)
+    flux = light.profile_radiance[:, steep].sum(axis=(1, 2)) * solid
+    groups = [(0, 4), (4, 8), (8, 24), (24, 64), (64, 100), (100, 160)]
+    for channel in range(3):
+        want = single_scattered(air.rayleigh[channel], air.rayleigh_height,
+                                mu0, lbk.LEVELS, lbk.LEVEL_DZ, mu_cut)
+        got = flux[:, channel]
+        # Over seeds the groups scatter by some 1.5 % (the photons that
+        # scatter at all are 2e-4 of them).
+        for a, b in groups:
+            ratio = got[a:b].mean() / want[a:b].mean()
+            assert abs(ratio - 1) < 0.05, (channel, a, b, ratio)

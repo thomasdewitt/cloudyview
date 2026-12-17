@@ -85,6 +85,9 @@ UNIT_CEILING = 2.0 ** 30
 LEVEL_DZ = 250.0
 LEVELS = 160
 LEVEL_COPIES = 8
+# lightbake.wgsl LB_PROFILE_PIECES: the most pieces a stretch of air is cut
+# into for its tally; a stretch that needs more voids the bake.
+PROFILE_PIECES = 65536
 MU_BINS = 24
 PHI_BINS = 16
 LEVEL_TAIL = 9
@@ -1003,6 +1006,12 @@ class LightBaker:
                             f"{int(words[3])} tally counters wrapped in "
                             f"round {r} of the {source}'s bake (unit "
                             f"{unit:.4g}); the result is void")
+                    if words[10]:
+                        raise RuntimeError(
+                            f"{int(words[10])} stretches of air in round {r} "
+                            f"of the {source}'s bake needed more than "
+                            f"{PROFILE_PIECES} pieces for their tally "
+                            f"(lightbake.wgsl lb_profile); the result is void")
                     events += int(words[6]) + (int(words[7]) << 32)
                     violations += int(words[4])
                     cut += int(words[8])

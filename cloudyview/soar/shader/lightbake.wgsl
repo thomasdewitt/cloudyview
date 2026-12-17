@@ -263,7 +263,9 @@ struct LbStatus {
     // 0). lb_pack's count. Events taken, 64 bits in two words. Photons cut
     // short at LB_MAX_EVENTS events (reported). The largest counter of the
     // last round, as lb_fold found it (the host keeps it under a quarter of
-    // the counters' range by its choice of lb.unit). Two spares.
+    // the counters' range by its choice of lb.unit). Stretches of air whose
+    // tally needed more than LB_PROFILE_PIECES pieces (must stay 0: the host
+    // raises). A spare.
     next: atomic<u32>,
     done: atomic<u32>,
     finished: atomic<u32>,
@@ -274,7 +276,7 @@ struct LbStatus {
     events_high: atomic<u32>,
     cut: atomic<u32>,
     largest: atomic<u32>,
-    spare1: u32,
+    capped: atomic<u32>,
     spare2: u32,
 };
 
@@ -318,6 +320,9 @@ const LB_ROW: u32 = 2097152u;
 // a guard against a path that would never leave (in a tiled field, one
 // running almost level between clouds).
 const LB_MAX_EVENTS: u32 = 16777216u;
+// The most pieces one stretch of air is cut into for its tally (lb_profile):
+// past this the rest of it is not tallied, and the host raises.
+const LB_PROFILE_PIECES: u32 = 65536u;
 // Copies of the air's profile, a photon adding to copy (its number mod this),
 // and its bins of direction per level (the head of the file).
 const LB_LEVEL_COPIES: u32 = 8u;
@@ -437,25 +442,29 @@ fn lb_finish(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
 
 // --- the air ------------------------------------------------------------------------
 
-// `value` added to the air's grid at point p (nothing above the grid).
-fn lb_grid_add(p: vec3<f32>, value: vec3<f32>, rng: ptr<function, vec4<u32>>) {
-    let n = vec3<i32>(lb.grid_dims);
-    let g = vec3<i32>(floor(vec3<f32>((p.xy - lb.domain_lo) / lb.grid_cell,
-                                      (p.z - u.surface_z) / lb.level_dz)));
-    if (g.z < 0 || g.z >= n.z) {
-        return;
-    }
-    let cell = (u32(lb_wrap_index(g.x, n.x)) * lb.grid_dims.y
-                + u32(lb_wrap_index(g.y, n.y))) * lb.grid_dims.z + u32(g.z);
-    for (var c = 0u; c < 3u; c = c + 1u) {
-        let v = u32(floor(max(value[c], 0.0) * lb.grid_unit + mc_rand(rng)));
+// `value` added to the air's grid in column c (its image in the period, for
+// one past the period's side), level k.
+fn lb_grid_add(c: vec2<i32>, k: i32, value: vec3<f32>,
+               rng: ptr<function, vec4<u32>>) {
+    let n = vec2<i32>(lb.grid_dims.xy);
+    let cell = (u32(lb_wrap_index(c.x, n.x)) * lb.grid_dims.y
+                + u32(lb_wrap_index(c.y, n.y))) * lb.grid_dims.z + u32(k);
+    for (var ch = 0u; ch < 3u; ch = ch + 1u) {
+        let v = u32(floor(max(value[ch], 0.0) * lb.grid_unit + mc_rand(rng)));
         if (v != 0u) {
-            let before = atomicAdd(&lb_level[lb.grid_base + 3u * cell + c], v);
+            let before = atomicAdd(&lb_level[lb.grid_base + 3u * cell + ch], v);
             if (before + v < before) {
                 atomicAdd(&lb_status.overflow, 1u);
             }
         }
     }
+}
+
+// The index of the slab of width `size` from `lo` that x is in, along a ray
+// whose component there is d: a point on a bound is in the slab ahead.
+fn lb_slab(x: f32, lo: f32, size: f32, d: f32) -> i32 {
+    let f = (x - lo) / size;
+    return i32(select(floor(f), ceil(f) - 1.0, d < 0.0));
 }
 
 // The bin of the profile a photon travelling along d adds to (the head of
@@ -532,7 +541,12 @@ fn lb_new_ray(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
 
 // The photon's next `length` metres (from pos, `s` along its ray) added to
 // the air's profile and its grid, cut at the levels' bounds and, below the
-// grid's top, the columns', each piece with its weight at its middle.
+// grid's top, the columns', each piece with its weight at its middle. A walk
+// on the indices of the level and the column, each bound's distance taken
+// from the stretch's start: each step crosses one bound, however long the
+// stretch and however near level the ray. (A level and column found afresh
+// from the point at each step stall where the point's float spacing over
+// |d.z| is more than the step: 40 km up, a ray 6e-4 from level.)
 fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
               length: f32) {
     let d = (*ln).dir;
@@ -542,46 +556,91 @@ fn lb_profile(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>,
         return;
     }
     let bin = lb_dir_bin(d);
+    let p = (*ln).pos;
+    let z0 = p.z - u.surface_z;
     let top = lb.level_dz * f32(lb.levels);
+    if (z0 < 0.0 || (z0 >= top && d.z >= 0.0)) {
+        return;
+    }
     var t = 0.0;
-    for (var n = 0u; n < 65536u && t < length; n = n + 1u) {
-        let q = (*ln).pos + d * t;
-        // The level and column the piece is in: those just ahead.
-        let a = q + d * 1e-3;
-        let z = a.z - u.surface_z;
-        if (z < 0.0 || (z >= top && d.z >= 0.0)) {
+    if (z0 >= top) {
+        // From above the profile, down to its top.
+        t = (top - z0) / d.z;
+    }
+    let levels = i32(lb.levels);
+    let grid_levels = i32(lb.grid_dims.z);
+    var k = clamp(lb_slab(z0 + d.z * t, 0.0, lb.level_dz, d.z), 0, levels - 1);
+    // The column, found where the stretch is (or comes down) into the grid.
+    var c = vec2<i32>(0);
+    var c_found = false;
+    var n = 0u;
+    loop {
+        if (t >= length) {
             return;
         }
-        if (z >= top) {
-            // From above the profile, down to its top.
-            t = t + (top + u.surface_z - q.z) / d.z;
-            continue;
+        if (n >= LB_PROFILE_PIECES) {
+            atomicAdd(&lb_status.capped, 1u);
+            return;
         }
-        let k = floor(z / lb.level_dz);
+        n = n + 1u;
+        let in_grid = k < grid_levels;
+        if (in_grid && !c_found) {
+            let xy = p.xy + d.xy * t;
+            c = vec2<i32>(
+                lb_slab(xy.x, lb.domain_lo.x, lb.grid_cell.x, d.x),
+                lb_slab(xy.y, lb.domain_lo.y, lb.grid_cell.y, d.y));
+            c_found = true;
+        }
+        // The nearest bound ahead: 0 or 1 a column's side, 2 the level's,
+        // 3 none before the stretch's end.
         var t_next = length;
+        var cross = 3u;
         if (abs(d.z) > 1e-9) {
-            let bound = u.surface_z + lb.level_dz * select(k, k + 1.0, d.z > 0.0);
-            t_next = min(t_next, t + (bound - q.z) / d.z);
+            let bound = lb.level_dz * f32(select(k, k + 1, d.z > 0.0));
+            let tb = (bound - z0) / d.z;
+            if (tb < t_next) {
+                t_next = tb;
+                cross = 2u;
+            }
         }
-        let in_grid = k < f32(lb.grid_dims.z);
         if (in_grid) {
-            let c = floor((a.xy - lb.domain_lo) / lb.grid_cell);
             for (var axis = 0u; axis < 2u; axis = axis + 1u) {
                 if (abs(d[axis]) > 1e-9) {
                     let bound = lb.domain_lo[axis] + lb.grid_cell[axis]
-                        * select(c[axis], c[axis] + 1.0, d[axis] > 0.0);
-                    t_next = min(t_next, t + (bound - q[axis]) / d[axis]);
+                        * f32(select(c[axis], c[axis] + 1, d[axis] > 0.0));
+                    let tb = (bound - p[axis]) / d[axis];
+                    if (tb < t_next) {
+                        t_next = tb;
+                        cross = axis;
+                    }
                 }
             }
         }
-        t_next = max(t_next, t + 1e-3);
-        let piece = min(t_next, length) - t;
-        let w = lb_weight_at(ln, (*ln).s + t + 0.5 * piece, false) * piece;
-        lb_level_add((*ln).photon, 3u * (u32(k) * LB_BINS + bin), w, rng);
-        if (in_grid) {
-            lb_grid_add(q + d * (0.5 * piece), w, rng);
+        // Rounding can put a bound a hair behind t: a piece of nothing, and
+        // the index moves on.
+        let piece = max(t_next - t, 0.0);
+        if (piece > 0.0) {
+            let w = lb_weight_at(ln, (*ln).s + t + 0.5 * piece, false) * piece;
+            lb_level_add((*ln).photon, 3u * (u32(k) * LB_BINS + bin), w, rng);
+            if (in_grid) {
+                lb_grid_add(c, k, w, rng);
+            }
         }
-        t = t_next;
+        if (cross == 3u) {
+            return;
+        }
+        t = max(t, t_next);
+        if (cross == 2u) {
+            k = k + select(-1, 1, d.z > 0.0);
+            if (k < 0 || k >= levels) {
+                return;
+            }
+            if (k >= grid_levels) {
+                c_found = false;
+            }
+        } else {
+            c[cross] = c[cross] + select(-1, 1, d[cross] > 0.0);
+        }
     }
 }
 
