@@ -197,7 +197,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         sea={"wind_speed": 6.3, "fov": 57.0} if sea else None,
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
-            "air_dtau": 0.05, "air_dz": 250.0,
+            "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
             "grid": None if air == "profile" else {
                 "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
                 "dims": [23, 19, 31]}})
@@ -218,7 +218,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0},
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
-            "airDtau": 0.05, "airDz": 250.0,
+            "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,
             "grid": None if air == "profile" else {
                 "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
                 "dims": [23, 19, 31]}}}

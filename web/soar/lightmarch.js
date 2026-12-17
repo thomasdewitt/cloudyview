@@ -42,7 +42,11 @@ export const AIR_DTAU = 0.05;
 export const AIR_DZ = 250.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
-                       "through the air", "lm_ray's along the view ray"];
+                       "through the air", "lm_ray's along the view ray",
+                       "lm_up_fill's through the air above the grid"];
+// The rows of the table of the air above the air's grid (lightmarch.wgsl's
+// lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
+export const UP_ROWS = 256;
 export const BIN_POINTS = 8;
 export const J_MU_NODES = MU_BINS + 1;
 export const J_PHI_NODES = PHI_BINS + 1;
@@ -179,8 +183,11 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
  * column of a dispatch, are left for the host to set before each one.
  * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
  * `sea` is null for the black floor, or { windSpeed, fov } (m/s; degrees);
- * `air` null, or { desc, levelDz, levels, airDtau, airDz, grid }, `grid`
- * null or the air grid's { lo, cell, dims }.
+ * `air` null, or { desc, levelDz, levels, airDtau, airDz, gridTop, grid }:
+ * gridTop the top of the air's grid above the floor (m), whether or not the
+ * march reads the grid, and `grid` null or the air grid's { lo, cell, dims }.
+ * With air, `skyOn` says that lm_sky holds the table of the air above the
+ * grid's top (lm_up_fill); the browser has no other sky.
  */
 export function marchParams({
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
@@ -239,12 +246,12 @@ export function marchParams({
     ints[56] = air.levels;
     p[57] = air.airDtau;
     p[58] = air.airDz;
+    p[64] = air.gridTop;
     const grid = air.grid;
     if (grid !== null) {
       p.set(grid.lo, 60);
       p[62] = grid.cell[0] * grid.dims[0];
       p[63] = grid.cell[1] * grid.dims[1];
-      p[64] = air.levelDz * grid.dims[2];
       ints[65] = 1;
     }
   }
@@ -442,15 +449,19 @@ export class LightMarcher {
       entry(0, uni), entry(1, tex3d), entry(8, store)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
       entry(0, uni), entry(4, ro), entry(9, rw), entry(15, rw)] });
+    m.upLayout = d.createBindGroupLayout({ label: "lm_up_fill", entries: [
+      entry(0, uni), entry(11, tex3d), entry(12, samp), entry(15, rw),
+      entry(16, { storageTexture: { access: "write-only", format: "rgba16float",
+                                    viewDimension: "2d" } })] });
     const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
       label: entryPoint,
       layout: d.createPipelineLayout({
         bindGroupLayouts: [f.layouts.scene, f.layouts.empty, lay] }),
       compute: { module, entryPoint },
     });
-    [m.pipeline, m.evenPipeline, m.tauPipeline] = await Promise.all([
+    [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline] = await Promise.all([
       pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
-      pipeline("lm_tau", m.tauLayout)]);
+      pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout)]);
     m.paramsBuf = d.createBuffer({
       label: "lightmarch-params", size: PARAMS_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -482,6 +493,12 @@ export class LightMarcher {
                            [J_PHI_NODES, J_MU_NODES, 2 * levels]);
     const [gx, gy, gz] = light.airGridDims;
     m.gridTex = halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
+    // The top of the air's grid above the floor, where the table of the air
+    // above it begins (lm_up_fill).
+    m.gridTop = light.air ? light.levelDz * gz : 0.0;
+    if (light.air && m.gridTop >= light.levelDz * levels) {
+      throw new Error("the air's grid reaches the profile's top");
+    }
     m.airSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
       addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
@@ -516,8 +533,47 @@ export class LightMarcher {
     cp.end();
     d.queue.submit([enc.finish()]);
     await d.queue.onSubmittedWorkDone();
+    m.upTex = light.air ? await m._upTable() : null;
     m.group = null;
     return m;
+  }
+
+  /** The table of the air above the air's grid by direction (lm_up_fill),
+   *  which the march reads at lm_sky: (3 + J_PHI_NODES) x UP_ROWS, filled
+   *  once, as lightmarch.py's _up_table. */
+  async _upTable() {
+    const f = this.field;
+    const d = this.device;
+    const light = this.light;
+    const tex = d.createTexture({
+      label: "witness-up", size: [3 + J_PHI_NODES, UP_ROWS], dimension: "2d",
+      format: "rgba16float",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+    f.writeUniforms(light.sunAzimuth, light.sunElevation);
+    d.queue.writeBuffer(this.paramsBuf, 0, this.params([1, 1], { sub: 1 }));
+    d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
+    const enc = d.createCommandEncoder({ label: "lm_up_fill" });
+    const cp = enc.beginComputePass();
+    cp.setPipeline(this.upPipeline);
+    cp.setBindGroup(0, f.sceneGroup());
+    cp.setBindGroup(1, f.layouts.emptyGroup);
+    cp.setBindGroup(2, d.createBindGroup({ layout: this.upLayout, entries: [
+      { binding: 0, resource: { buffer: this.paramsBuf } },
+      { binding: 11, resource: this.airTex.createView() },
+      { binding: 12, resource: this.airSampler },
+      { binding: 15, resource: { buffer: this.cappedBuf } },
+      { binding: 16, resource: tex.createView() }] }));
+    cp.dispatchWorkgroups(Math.ceil(UP_ROWS * J_PHI_NODES / 64));
+    cp.end();
+    d.queue.submit([enc.finish()]);
+    await this._checkCapped("the table of the air above the grid");
+    return tex;
+  }
+
+  /** What lm_sky holds: the table of the air above the grid with air, else
+   *  nothing (the browser has no other sky). */
+  _skyView() {
+    return (this.upTex ?? this.field.dummy2d).createView();
   }
 
   /**
@@ -528,7 +584,7 @@ export class LightMarcher {
                  through = "thinned", sunDisc = true, directTau = false,
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
-                 grid = true, windSpeed = null, fov = null } = {}) {
+                 grid = true, up = true, windSpeed = null, fov = null } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -552,7 +608,7 @@ export class LightMarcher {
     let air = null;
     if (light.air) {
       air = { desc: light.air, levelDz: light.levelDz, levels: light.levels,
-              airDtau, airDz, grid: null };
+              airDtau, airDz, gridTop: this.gridTop, grid: null };
       if (grid) {
         air.grid = { lo: light.airGridLo, cell: light.airGridCell,
                      dims: light.airGridDims };
@@ -568,7 +624,9 @@ export class LightMarcher {
                            cellSize: b.cellSize, cellVoxels: b.cellVoxels,
                            zLevels: f.zLevels }),
       sunIrradiance: light.sunIrradiance,
-      sunHalfAngleDeg: light.sunHalfAngleDeg, skyOn: false,
+      // With air the air above the grid's top is read from its table
+      // (lm_up_fill) unless `up` is false, when it is marched.
+      sunHalfAngleDeg: light.sunHalfAngleDeg, skyOn: Boolean(light.air) && up,
       liquidCoalbedo: this.meta.liquid_coalbedo,
       liquidAsymmetry: this.meta.liquid_asymmetry,
       iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
@@ -700,7 +758,7 @@ export class LightMarcher {
       { binding: 2, resource: this.fluxSampler },
       { binding: 3, resource: { buffer: this.phaseBuf } },
       { binding: 4, resource: { buffer: this.majorantBuf } },
-      { binding: 5, resource: this.field.dummy2d.createView() },
+      { binding: 5, resource: this._skyView() },
       { binding: 6, resource: this.skySampler },
       { binding: 7, resource: { buffer: out } },
       { binding: 10, resource: { buffer: this.profileBuf } },
@@ -876,7 +934,7 @@ export class LightMarcher {
         { binding: 2, resource: this.fluxSampler },
         { binding: 3, resource: { buffer: this.phaseBuf } },
         { binding: 4, resource: { buffer: this.majorantBuf } },
-        { binding: 5, resource: this.field.dummy2d.createView() },
+        { binding: 5, resource: this._skyView() },
         { binding: 6, resource: this.skySampler },
         { binding: 10, resource: { buffer: this.profileBuf } },
         { binding: 11, resource: this.airTex.createView() },
@@ -904,6 +962,7 @@ export class LightMarcher {
     retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf,
                              this.fluxTex, this.profileBuf, this.airTex,
                              this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
+                             ...(this.upTex ? [this.upTex] : []),
                              ...(this.ownsMajorants ? [this.majorantBuf] : []));
   }
 }

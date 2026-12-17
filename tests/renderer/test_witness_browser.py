@@ -77,6 +77,10 @@ def cases():
         browser={},
         views=[dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2)),
+               # The same view with the air above the grid marched, not read
+               # from its table (lm_up_fill).
+               dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
+                    size=(48, 32), march=dict(seed=2, up=False)),
                dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
                     size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
     # The same field lit over the sea, whose light reaches the cloud and the
