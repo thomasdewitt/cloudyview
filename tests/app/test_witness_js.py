@@ -157,6 +157,104 @@ def test_the_package_carries_the_asymmetry(package):
     assert meta["ice_asymmetry"] == scattering.ice().asymmetry.tolist()
 
 
+AIR_DESC = lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.85))
+
+
+@pytest.mark.parametrize("ice", [False, True])
+@pytest.mark.parametrize("air", [None, "profile", "grid"])
+@pytest.mark.parametrize("sea", [False, True])
+def test_the_march_parameters_are_pythons(ice, air, sea):
+    """marchParams against lightmarch.march_params, word for word, on the
+    same plain numbers (odd ones, so that no word is right by accident)."""
+    args = dict(
+        size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
+        cell_size=[61.7, 59.3, 47.1], cell_voxels=8, tau_divisor=2,
+        step_voxel=23.3, step_voxels=0.7, near_voxels=13.0, tau_steps=98765,
+        sun_irradiance=[1588.0, 1859.0, 1891.0], sun_half_angle_deg=0.2665,
+        sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
+        liquid_asymmetry=[0.86, 0.857, 0.853],
+        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None,
+        ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
+        through=2, sun_disc=False, direct_tau=True, beam_thinned=False,
+        even_gain=0.93, first_gain=1.07,
+        sea={"wind_speed": 6.3, "fov": 57.0} if sea else None,
+        air=None if air is None else {
+            "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
+            "air_dtau": 0.05, "air_dz": 250.0,
+            "grid": None if air == "profile" else {
+                "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
+                "dims": [23, 19, 31]}})
+    want = lm.march_params(**args)
+    js = {
+        "size": args["size"], "sub": 3, "seed": 12345,
+        "cellDims": args["cell_dims"], "cellSize": args["cell_size"],
+        "cellVoxels": 8, "tauDivisor": 2, "stepVoxel": 23.3,
+        "stepVoxels": 0.7, "nearVoxels": 13.0, "tauSteps": 98765,
+        "sunIrradiance": args["sun_irradiance"], "sunHalfAngleDeg": 0.2665,
+        "skyOn": True, "liquidCoalbedo": args["liquid_coalbedo"],
+        "liquidAsymmetry": args["liquid_asymmetry"],
+        "iceCoalbedo": args["ice_coalbedo"],
+        "iceAsymmetry": args["ice_asymmetry"], "hasIce": ice, "through": 2,
+        "sunDisc": False, "directTau": True, "beamThinned": False,
+        "evenGain": 0.93, "firstGain": 1.07,
+        "peakShare": scattering.PEAK_SHARE,
+        "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0},
+        "air": None if air is None else {
+            "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
+            "airDtau": 0.05, "airDz": 250.0,
+            "grid": None if air == "profile" else {
+                "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
+                "dims": [23, 19, 31]}}}
+    got = run_node("""
+        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)) }));
+    """, js)
+    np.testing.assert_array_equal(unb64(got["p"], np.uint32),
+                                  want.view(np.uint32))
+
+
+@pytest.mark.parametrize("ice", [False, True])
+def test_the_bake_parameters_are_pythons(ice):
+    """bakeParams and roundParams against lightbake.bake_params and
+    round_params, word for word."""
+    air = {"desc": AIR_DESC, "margin": 4321.5, "period": [25600.0, 12800.0],
+           "domain_lo": [-500.25, 250.75], "level_dz": 125.0, "levels": 97,
+           "grid_cell": [312.5, 287.5], "grid_dims": [23, 19, 31]}
+    base = lb.bake_params(
+        cell_dims=[17, 13, 9], cell_size=[61.7, 59.3, 47.1], cells=1989,
+        cell_voxels=8, sun_irradiance=[1588.0, 1859.0, 1891.0],
+        liquid_coalbedo=[1e-4, 3e-4, 7e-4],
+        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None, has_ice=ice,
+        seed=4242, band0_only=False, weight_roulette=0.125,
+        sun_half_angle_deg=0.2665, sky_area=6.5536e8, sun_area=7.1e8,
+        air=air)
+    rounds = {k: lb.round_params(base, source=k, per_round=1 << 20,
+                                 first=3 << 20, unit=3.5e-6,
+                                 level_unit=1.25e-7, grid_unit=6.0e-8)
+              for k in lb.SOURCES}
+    got = run_node("""
+        const p = LB.bakeParams(INPUT.bake);
+        const rounds = INPUT.sources.map((source) => out(LB.roundParams(
+          p.slice(), { source, ...INPUT.round })));
+        console.log(JSON.stringify({ rounds }));
+    """, {"bake": {
+        "cellDims": [17, 13, 9], "cellSize": [61.7, 59.3, 47.1],
+        "cells": 1989, "cellVoxels": 8,
+        "sunIrradiance": [1588.0, 1859.0, 1891.0],
+        "liquidCoalbedo": [1e-4, 3e-4, 7e-4],
+        "iceCoalbedo": [2e-4, 5e-4, 9e-4] if ice else None, "hasIce": ice,
+        "seed": 4242, "weightRoulette": 0.125, "sunHalfAngleDeg": 0.2665,
+        "skyArea": 6.5536e8, "sunArea": 7.1e8, "air": AIR_DESC,
+        "margin": 4321.5, "period": [25600.0, 12800.0],
+        "domainLo": [-500.25, 250.75], "levelDz": 125.0, "levels": 97,
+        "gridCell": [312.5, 287.5], "gridDims": [23, 19, 31]},
+        "sources": list(range(len(lb.SOURCES))),
+        "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
+                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8}})
+    for k, words in zip(lb.SOURCES, got["rounds"]):
+        np.testing.assert_array_equal(unb64(words, np.uint32),
+                                      rounds[k].view(np.uint32), err_msg=k)
+
+
 @pytest.mark.parametrize("haze_dry, rh", [(5e-5, 0.8), (0.0, 0.0),
                                           (3e-5, 0.97)])
 def test_the_air_is_pythons(haze_dry, rh):

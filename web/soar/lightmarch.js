@@ -25,7 +25,7 @@ import { specializeShader } from "./shader.js";
 import { fromHalf, makeHalfWriter } from "./half.js";
 import { thinnest } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
-import { BUDGET_S, LUM, phaseBufferOf } from "./pathtracer.js";
+import { BUDGET_S, COX_MUNK, LUM, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, dot3 } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
@@ -43,10 +43,13 @@ export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
 export const BIN_POINTS = 8;
 export const J_MU_NODES = MU_BINS + 1;
 export const J_PHI_NODES = PHI_BINS + 1;
-// The format of the grid of the optical depth toward the sun, as lm_tau
-// writes it (lightmarch.wgsl lm_tau_out): the one place this host says it.
-export const TAU_FORMAT = "rgba16float";
-const TAU_TEXEL_BYTES = 8;
+// The grid of the optical depth toward the sun: the texture the march binds
+// as light_tau, which lm_tau fills a slab at a time through a buffer of
+// packed halves (lightmarch.wgsl lm_tau_out), and the most that buffer may
+// hold (bytes).
+export const TAU_FORMAT = "r16float";
+const TAU_TEXEL_BYTES = 2;
+export const TAU_SLAB_BYTES = 64 << 20;
 const THROUGH = ["thinned", "scaled", "exact"];
 
 /** CPython's math.radians: the degrees times one constant, rounded once. */
@@ -167,17 +170,21 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
 }
 
 /**
- * LmParams (the head of shader/lightmarch.wgsl), the twin of
- * LightMarcher._params: every argument a plain number or array.
+ * LmParams (the head of shader/lightmarch.wgsl), the twin of lightmarch.py's
+ * march_params, argument for argument (camelCase): every one a plain number
+ * or array. ints[2] and ints[67], the first row (or plane) and the first
+ * column of a dispatch, are left for the host to set before each one.
+ * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
+ * `sea` is null for the black floor, or { windSpeed, fov } (m/s; degrees);
+ * `air` null, or { desc, levelDz, levels, airDtau, airDz, grid }, `grid`
+ * null or the air grid's { lo, cell, dims }.
  */
 export function marchParams({
-  size, sub, cellDims, seed, cellSize, stepM, sunIrradiance, fluxScale,
-  liquidCoalbedo, hasIce, iceCoalbedo, liquidG, iceG, through = 0,
-  sunDisc = true, skyOn = false, sunHalfAngleDeg, evenGain = 1.0,
-  firstGain = 1.0, directTau = false, beamThinned = true, peakShare,
-  tauPerCell, cellVoxels, nearM, tauStepsCap, air, levelDz, levels,
-  airDtau = AIR_DTAU, airDz = AIR_DZ, grid = true, gridLo, gridCell,
-  gridDims,
+  size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
+  stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
+  liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
+  sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
+  air = null,
 }) {
   const p = new Float32Array(PARAMS_NBYTES / 4);
   const ints = new Uint32Array(p.buffer);
@@ -186,17 +193,17 @@ export function marchParams({
   ints.set(cellDims, 4);
   ints[7] = seed;
   p.set(cellSize, 8);
-  p[11] = stepM;
+  p[11] = stepVoxels * stepVoxel;
   p.set(sunIrradiance, 12);
-  p[15] = fluxScale;
+  p[15] = dot3(sunIrradiance, LUM);
   p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
   ints[19] = hasIce ? 1 : 0;
-  if (iceCoalbedo) {
+  if (iceCoalbedo !== null) {
     p.set(Array.from(iceCoalbedo, (c) => 1.0 - c), 20);
-    p.set(iceG, 28);
+    p.set(iceAsymmetry, 28);
   }
   ints[23] = through;
-  p.set(liquidG, 24);
+  p.set(liquidAsymmetry, 24);
   ints[27] = sunDisc ? 1 : 0;
   ints[31] = skyOn ? 1 : 0;
   p[32] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
@@ -206,27 +213,35 @@ export function marchParams({
   ints[36] = directTau ? 1 : 0;
   ints[37] = beamThinned ? 1 : 0;
   p[38] = peakShare;
-  ints[39] = tauPerCell;
+  ints[39] = Math.floor(cellVoxels / tauDivisor);
   ints[66] = cellVoxels;
-  p[40] = nearM;
-  ints[41] = tauStepsCap;
-  if (air) {
-    p.set(air.rayleigh, 44);
-    p[47] = air.rayleigh_height;
-    p.set(air.haze_albedo, 48);
-    p[51] = air.haze;
-    p[52] = air.haze_height;
-    p[53] = air.haze_g;
+  p[40] = nearVoxels * stepVoxel;
+  ints[41] = tauSteps;
+  if (sea !== null) {
+    // The sea, as the path tracer takes it (pathtracer.js pathParams).
+    p[42] = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
+    p[43] = 2.0 * Math.tan(0.5 * radians(sea.fov)) / size[0];
+    ints[59] = 1;
+  }
+  if (air !== null) {
+    const desc = air.desc;
+    p.set(desc.rayleigh, 44);
+    p[47] = desc.rayleigh_height;
+    p.set(desc.haze_albedo, 48);
+    p[51] = desc.haze;
+    p[52] = desc.haze_height;
+    p[53] = desc.haze_g;
     ints[54] = 1;
-    p[55] = levelDz;
-    ints[56] = levels;
-    p[57] = airDtau;
-    p[58] = airDz;
-    if (grid) {
-      p.set(gridLo, 60);
-      p[62] = gridCell[0] * gridDims[0];
-      p[63] = gridCell[1] * gridDims[1];
-      p[64] = levelDz * gridDims[2];
+    p[55] = air.levelDz;
+    ints[56] = air.levels;
+    p[57] = air.airDtau;
+    p[58] = air.airDz;
+    const grid = air.grid;
+    if (grid !== null) {
+      p.set(grid.lo, 60);
+      p[62] = grid.cell[0] * grid.dims[0];
+      p[63] = grid.cell[1] * grid.dims[1];
+      p[64] = air.levelDz * grid.dims[2];
       ints[65] = 1;
     }
   }
@@ -402,8 +417,6 @@ export class LightMarcher {
     const samp = { sampler: { type: "filtering" } };
     const store = { storageTexture: { access: "write-only", format: "rgba16float",
                                       viewDimension: "3d" } };
-    const tauStore = { storageTexture: { access: "write-only", format: TAU_FORMAT,
-                                         viewDimension: "3d" } };
     m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
       entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, ro),
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
@@ -412,7 +425,7 @@ export class LightMarcher {
     m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
       entry(0, uni), entry(1, tex3d), entry(8, store)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
-      entry(0, uni), entry(4, ro), entry(9, tauStore), entry(15, rw)] });
+      entry(0, uni), entry(4, ro), entry(9, rw), entry(15, rw)] });
     const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
       label: entryPoint,
       layout: d.createPipelineLayout({
@@ -506,46 +519,61 @@ export class LightMarcher {
       throw new Error(`through is one of ${THROUGH.join(", ")}; got ${through}`);
     }
     const b = this.geom;
+    let air = null;
+    if (light.air) {
+      air = { desc: light.air, levelDz: light.levelDz, levels: light.levels,
+              airDtau, airDz, grid: null };
+      if (grid) {
+        air.grid = { lo: light.airGridLo, cell: light.airGridCell,
+                     dims: light.airGridDims };
+      }
+    }
     return marchParams({
-      size, sub, cellDims: b.cellDims, seed, cellSize: b.cellSize,
-      stepM: stepVoxels * f.stepVoxel, sunIrradiance: light.sunIrradiance,
-      fluxScale: this.fluxScale, liquidCoalbedo: this.meta.liquid_coalbedo,
-      hasIce: this.hasIce,
+      size, sub, seed, cellDims: b.cellDims, cellSize: b.cellSize,
+      cellVoxels: b.cellVoxels, tauDivisor: this.tauDivisor,
+      stepVoxel: f.stepVoxel, stepVoxels, nearVoxels,
+      tauSteps: tauSteps({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
+                           sunElevation: light.sunElevation,
+                           stepVoxel: f.stepVoxel, stepVoxels,
+                           cellSize: b.cellSize, cellVoxels: b.cellVoxels,
+                           zLevels: f.zLevels }),
+      sunIrradiance: light.sunIrradiance,
+      sunHalfAngleDeg: light.sunHalfAngleDeg, skyOn: false,
+      liquidCoalbedo: this.meta.liquid_coalbedo,
+      liquidAsymmetry: this.meta.liquid_asymmetry,
       iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
-      liquidG: this.meta.liquid_asymmetry,
-      iceG: this.hasIce ? this.meta.ice_asymmetry : null,
-      through: THROUGH.indexOf(through), sunDisc, skyOn: false,
-      sunHalfAngleDeg: light.sunHalfAngleDeg, evenGain, firstGain, directTau,
-      beamThinned, peakShare: this.meta.peak_share,
-      tauPerCell: b.cellVoxels / this.tauDivisor, cellVoxels: b.cellVoxels,
-      nearM: nearVoxels * f.stepVoxel,
-      tauStepsCap: tauSteps({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
-                              sunElevation: light.sunElevation,
-                              stepVoxel: f.stepVoxel, stepVoxels,
-                              cellSize: b.cellSize, cellVoxels: b.cellVoxels,
-                              zLevels: f.zLevels }),
-      air: light.air, levelDz: light.levelDz, levels: light.levels,
-      airDtau, airDz, grid, gridLo: light.airGridLo, gridCell: light.airGridCell,
-      gridDims: light.airGridDims,
+      iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
+      hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
+      directTau, beamThinned, evenGain, firstGain,
+      peakShare: this.meta.peak_share, sea: null, air,
     });
   }
 
   /** The grid of the optical depth toward the sun's centre (lm_tau), a
-   *  texel every tauDivisor voxels, in planes along x sized to the budget. */
+   *  texel every tauDivisor voxels, as the r16float texture the march binds
+   *  as light_tau. lm_tau writes a slab of field-x planes at a time into a
+   *  buffer in half precision, each copied on into the texture (core WebGPU
+   *  cannot store r16float from a compute shader); the slabs are sized to
+   *  the budget. */
   async _sunTau(budgetS = BUDGET_S) {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / this.tauDivisor));
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING |
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST |
              GPUTextureUsage.COPY_SRC });
+    const pitch = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;   // as lm_tau
+    const slab = Math.max(1, Math.min(cx, Math.floor(TAU_SLAB_BYTES / (pitch * cy))));
+    const stage = d.createBuffer({
+      label: "witness-tau-slab", size: slab * pitch * cy,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
     const scene = f.sceneGroup();
     const group = d.createBindGroup({ layout: this.tauLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
       { binding: 4, resource: { buffer: this.majorantBuf } },
-      { binding: 9, resource: tex.createView() },
+      { binding: 9, resource: { buffer: stage } },
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
     const p = this.params([1, 1], { sub: 1 });
     const ints = new Uint32Array(p.buffer);
@@ -554,7 +582,7 @@ export class LightMarcher {
     let x0 = 0;
     const t0 = performance.now();
     while (x0 < cx) {
-      const n = Math.min(planes, cx - x0);
+      const n = Math.min(planes, slab, cx - x0);
       ints[2] = x0;
       d.queue.writeBuffer(this.paramsBuf, 0, p);
       const t1 = performance.now();
@@ -564,8 +592,10 @@ export class LightMarcher {
       cp.setBindGroup(0, scene);
       cp.setBindGroup(1, f.layouts.emptyGroup);
       cp.setBindGroup(2, group);
-      cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), n);
+      cp.dispatchWorkgroups(Math.ceil(cz / 16), Math.ceil(cy / 8), n);
       cp.end();
+      enc.copyBufferToTexture({ buffer: stage, bytesPerRow: pitch, rowsPerImage: cy },
+                              { texture: tex, origin: [0, 0, x0] }, [cz, cy, n]);
       d.queue.submit([enc.finish()]);
       await d.queue.onSubmittedWorkDone();
       const took = (performance.now() - t1) / 1000;
@@ -573,6 +603,7 @@ export class LightMarcher {
       planes = Math.floor(Math.min(Math.max(n * budgetS / Math.max(took, 1e-4), 1), 1024));
     }
     this.tauSeconds = (performance.now() - t0) / 1000;
+    retireAfterSubmittedWork(d, stage);
     await this._checkCapped("the grid of the optical depth toward the sun");
     return tex;
   }
@@ -680,27 +711,43 @@ export class LightMarcher {
     const ints = new Uint32Array(params.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     const t0 = performance.now();
+    // Tiles of rows x cols, multiples of 8 (the workgroup) sized to the
+    // budget: whole rows while 8 of them fit it, else columns of 8 rows (a
+    // dispatch too long to yield loses the device), as LightMarcher.render.
     let rows = 8;
+    let cols = w;
     let y0 = 0;
     while (y0 < h) {
       const n = Math.min(rows, h - y0);
-      ints[2] = y0;
-      d.queue.writeBuffer(this.paramsBuf, 0, params);
-      const t1 = performance.now();
-      const enc = d.createCommandEncoder({ label: "lm_pixel" });
-      const cp = enc.beginComputePass();
-      cp.setPipeline(this.pipeline);
-      cp.setBindGroup(0, scene);
-      cp.setBindGroup(1, this.field.layouts.emptyGroup);
-      cp.setBindGroup(2, group);
-      cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(n / 8), 1);
-      cp.end();
-      d.queue.submit([enc.finish()]);
-      await d.queue.onSubmittedWorkDone();
-      const took = (performance.now() - t1) / 1000;
+      let x0 = 0;
+      while (x0 < w) {
+        const c = Math.min(cols, w - x0);
+        ints[2] = y0;
+        ints[67] = x0;
+        d.queue.writeBuffer(this.paramsBuf, 0, params);
+        const t1 = performance.now();
+        const enc = d.createCommandEncoder({ label: "lm_pixel" });
+        const cp = enc.beginComputePass();
+        cp.setPipeline(this.pipeline);
+        cp.setBindGroup(0, scene);
+        cp.setBindGroup(1, this.field.layouts.emptyGroup);
+        cp.setBindGroup(2, group);
+        cp.dispatchWorkgroups(Math.ceil(c / 8), Math.ceil(n / 8), 1);
+        cp.end();
+        d.queue.submit([enc.finish()]);
+        await d.queue.onSubmittedWorkDone();
+        const took = (performance.now() - t1) / 1000;
+        x0 += c;
+        const fit = n * c * budgetS / Math.max(took, 1e-4);   // pixels
+        if (fit >= 8 * w) {
+          rows = Math.ceil(Math.floor(Math.min(fit / w, h)) / 8) * 8;
+          cols = w;
+        } else {
+          rows = 8;
+          cols = Math.max(8, Math.floor(Math.floor(fit) / 64) * 8);
+        }
+      }
       y0 += n;
-      rows = Math.floor(Math.min(Math.max(8, n * budgetS / Math.max(took, 1e-4)), h));
-      rows = Math.ceil(rows / 8) * 8;
     }
     const seconds = (performance.now() - t0) / 1000;
     const pix = new Float32Array(await this._read(out));
@@ -715,6 +762,7 @@ export class LightMarcher {
       depth[i] = pix[4 * i + 3];
     }
     params.fill(0, 2, 3);
+    params.fill(0, 67, 68);
     return { radiance, depth, seconds, params, uniforms, width: w, height: h };
   }
 
