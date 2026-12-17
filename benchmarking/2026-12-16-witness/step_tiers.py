@@ -26,6 +26,7 @@ quartiles of 15 renders after 20.
 """
 
 import argparse
+import gc
 import json
 import sys
 from pathlib import Path
@@ -99,27 +100,45 @@ def main():
     sun = spec["sun"]
     liquid = scattering.liquid()
     ice = None if share is None else scattering.ice()
+    width = args.width if args.phase == "errors" else 1920
+    views = {name: sa.view_of(name, spec, sigma, bmin, bmax, width)
+             for name in ("opening", "under")}
+    margin = None if periodic else bmax[2] / np.tan(
+        np.radians(sun["elevation"]))
+    bake = dict(
+        sun_azimuth=sun["azimuth"], sun_elevation=sun["elevation"],
+        sun_irradiance=sa.E, liquid=liquid, ice=ice,
+        air=Air(haze_dry=sa.DEFAULT_HAZE,
+                relative_humidity=sa.DEFAULT_RELATIVE_HUMIDITY),
+        margin=margin, seed=0, wind_speed=WIND)
+    ice_depths = {}
+    if args.phase == "errors" and share is not None:
+        # The ice's share of the extinction alone, for the depth of ice
+        # along each camera ray: a light of its own (a march takes only the
+        # light of its field), small, as only the depth is read. First, and
+        # let go before the field itself is loaded: the largest demos'
+        # fields do not fit on the card twice.
+        icy_baker = LightBaker(FieldOnDevice(
+            sigma * share, bmin=bmin, bmax=bmax, periodic=periodic,
+            ice_fraction=np.ones_like(share)))
+        icy = LightMarcher(icy_baker, icy_baker.bake(photons=1 << 20, **bake),
+                           liquid=liquid, ice=ice)
+        for name, view in views.items():
+            ice_depths[name] = icy.render(
+                view, sub=1, step_voxels=STEPS[0], near_voxels=0.0, seed=0,
+                wind_speed=WIND).depth
+        del icy, icy_baker
+        gc.collect()
     field = FieldOnDevice(sigma, bmin=bmin, bmax=bmax, periodic=periodic,
                           ice_fraction=share)
     baker = LightBaker(field)
     path = args.out / "light.npz"
     if args.phase == "errors":
-        margin = None if periodic else bmax[2] / np.tan(
-            np.radians(sun["elevation"]))
-        bake = dict(
-            sun_azimuth=sun["azimuth"], sun_elevation=sun["elevation"],
-            sun_irradiance=sa.E, liquid=liquid, ice=ice,
-            air=Air(haze_dry=sa.DEFAULT_HAZE,
-                    relative_humidity=sa.DEFAULT_RELATIVE_HUMIDITY),
-            margin=margin, seed=0, wind_speed=WIND)
         light = baker.bake(photons=1 << 26, **bake)
         light.save(path)
     else:
         light = BakedLight.load(path)
     m = LightMarcher(baker, light, liquid=liquid, ice=ice)
-    width = args.width if args.phase == "errors" else 1920
-    views = {name: sa.view_of(name, spec, sigma, bmin, bmax, width)
-             for name in ("opening", "under")}
     numbers = args.out / f"numbers_{args.phase}.json"
     out = json.loads(numbers.read_text()) if numbers.exists() else {}
 
@@ -128,17 +147,6 @@ def main():
                         seed=seed, wind_speed=WIND, on_step_voxels=ON * step)
 
     if args.phase == "errors":
-        icy = None
-        if share is not None:
-            # The ice's share of the extinction alone, for the depth of ice
-            # along each camera ray: a light of its own (a march takes only
-            # the light of its field), small, as only the depth is read.
-            icy_baker = LightBaker(FieldOnDevice(
-                sigma * share, bmin=bmin, bmax=bmax, periodic=periodic,
-                ice_fraction=np.ones_like(share)))
-            icy = LightMarcher(icy_baker,
-                               icy_baker.bake(photons=1 << 20, **bake),
-                               liquid=liquid, ice=ice)
         for name, view in views.items():
             means, halves, depth, spread = {}, None, None, {}
             for step in STEPS:
@@ -155,11 +163,7 @@ def main():
                     h = args.seeds // 2
                     halves = (np.mean(acc[:h], axis=0),
                               np.mean(acc[h:], axis=0))
-            ice_depth = None
-            if icy is not None:
-                ice_depth = icy.render(view, sub=1, step_voxels=STEPS[0],
-                                       near_voxels=0.0, seed=0,
-                                       wind_speed=WIND).depth
+            ice_depth = ice_depths.get(name)
             masks = classes(depth, ice_depth)
             np.savez(args.out / f"steps_{name}.npz", depth=depth,
                      **({} if ice_depth is None else {"ice_depth": ice_depth}),
