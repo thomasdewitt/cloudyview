@@ -31,6 +31,7 @@ def test_bricks_hold_the_field(shape):
     v = np.stack(np.meshgrid(*[np.arange(n) for n in shape], indexing="ij"),
                  -1).reshape(-1, 3)
     assert np.array_equal(fb.read(atlas, index, v), s.reshape(-1))
+    assert np.array_equal(fb.unpack(atlas, index, shape), s)
     stored = used[tuple((v // fb.BRICK_VOXELS).T)]
     for axis in range(3):
         step = np.zeros(3, np.int64)
@@ -65,3 +66,10 @@ def test_a_field_with_no_extinction_has_no_bricks():
     s = np.zeros((32, 32, 32), np.float16)
     with pytest.raises(ValueError, match="no extinction"):
         fb.pack(s, fb.occupancy(s))
+
+
+def test_unpack_refuses_an_index_of_another_field():
+    s = _field((48, 33, 21), 2)
+    atlas, index = fb.pack(s, fb.occupancy(s))
+    with pytest.raises(ValueError, match="not that of a field"):
+        fb.unpack(atlas, index, (64, 33, 21))

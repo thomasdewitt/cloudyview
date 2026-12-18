@@ -151,6 +151,27 @@ def read(atlas: np.ndarray, index: np.ndarray, voxels: np.ndarray,
     return out
 
 
+def unpack(atlas: np.ndarray, index: np.ndarray, shape) -> np.ndarray:
+    """The field (nx, ny, nz) = `shape` that `atlas` and `index` hold
+    (pack's), float16: for a tool that reads a field stored as bricks back
+    from a file."""
+    b = BRICK_VOXELS
+    shape = tuple(int(v) for v in shape)
+    if index.shape != brick_counts(shape):
+        raise ValueError(f"an index of {index.shape} bricks is not that of a "
+                         f"field of {shape} voxels")
+    out = np.zeros(shape, np.float16)
+    for bx, by, bz in np.argwhere(index != EMPTY):
+        e = int(index[bx, by, bz])
+        x, y, z = ((e & 1023) * (b + 1), ((e >> 10) & 1023) * (b + 1),
+                   ((e >> 20) & 1023) * (b + 1))
+        own = out[bx * b:(bx + 1) * b, by * b:(by + 1) * b,
+                  bz * b:(bz + 1) * b]
+        own[...] = atlas[x:x + own.shape[0], y:y + own.shape[1],
+                         z:z + own.shape[2]]
+    return out
+
+
 def _write_r16(device, tex, array: np.ndarray, texels: int = 1 << 24) -> None:
     """Write (nx, ny, nz) `array` into r16float `tex` (nz, ny, nx), a slab
     of x at a time: the half-precision copy is a slab's, never the whole
