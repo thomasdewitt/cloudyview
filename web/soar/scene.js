@@ -874,6 +874,10 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
         kind: "demo",
         url: `${baseUrl}/${meta.ice.file}`,
         shape,
+        // What the file holds: one value per voxelsPerValue^3 voxels of
+        // the volume (cloudyview/ice_share.py). Checked when it is loaded.
+        iceShape: meta.ice.shape_xyz ?? null,
+        voxelsPerValue: meta.ice.voxels_per_value ?? null,
         compression: meta.ice.compression === "gzip" ? "gzip" : null,
         format: meta.ice.format,
       } : null,
@@ -918,15 +922,17 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
  * Fetch a demo's prebaked ice fraction and upload it.
  *
  * The demo counterpart of ingest's loadIceVolume, and the same bargain: a
- * second volume the size of the field, paid for only when somebody asks for
- * the ice-detection mode. `source` is the scene's `iceSource` when its kind
- * is "demo". Returns the texture; the caller owns it from then on.
+ * second volume, one value per 2 x 2 x 2 voxels of the field, paid for only
+ * when it is wanted (the ice-detection mode, or witness's light). `source`
+ * is the scene's `iceSource` when its kind is "demo". Returns the texture;
+ * the caller owns it from then on.
  *
  * No crop is negotiated and none is possible: the bake wrote this volume
  * from the same array the extinction came out of, with the same window and
- * the same z band, so the two line up texel for texel by construction. The
- * shape here is the SCENE's — if the file behind the URL disagrees,
- * streamWholeVolume says so rather than uploading a shifted field.
+ * the same z band, its blocks counted from the volume's origin. The shape is
+ * meta.json's, checked against the scene's here — and if the file behind
+ * the URL disagrees with it, streamWholeVolume says so rather than
+ * uploading a shifted field.
  */
 export async function loadDemoIceVolume(device, source,
                                         { progress, onTrailer = null } = {}) {
@@ -935,9 +941,27 @@ export async function loadDemoIceVolume(device, source,
       `This demo's ice fraction is stored as '${source.format}'; the viewer ` +
       "uploads r8unorm. Remake it with tools/prebake_demos.py --ice-only.");
   }
+  // The share is stored one value per block of voxels, and meta.json says
+  // the block and the shape. An ice block without them is from before that
+  // (one value per voxel) or from something else, and uploading it at a
+  // guessed shape would tint the field with a scrambled share.
+  const per = source.voxelsPerValue;
+  if (!Array.isArray(source.iceShape) || !Number.isInteger(per) || per < 1) {
+    throw new Error(
+      "This demo's ice block does not say its shape and its voxels per " +
+      "value, so its file cannot be placed on the field. Remake it with " +
+      "tools/prebake_demos.py --ice-only.");
+  }
+  const want = source.shape.map((n) => Math.ceil(n / per));
+  if (String(source.iceShape) !== String(want)) {
+    throw new Error(
+      `This demo's ice is [${source.iceShape}], but one value per ${per} ` +
+      `voxels of its [${source.shape}] volume is [${want}]. Remake it with ` +
+      "tools/prebake_demos.py --ice-only.");
+  }
   progress?.("Downloading the ice fraction…", 0);
   const texture = await createVolumeTexture(
-    device, source.shape, "the demo ice fraction", "r8unorm");
+    device, source.iceShape, "the demo ice fraction", "r8unorm");
   // `onTrailer` hears the gzip file's trailer, as loadDemoScene keeps the
   // volume's.
   const tap = onTrailer && source.compression === "gzip" ? gzipTrailerTap() : null;
@@ -948,7 +972,7 @@ export async function loadDemoIceVolume(device, source,
         source.url,
         (f) => progress?.("Downloading the ice fraction…", f * 0.9),
         source.compression, tap?.stream ?? null),
-      source.shape,
+      source.iceShape,
       (f) => progress?.("Uploading the ice fraction…", 0.9 + 0.1 * f),
       VOLUME_TEXEL_BYTES.r8unorm);
   } catch (err) {

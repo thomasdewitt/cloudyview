@@ -21,8 +21,10 @@ import {
 import { T } from "./strings.js";
 import {
   rhoAirTable, sigmaAt, cellThickness, opticalDepthFromWaterPaths,
-  twoStreamAlbedo, iceExtinctionFraction,
+  twoStreamAlbedo,
 } from "../optical.js";
+import { SIGMA_ICE_PREFACTOR } from "../constants.js";
+import { IceBlockSums, iceShareShape } from "../iceshare.js";
 import {
   pluginsNeeded, installPlugins, assertFiltersSupported,
 } from "./filters.js";
@@ -47,20 +49,8 @@ const ICE_MOUNT = "/local-ice";
 // 16.4 MB, under MAX_OUTSTANDING_BYTES, so two are still in flight at once.
 const SLAB_BUDGET_BYTES = 64 * 1024 * 1024;
 
-/**
- * Ice fraction to the r8unorm texel that carries it.
- *
- * Written as two comparisons rather than a clamp so that NaN — which
- * unclamped condensate propagates into the fraction, and which r8unorm has
- * no way to represent — fails both and stores as 0 rather than as whatever
- * `Math.round(NaN) | 0` happens to be. The same rule, and the same
- * rounding, as tools/prebake_demos.py: a demo and an uploaded copy of the
- * same field have to agree texel for texel.
- */
-function quantizeIceFraction(f) {
-  if (!(f > 0.0)) return 0;               // 0, negative, or NaN
-  return f >= 1.0 ? 255 : Math.round(f * 255.0);
-}
+// The most one part of the ice pass's share carries (whole x planes).
+const ICE_PART_BYTES = 16 * 1024 * 1024;
 
 // The most a single chunk may drag the budget up to (see `chunkFloor` below).
 // A file chunked larger than this gets split and re-inflated, because a
@@ -366,14 +356,16 @@ async function open({ file, choice = null }) {
  * multiply-add against a precomputed rho_air(z) — no exp per voxel.
  *
  * `iceOnly` runs the same read for the ice-fraction volume alone (the
- * ice-detection mode, loaded on demand rather than with the field). It posts
- * only the ice slabs and no minimap, but still computes sigma per voxel and
- * still derives the z crop from it — so the band it posts into is the same
- * band the extinction pass established, by construction rather than by a
- * remembered number the two passes could disagree about.
+ * ice-detection mode, loaded on demand rather than with the field): the
+ * ice's share per 2 x 2 x 2 block of the field's voxels (iceshare.js), and
+ * no minimap. The blocks start at the floor of the z crop, which the voxels
+ * stream past before the crop can be known, so the extinction pass's crop
+ * comes in as `iceCrop` [zLo, zHi]. The pass still computes sigma per voxel
+ * and derives the crop from it again, and refuses to post if the two
+ * disagree: the band the share is posted into is the extinction's.
  */
 async function extinction({ group, units, label, slabBudget, choice = null,
-                            iceFrom = null, iceOnly = false }) {
+                            iceFrom = null, iceOnly = false, iceCrop = null }) {
   const description = describeGroup(root, group, choice);
   // The loader asks this question before any read; reaching here without an
   // answer is a bug in the asking, and reading anyway would place the field
@@ -429,6 +421,11 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     throw new Error(
       `'${label}' has no ice mixing ratio variable, so there is no ice ` +
       "fraction to read.");
+  }
+  if (iceOnly && !(Array.isArray(iceCrop) && iceCrop.length === 2)) {
+    throw new Error(
+      `The ice pass over '${label}' was not told the extinction's z crop, ` +
+      "which its blocks start from. This is a bug in the caller.");
   }
 
   // Each condensate variable takes its OWN declared units, falling back only
@@ -577,6 +574,11 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // case this crop exists to rescue.
   const zOccupied = new Uint8Array(nz);
   const staged = [];
+  // The ice pass's block sums, over the extinction's crop (iceCrop): 16
+  // bytes a block, two bytes a voxel.
+  const [iceLo, iceHi] = iceOnly ? iceCrop : [0, -1];
+  const iceSums = iceOnly
+    ? new IceBlockSums([nx, ny, iceHi - iceLo + 1]) : null;
 
   post({ type: "geometry", label, description,
          coords: { x: Array.from(coords.x), y: Array.from(coords.y),
@@ -634,12 +636,6 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     }
 
     const out = makeHalfWriter(local.x * local.y * local.z);
-    // uint8, not fp16: the ice texture is r8unorm (see createVolumeTexture).
-    // Quantized here rather than on the GPU because this is where the value
-    // already is, and quantizing on the host is what lets the demo bake do
-    // the identical arithmetic in numpy.
-    const outIce = iceOnly
-      ? new Uint8Array(local.x * local.y * local.z) : null;
     const idx = new Array(slabShape.length).fill(0);
     let o = 0;
     for (let lx = 0; lx < local.x; lx++) {
@@ -678,8 +674,12 @@ async function extinction({ group, units, label, slabBudget, choice = null,
           const sigma = sigmaAt(lwc, iwc, rhoAir[gz]);
           if (Number.isFinite(sigma)) { if (sigma !== 0) finiteNonZero += 1; }
           else nonFinite += 1;
-          if (outIce) outIce[o] = quantizeIceFraction(
-            iceExtinctionFraction(lwc, iwc));
+          // The ice's part as tools/prebake_demos.py takes it, so a demo and
+          // a dropped copy of its field make the same share.
+          if (iceSums && gz >= iceLo && gz <= iceHi) {
+            iceSums.add(gx, gy, gz - iceLo, sigma,
+                        (SIGMA_ICE_PREFACTOR * iwc) * rhoAir[gz]);
+          }
           out.set(o++, sigma);
 
           const thickness = rhoAir[gz] * dz[gz];
@@ -702,8 +702,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     // holding on to the buffer as well would double the staged heap to carry
     // slabs nobody is going to send.
     staged.push({ x0, y0, z0, local: { ...local },
-                  bytes: iceOnly ? null : bytes,
-                  iceBytes: outIce });
+                  bytes: iceOnly ? null : bytes });
     post({ type: "read", label, done: (++tilesDone) / tileCount });
   } } }
 
@@ -750,6 +749,18 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // every value flushed to fp16 zero — which occupiedBand says better than a
   // repeat of it would.
   const { lo: zLo, hi: zHi, count: zCount, cropped } = occupiedBand(zOccupied);
+  if (iceOnly && (zLo !== iceLo || zHi !== iceHi)) {
+    throw new Error(
+      `The ice pass found '${label}' occupied from plane ${zLo} to ${zHi}, ` +
+      `and the extinction was cropped to ${iceLo} to ${iceHi}: the share ` +
+      "would be misregistered against the field it tints. Was the file " +
+      "changed since it was loaded? Load it again.");
+  }
+  const iceShape = iceOnly ? iceShareShape([nx, ny, zCount]) : null;
+  // Posted a few x planes at a time, each part at most ICE_PART_BYTES.
+  const icePlanes = iceOnly
+    ? Math.max(1, Math.floor(ICE_PART_BYTES / (iceShape[1] * iceShape[2])))
+    : 0;
 
   // Coordinates follow the crop; everything downstream derives the domain box
   // from them, so this is what actually moves bmin.z/bmax.z onto the cloud.
@@ -765,17 +776,16 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     // Only the slabs that survive the crop are sent, so this is the count the
     // receiver checks against — not the tile count of the read.
     slabs: iceOnly ? 0 : keptSlabs,
-    // Ice-fraction slabs ride alongside, same tiling, tagged field: "ice".
-    iceSlabs: iceOnly ? keptSlabs : 0,
+    // The ice pass's share, per block, in parts of a few x planes tagged
+    // field: "ice"; the receiver allocates its texture at iceShape.
+    iceSlabs: iceOnly ? Math.ceil(iceShape[0] / icePlanes) : 0,
+    iceShape,
   });
 
   // z is the fastest axis, so a z sub-range is a stride-copy of runs.
-  // Typed to the input rather than to fp16: the extinction arrives as a
-  // Uint16Array and the ice fraction as a Uint8Array, and a trim that
-  // widened the latter would upload two texels per voxel.
   const trimZ = (bytes, slab, lo, depth) => {
     if (depth === slab.local.z) return bytes;
-    const trimmed = new bytes.constructor(slab.local.x * slab.local.y * depth);
+    const trimmed = new Uint16Array(slab.local.x * slab.local.y * depth);
     const offset = lo - slab.z0;
     let o = 0;
     for (let c = 0; c < slab.local.x * slab.local.y; c++) {
@@ -798,25 +808,43 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     if (hi < lo) continue;
     const depth = hi - lo + 1;
     sent += 1;
-    const fields = iceOnly ? [] : ["sigma"];
-    if (slab.iceBytes) fields.push("ice");
-    for (const field of fields) {
-      const bytes = trimZ(field === "ice" ? slab.iceBytes : slab.bytes,
-                          slab, lo, depth);
-      // Read before the transfer: posting detaches the buffer, and the ack
-      // that comes back has to be able to name the same number.
-      const slabBytes = bytes.byteLength;
-      await spendCredit(slabBytes);
-      // Voxel i is texel i — nothing is padded — and z is measured from the
-      // crop's floor rather than the file's.
+    if (iceOnly) continue;
+    const bytes = trimZ(slab.bytes, slab, lo, depth);
+    // Read before the transfer: posting detaches the buffer, and the ack
+    // that comes back has to be able to name the same number.
+    const slabBytes = bytes.byteLength;
+    await spendCredit(slabBytes);
+    // Voxel i is texel i — nothing is padded — and z is measured from the
+    // crop's floor rather than the file's.
+    post({
+      type: "slab", label, field: "sigma",
+      origin: [lo - zLo, slab.y0, slab.x0],
+      size: [depth, slab.local.y, slab.local.x],  // texture is (w=z, h=y, d=x)
+      done: sent / keptSlabs,
+      bytes: slabBytes,
+      data: bytes,
+    }, [bytes.buffer]);
+  }
+
+  // The ice pass: the share per block, filled (iceshare.js), posted in parts
+  // of whole x planes. Value i is texel i, z from the crop's floor.
+  if (iceOnly) {
+    const share = iceSums.share();
+    const [cx, cy, cz] = iceShape;
+    const parts = Math.ceil(cx / icePlanes);
+    for (let part = 0; part < parts; part++) {
+      const x0 = part * icePlanes;
+      const n = Math.min(icePlanes, cx - x0);
+      const data = share.slice(x0 * cy * cz, (x0 + n) * cy * cz);
+      await spendCredit(data.byteLength);
       post({
-        type: "slab", label, field,
-        origin: [lo - zLo, slab.y0, slab.x0],
-        size: [depth, slab.local.y, slab.local.x],  // texture is (w=z, h=y, d=x)
-        done: sent / keptSlabs,
-        bytes: slabBytes,
-        data: bytes,
-      }, [bytes.buffer]);
+        type: "slab", label, field: "ice",
+        origin: [0, 0, x0],
+        size: [cz, cy, n],
+        done: (part + 1) / parts,
+        bytes: data.byteLength,
+        data,
+      }, [data.buffer]);
     }
   }
   // Nothing more is read for the domain edges. A doubly periodic field

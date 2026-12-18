@@ -59,11 +59,13 @@ async (input) => {
       { bricks: c.bricks });
     let iceView = null;
     if (c.ice) {
+      // Per block or per voxel (cloudyview/ice_share.py): its own shape.
+      const [ix, iy, iz] = c.iceShape;
       const ice = device.createTexture({
-        size: [nz, ny, nx], dimension: "3d", format: "r8unorm",
+        size: [iz, iy, ix], dimension: "3d", format: "r8unorm",
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
       device.queue.writeTexture({ texture: ice }, b64(c.ice),
-                                { bytesPerRow: nz, rowsPerImage: ny }, [nz, ny, nx]);
+                                { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
       iceView = ice.createView();
     }
     tracer.setField({ store, zLevels: c.zLevels, iceView, brick: c.brick });

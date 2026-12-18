@@ -9,13 +9,23 @@
 // clamp on the vertical, and no edge taper (a fraction is not extinction,
 // and ramping it to zero at the boundary would colour the domain's edge as
 // liquid).
+//
+// One value covers `per` of the field's voxels along each axis, counted from
+// the field's origin (cloudyview/ice_share.py: 2, the last block of an odd
+// axis partial; 1 for a share at the field's own resolution). `per` is
+// ceil(voxels / values), which is that whole number for both and for the
+// 1-texel stand-in, so the position is measured on the FIELD's grid
+// (u.field_dims, and on uneven levels its levels) and divided by it, never
+// on the ice texture's own dims: 495 levels are 248 values, and 495 / 248 is
+// not 2.
 fn ice_fraction_at(p: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     let tex_dims = vec3<f32>(textureDimensions(ice_frac, 0));
-    let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    var data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    let field = u.field_dims;
+    let per = ceil(field / vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x));
+    var data_g = (((q - u.bmin) / (u.bmax - u.bmin)) * field) / per - 0.5;
     if (UNEVEN_LEVELS) {
-        data_g.z = level_frac_z(q.z) * dims.z - 0.5;
+        data_g.z = (level_frac_z(q.z) * field.z) / per.z - 0.5;
     }
     let tex_coord = vec3<f32>(
         data_g.z + 0.5,

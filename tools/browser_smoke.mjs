@@ -1,8 +1,10 @@
 // Drive soar the way a user does, in a real Chrome, and assert on app state.
 //
 //   node tools/browser_smoke.mjs [--web web] [--cdp 9333] [--scenes day,city]
-//        [--query "k=v&k=v"]
+//        [--query "k=v&k=v"] [--demos DIR]
 //
+// --demos serves DIR as the demo set in place of web/soar/demos, as
+// tools/dev_server.py's does.
 // --query adds parameters to every soar page (a flag the viewer reads at
 // load, such as reproject=1).
 //
@@ -61,6 +63,7 @@ const webDir = option("--web", join(repo, "web"));
 const cdpPort = option("--cdp", "9333");
 const scenes = option("--scenes", "day,city").split(",");
 const query = option("--query", "");
+const demosDir = option("--demos", null);
 
 const SCENES = {
   day: { mode: "research", demo: "twpice" },
@@ -507,9 +510,54 @@ async function runScene(name, server, dataBase) {
     t.expect(s.renderer.iceMode === true, "the renderer in ice mode");
     t.expect(Boolean(s.scene.iceTexture), "the ice volume attached");
     await t.until(t.settled, 120000, "the pipelines");
+
+    // The readout at cloudy voxels of blocks that hold both phases is the
+    // share the demo's own file gives their block.
+    const K = await import("/soar/constants.js");
+    const src = s.scene.iceSource;
+    const file = new Uint8Array(await new Response((await fetch(src.url)).body
+      .pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    const [bx, by, bz] = src.iceShape, per = src.voxelsPerValue;
+    const { bmin, bmax, shape, zLevels } = s.scene;
+    const mixed = [];
+    for (let i = 0; i < file.length; i += 101) {
+      if (file[i] > 25 && file[i] < 230) mixed.push(i);
+    }
+    const eye = Array.from(s.camera.position), flew = s.flyerEnabled, show = s._setIceReadout;
+    let heard = null, agreed = 0, tried = 0;
+    s.flyerEnabled = false;
+    s._setIceReadout = function (iwc, lwc) { heard = [iwc, lwc]; return show.call(this, iwc, lwc); };
+    try {
+      for (let m = 0; m < mixed.length && agreed < 8 && tried < 400; tried++,
+           m += Math.max(1, Math.floor(mixed.length / 400))) {
+        const i = mixed[m], block = [Math.floor(i / (by * bz)), Math.floor(i / bz) % by, i % bz];
+        const voxel = block.map((b, a) => Math.min(shape[a] - 1, b * per + tried % per));
+        await t.until(() => !s._iceProbePending, 5000, "the last readout");
+        voxel.forEach((v, a) => {
+          s.camera.position[a] = a === 2 && zLevels ? zLevels[v]
+            : bmin[a] + (v + 0.5) * (bmax[a] - bmin[a]) / shape[a];
+        });
+        heard = null;
+        s._iceProbeAt = -Infinity;
+        s._iceTick(performance.now());
+        await t.until(() => heard !== null, 5000, "a readout");
+        const ice = heard[0] * K.SIGMA_ICE_PREFACTOR;
+        const all = ice + heard[1] * K.SIGMA_LIQUID_PREFACTOR;
+        if (!(all > 0)) continue;            // a clear voxel of a cloudy block
+        t.expect(Math.abs(ice / all - file[i] / 255) < 1e-4,
+                 "voxel " + voxel + " to read " + file[i] / 255 + ", got " + ice / all);
+        agreed++;
+      }
+    } finally {
+      s._setIceReadout = show;
+      s.flyerEnabled = flew;
+      eye.forEach((v, a) => { s.camera.position[a] = v; });
+    }
+    t.expect(agreed === 8, "8 cloudy voxels of both phases read, got " + agreed + " of " + tried);
+
     t.press("i");
     t.expect(!s.iceModeOn && s.renderer.iceMode === false, "I to turn it off again");
-    return "on (volume read), then off";`);
+    return "on (volume read, one value per " + per + " voxels), 8 readouts are the file's, then off";`);
 
   // A click the browser itself delivers, which is what the lock asks for.
   for (const type of ["mousePressed", "mouseReleased"]) {
@@ -694,7 +742,8 @@ const dataServer = createServer(async (req, res) => {
 await new Promise((ok) => dataServer.listen(0, "127.0.0.1", ok));
 const dataBase = `http://127.0.0.1:${dataServer.address().port}`;
 
-const server = await serveTree(webDir);
+const server = await serveTree(
+  webDir, demosDir ? { mounts: { "/soar/demos": demosDir } } : {});
 const done = async (code) => {
   await tab?.close();
   server.close();

@@ -118,9 +118,10 @@ function levelReceiver(device, label, onProgress, ack, { iceOnly = false } = {})
       }
       // The read stages the complete uncropped volume in host RAM until the
       // last tile lands (see worker.js `staged`) — bound that before any of
-      // it is decompressed. fp16 for the field, one byte per voxel for an
-      // ice-only pass.
-      const stagedBytes = nx * ny * nz * (iceOnly ? 1 : 2);
+      // it is decompressed. fp16 for the field; for an ice-only pass the
+      // block sums, two float64 a block of eight voxels (iceshare.js), which
+      // is two bytes a voxel too.
+      const stagedBytes = nx * ny * nz * 2;
       if (stagedBytes > MAX_STAGED_HOST_BYTES) {
         const gb = (n) => (n / 2 ** 30).toFixed(1);
         throw new Error(
@@ -159,18 +160,16 @@ function levelReceiver(device, label, onProgress, ack, { iceOnly = false } = {})
         state.texture = await createVolumeTexture(
           device, state.dims, `the field in ${label}`);
       }
-      // Ice-detection mode: the ice-fraction volume, same shape, half the
-      // texel. NOTE this still adds half the field's size again in video
-      // memory, which is why it is loaded on demand rather than with the
-      // field. r8unorm because the fraction is a [0, 1] quantity read
-      // through a color ramp, where 1/255 steps are invisible — at the
-      // price of clamping the negative/NaN condensate fp16 passes through,
-      // which the worker does explicitly. Same format the demo bake writes
+      // Ice-detection mode: the ice's share, one value per 2 x 2 x 2 voxels
+      // of the field (iceshare.js), a sixteenth of the field's bytes. r8unorm
+      // because the fraction is a [0, 1] quantity read through a color ramp,
+      // where 1/255 steps are invisible. The same share the demo bake writes
       // (tools/prebake_demos.py), so both paths give the same picture.
       state.iceSlabs = message.iceSlabs ?? 0;
       if (state.iceSlabs > 0) {
         state.iceTexture = await createVolumeTexture(
-          device, state.dims, `the ice fraction in ${label}`, "r8unorm");
+          device, message.iceShape, `the ice fraction in ${label}`,
+          "r8unorm");
       }
     } else if (message.type === "slab") {
       const target = message.field === "ice" ? state.iceTexture : state.texture;
@@ -742,7 +741,10 @@ export async function loadFileScene(
       iceSource: (outer.level.iceVar || iceFrom)
         ? { kind: "netcdf", file, iceFile, iceFrom, choice,
             group: outer.level.path, units,
-            label: outer.level.path || "(root)" }
+            label: outer.level.path || "(root)",
+            // The z band the field was cropped to: the ice pass's blocks
+            // start at its floor (worker.js extinction, iceCrop).
+            zCrop: outer.receiver.state.volume.zCrop }
         : null,
       // Why the mode is not on offer, when it is not. Distinguishes "this
       // file has no ice" from "you were offered an ice file and skipped",
@@ -805,10 +807,10 @@ export async function loadFileScene(
  *
  * The deferred half of the ice-detection mode: nothing about it is paid for
  * until somebody asks for it, and the price when they do is one more pass
- * over the same file. The crop is not passed in — the pass re-derives it from
- * the same occupancy test the extinction read used, so the two bands agree by
- * construction and the texture lines up texel for texel with the field it
- * tints.
+ * over the same file. The extinction's z crop is passed in, because the
+ * share's blocks start at its floor; the pass re-derives the crop from the
+ * same occupancy test the extinction read used and refuses to post if the
+ * two disagree, so the share lines up with the field it tints.
  *
  * `source` is the scene's `iceSource`. Returns the texture; the caller owns
  * it from then on.
@@ -844,7 +846,7 @@ export async function loadIceVolume(device, source, { progress, slabBudget } = {
     await Promise.race([
       link.call("extinction",
                 { group, units, label, slabBudget, choice, iceFrom,
-                  iceOnly: true }),
+                  iceOnly: true, iceCrop: source.zCrop }),
       receiver.failed,
     ]);
     await receiver.settled();

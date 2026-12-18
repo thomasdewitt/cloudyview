@@ -233,10 +233,10 @@ struct Uniforms {
 // overhead. Always bound: a 1x1x1 zero texture while there is no finished
 // bake.
 @group(0) @binding(7) var light_tau: texture_3d<f32>;
-// The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), per
-// voxel of the outer level, in the texel layout of `vol`. Always bound: a
-// 1x1x1 zero texture when the field has no ice variable. Read only in
-// ice-detection mode (u.ice_mode).
+// The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), one
+// value per block of the outer level's voxels, laid out as a field is (z
+// fastest); ice.wgsl ice_fraction_at reads it. Always bound: a 1x1x1 zero
+// texture when the field has no ice variable.
 @group(0) @binding(8) var ice_frac: texture_3d<f32>;
 // The heights of the levels, where they are uneven: the outer level's
 // height table and the nest's (cloudyview/levels.py height_table says what
