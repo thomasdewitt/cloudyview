@@ -3,7 +3,8 @@
 where the droplets' forward peak makes a corona.
 
     uv run --extra dev python benchmarking/2026-12-16-witness/corona.py \\
-        --out DIR [--spp 1024] [--photons 2**26]
+        --out DIR [--spp 1024] [--photons 2**26] \\
+        [--tau-scale 1]
 
 The scene, agreed with the tracer's side (Kestrel, 2026-12-16): a tiled
 layer of droplets (scattering.liquid(), in colour) from 1000 to 1500 m,
@@ -27,7 +28,6 @@ import argparse
 import json
 import math
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +35,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from cloudyview import scattering                                # noqa: E402
+from cloudyview.atmosphere import Air                            # noqa: E402
 from cloudyview.soar.lightbake import (LUM, FieldOnDevice,       # noqa: E402
                                        LightBaker, sun_direction)
 from cloudyview.soar.lightmarch import LightMarcher               # noqa: E402
@@ -100,9 +101,11 @@ def main():
     ap.add_argument("--photons", type=int, default=1 << 26)
     ap.add_argument("--tracer", type=Path, default=None,
                     help="a tracer.npz from an earlier run")
+    ap.add_argument("--tau-scale", type=float, default=1.0,
+                    help="multiplies the layer's optical depth")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    sigma, tau = layer()
+    sigma, tau = (a * args.tau_scale for a in layer())
     p = scattering.liquid()
     bmin = (0.0, 0.0, FLOOR)
     bmax = (SHAPE[0] * VOXEL, SHAPE[1] * VOXEL, FLOOR + SHAPE[2] * VOXEL)
@@ -124,12 +127,11 @@ def main():
         from cloudyview.soar.pathtracer import PathTracer
         pt = PathTracer(periodic=True)
         pt.upload_volume(sigma)
-        pt.set_sky(np.zeros((4, 8, 3)))
         pt.set_phase(p, peak_share=0.0)
         state = SceneState(bmin=list(bmin), bmax=list(bmax),
                            dt_view=0.5 * VOXEL, dt_light=0.5 * VOXEL,
                            periodic=True, ocean_enabled=False)
-        r = pt.render(state, view, spp=args.spp,
+        r = pt.render(state, view, spp=args.spp, air=Air.none(),
                       sun_irradiance=(1.0, 1.0, 1.0), seed=7)
         if not r.complete or r.violations:
             raise SystemExit("the tracer's render did not finish cleanly")
