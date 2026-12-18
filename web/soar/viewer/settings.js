@@ -53,6 +53,10 @@ export const settings = {
   /** K: flip reading the sun from the light cache. Same setting as the
    *  Advanced panel's row; marks the quality Custom. */
   toggleLightCache() {
+    if (this.renderer.witnessActive) {
+      this.ui.say("Stored sun shadows are glimpse's; witness draws without them.", 4);
+      return;
+    }
     const on = !this.lightCacheOn;
     this.setLightCache(on);
     this.markQualityCustom();
@@ -348,9 +352,10 @@ export const settings = {
     // non-periodic, the sun ray tapers into zero at the domain wall, and
     // reading that cache in a periodic fly paints a lighting seam on every
     // lateral face. Same recovery as setSun: live march while the fresh
-    // bake lands.
+    // bake lands. Under witness there is no cache to bake: it is made for
+    // the tiling then when glimpse draws again (_prepareGlimpseCache).
     this.renderer.invalidateLightCache();
-    this.renderer.startLightBake(this._viewKwargs());
+    if (this.renderer.lightCacheHeld) this.renderer.startLightBake(this._viewKwargs());
     this._wake("periodic");
   },
 };

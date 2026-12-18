@@ -792,8 +792,11 @@ export class UI {
       row.append(`${label}: `, b);
       return row;
     };
-    m.append(boolRow("Stored sun shadows",
-                     () => app.lightCacheOn, (v) => app.setLightCache(v)));
+    // glimpse's alone: witness draws without them.
+    if (!app.renderer.witnessActive) {
+      m.append(boolRow("Stored sun shadows",
+                       () => app.lightCacheOn, (v) => app.setLightCache(v)));
+    }
 
     m.append(el("div", "divider"));
     // Two columns while docked at the bottom: the panel exists to be looked
@@ -1125,7 +1128,7 @@ export class UI {
       ["G", app.witnessUnavailable
         ? `glimpse; witness — ${app.witnessUnavailable}`
         : `glimpse or witness (now: ${app.renderer.rendererKind})`],
-      ...(this.allows("quality")
+      ...(this.allows("quality") && !app.renderer.witnessActive
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),
       // Like B and M above: a field that cannot carry the mode owes the
@@ -1147,8 +1150,13 @@ export class UI {
     const m = this.menu;
     m.append(this._header(null, "Render in a terminal"));
 
+    // The witness command takes neither this lighting nor the tier's march
+    // (--light reads only its own saved light; the march has no flags), so
+    // under witness glimpse is offered for what it keeps: the camera and
+    // the sun.
     m.append(segmented(
-      [["glimpse — exactly this view", "glimpse"],
+      [[app.renderer.witnessActive ? "glimpse — this camera and sun"
+                                   : "glimpse — exactly this view", "glimpse"],
        ["behold — path traced", "behold"]],
       (v) => v === app.terminalRenderer,
       (v) => { app.terminalRenderer = v; this.open("terminal"); }));

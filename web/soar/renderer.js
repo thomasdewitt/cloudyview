@@ -1107,6 +1107,12 @@ export class Renderer {
       throw new Error(`unknown renderer '${kind}': ${K.RENDERERS.join(", ")}`);
     }
     if (kind === this._rendererKind) return;
+    // Every glimpse march reads the cache's green, the cloud overhead: it
+    // is made again before glimpse draws after witness (releaseLightCache).
+    if (kind === "glimpse" && !this._lightTauTex) {
+      throw new Error("glimpse's stored sun shadows were let go while witness drew: " +
+                      "make them again (allocateLightCache, startLightBake) first");
+    }
     if (kind === "witness") {
       if (!this.witness) throw new Error("witness has no lighting for this scene");
       if (this.witness.periodic !== this.periodic) {
@@ -2741,6 +2747,9 @@ export class Renderer {
 
   get lightCacheReady() { return this._lightCacheReady; }
 
+  /** Whether the cache's texture is held (allocateLightCache), baked or not. */
+  get lightCacheHeld() { return this._lightTauTex !== null; }
+
   /**
    * The lighting method a march from this renderer runs now: the flag
    * packUniforms writes into the block AND the switch the march module is
@@ -2778,6 +2787,22 @@ export class Renderer {
     }
     this._lightBake = null;
     this._lightCacheReady = false;
+  }
+
+  /**
+   * Let the cache go: witness draws without it (its march and the passes
+   * drawn with it read none of glimpse's group 0 but the lens's density),
+   * and on Utah's field it is 992 MiB. The march's group goes back on the
+   * 1x1x1 stand-in; glimpse cannot be drawn again until the cache is
+   * allocated and baked anew (setRendererKind says so).
+   */
+  releaseLightCache() {
+    this.invalidateLightCache();
+    if (!this._lightTauTex) return;
+    retireAfterSubmittedWork(this.device, this._lightTauTex);
+    this._lightTauTex = null;
+    this._lightCacheDims = null;
+    this.refreshBindGroup();
   }
 
   /**

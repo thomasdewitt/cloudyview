@@ -167,6 +167,7 @@ _REMOVAL_JS = textwrap.dedent("""
           invalidateLightCache: () => calls.push("invalidateLightCache"),
           startLightBake: () => calls.push("startLightBake"),
           resetAccumulation: () => calls.push("resetAccumulation"),
+          lightCacheHeld: true,
         },
         ui: { say() {}, open() {} },
         _viewKwargs: () => ({}),
