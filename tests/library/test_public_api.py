@@ -299,7 +299,7 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     the field's own levels at their own heights, with the ice's share of each
     level and the humidity cut to the same band (scene.cloud)."""
     import importlib
-    from cloudyview import scene
+    from cloudyview import optical_depth, scene
     level_of = importlib.import_module("cloudyview.glimpse")._field_level
     field = _small_cloud()
     field.z = np.cumsum(np.linspace(40.0, 160.0, 40))
@@ -310,11 +310,21 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     sigma, share, rh = scene.cloud(field, level, humidity)
     assert sigma is level.sigma
     np.testing.assert_array_equal(rh, humidity[..., 10:24])
-    # Ice alone from level 20 (index 10 in the band), liquid alone below 17.
-    column = share[6, 6]
-    assert np.all(column[:7] == 0)
-    assert np.all((column[7:10] > 0) & (column[7:10] < 1))
-    np.testing.assert_allclose(column[10:], 1, rtol=1e-6)
+    # The share is one value per 2 x 2 x 2 voxels of the band, counted from
+    # its floor (ice_share.py). Ice alone from level 20 (index 10 in the
+    # band, block 5), liquid alone below 17 (index 7, so to block 2).
+    assert share.dtype == np.uint8 and share.shape == (8, 8, 7), share.shape
+    column = share[3, 3]
+    assert np.all(column[:3] == 0)
+    assert np.all((column[3:5] > 0) & (column[3:5] < 255))
+    assert np.all(column[5:] == 255)
+    # A mixed block is its voxels' ice over their whole, by extinction.
+    air = optical_depth.air_density(field.z[18:20])
+    ice = float(optical_depth.ice_mass_extinction(30.0)) * np.sum(
+        field.iwc[6:8, 6:8, 18:20] * air)
+    liquid = float(optical_depth.liquid_mass_extinction(10.0)) * np.sum(
+        field.lwc[6:8, 6:8, 18:20] * air)
+    assert abs(column[4] - 255 * ice / (ice + liquid)) <= 0.51
     assert np.all(share[0, 0] == 0)
 
     field.iwc[:] = 0

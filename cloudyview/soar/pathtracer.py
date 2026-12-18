@@ -17,7 +17,7 @@ from typing import Optional
 
 import numpy as np
 
-from .. import atmosphere, levels, radiance, scattering
+from .. import atmosphere, ice_share, levels, radiance, scattering
 from . import shader
 from . import fieldbricks
 from .bricks import BrickBuilder, brick_dims
@@ -628,8 +628,9 @@ class PathTracer:
 
         The majorants are taken from the field as the texture holds it, in
         half precision, so they bound what the shader reads. `ice_fraction`
-        is the ice's share of each cell's extinction, in [0, 1]; without it
-        the field scatters as liquid. It is stored in eight bits, the form
+        is the ice's share of the extinction, one value per block of voxels
+        or per voxel, uint8 or a float in [0, 1] (ice_share.texels); without
+        it the field scatters as liquid. It is stored in eight bits, the form
         the browser holds it in.
 
         `brick` is the majorant grid's. `bricks` is another matter: whether
@@ -663,25 +664,19 @@ class PathTracer:
         self._guide = None
         self._ice_tex = None
         if ice_fraction is not None:
-            ice = np.asarray(ice_fraction)
-            if ice.shape != sigma.shape:
-                raise ValueError("the ice fraction has the field's shape")
-            if not (np.nanmin(ice) >= 0 and np.nanmax(ice) <= 1
-                    and np.all(np.isfinite(ice[::8, ::8]))):
-                raise ValueError("an ice fraction lies in [0, 1]")
+            ice = ice_share.texels(ice_fraction, sigma.shape)
+            ix, iy, iz = ice.shape
             self._ice_tex = self.device.create_texture(
-                size=(nz, ny, nx), dimension="3d", format="r8unorm",
+                size=(iz, iy, ix), dimension="3d", format="r8unorm",
                 usage=(wgpu.TextureUsage.TEXTURE_BINDING
                        | wgpu.TextureUsage.COPY_DST))
-            step = max(1, (1 << 24) // max(1, ny * nz))
-            for i0 in range(0, nx, step):
-                slab = np.rint(ice[i0:i0 + step].astype(np.float32)
-                               * np.float32(255.0)).astype(np.uint8)
+            step = max(1, (1 << 24) // max(1, iy * iz))
+            for i0 in range(0, ix, step):
+                slab = np.ascontiguousarray(ice[i0:i0 + step])
                 self.device.queue.write_texture(
-                    {"texture": self._ice_tex, "origin": (0, 0, i0)},
-                    np.ascontiguousarray(slab),
-                    {"bytes_per_row": nz, "rows_per_image": ny},
-                    (nz, ny, slab.shape[0]))
+                    {"texture": self._ice_tex, "origin": (0, 0, i0)}, slab,
+                    {"bytes_per_row": iz, "rows_per_image": iy},
+                    (iz, iy, slab.shape[0]))
 
     def set_phase(self, liquid: "scattering.PhaseFunction",
                   ice: Optional["scattering.PhaseFunction"] = None, *,

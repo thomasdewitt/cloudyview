@@ -26,7 +26,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from cloudyview import levels, scattering
+from cloudyview import ice_share, levels, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import SceneState, ViewState, pack_uniforms
@@ -121,9 +121,10 @@ def scenes():
                      render_size=(40, 32), sun_azimuth=110.0,
                      sun_elevation=35.0)
     out.append(dict(
-        label="uneven levels, tiled, ice, humid haze, the sea",
+        label="uneven levels, tiled, ice per block, humid haze, the sea",
         periodic=True, shape=shape, sigma=clouds(shape, 4),
-        ice=rng.uniform(0.0, 1.0, shape).astype(np.float32), state=state,
+        ice=rng.integers(0, 256, ice_share.coarse_shape(shape),
+                         dtype=np.uint8), state=state,
         view=view, peak_share=scattering.PEAK_SHARE, spp=24,
         air=Air(haze_dry=4e-5, relative_humidity=rng.uniform(
             0.4, 0.97, shape)),
@@ -173,7 +174,9 @@ def browser_case(c) -> dict:
         label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
         sigma=b64(c["sigma"].astype(np.float16)),
         ice=None if c["ice"] is None else b64(
-            np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
+            ice_share.texels(c["ice"], c["shape"])),
+        iceShape=None if c["ice"] is None else list(
+            ice_share.texels(c["ice"], c["shape"]).shape),
         zLevels=list(z), unevenLevels=levels.uneven(z), brick=4,
         sea=c["state"].ocean_enabled,
         state=js_state(c["state"]), view=js_view(c["view"]),

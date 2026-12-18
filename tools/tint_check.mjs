@@ -15,6 +15,10 @@
 //   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
 //       --headless=new --remote-debugging-port=9333 --user-data-dir=/tmp/soar-cdp
 //
+// On Linux add --enable-features=Vulkan --use-angle=vulkan
+// --disable-vulkan-surface: headless Chrome otherwise takes software ANGLE and
+// gives no adapter (Chromium on Fedora with an RTX 5080, 2026-12-18).
+//
 // Prints each failure with Tint's message, then a one-line summary.
 // Exit 0 when everything compiles, 1 when something does not, 2 when the
 // check could not run.

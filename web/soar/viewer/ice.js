@@ -66,9 +66,10 @@ export const ice = {
    * alien green sky) plus the dart-tip condensate readout.
    *
    * The first activation for a field reads its ice fraction, which is a
-   * second pass over the file and a second volume the size of the first. That
-   * is why nothing happens until somebody asks: a flight that never presses I
-   * pays none of it. The mode comes on when the volume is there and not
+   * second pass over the file and a second volume, a sixteenth of the first's
+   * bytes (one byte per 2 x 2 x 2 voxels against two per voxel). That is why
+   * nothing happens until somebody asks: a flight that never presses I pays
+   * none of it. The mode comes on when the volume is there and not
    * before — a half-uploaded fraction would paint the unread part liquid-red,
    * which is a picture rather than a wait. Every toggle after that is
    * immediate.
@@ -198,7 +199,15 @@ export const ice = {
     const scene = this.scene;
     if (!scene?.iceTexture) return;
     const [nx, ny, nz] = scene.shape;
-    if (nz < 2) return;              // the 2-texel copy needs the room
+    // The ice holds one value per `per` voxels along each axis, counted
+    // from the field's origin (cloudyview/ice_share.py): per = ceil(voxels
+    // / values), as ice.wgsl ice_fraction_at takes it. Texture is (w=z,
+    // h=y, d=x).
+    const ice = scene.iceTexture;
+    const iceDims = [ice.depthOrArrayLayers, ice.height, ice.width];
+    const per = [nx, ny, nz].map((n, a) => Math.ceil(n / iceDims[a]));
+    // The 2-texel copies need the room, in both textures.
+    if (nz < 2 || iceDims[2] < 2) return;
 
     const p = this.flyer && this.flyerEnabled
       ? this.flyer.position : this.camera.position;
@@ -224,6 +233,8 @@ export const ice = {
       zCentre = scene.zLevels[iz];
     }
     const iz0 = Math.min(iz, nz - 2);   // 4-byte copy alignment wants 2 texels
+    const jz = Math.floor(iz / per[2]);
+    const jz0 = Math.min(jz, iceDims[2] - 2);
 
     this._iceProbeBuf ??= this.device.createBuffer({
       label: "soar-ice-probe",
@@ -236,7 +247,8 @@ export const ice = {
       { texture: scene.volumeTexture, origin },
       { buffer: this._iceProbeBuf, offset: 0 }, [2, 1, 1]);
     enc.copyTextureToBuffer(
-      { texture: scene.iceTexture, origin },
+      { texture: ice, origin: { x: jz0, y: Math.floor(iy / per[1]),
+                                z: Math.floor(ix / per[0]) } },
       { buffer: this._iceProbeBuf, offset: 8 }, [2, 1, 1]);
     this.device.queue.submit([enc.finish()]);
 
@@ -252,7 +264,7 @@ export const ice = {
       // so the readout is what the shader is sampling rather than what the
       // file said.
       const sigma = fromHalf(new Uint16Array(raw, 0, 2)[k]);
-      const f = new Uint8Array(raw, 8, 2)[k] / 255.0;
+      const f = new Uint8Array(raw, 8, 2)[jz - jz0] / 255.0;
       // sigma = (P_liq * lwc + P_ice * iwc) * rho_air, f = ice share of it.
       const rho = rhoAirAt(zCentre);
       const iwc = f * sigma / (K.SIGMA_ICE_PREFACTOR * rho);
