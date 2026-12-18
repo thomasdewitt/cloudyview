@@ -4,7 +4,7 @@
 
 "use strict";
 
-import { createVolumeTexture, writeVolumeSlab } from "./scene.js";
+import { createVolumeTexture, writeVolumeSlab } from "./volumetexture.js";
 import {
   BRICK_SIDE, EMPTY, atlasLayers, atlasVoxel, brickCounts, brickIndex,
   occupancy, storeAsBricks,

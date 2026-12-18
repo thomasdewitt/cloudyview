@@ -5,11 +5,12 @@ The share is stored one value per 2 x 2 x 2 voxels of the field, counted from
 the field's origin, the last block of an odd axis partial
 (cloudyview/ice_share.py), or for comparison one per voxel. The shader takes
 the voxels per value from the field's size and the share's, ceil(field /
-values), and measures the position on the field's grid. The model here does the same in
-float64: the point's place among the field's voxels (on uneven levels, among
-its levels), divided by the voxels per value, read trilinearly with clamp.
-A share measured on its own texture's grid instead would put the values of an
-odd axis up to half a value out, which the tolerance is far below.
+values), and measures the position on the field's grid. The model here does
+the same in float64: the point's place among the field's voxels (on uneven
+levels, among its levels), divided by the voxels per value, read trilinearly
+with clamp. A share measured on its own texture's grid instead would put the
+values of an odd axis up to half a value out, which the tolerance is far
+below.
 """
 
 import numpy as np

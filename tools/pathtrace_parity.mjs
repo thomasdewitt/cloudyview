@@ -53,7 +53,6 @@ async (input) => {
   for (const c of input.cases) {
     const tracer = await PT.PathTracer.create(
       device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels });
-    const [nx, ny, nz] = c.shape;
     const store = await FS.storeField(
       device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
       { bricks: c.bricks });
@@ -142,7 +141,7 @@ async (input) => {
                   rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
     };
     tracer.destroy();
-    vol.destroy();
+    store.destroy();
   }
   return { results: out, errors };
 }`;

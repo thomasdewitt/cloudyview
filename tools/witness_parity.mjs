@@ -82,7 +82,6 @@ async (input) => {
                   data: new Float32Array(b64(input.phase.data).buffer) };
   const out = {};
   for (const c of input.cases) {
-    const [nx, ny, nz] = c.shape;
     const store = await FS.storeField(
       device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
       { bricks: c.bricks });
@@ -148,7 +147,7 @@ async (input) => {
     out[c.label] = r;
     baker.destroy();
     field.destroy();
-    vol.destroy();
+    store.destroy();
     ice?.destroy();
   }
   ocean?.texture.destroy();

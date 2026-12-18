@@ -135,6 +135,25 @@ export function brickIndex(used, count, textureLimit) {
 }
 
 /**
+ * What is wrong with an `index` read from a file, for an atlas of `atlas`
+ * bricks that holds `count` of them: words, or null when every brick it
+ * names is one the atlas has room for and there are `count`.
+ */
+export function checkIndex(index, atlas, count) {
+  let stored = 0;
+  for (const entry of index) {
+    if (entry === EMPTY) continue;
+    stored += 1;
+    if ((entry & 1023) >= atlas[0] || (entry >>> 10 & 1023) >= atlas[1]
+        || (entry >>> 20) >= atlas[2]) {
+      return `their index names a brick outside an atlas of [${atlas}]`;
+    }
+  }
+  return stored === count ? null
+    : `their index names ${stored} bricks, and meta.json says ${count}`;
+}
+
+/**
  * Where voxel [ix, iy, iz] of a field of `shape` voxels lies in the atlas
  * `index` (brickIndex's) describes, or null where its brick is not stored:
  * the voxel holds no extinction. The level above it is the next one along z
