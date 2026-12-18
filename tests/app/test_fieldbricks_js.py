@@ -97,6 +97,78 @@ def test_the_browser_packs_what_python_packs(tmp_path, shape, lumps):
     assert len(js["layers"]) in (js["atlas"][0], js["atlas"][0] - 1)
 
 
+_LOOKUP_JS = textwrap.dedent("""
+    import fs from "node:fs";
+    import * as F from "%s";
+    import { stagedPlanes } from "%s";
+    const [dir, shapeText] = process.argv.slice(-2);
+    const [nx, ny, deep] = JSON.parse(shapeText);   // as read, uncropped
+    const zLo = 3, nz = deep - 5;                   // and the band kept
+    const shape = [nx, ny, nz];
+    const raw = fs.readFileSync(dir + "/field.bin");
+    const read = new Uint16Array(raw.buffer.slice(
+      raw.byteOffset, raw.byteOffset + raw.byteLength));
+    const tile = [19, 23, 11];
+    const staged = [];
+    for (let x0 = 0; x0 < nx; x0 += tile[0])
+    for (let y0 = 0; y0 < ny; y0 += tile[1])
+    for (let z0 = 0; z0 < deep; z0 += tile[2]) {
+      const local = { x: Math.min(tile[0], nx - x0),
+                      y: Math.min(tile[1], ny - y0),
+                      z: Math.min(tile[2], deep - z0) };
+      const bytes = new Uint16Array(local.x * local.y * local.z);
+      let o = 0;
+      for (let x = x0; x < x0 + local.x; x++)
+      for (let y = y0; y < y0 + local.y; y++)
+      for (let z = z0; z < z0 + local.z; z++)
+        bytes[o++] = read[(x * ny + y) * deep + z];
+      staged.push({ x0, y0, z0, local, bytes });
+    }
+    const plane = stagedPlanes(staged, shape, zLo);
+    const { used, count } = F.occupancy(shape, plane);
+    const { atlas, index } = F.brickIndex(used, count, 2048);
+    const [ax, ay, az] = atlas.map((n) => n * F.BRICK_SIDE);
+    const whole = new Uint16Array(ax * ay * az);
+    for (const { x, data } of F.atlasLayers(shape, plane, used, atlas)) {
+      whole.set(data, x * F.BRICK_SIDE * ay * az);
+    }
+    // Every voxel looked up in the atlas, and the one above it.
+    let wrong = 0, above = 0, empty = 0;
+    for (let x = 0; x < nx; x++)
+    for (let y = 0; y < ny; y++)
+    for (let z = 0; z < nz; z++) {
+      const i = (x * ny + y) * deep + z + zLo;
+      const at = F.atlasVoxel(index, shape, [x, y, z]);
+      if (!at) { empty += 1; wrong += read[i] !== 0; continue; }
+      const o = (at[0] * ay + at[1]) * az + at[2];
+      wrong += whole[o] !== read[i];
+      if (z + 1 < nz) above += whole[o + 1] !== read[i + 1];
+    }
+    staged.pop();
+    let refused = "";
+    try { stagedPlanes(staged, shape, zLo)(nx - 1); }
+    catch (err) { refused = err.message; }
+    console.log(JSON.stringify({ wrong, above, empty, refused }));
+""") % ((SOAR / "fieldbricks.js").as_uri(),
+        (SOAR / "ingest" / "stagedplanes.js").as_uri())
+
+
+def test_a_field_read_in_tiles_is_found_again_voxel_by_voxel(tmp_path):
+    """A dropped file's way in (ingest/stagedplanes.js: tiles that fall
+    across the bricks, cropped in z) and the ice readout's way out."""
+    shape = (65, 49, 40)
+    s = _lumps(shape, 5, 6)
+    (tmp_path / "field.bin").write_bytes(s.tobytes())
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", _LOOKUP_JS, "--",
+         str(tmp_path), json.dumps(shape)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    js = json.loads(proc.stdout)
+    assert js["wrong"] == js["above"] == 0
+    assert js["empty"] > 0
+    assert "voxels of plane 64" in js["refused"]
+
+
 def _js_value(expression):
     proc = subprocess.run(
         ["node", "--input-type=module", "-e",

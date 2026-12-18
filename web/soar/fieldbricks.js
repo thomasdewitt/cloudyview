@@ -135,6 +135,21 @@ export function brickIndex(used, count, textureLimit) {
 }
 
 /**
+ * Where voxel [ix, iy, iz] of a field of `shape` voxels lies in the atlas
+ * `index` (brickIndex's) describes, or null where its brick is not stored:
+ * the voxel holds no extinction. The level above it is the next one along z
+ * in the atlas too: a stored brick holds it.
+ */
+export function atlasVoxel(index, shape, voxel) {
+  const [, by, bz] = brickCounts(shape);
+  const [x, y, z] = voxel.map((i) => Math.floor(i / BRICK_VOXELS));
+  const entry = index[(x * by + y) * bz + z];
+  if (entry === EMPTY) return null;
+  return [entry & 1023, entry >>> 10 & 1023, entry >>> 20].map(
+    (place, a) => place * BRICK_SIDE + voxel[a] % BRICK_VOXELS);
+}
+
+/**
  * The atlas of the bricks `used` (occupancy's), a layer of bricks along its x
  * at a time: { x, data }, `data` the halves of BRICK_SIDE x (ay BRICK_SIDE) x
  * (az BRICK_SIDE) voxels, z fastest, from voxel x BRICK_SIDE on. Places no

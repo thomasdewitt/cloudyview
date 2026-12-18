@@ -6,7 +6,7 @@
 
 import { createVolumeTexture, writeVolumeSlab } from "./scene.js";
 import {
-  BRICK_SIDE, BRICK_VOXELS, EMPTY, atlasLayers, brickCounts, brickIndex,
+  BRICK_SIDE, EMPTY, atlasLayers, atlasVoxel, brickCounts, brickIndex,
   occupancy, storeAsBricks,
 } from "./fieldbricks.js";
 
@@ -34,6 +34,24 @@ export class FieldStore {
     const t = this.texture;
     return t.width * t.height * t.depthOrArrayLayers * 2
       + (this.bricks ? this.index.byteLength : 0);
+  }
+
+  /**
+   * Two texels of `texture`, one after the other along z, that hold voxel
+   * [ix, iy, iz]: the `origin` of the pair for a copy, and which of them
+   * (`at`, 0 or 1) is the voxel. Null where the field holds nothing there
+   * and stores nothing. Two because a copy moves at least four bytes.
+   */
+  texelPair([ix, iy, iz]) {
+    let voxel = [ix, iy, iz], at = 0;
+    if (this.bricks) {
+      voxel = atlasVoxel(this.index, this.shape, voxel);
+      if (!voxel) return null;
+    } else {
+      at = iz - Math.min(iz, this.shape[2] - 2);
+    }
+    const [x, y, z] = voxel;
+    return { origin: { x: z - at, y, z: x }, at };
   }
 
   destroy() {
