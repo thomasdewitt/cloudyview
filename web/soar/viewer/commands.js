@@ -147,8 +147,11 @@ export const commands = {
     return {
       rays_per_pixel: look.rays,
       step_voxels: K.WITNESS_STILL.stepVoxels,
-      near_voxels: K.WITNESS_STILL.nearVoxels,
+      near_voxels: this.witnessStillSettings().nearVoxels,
       on_step_voxels: K.WITNESS_STILL.onStepVoxels,
+      // Voxels a texel side of the grid of the depth toward the sun, as
+      // the still's rule gives this field.
+      tau_divisor: K.witnessGridDivisor(K.WITNESS_STILL.grid, w.voxels),
       floor: light.floor,
       lighting: {
         sun: { azimuth: light.sunAzimuth, elevation: light.sunElevation },

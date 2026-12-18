@@ -102,9 +102,11 @@ export class Viewer {
     // "glimpse" or "witness", whichever is flown; or "behold", the path
     // tracer (viewer/beholding.js), with the air it traces in at behold.py's
     // defaults. beholdSpp is shared with the terminal panel's behold
-    // command. witnessStillRays is a witness still's rays a pixel.
+    // command. witnessStillRays is a witness still's rays a pixel, and
+    // witnessStillNear its march toward the sun before the grid (voxels).
     this.captureRenderer = null;
     this.witnessStillRays = K.DEFAULT_WITNESS_STILL_RAYS;
+    this.witnessStillNear = K.DEFAULT_WITNESS_STILL_NEAR;
     // The photons the sun screen computes a lighting with
     // (witnessscreen.js PHOTON_CHOICES).
     this.lightingPhotons = DEFAULT_PHOTONS;

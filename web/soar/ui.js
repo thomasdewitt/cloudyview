@@ -732,6 +732,17 @@ export class UI {
     tierRow = buildTierRow();
     head.append(tierRow);
     m.append(head);
+    // Under witness, the grid of the depth toward the sun the tier's rule
+    // gives this field (K.witnessGridDivisor), and one being filled.
+    if (r.witnessActive) {
+      const g = r.witness.grid;
+      const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
+      m.append(el("div", "row note", g.wanted !== null
+        ? `Depth toward the sun: ${K.witnessGridName(g.divisor)}, being filled at ` +
+          `${K.witnessGridName(g.wanted)}…`
+        : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${gib(g.bytes)}` +
+          (g.divisor > 1 ? ` (full resolution: ${gib(g.fullBytes)})` : "") + "."));
+    }
     // Called from every Advanced control's first hand-change: flips the
     // custom state and re-renders the tier row IN PLACE — the panel must not
     // rebuild wholesale under a hand still dragging a slider.
@@ -1396,12 +1407,35 @@ export class UI {
       () => app.captureOverlays,
       (v) => { app.captureOverlays = v; }));
     m.append(row);
+    const settings = app.witnessStillSettings();
+    const grid = K.witnessGridName(K.witnessGridDivisor(settings.grid,
+                                                        app.renderer.witness.voxels));
     m.append(el("div", "row note",
                 "From the lighting held, in steps of " +
-                `${K.WITNESS_STILL.stepVoxels} voxel, with the near march: from ` +
-                "each point the shadow toward the sun is marched for its first " +
-                `${K.WITNESS_STILL.nearVoxels} voxels, not read from its grid, ` +
-                "so shadow edges are sharp."));
+                `${settings.stepVoxels} voxel; the shadow toward the sun is read from ` +
+                `its grid at ${grid}` + (settings.nearVoxels > 0
+                  ? `, after marching it for the first ${settings.nearVoxels} voxels ` +
+                    "from each point."
+                  : ".")));
+    // The march toward the sun before the grid: sharper shadow edges where
+    // the grid is at half, for minutes a still on the big fields.
+    m.append(item(this._stillAdvancedOpen ? "Advanced ▾" : "Advanced ▸",
+                  this._stillAdvancedOpen ? null : "march toward the sun first",
+                  () => {
+                    this._stillAdvancedOpen = !this._stillAdvancedOpen;
+                    this.open("capture");
+                  }));
+    if (this._stillAdvancedOpen) {
+      m.append(el("h3", null, "March toward the sun first"));
+      m.append(segmented(
+        K.WITNESS_STILL_NEAR.map((n) => [n ? `${n} voxels` : "none", String(n)]),
+        (v) => Number(v) === app.witnessStillNear,
+        (v) => { app.witnessStillNear = Number(v); this.open("capture"); }));
+      m.append(el("div", "row note",
+                  "Marched from each point before the grid is read: a few percent " +
+                  "of the cloud's pixels nearer the march all the way where the grid " +
+                  "is at half, and many times the still's time on the big fields."));
+    }
     m.append(el("div", "divider"));
     m.append(item("Save a still",
                   whyNot ?? `${app.witnessStillRays.toLocaleString("en-US")} rays ` +

@@ -711,27 +711,7 @@ export class LightMarcher {
       m.paramsBuf, m.cappedBuf, m.fluxTex, m.profileBuf, m.airTex, m.gridTex,
       m.phaseBuf]);
     m.tauTex = await m._sunTau();
-    openAllocations(d);
-    m.evenTex = d.createTexture({
-      label: "witness-even", size: [cz, cy, cx], dimension: "3d",
-      format: "rgba16float",
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-    f.writeUniforms(light.sunAzimuth, light.sunElevation);
-    d.queue.writeBuffer(m.paramsBuf, 0, m.params([1, 1], { sub: 1 }));
-    const enc = d.createCommandEncoder({ label: "lm_even" });
-    const cp = enc.beginComputePass();
-    cp.setPipeline(m.evenPipeline);
-    cp.setBindGroup(0, f.sceneGroup(m.tauTex.createView()));
-    cp.setBindGroup(1, f.layouts.emptyGroup);
-    cp.setBindGroup(2, d.createBindGroup({ layout: m.evenLayout, entries: [
-      { binding: 0, resource: { buffer: m.paramsBuf } },
-      { binding: 1, resource: m.fluxTex.createView() },
-      { binding: 8, resource: m.evenTex.createView() }] }));
-    cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
-    cp.end();
-    d.queue.submit([enc.finish()]);
-    await closeAllocations(d, "witness's even light", cx * cy * cz * 8, m.evenTex);
-    await d.queue.onSubmittedWorkDone();
+    m.evenTex = await m._evenLight(m.tauTex);
     m.upTex = light.air ? await m._upTable() : null;
     m.group = null;
     return m;
@@ -789,7 +769,7 @@ export class LightMarcher {
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
-                 onStepVoxels = null } = {}) {
+                 onStepVoxels = null, tauDivisor = this.tauDivisor } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -822,7 +802,7 @@ export class LightMarcher {
     }
     return marchParams({
       size, sub, seed, cellDims: b.cellDims, cellSize: b.cellSize,
-      cellVoxels: b.cellVoxels, tauDivisor: this.tauDivisor,
+      cellVoxels: b.cellVoxels, tauDivisor,
       stepVoxel: f.stepVoxel, stepVoxels, nearVoxels,
       tauSteps: tauSteps({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
                            sunElevation: light.sunElevation,
@@ -843,16 +823,76 @@ export class LightMarcher {
     });
   }
 
+  /** The even term's light by cell (lm_even), from the flux and the grid
+   *  of the depth toward the sun `tauTex` at `tauDivisor`. */
+  async _evenLight(tauTex, tauDivisor = this.tauDivisor) {
+    const f = this.field;
+    const d = this.device;
+    const [cx, cy, cz] = this.geom.cellDims;
+    openAllocations(d);
+    const tex = d.createTexture({
+      label: "witness-even", size: [cz, cy, cx], dimension: "3d",
+      format: "rgba16float",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+    f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
+    d.queue.writeBuffer(this.paramsBuf, 0, this.params([1, 1], { sub: 1, tauDivisor }));
+    const enc = d.createCommandEncoder({ label: "lm_even" });
+    const cp = enc.beginComputePass();
+    cp.setPipeline(this.evenPipeline);
+    cp.setBindGroup(0, f.sceneGroup(tauTex.createView()));
+    cp.setBindGroup(1, f.layouts.emptyGroup);
+    cp.setBindGroup(2, d.createBindGroup({ layout: this.evenLayout, entries: [
+      { binding: 0, resource: { buffer: this.paramsBuf } },
+      { binding: 1, resource: this.fluxTex.createView() },
+      { binding: 8, resource: tex.createView() }] }));
+    cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
+    cp.end();
+    d.queue.submit([enc.finish()]);
+    await closeAllocations(d, "witness's even light", cx * cy * cz * 8, tex);
+    await d.queue.onSubmittedWorkDone();
+    return tex;
+  }
+
+  /**
+   * Fill the grid of the optical depth toward the sun again at `tauDivisor`
+   * voxels a texel, and the even term from it, beside the ones in use; then
+   * put both in their place at once, and let the old go. Until then the
+   * marcher is as it was, so a frame drawn meanwhile reads one grid with
+   * its own divisor. Resolves whether anything changed. A failure (out of
+   * memory, say) leaves the marcher as it was, and throws.
+   */
+  async setTauDivisor(tauDivisor) {
+    if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
+        this.geom.cellVoxels % tauDivisor) {
+      throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
+                      `must tile the cells (${this.geom.cellVoxels})`);
+    }
+    if (tauDivisor === this.tauDivisor) return false;
+    const tau = await this._sunTau(tauDivisor);
+    let even;
+    try {
+      even = await this._evenLight(tau, tauDivisor);
+    } catch (err) {
+      retireAfterSubmittedWork(this.device, tau);
+      throw err;
+    }
+    retireAfterSubmittedWork(this.device, this.tauTex, this.evenTex);
+    this.tauTex = tau;
+    this.evenTex = even;
+    this.tauDivisor = tauDivisor;
+    return true;
+  }
+
   /** The grid of the optical depth toward the sun's centre (lm_tau), a
    *  texel every tauDivisor voxels, as the r16float texture the march binds
    *  as light_tau. lm_tau writes a slab of field-x planes at a time into a
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
    *  the budget. */
-  async _sunTau(budgetS = BUDGET_S) {
+  async _sunTau(tauDivisor = this.tauDivisor, budgetS = BUDGET_S) {
     const f = this.field;
     const d = this.device;
-    const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / this.tauDivisor));
+    const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
@@ -872,7 +912,7 @@ export class LightMarcher {
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
     await closeAllocations(d, "the grid of the optical depth toward the sun",
                            cx * cy * cz * TAU_TEXEL_BYTES, [tex, stage]);
-    const p = this.params([1, 1], { sub: 1 });
+    const p = this.params([1, 1], { sub: 1, tauDivisor });
     const ints = new Uint32Array(p.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     let planes = 1;

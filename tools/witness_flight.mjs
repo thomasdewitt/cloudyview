@@ -80,6 +80,9 @@ const retile = argv.includes("--retile");
 const stills = argv.includes("--stills");
 const iceCheck = argv.includes("--ice");
 const STILL_RAYS = 64;
+// The witness still's march toward the sun before the grid: not the
+// default (0), so the metadata shows the panel's choice reached the march.
+const STILL_NEAR = 4;
 const STILL_SIZE = [1280, 720];
 const CANCEL_AT = 0.25;
 const WARMUP = 3;
@@ -149,16 +152,13 @@ try {
   }
   console.log(`witness up after ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
               `(${await tab.eval(`window.soar.renderer.rendererKind`)})`);
-  // Auto quality does not probe witness: it starts it at K.WITNESS_AUTO_TIER.
+  // Auto quality probes witness as glimpse, by witness's own cost ratios;
+  // headless, by the frames' cadence (the queue clock is refused there).
   const auto = await tab.eval(`(() => { const s = window.soar;
     return { on: s._autoTier, tier: s.renderer.qualityTier, probing: !!s._probe,
              said: document.getElementById("toast")?.textContent ?? "" }; })()`);
   console.log(`auto quality gave witness ${auto.tier}` +
               `${auto.probing ? ", and is probing it" : ""}: "${auto.said}"`);
-  if (auto.on && (auto.tier !== "high" || auto.probing)) {
-    console.log("auto quality judged witness: it should start it at high");
-    await done(1);
-  }
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
   if (sunTo) {
     const [az, el] = sunTo;
@@ -383,10 +383,12 @@ try {
         const s = window.soar;
         const blobs = [];
         const make = URL.createObjectURL;
+        const nearBefore = s.witnessStillNear;
         URL.createObjectURL = (b) => { blobs.push(b); return make.call(URL, b); };
         try {
           s.captureRenderer = ${JSON.stringify(kind)};
           s.witnessStillRays = ${STILL_RAYS};
+          s.witnessStillNear = ${STILL_NEAR};
           s.captureSize = ${JSON.stringify(STILL_SIZE)};
           s.pause("capture");
           const chips = [...s.ui.menu.querySelectorAll(".segmented button")];
@@ -419,6 +421,7 @@ try {
         } finally {
           URL.createObjectURL = make;
           s.captureRenderer = null;
+          s.witnessStillNear = nearBefore;
         }
       })()`, 1800000);
       console.log(`still (${kind}): the panel's chips on ${JSON.stringify(got.panel.on)}, ` +
@@ -426,12 +429,13 @@ try {
                   `"${got.said}" in ${got.seconds.toFixed(1)} s; flying ${got.flying} after; ` +
                   `metadata march ${got.march}` +
                   (got.witness ? `, ${got.witness.rays_per_pixel} rays, near ` +
-                                 `${got.witness.near_voxels}, floor ` +
+                                 `${got.witness.near_voxels}, grid /${got.witness.tau_divisor}, floor ` +
                                  `${JSON.stringify(got.witness.floor)}` : "") +
                   `, command ${got.command ? "given" : "none"}`);
       const ok = got.flying === "witness" && got.march === kind &&
         got.panel.on.includes(kind) && (kind === "witness"
-          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command
+          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command &&
+            got.witness.near_voxels === STILL_NEAR && [1, 2, 4].includes(got.witness.tau_divisor)
           : got.witness === null && Boolean(got.command));
       if (outDir) {
         mkdirSync(outDir, { recursive: true });

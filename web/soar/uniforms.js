@@ -393,7 +393,8 @@ export function motionAlphaForDt(alpha, referenceFps, deltaSeconds) {
 
 /**
  * The tier to escalate to after measuring `tier` at `measuredMs`, or null to
- * settle where we are.
+ * settle where we are. `ratios` are the renderer's: glimpse's
+ * AUTO_TIER_COST_RATIO_TO_NEXT, or witness's WITNESS_COST_RATIO_TO_NEXT.
  *
  * This replaces an earlier `chooseQualityTier`, which took a frame time for
  * every tier and picked the best one that fit. That shape cannot be used
@@ -405,7 +406,8 @@ export function motionAlphaForDt(alpha, referenceFps, deltaSeconds) {
  * at a time, upward, and each step is justified by a measurement taken below
  * it. See AUTO_TIER_COST_RATIO_TO_NEXT for the numbers and the argument.
  */
-export function escalateQualityTier(tier, measuredMs) {
+export function escalateQualityTier(tier, measuredMs,
+                                    ratios = K.AUTO_TIER_COST_RATIO_TO_NEXT) {
   const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
   const at = order.indexOf(tier);
   if (at < 0) throw new Error(`unknown quality tier '${tier}'.`);
@@ -414,7 +416,7 @@ export function escalateQualityTier(tier, measuredMs) {
       `measured frame time must be finite and >= 0; got ${measuredMs}.`);
   }
   if (at === order.length - 1) return null;          // nothing dearer to try
-  const ratio = K.AUTO_TIER_COST_RATIO_TO_NEXT[tier];
+  const ratio = ratios[tier];
   if (!(ratio > 0)) {
     throw new Error(`no cost ratio recorded for quality tier '${tier}'.`);
   }
