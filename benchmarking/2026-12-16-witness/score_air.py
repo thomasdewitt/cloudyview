@@ -24,6 +24,9 @@ air under the cloud: from the box's middle, half way up to the cloud's
 base, 2 degrees down, square to the sun.
 --view downDEG (down10, down30, down85) looks at the sea from 300 m over
 the box's middle, toward the sun, DEG degrees down.
+--view upDEGaREL (up30a90) looks at the cloud's base from the under view's
+place, DEG degrees up and REL degrees of azimuth from the sun's (0: toward
+it); --view dnDEGaREL (dn30a180) looks at its top from 1 km over the box.
 
 The scores, per channel: the ratio of sums (witness / tracer) and the
 correlation over pixels, over the whole picture and in each kind of pixel,
@@ -163,8 +166,26 @@ def view_of(which, spec, sigma, bmin, bmax, width):
         position = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]),
                     300.0]
         azimuth, elevation, fov = sun["azimuth"], -float(which[4:]), 60.0
+    elif which.startswith("up") or which.startswith("dn"):
+        # upDEGaREL from the under view's place (half way up to the cloud's
+        # base, the box's middle), dnDEGaREL from 1 km over the box's top
+        # at its middle: DEG degrees up or down, REL degrees of azimuth from
+        # the sun's (0: toward it), 30 degrees wide, 16 by 9.
+        size = (width, width * 9 // 16)
+        if which.startswith("up"):
+            filled = np.nonzero(sigma.max(axis=(0, 1)) > 0)[0]
+            z = 0.5 * (bmin[2] + filled[0] * (bmax[2] - bmin[2])
+                       / sigma.shape[2])
+        else:
+            z = bmax[2] + 1000.0
+        position = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), z]
+        deg, rel = which[2:].split("a")
+        azimuth = (sun["azimuth"] + float(rel)) % 360.0
+        elevation = float(deg) if which.startswith("up") else -float(deg)
+        fov = 30.0
     else:
-        raise SystemExit(f"--view is opening, under or downDEG, not {which}")
+        raise SystemExit("--view is opening, under, downDEG, upDEGaREL or "
+                         f"dnDEGaREL, not {which}")
     view = ViewState(
         camera_position=position, azimuth=azimuth, elevation=elevation,
         fov=fov, output_size=size, render_size=size,

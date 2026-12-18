@@ -159,4 +159,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
     k_ice = float(ice_mass_extinction(30.0))
     expected = k_ice / (k_liq + k_ice)
     assert expected == pytest.approx(0.36, abs=0.01)
-    np.testing.assert_allclose(ice_fraction, expected, rtol=1e-6)
+    # One value per 2 x 2 x 2 voxels, in eight bits (cloudyview/ice_share.py).
+    assert ice_fraction.shape == (2, 2, 2) and ice_fraction.dtype == np.uint8
+    np.testing.assert_allclose(ice_fraction / 255.0, expected,
+                               atol=0.5 / 255 + 1e-9)

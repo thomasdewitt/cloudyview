@@ -49,7 +49,7 @@ from netCDF4 import Dataset
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cloudyview as cv
-from cloudyview import levels, optical_depth
+from cloudyview import ice_share, levels, optical_depth
 from cloudyview.field import CloudField
 from cloudyview.coarsen import (axis_mean, band_of_peaks, block_mean,
                                 extinction_peaks, grow_band,
@@ -562,12 +562,11 @@ def _extinction(lwc, z, iwc):
                                                   re_ice=30.0)
 
 
-# Ice's share of the extinction, with the coefficients _extinction uses, at
-# re = 10 um liquid and 30 um ice. rho_air cancels in the ratio, so the
-# fraction is a function of the two mixing ratios alone, which is what
-# optical.js's iceExtinctionFraction is: the browser has to agree with this
-# bake voxel for voxel, or a demo and an uploaded copy of the same field would
-# paint different phases.
+# The coefficients _extinction uses, at re = 10 um liquid and 30 um ice, for
+# the ice's share per block (bake_ice): the sum of the ice's extinction over
+# the sum of the whole, which the browser's ingest takes the same way
+# (optical.js sigmaAt, iceshare.js), or a demo and an uploaded copy of the
+# same field would paint different phases.
 SIGMA_LIQUID_PREFACTOR = float(optical_depth.liquid_mass_extinction(10.0))
 SIGMA_ICE_PREFACTOR = float(optical_depth.ice_mass_extinction(30.0))
 
@@ -852,46 +851,25 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
 
 # --- the shipped ice fraction ----------------------------------------------
 
-# uint8, not fp16. The fraction is a [0, 1] quantity read only through a
-# color ramp and a condensate readout, so 1/255 steps are invisible, and at
-# demo sizes the halving is real money — 1.6 GB rather than 3.2 GB of texture
-# for the utah-convection field, on top of the extinction volume it sits
-# beside. Both
-# the demo bake and the browser's own ingest quantize the same way (see
-# ingest/worker.js), so a field flown as a demo and the same field opened as
-# a NetCDF give the same picture.
-ICE_QUANT = 255.0
-
-
-def _ice_fraction_u8(lwc: np.ndarray, iwc: np.ndarray) -> np.ndarray:
-    """Per-voxel ice share of the extinction, quantized to uint8 0-255.
-
-    float64 throughout the ratio: the inputs are float32 mixing ratios that
-    can differ by many orders of magnitude between the two phases, and a
-    float32 divide near the ends of the range walks a whole quantization step.
-
-    Non-finite input (NaN condensate, which some models write and which the
-    extinction volume passes through as NaN) stores as 0 — r8unorm has no
-    NaN to carry it. That is the price of the format, and it is stated here
-    and in ingest/worker.js rather than discovered.
-    """
-    si = SIGMA_ICE_PREFACTOR * iwc.astype(np.float64)
-    total = SIGMA_LIQUID_PREFACTOR * lwc.astype(np.float64) + si
-    with np.errstate(divide="ignore", invalid="ignore"):
-        f = np.where(total == 0.0, 0.0, si / total)
-    f = np.where(np.isfinite(f), np.clip(f, 0.0, 1.0), 0.0)
-    return np.rint(f * ICE_QUANT).astype(np.uint8)
+# The ice's share of the extinction ships one value per 2 x 2 x 2 voxels of
+# the extinction volume, in eight bits (cloudyview/ice_share.py says why and
+# how; ingest/worker.js makes the same share for a dropped file, from the
+# same sums). Each voxel's extinction and ice extinction are taken in float64
+# with the air's density, as the worker takes them (optical.js sigmaAt), so a
+# block whose two planes differ in density is weighed as the renderers weigh
+# it.
 
 
 def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
-    """Write ice.bin.gz beside volume.bin.gz, voxel-aligned by construction.
+    """Write ice.bin.gz beside volume.bin.gz: the ice's share per block of
+    the extinction's voxels, the blocks counted from its origin.
 
     Same array plumbing as bake_volume — the same CloudField, hence the same
-    window, crop and flips — so the two textures index the same voxel with
-    the same triple. The alignment is checked against the volume block that
-    is already in meta.json rather than assumed: an ice volume of a different
-    shape from the extinction it tints is a silent mis-registration, and z
-    crops are recomputed from the source.
+    window, crop and flips — so the blocks are the extinction's voxels by
+    construction. The alignment is checked against the volume block that is
+    already in meta.json rather than assumed: an ice volume made from a
+    different crop of the extinction it tints is a silent mis-registration,
+    and z crops are recomputed from the source.
     """
     if field.iwc is None:
         raise ValueError(f"{spec['id']} has no ice phase; nothing to bake")
@@ -902,22 +880,28 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
             f"volume is {shape} — the crops disagree, so an ice volume from "
             "this run would be misregistered against the extinction on disk. "
             "Re-bake the volume too.")
+    rho = optical_depth.air_density(field.z)
+    if rho.shape != (shape[2],):
+        raise ValueError(f"{spec['id']}: {rho.size} heights for {shape[2]} "
+                         "levels")
 
-    # Slabbed over x so the float64 ratio never exists for the whole field:
-    # utah-convection is 2048 x 2048 x 385, which is 12.9 GB in float64 all
-    # at once and 0.8 GB a slab at a time. x is the slowest axis, so the
-    # slabs concatenate into exactly the whole-array result.
-    frac = np.empty(shape, dtype=np.uint8)
-    for i0 in range(0, shape[0], 128):
-        i1 = min(i0 + 128, shape[0])
-        frac[i0:i1] = _ice_fraction_u8(field.lwc[i0:i1], field.iwc[i0:i1])
+    def read(i0, i1):
+        # Slabbed over x by ice_share.block_sums, so the float64 field never
+        # exists whole: utah-convection is 2048 x 2048 x 385.
+        lwc = field.lwc[i0:i1].astype(np.float64)
+        iwc = field.iwc[i0:i1].astype(np.float64)
+        total = (SIGMA_LIQUID_PREFACTOR * lwc + SIGMA_ICE_PREFACTOR * iwc) * rho
+        return total, (SIGMA_ICE_PREFACTOR * iwc) * rho
 
-    raw = np.ascontiguousarray(frac).tobytes()
+    total, ice = ice_share.block_sums(read, shape)
+    share = ice_share.share_of_sums(total, ice)
+    raw = np.ascontiguousarray(share).tobytes()
     gz_bytes = _write_gz(out / "ice.bin.gz", raw)
-    icy = float((frac > 0).mean())
+    icy = float((ice > 0).sum() / max(1, (total > 0).sum()))
     print(f"    ice.bin.gz    {gz_bytes/1e6:7.1f} MB "
           f"(from {len(raw)/1e6:.1f} MB, {len(raw)/gz_bytes:.1f}x), "
-          f"{100*icy:.1f}% of voxels carry ice")
+          f"{list(share.shape)} values, {100*icy:.2f}% of the cloudy blocks "
+          "carry ice", flush=True)
     return {
         "format": "r8unorm",
         "compression": "gzip",
@@ -928,7 +912,13 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
         # fraction, and a bake that ever changed the scale would say so here
         # rather than tinting every cloud wrong.
         "quantity": "ice_extinction_fraction",
-        "scale": 1.0 / ICE_QUANT,
+        "scale": 1.0 / ice_share.QUANT,
+        # What the file is: one value per voxels_per_value^3 voxels of the
+        # volume, counted from its origin, the last of an odd axis partial
+        # (cloudyview/ice_share.py). The viewer allocates from these, and
+        # refuses an ice block that does not state them.
+        "shape_xyz": [int(n) for n in share.shape],
+        "voxels_per_value": ice_share.VOXELS_PER_VALUE,
         "source": Path(spec["ice"][0] if spec["ice"]
                        else spec["liquid"][0]).name,
         # Where the ice came from. On a `split` case that is not a variable
@@ -1370,6 +1360,7 @@ def render_backdrop(spec: dict, size, accumulate: int, quality: int) -> dict:
 # --- driver ----------------------------------------------------------------
 
 def main() -> None:
+    global OUT, SRC
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--only", nargs="*",
                     help="demo ids to build; 'cyberpunk' is the mode's "
@@ -1401,7 +1392,16 @@ def main() -> None:
                          "it. Requires --skip-volume --skip-ice rather than "
                          "assuming them: sigma does not contain the two "
                          "mixing ratios, so neither can be re-derived.")
+    ap.add_argument("--out", type=Path, default=OUT,
+                    help=f"the demo set to write (default {OUT}, the "
+                         "site's, through the symlink): a scratch set for a "
+                         "trial. --ice-only reads the meta.json already there")
+    ap.add_argument("--src", type=Path, default=SRC,
+                    help=f"where the demos that are not STEAM's are read "
+                         f"from (default {SRC})")
     args = ap.parse_args()
+    OUT, SRC = args.out.resolve(), args.src.resolve()
+    CYBERPUNK["out"] = OUT / "cyberpunk" / "still.webp"
 
     known = {s["id"] for s in DEMOS} | {CYBERPUNK["id"]}
     unknown = sorted(set(args.only or ()) - known)
@@ -1473,13 +1473,17 @@ def main() -> None:
             # crop came out the same, so carrying it over is allowed ONLY
             # when the shape still matches what is on disk.
             if args.skip_ice and previous_ice is not None:
-                if previous_ice.get("bytes_uncompressed") != int(
-                        np.prod(meta["volume"]["shape_xyz"])):
+                wanted = list(ice_share.coarse_shape(
+                    meta["volume"]["shape_xyz"]))
+                if (previous_ice.get("shape_xyz") != wanted
+                        or previous_ice.get("voxels_per_value")
+                        != ice_share.VOXELS_PER_VALUE):
                     raise ValueError(
                         f"{spec['id']}: --skip-ice would keep an ice volume of "
-                        f"{previous_ice['bytes_uncompressed']} voxels beside a "
-                        f"freshly baked {meta['volume']['shape_xyz']} field. "
-                        "Re-bake the ice too.")
+                        f"{previous_ice.get('shape_xyz', 'unstated shape')} "
+                        f"beside a freshly baked "
+                        f"{meta['volume']['shape_xyz']} field, whose share is "
+                        f"{wanted}. Re-bake the ice too.")
                 meta["ice"] = previous_ice
         else:
             # --skip-volume keeps the baked arrays, but everything in the meta
