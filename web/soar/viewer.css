@@ -191,6 +191,20 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   width: min(62rem, calc(100vw - 3rem));
   max-height: min(60vh, calc(100vh - 4rem));
 }
+/* The sun screen (ui.js SIDE_PANELS): narrow, at the right edge, the
+   picture's height, so that most of the picture stays in view while the sun
+   is aimed by it and while its photon density is computed. */
+#menu.dock-side {
+  left: auto;
+  right: 18px;
+  top: 18px;
+  transform: none;
+  width: min(19rem, calc(100vw - 3rem));
+  max-height: calc(100vh - 36px);
+  padding: 16px 16px;
+}
+#menu.dock-side .row > label { flex-basis: 6.5rem; }
+#menu.dock-side .row { gap: 8px; }
 /* The pause menu needs the width its two columns ask for; the one-column
    panels (controls, open-file questions, messages) stay narrow. */
 #menu.wide { width: min(46rem, calc(100vw - 3rem)); }
@@ -536,8 +550,9 @@ button.flip:not(.on) .flip-knob {
    measured height of the prompt plus its gaps, set by Tutorial._dockBox, since
    how tall a prompt is, is the step's business and not a number to guess at.
    :not(.dock-bottom) — the sun, quality and terminal panels dock to the bottom
-   edge, and a menu step can leave one of them open. */
-#viewer.tutorial #menu:not(.dock-bottom) {
+   edge, and a menu step can leave one of them open; the sun screen docks to
+   the side. */
+#viewer.tutorial #menu:not(.dock-bottom):not(.dock-side) {
   max-height: calc(100vh - 4rem - 2 * var(--tutorial-dock, 0px));
 }
 .tutorial-text {

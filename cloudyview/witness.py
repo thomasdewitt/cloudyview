@@ -72,10 +72,14 @@ from .soar.uniforms import DEFAULT_SUN_AZIMUTH, DEFAULT_SUN_ELEVATION
 __all__ = ["witness", "bake", "release", "main", "cli"]
 
 # Photons a bake walks from the sun, in 8 rounds whose spread is its noise:
-# the number witness was scored at against the path tracer
+# the middle of the three counts the browser offers (1, 10 and 100 million;
+# web/soar/witnessscreen.js PHOTON_CHOICES), and the browser's own default.
+# witness was scored against the path tracer at 67,108,864
 # (benchmarking/2026-12-16-witness/results.md), where the air's grid is
-# 0.4 to 0.9 % noisy a cell (median) on the four demos.
-DEFAULT_PHOTONS = 1 << 26
+# 0.4 to 0.9 % noisy a cell (median) on the four demos; the noise goes as
+# one over the square root of the photons. The demos' ready-made lightings
+# are made at 100 million (tools/demo_light.py).
+DEFAULT_PHOTONS = 10_000_000
 DEFAULT_ROUNDS = 8
 
 # The command-line flags of glimpse that witness does not have: a command

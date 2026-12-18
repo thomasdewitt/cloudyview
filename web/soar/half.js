@@ -72,6 +72,18 @@ export function fromHalf(h) {
   return _f32[0];
 }
 
+/**
+ * `values` (numbers, in any array) as binary16 bits, a Uint16Array: in one
+ * conversion where there is Float16Array, which rounds as setting each
+ * element does, else value by value through toHalf.
+ */
+export function toHalves(values) {
+  if (HAS_F16) return new Uint16Array(new Float16Array(values).buffer);
+  const out = new Uint16Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = toHalf(values[i]);
+  return out;
+}
+
 export function makeHalfWriter(length) {
   if (HAS_F16) {
     const view = new Float16Array(length);

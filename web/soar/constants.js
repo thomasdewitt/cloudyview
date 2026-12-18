@@ -32,9 +32,9 @@ export const LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG = 55.0;
 
 export const AERIAL_PERSPECTIVE_STRENGTH = 1.0;
 export const AERIAL_BETA_PER_KM = 0.035;
-export const AERIAL_SCALE_HEIGHT_M = 2500.0;
+export const AERIAL_SCALE_HEIGHT_M = 1500.0;
 // Whether the aerial haze thins with height at all. Off by default: at a
-// 2.5 km scale height an upward ray leaves the haze without ever reaching the
+// 1.5 km scale height an upward ray leaves the haze without ever reaching the
 // cutoff optical depth, so nothing bounds its march but the range ceiling.
 // Uniform haze is unphysical and caps every ray at one distance — the
 // cheapest range lever there is. Mirrors soar/uniforms.py ViewState.
@@ -605,12 +605,17 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // `haze` is the aerosol coordinate; the comment gives its sea-level
 // e-folding length.
 //
-// `witness` is how witness's march (witnessscreen.js) samples at the tier:
-// its view step in voxels, and how far (voxels) it marches toward the sun
-// before reading the grid of the optical depth toward the sun (0: the grid
-// alone). GUESSES, not measured: the tiers' costs and look are still to be
-// set against glimpse's (Max's nearVoxels is lightmarch.py's NEAR_VOXELS).
-// The render scale and the samples a frame are the tier's, as for glimpse.
+// `witness` is the tier under witness (witnessscreen.js), from Cirrus's
+// study (benchmarking/2026-12-16-witness/results.md, "Witness's tiers";
+// decided 2026-12-17): the render scale, the rays a pixel (a frame's
+// marches, as sppPerFrame is glimpse's), the view step and the ray on from
+// the sea's step in voxels (four times the step in flight, the step itself
+// in Max, the still), the march toward the sun before the grid of the
+// optical depth toward the sun (0 in every tier: the full grid with none
+// is nearer the march all the way than 16 voxels before the half grid, and
+// cheaper), and the grid's rule (WITNESS_GRID_RULES): what the tier asks
+// of it, which the field's size then decides (witnessGridDivisor). Haze,
+// smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
   max: {
     name: "max", label: "Max",
@@ -621,7 +626,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { stepVoxels: 0.5, nearVoxels: 16 },
+    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, grid: "fit" },
   },
   high: {
     name: "high", label: "High",
@@ -632,7 +637,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { stepVoxels: 0.5, nearVoxels: 0 },
+    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -643,7 +648,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { stepVoxels: 1.0, nearVoxels: 0 },
+    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -655,7 +660,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { stepVoxels: 1.5, nearVoxels: 0 },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -672,7 +677,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { stepVoxels: 2.0, nearVoxels: 0 },
+    witness: { renderScale: 0.2, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
@@ -778,6 +783,56 @@ export const QUALITY_TIERS_CHEAPEST_FIRST = ["minimal", "low", "medium", "high"]
 // starting tier before Renderer.init compiles anything); this is the answer
 // when there is no measurement, which is what the offline capture paths want.
 export const DEFAULT_QUALITY_TIER = "high";
+// witness's grid of the optical depth toward the sun: what a tier asks of
+// it (QUALITY_PRESETS[tier].witness.grid), which the field's size decides
+// (witnessGridDivisor; tier_times.py grid_for). "fit": full resolution
+// while the full grid is within WITNESS_FULL_GRID_MAX_BYTES, else half;
+// "half"; "small": half while the half grid is within
+// WITNESS_SMALL_GRID_MAX_BYTES, else a quarter. A browser cannot see the
+// card's memory, so the budgets are fixed: DYCOMS, stratified and TWP-ICE
+// take the full grid in the top three tiers, congestus and Utah the half,
+// and Minimal a quarter on congestus and Utah only.
+export const WITNESS_GRID_RULES = Object.freeze(["fit", "half", "small"]);
+export const WITNESS_FULL_GRID_MAX_BYTES = 2 ** 30;
+export const WITNESS_SMALL_GRID_MAX_BYTES = 2 ** 28;
+// The grid's bytes at full resolution: a texel a voxel, in r16float.
+export const WITNESS_GRID_TEXEL_BYTES = 2;
+
+/** The grid's divisor (voxels a texel side: 1, 2 or 4) for a tier's
+ *  `rule` over a field of `voxels` voxels. */
+export function witnessGridDivisor(rule, voxels) {
+  if (!WITNESS_GRID_RULES.includes(rule)) {
+    throw new Error(`witness's grid rule is one of ${WITNESS_GRID_RULES.join(", ")}; got ${rule}`);
+  }
+  if (!(Number.isInteger(voxels) && voxels > 0)) {
+    throw new Error(`witness's grid needs the field's voxel count; got ${voxels}`);
+  }
+  const full = WITNESS_GRID_TEXEL_BYTES * voxels;
+  if (rule === "fit") return full <= WITNESS_FULL_GRID_MAX_BYTES ? 1 : 2;
+  if (rule === "half" || full / 8 <= WITNESS_SMALL_GRID_MAX_BYTES) return 2;
+  return 4;
+}
+
+/** A grid's resolution in words, for the menu and its notes. */
+export function witnessGridName(divisor) {
+  const names = { 1: "full resolution", 2: "half resolution", 4: "a quarter of full resolution" };
+  if (!(divisor in names)) throw new Error(`witness's grid has no name for divisor ${divisor}`);
+  return names[divisor];
+}
+// How long a fill of witness's grid for a tier may take before the viewer
+// is told it is under way: a frame or two at 30 a second.
+export const WITNESS_GRID_SLOW_MS = 60;
+
+// witness's stills (the capture panel): Max's march, with rays a pixel
+// beyond the live view's from WITNESS_STILL_RAYS, and the march toward the
+// sun before the grid the still's to choose from WITNESS_STILL_NEAR (under
+// Advanced; 0 by default, as Max: 16 voxels take minutes on the big fields,
+// for a few percent of Utah's cloud pixels where the grid is at half).
+export const WITNESS_STILL = Object.freeze({ ...QUALITY_PRESETS.max.witness });
+export const WITNESS_STILL_RAYS = Object.freeze([64, 256, 1024]);
+export const DEFAULT_WITNESS_STILL_RAYS = 256;
+export const WITNESS_STILL_NEAR = Object.freeze([0, 4, 16]);
+export const DEFAULT_WITNESS_STILL_NEAR = 0;
 // The floor is minimal's flight scale. Only two
 // things read it: renderTargetSize's validation, and the Quality panel's
 // slider bounds (whose step is 0.025 so that both ends stay reachable). The
@@ -951,6 +1006,29 @@ export const AUTO_TIER_COST_RATIO_TO_NEXT = {
   minimal: 4.0,
   low: 4.6,
   medium: 3.0,
+};
+// witness's, measured 2026-12-17 in the app (benchmarking/2026-12-17-
+// browser-lighting/tier_frames.mjs): the whole frame on an RTX 5080 at
+// 1920 x 1080 and 100 degrees, each tier chosen as the menu does, on
+// DYCOMS, congestus and Utah in three views each (the opening; under the
+// cloud and 30 degrees down from 300 m, both with the horizon). The ratio
+// of a tier's frame to the one below it in the same view; the largest of
+// the nine, rounded up:
+//
+//     minimal -> low     1.06 to 3.61   (by pixels and step: 4.6)
+//     low -> medium      1.51 to 2.75   (2.9)
+//     medium -> high     1.72 to 2.42   (2.8)
+//
+// Under the ratios of the pixels and the step, most at the two lowest
+// tiers, whose frames on this card are mostly what does not shrink with
+// the march (5 to 8 ms at Minimal's 384 x 216 whatever the field). On a
+// slower GPU the ratios rise toward those of the work, as glimpse's do
+// (AUTO_TIER_COST_RATIO_TO_NEXT): a climb there lands on a tier up to a
+// quarter dearer than predicted, which the governor corrects.
+export const WITNESS_COST_RATIO_TO_NEXT = {
+  minimal: 3.7,
+  low: 2.8,
+  medium: 2.5,
 };
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it

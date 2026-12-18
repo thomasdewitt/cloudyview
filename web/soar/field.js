@@ -11,11 +11,6 @@
 
 "use strict";
 
-import {
-  AERIAL_PERSPECTIVE_STRENGTH, AERIAL_BETA_PER_KM, AERIAL_SCALE_HEIGHT_M,
-  PERIODIC_AIR_TAU_CUTOFF, PERIODIC_MAX_RANGE_M,
-} from "./constants.js";
-
 /** io.NEST_OVERHANG_FRACTION — 1% of the parent span, per axis. */
 export const NEST_OVERHANG_FRACTION = 0.01;
 
@@ -212,38 +207,4 @@ export function domainExtent(x, y, z) {
     spacing.push(dx);
   }
   return { bmin, bmax, spacing };
-}
-
-/**
- * How far a periodic march can usefully go before clear-air extinction (or
- * the absolute range ceiling) makes further samples invisible. Mirror of
- * the shader's own cap.
- */
-export function periodicMarchCapM(
-  camZ, direction, bmin, bmax,
-  aerialPerspectiveStrength = AERIAL_PERSPECTIVE_STRENGTH,
-) {
-  let cap = Infinity;
-  const hLen = Math.hypot(direction[0], direction[1]);
-  if (hLen > 1e-8) {
-    cap = PERIODIC_MAX_RANGE_M / hLen;
-  }
-  if (aerialPerspectiveStrength > 0.0) {
-    const beta0 = AERIAL_BETA_PER_KM * 1e-3;
-    const scaleH = AERIAL_SCALE_HEIGHT_M;
-    const z0 = Math.max(camZ, 0.0);
-    const mu = direction[2];
-    const tauCap = PERIODIC_AIR_TAU_CUTOFF / aerialPerspectiveStrength;
-    const e0 = Math.exp(-z0 / scaleH);
-    if (Math.abs(mu) > 1e-6) {
-      const a = e0 - tauCap * mu / (beta0 * scaleH);
-      if (a > 0.0) {
-        const t = (-scaleH * Math.log(a) - z0) / mu;
-        if (t > 0.0) cap = Math.min(cap, t);
-      }
-    } else {
-      cap = Math.min(cap, tauCap / (beta0 * e0));
-    }
-  }
-  return cap;
 }

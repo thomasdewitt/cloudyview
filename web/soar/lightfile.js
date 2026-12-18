@@ -61,6 +61,11 @@ export function parseLight(bytes) {
   const s = h.sections;
   const levels = h.levels;
   if (s.profile.shape[0] !== levels) throw new Error("the light's profile is not its levels'");
+  if (!Array.isArray(h.sea_down) || h.sea_down.length !== 3) {
+    throw new Error("this light file does not hold the light into the water " +
+                    "(sea_down): it was made before the march took it; make it " +
+                    "again (tools/demo_light.py)");
+  }
   return {
     header: h,
     field: null,
@@ -72,7 +77,7 @@ export function parseLight(bytes) {
     cellVoxels: h.cell_voxels, cellDims: h.cell_dims, phase: h.phase,
     ice: h.ice, air: h.air, margin: h.margin, levelDz: h.level_dz, levels,
     airGridDims: h.grid.dims, airGridCell: h.grid.cell, airGridLo: h.grid.lo,
-    photons: h.photons, rounds: h.rounds, seed: h.seed,
+    photons: h.photons, rounds: h.rounds, seed: h.seed, seaDown: h.sea_down,
     flux: section(bytes, base, s.flux), j: section(bytes, base, s.j),
     grid: section(bytes, base, s.grid), profile: section(bytes, base, s.profile),
   };

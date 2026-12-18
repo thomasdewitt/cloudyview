@@ -1,0 +1,330 @@
+"""witness's tiers (constants.js QUALITY_PRESETS[tier].witness), the grid
+of the depth toward the sun each asks of a field (witnessGridDivisor), the
+hold ladder and the marches a frame under witness (renderer.js), and the
+auto tier's gate by witness's own costs: as decided 2026-12-17 from
+Cirrus's study (benchmarking/2026-12-16-witness/results.md, "Witness's
+tiers"), measured in the app by
+benchmarking/2026-12-17-browser-lighting/tier_frames.mjs."""
+
+import json
+import os
+import shutil
+import subprocess
+import textwrap
+
+import pytest
+
+from tests.conftest import REPO
+
+SOAR = REPO / "web" / "soar"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None,
+                                reason="needs node")
+
+TIERS = ["minimal", "low", "medium", "high", "max"]
+# The decided table: render scale, rays a pixel, step, ray on, grid rule;
+# no near march in any.
+DECIDED = {
+    "max": (1.0, 4, 0.5, 0.5, "fit"),
+    "high": (1.0, 1, 1.0, 4.0, "fit"),
+    "medium": (0.6, 1, 1.0, 4.0, "fit"),
+    "low": (0.35, 1, 1.0, 4.0, "half"),
+    "minimal": (0.2, 1, 1.5, 6.0, "small"),
+}
+# The demos' fields (voxels a side, as their meta.json gives them).
+FIELDS = {
+    "DYCOMS": (640, 640, 140),
+    "TWP-ICE": (1024, 1024, 206),
+    "stratified": (1024, 1024, 300),
+    "congestus": (2048, 2048, 385),
+    "Utah": (2048, 2048, 495),
+}
+
+_JS = textwrap.dedent("""
+    import * as K from "%(constants)s";
+    import { Renderer } from "%(renderer)s";
+    import { escalateQualityTier } from "%(uniforms)s";
+
+    const INPUT = %(input)s;
+    // The real builder under witness: no device, no screen.
+    function underWitness(tier) {
+      const r = Object.create(Renderer.prototype);
+      r._rendererKind = "witness";
+      r.qualityTier = tier;
+      r._flightRenderScale = r._tierFlightScale(tier);
+      r._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;
+      r._buildHoldLadder();
+      return { scale: r._flightRenderScale, spp: r.sppPerFrame, ladder: r._holdLadder };
+    }
+    const divisors = Object.fromEntries(Object.entries(INPUT.fields).map(([name, shape]) => [
+      name, Object.fromEntries(INPUT.tiers.map((t) => [
+        t, K.witnessGridDivisor(K.QUALITY_PRESETS[t].witness.grid,
+                                shape.reduce((a, n) => a * n, 1))]))]));
+    const refused = [["fine", 1000], ["fit", 0], ["fit", 2.5]].map(([rule, voxels]) => {
+      try { K.witnessGridDivisor(rule, voxels); return null; } catch (err) { return err.message; }
+    });
+    process.stdout.write(JSON.stringify({
+      witness: Object.fromEntries(INPUT.tiers.map((t) => [t, K.QUALITY_PRESETS[t].witness])),
+      still: K.WITNESS_STILL, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
+      divisors, refused,
+      built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
+      ratios: K.WITNESS_COST_RATIO_TO_NEXT,
+      climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
+      glimpseClimb: escalateQualityTier("minimal", 6.5),
+    }));
+""")
+
+
+@pytest.fixture(scope="module")
+def js():
+    # DYCOMS's opening view, the app's whole frame at 1920 x 1080 on an
+    # RTX 5080 (tier_frames.mjs, 2026-12-17): Minimal 6.5 ms, Low 15.1.
+    climbs = [["minimal", 6.5], ["low", 15.1], ["minimal", 7.6], ["high", 1.0]]
+    src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
+                 "renderer": (SOAR / "renderer.js").as_posix(),
+                 "uniforms": (SOAR / "uniforms.js").as_posix(),
+                 "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs})}
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    return json.loads(proc.stdout)
+
+
+def test_the_tiers_are_the_decided_ones(js):
+    for tier, (scale, rays, step, on, grid) in DECIDED.items():
+        assert js["witness"][tier] == {
+            "renderScale": scale, "rays": rays, "stepVoxels": step,
+            "onStepVoxels": on, "nearVoxels": 0, "grid": grid}, tier
+
+
+def test_the_field_decides_the_grid_as_the_study_says(js):
+    """DYCOMS, TWP-ICE and stratified take the full grid in the top three
+    tiers, congestus and Utah the half; Low takes the half everywhere, and
+    Minimal a quarter on congestus and Utah only."""
+    big = {"congestus", "Utah"}
+    for name in FIELDS:
+        got = js["divisors"][name]
+        top = 2 if name in big else 1
+        assert [got[t] for t in ("max", "high", "medium")] == [top] * 3, name
+        assert got["low"] == 2, name
+        assert got["minimal"] == (4 if name in big else 2), name
+    assert all(m and "witness's grid" in m for m in js["refused"])
+
+
+def test_under_witness_a_tier_flies_at_its_own_scale_and_rays(js):
+    for tier, (scale, rays, *_rest) in DECIDED.items():
+        built = js["built"][tier]
+        assert built["scale"] == scale, tier
+        assert built["spp"] == rays, tier
+        assert built["ladder"][0]["scale"] == scale, tier
+        assert built["ladder"][0]["witness"] == js["witness"][tier], tier
+
+
+def test_a_held_view_keeps_the_tiers_grid(js):
+    """The hold ladder samples as its rungs say, on the tier's own grid: a
+    held view is not worth filling the grid again for."""
+    for tier in TIERS:
+        rungs = js["built"][tier]["ladder"]
+        assert all(r["witness"]["grid"] == js["witness"][tier]["grid"] for r in rungs), tier
+        scales = [r["scale"] for r in rungs]
+        assert scales == sorted(scales) and len(set(scales)) == len(scales), tier
+        for below, rung in zip(rungs, rungs[1:]):
+            want = ((rung["scale"] / below["scale"]) ** 2
+                    * below["witness"]["stepVoxels"] / rung["witness"]["stepVoxels"])
+            assert rung["costRatio"] == pytest.approx(want, rel=1e-12), tier
+
+
+def test_the_still_is_max_with_its_near_march_to_choose(js):
+    assert js["still"] == js["witness"]["max"]
+    assert js["near"] == [0, 4, 16] and js["nearDefault"] == 0
+
+
+def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
+    """Each ratio the largest measured from one tier to the next in nine
+    views, rounded up; the gate climbs from DYCOMS's opening at Minimal
+    (6.5 ms) and stops at Low (15.1 ms, Medium predicted at 42). By
+    glimpse's ratios the same 6.5 ms would not climb (4.0 x 6.5 = 26 ms,
+    over the 25 ms gate): the renderer drawing picks the table."""
+    assert js["ratios"] == {"minimal": 3.7, "low": 2.8, "medium": 2.5}
+    assert js["climbs"] == ["low", None, None, None]
+    assert js["glimpseClimb"] is None
+
+
+_FILL_JS = textwrap.dedent("""
+    import { WitnessScreen } from "%s";
+
+    // A screen over a stand-in marcher whose fills at `fails` throw.
+    function screen(fails) {
+      const w = Object.create(WitnessScreen.prototype);
+      w.calls = [];
+      w.marcher = {
+        tauDivisor: 2,
+        async setTauDivisor(d) {
+          w.calls.push(d);
+          if (d === fails) throw new Error("out of memory (stand-in)");
+          this.tauDivisor = d;
+          return true;
+        },
+      };
+      w._bindGrid = () => { w.bound = (w.bound ?? 0) + 1; };
+      Object.assign(w, { _gridWanted: 2, _gridRun: null, _gridFailed: null,
+                         _destroyed: false });
+      return w;
+    }
+    const out = {};
+    // A fill that fails: said once, the grid kept, not tried again.
+    const a = screen(1);
+    out.firstFill = await a._wantGrid(1).then(() => "done", (e) => e.message);
+    out.again = a._wantGrid(1);
+    out.filling = a.gridFilling;
+    out.calls = [...a.calls];
+    out.kept = a.tauDivisor;
+    // Another divisor is still tried, and fills.
+    out.other = await a._wantGrid(4).then(() => "done", (e) => e.message);
+    out.after = [a.tauDivisor, [...a.calls], a.bound];
+    // Asked for one while another fills: the last asked is what is drawn.
+    const b = screen(null);
+    const run = b._wantGrid(1);
+    out.during = b.gridFilling;
+    b._wantGrid(4);
+    await run;
+    out.last = [b.tauDivisor, b.calls, b.gridFilling];
+    // Medium on stratified's field, its full grid asked for without the
+    // fill (the auto tier's choice in flight): noted, not filled; then
+    // asked again with it.
+    const c = screen(null);
+    Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
+                       _gridAsked: 2 });
+    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, grid: "fit" };
+    c.setSettings(medium, { fillGrid: false });
+    out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
+    c.setSettings(medium);
+    out.releasing = [c.gridFilling, c.grid.wanted, c.grid.waiting];
+    await c.gridReady;
+    out.released = [c.tauDivisor, c.grid.waiting, [...c.calls]];
+    process.stdout.write(JSON.stringify(out));
+""")
+
+
+def test_a_grid_that_fails_to_fill_is_kept_and_not_tried_again():
+    src = _FILL_JS % (SOAR / "witnessscreen.js").as_posix()
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["firstFill"] == "out of memory (stand-in)"
+    assert got["again"] is None and got["filling"] is False
+    assert got["calls"] == [1] and got["kept"] == 2
+    assert got["other"] == "done" and got["after"] == [4, [1, 4], 1]
+    assert got["during"] is True
+    assert got["last"] == [4, [1, 4], False]
+    assert got["held"] == [False, 2, 1, []]
+    assert got["releasing"] == [True, 1, None]
+    assert got["released"] == [1, None, [1]]
+
+
+_HELD_JS = textwrap.dedent("""
+    import { Renderer } from "%s";
+
+    // The renderer's tier changes over a stand-in witness screen that
+    // records what each setSettings asked: the grid rule, and whether to
+    // fill it.
+    const r = Object.create(Renderer.prototype);
+    Object.assign(r, { _rendererKind: "witness", _witnessGridHeld: false,
+                       _cameraMoving: true, qualityTier: "low" });
+    r.prefetchPipelines = () => {};
+    r._resetAccumulation = () => {};
+    r._watchWitnessGrid = () => {};
+    const asked = [];
+    r.witness = { setSettings(s, o = {}) { asked.push([s.grid, o.fillGrid ?? true]); return false; } };
+    const step = () => [asked.at(-1), r.witnessGridHeld];
+    const out = {};
+    r.setQualityTier("medium", null, { holdGrid: true });   // the governor
+    out.app = step();
+    r.setRenderScale(0.5);                                   // a slider meanwhile
+    out.slider = step();
+    r.releaseWitnessGrid();                                  // the camera still
+    out.released = step();
+    r.setQualityTier("low", null, { holdGrid: true });
+    r.setQualityTier("high");                                // picked by hand
+    out.hand = step();
+    process.stdout.write(JSON.stringify(out));
+""")
+
+
+def test_a_tier_the_app_picks_keeps_the_grid_until_released():
+    """The auto tier's choice keeps witness's grid until the viewer lets
+    it be filled (the camera still); a tier picked by hand fills at once."""
+    src = _HELD_JS % (SOAR / "renderer.js").as_posix()
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["app"] == [["fit", False], True]
+    assert got["slider"] == [["fit", False], True]
+    assert got["released"] == [["fit", True], False]
+    assert got["hand"] == [["fit", True], False]
+
+
+_PLAN_JS = textwrap.dedent("""
+    import { tauSlabPlanes, GRID_FILL_SLAB_S, GRID_FILL_PLAN_S, TAU_SLAB_BYTES }
+      from "%s";
+
+    const INPUT = %s;
+    // A fill of `cx` planes of `cy` x `cz` texels at `perPlane` seconds of
+    // the card's own time each, the slabs sized by tauSlabPlanes, with
+    // `waitS` of frames queued ahead of every slab.
+    function fill({ cx, cy, cz, perPlane, waitS, planS }) {
+      const pitch = Math.ceil(cz * 2 / 256) * 256;
+      const cap = Math.max(1, Math.min(cx, Math.floor(TAU_SLAB_BYTES / (pitch * cy))));
+      let t = 0, x0 = 0, planes = 1, slabs = 0, biggest = 0;
+      while (x0 < cx) {
+        const n = Math.min(planes, cap, cx - x0);
+        t += waitS + perPlane * n;
+        x0 += n;
+        slabs += 1;
+        biggest = Math.max(biggest, n);
+        planes = tauSlabPlanes({ n, ownS: perPlane * n, waitS, rest: cx - x0,
+                                 elapsedS: t, slabS: GRID_FILL_SLAB_S, planS });
+      }
+      return { seconds: t, slabs, biggest, cap };
+    }
+    process.stdout.write(JSON.stringify({
+      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+      runs: INPUT.map((c) => ({ ...c, ...fill({ ...c, planS: c.planS ?? GRID_FILL_PLAN_S }) })),
+    }));
+""")
+
+
+def test_the_fill_ends_in_its_time_whatever_the_frames_cost():
+    """stratified's full grid (1024 planes of 1024 x 300) at 3 and 6 ms a
+    plane of the card's own time, behind frames of nothing to 400 ms a
+    slab: done within the plan's 8 s and one more wait, unless the slab's
+    buffer (85 planes, so 13 slabs at the least, and the first of one
+    plane) is the limit; within the 10 s deadline for frames of up to
+    133 ms a slab. With the time to spare, a slab is 12 ms of its own time
+    whatever the frames cost: the frames are not counted as its cost."""
+    runs = [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": c, "waitS": w}
+            for c in (0.003, 0.006) for w in (0.0, 0.0167, 0.066, 0.133, 0.4)]
+    runs += [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": 0.003, "waitS": w,
+              "planS": 1000.0} for w in (0.0, 0.066)]
+    src = _PLAN_JS % ((SOAR / "lightmarch.js").as_posix(), json.dumps(runs))
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["slabS"] == 0.012 and got["planS"] == 8
+    for run in got["runs"]:
+        assert run["cap"] == 85
+        if run.get("planS") == 1000.0:
+            assert run["biggest"] == 4, run       # 12 ms of 3 ms planes
+            continue
+        own, wait = run["perPlane"] * run["cx"], run["waitS"]
+        buffer_bound = own + (-(-run["cx"] // run["cap"]) + 1) * wait
+        assert run["seconds"] <= max(got["planS"] + wait, buffer_bound) + 1e-9, run
+        if wait <= 0.133:
+            assert run["seconds"] <= 10.0, run

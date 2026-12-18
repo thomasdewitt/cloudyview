@@ -218,8 +218,7 @@ export function volumeFits(limits, shape, bytesPerVoxel = 2) {
  * texture object exists and looks fine until this await resolves.
  */
 export async function guardAllocation(device, label, bytes, fn) {
-  device.pushErrorScope("out-of-memory");
-  device.pushErrorScope("validation");
+  openAllocations(device);
   let result;
   try {
     result = fn();
@@ -228,6 +227,23 @@ export async function guardAllocation(device, label, bytes, fn) {
     await device.popErrorScope();
     throw err;
   }
+  return closeAllocations(device, label, bytes, result);
+}
+
+/**
+ * guardAllocation for a block written in place: openAllocations before it,
+ * closeAllocations after, with no await and nothing that throws between, so
+ * that the scopes hold this block's calls and only them. closeAllocations
+ * throws as guardAllocation does, after destroying `made` (an object, or a
+ * bag or array of them), and returns `made` otherwise.
+ */
+export function openAllocations(device) {
+  device.pushErrorScope("out-of-memory");
+  device.pushErrorScope("validation");
+}
+
+export async function closeAllocations(device, label, bytes, made) {
+  const result = made;
   const validation = await device.popErrorScope();
   const oom = await device.popErrorScope();
   if (validation || oom) {
@@ -291,6 +307,8 @@ export function retireAfterSubmittedWork(device, ...resources) {
  * message and stops the frame loop rather than limping on.
  */
 export function watchDevice(device, { onLost, onError } = {}) {
+  // onError(message, outOfMemory): outOfMemory when the card's memory ran
+  // out where no guardAllocation was watching.
   device.lost.then((info) => {
     // "destroyed" is our own teardown — not a failure.
     if (info.reason === "destroyed") return;
@@ -302,6 +320,8 @@ export function watchDevice(device, { onLost, onError } = {}) {
   });
   device.addEventListener("uncapturederror", (event) => {
     console.error("WebGPU:", event.error);
-    onError?.(String(event.error?.message || event.error));
+    onError?.(String(event.error?.message || event.error),
+              globalThis.GPUOutOfMemoryError !== undefined &&
+                event.error instanceof GPUOutOfMemoryError);
   });
 }

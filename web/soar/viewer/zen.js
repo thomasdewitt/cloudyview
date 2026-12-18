@@ -33,8 +33,12 @@ export const zen = {
     // shows a straight cloud edge where its two sides meet.
     const madePeriodic = !this.renderer.periodic;
     if (madePeriodic && this.renderer.witnessActive) {
-      this.ui.say("Zen mode tiles the field, and witness's lighting for this " +
-                  "case is untiled. G switches to glimpse, which zen can fly.", 6);
+      // Tiling it here would leave witness with a lighting for the field
+      // untiled, and computing one is the viewer's to ask for.
+      this.ui.say("Zen mode tiles the field, and witness's lighting here is " +
+                  "for it untiled. Periodic domain in the menu computes one " +
+                  "for it tiled; G switches to glimpse, which zen can fly as " +
+                  "it is.", 8);
       return;
     }
     if (madePeriodic) this._setPeriodic(true);
@@ -64,7 +68,15 @@ export const zen = {
     if (!was) return;
     this._zen = null;
     this.minimapMode = was.minimapMode;
-    if (was.madePeriodic && this.renderer.periodic) this._setPeriodic(false);
+    if (was.madePeriodic && this.renderer.periodic) {
+      // witness, taken up during zen with a lighting for the field tiled,
+      // keeps the tiling its lighting is for.
+      if (this.renderer.witnessActive) {
+        this.ui.say("The field stays tiled: witness's lighting is for it tiled.", 5);
+      } else {
+        this._setPeriodic(false);
+      }
+    }
     if (was.enteredFullscreen && document.fullscreenElement) {
       document.exitFullscreen();
     }

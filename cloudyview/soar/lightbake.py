@@ -933,7 +933,7 @@ class LightBaker:
              air: Optional["atmosphere.Air"] = None,
              margin: Optional[float] = None,
              level_dz: float = LEVEL_DZ, levels: int = LEVELS,
-             grid_m: float = GRID_M, photons: int = 1 << 26, sky_photons: Optional[int] = None,
+             grid_m: float = GRID_M, photons: int = 10_000_000, sky_photons: Optional[int] = None,
              rounds: int = 8, lanes: int = DEFAULT_LANES, seed: int = 0,
              weight_roulette: float = 0.1,
              sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG,

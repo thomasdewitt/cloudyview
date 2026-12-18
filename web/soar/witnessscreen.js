@@ -13,19 +13,23 @@
 // photon density of the same walk as lightbake.py's, in the page.
 //
 // The floor is the sea, the path tracer's, in a wind of behold's default
-// speed; or black, for tests (WITNESS_FLOORS). The light itself is made over
-// a black floor, so the sea's light does not reach the clouds. There is no
-// land: the night city stays glimpse's.
+// speed; or black, for tests (WITNESS_FLOORS). A lighting is drawn only over
+// the floor it was made over, since the sea's light is in its cloud and its
+// air: one made over a black floor is refused where the sea is drawn, and
+// the sun screen computes over the floor drawn. There is no land: the night
+// city stays glimpse's.
 
 "use strict";
 
 import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
-         LightBaker, loadWitnessSources, sameAir, witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, TAU_DIVISOR, marchLightOf } from "./lightmarch.js";
+         LightBaker, loadWitnessSources, requireFloor, sameAir,
+         witnessAir } from "./lightbake.js";
+import { CAPPED, LightMarcher, floorWind, marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
-import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
+import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
+import { HAZE_MIN, hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -33,6 +37,16 @@ export const CAPPED_CHECK_FRAMES = 120;
 
 /** What witness's march draws below the field: the sea, or black. */
 export const WITNESS_FLOORS = ["sea", "black"];
+
+/** The wind of the floor witness draws (WITNESS_FLOORS): the sea's at
+ *  behold's default speed (m/s), or null for black. */
+export function witnessWind(floor) {
+  if (!WITNESS_FLOORS.includes(floor)) {
+    throw new Error(`witness's floor is one of ${WITNESS_FLOORS.join(", ")}; ` +
+                    `got ${floor}`);
+  }
+  return floor === "sea" ? DEFAULT_WIND_SPEED : null;
+}
 
 /** Why witness cannot draw `scene`, or null when it can. */
 export function witnessProblem(scene) {
@@ -48,46 +62,172 @@ export function witnessProblem(scene) {
 const SHADERS = new URL("./shader/", import.meta.url);
 const PHASE = new URL("./phase/default.json", import.meta.url).href;
 
+// The photons the sun screen offers a lighting, the reader's choice: a
+// million for a slow machine, a hundred million for a fast one. The demos'
+// ready-made lightings are made at the top one (tools/demo_light.py), and
+// the choice starts at lightbake.js's DEFAULT_PHOTONS, the middle.
+export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
+
+// The sun screen's dry haze at the ground, the same quantity, range and
+// step as behold's row in the capture panel (ui.js): 0 to 20e-5 per metre in
+// steps of 0.5e-5, the slider moving in units of 1e-5.
+export const SUN_SCREEN_HAZE_SLIDER = Object.freeze({ min: 0, max: 20, step: 0.5 });
+
+/** The dry haze (m^-1) at slider position `v` (SUN_SCREEN_HAZE_SLIDER):
+ *  v / 1e5, which is the double that "5e-5" parses to, so a slider at 5
+ *  names the air the demos' lightings were made in to the bit. v * 1e-5
+ *  misses that double at 15 of the 41 steps. */
+export function hazeDryOfSlider(v) {
+  return v / 1e5;
+}
+
+/**
+ * The relative humidity witness's next lighting is made at: that of `like`,
+ * the lighting held (the march's light), else behold's. One number for the
+ * whole air, which the sun screen does not change.
+ */
+export function lightingHumidity(like = null) {
+  return like ? like.air.relative_humidity : DEFAULT_RELATIVE_HUMIDITY;
+}
+
+/**
+ * glimpse's haze for the sun screen's preview of witness's air `air`
+ * (witnessAir's): the haze setting whose e-folding length at the ground
+ * (spectral.js hazeEFoldingKm) is that of the air's green extinction there,
+ * the molecules' and the humid haze's. The preview draws it thinning with
+ * height (hazeHeightDependent), on AERIAL_SCALE_HEIGHT_M, witness's 1.5 km.
+ * Held to glimpse's range, HAZE_MIN to HAZE_MAX.
+ * { haze, eFoldingKm: the air's, held: null, "clearest" or "haziest",
+ *   heldKm: glimpse's e-folding length where held, else null }.
+ */
+export function glimpsePreviewHaze(air) {
+  const beta = air.rayleigh[1] + air.haze;   // m^-1, green, at the ground
+  const eFoldingKm = 1e-3 / beta;
+  const haze = hazeFromEFoldingKm(eFoldingKm);
+  const held = haze < HAZE_MIN ? "clearest" : haze > K.HAZE_MAX ? "haziest" : null;
+  const drawn = held === "clearest" ? HAZE_MIN : held === "haziest" ? K.HAZE_MAX : haze;
+  return { haze: drawn, eFoldingKm, held,
+           heldKm: held ? hazeEFoldingKm(drawn) : null };
+}
+
 /**
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
  * degrees) is made with: LightBaker.bake's options but the phase and the
- * progress. Where the case has a lighting already, `like` (the march's light:
- * a ready-made one, or one computed here), its air, levels, photons, rounds,
- * seed and the sun's irradiance, so that only the sun changes; else
- * behold's air and lightbake.js's defaults. The clear air about an untiled
- * field (`periodic` false, the box's top `bmax[2]`) follows the sun, as
- * cloudyview.witness's bake_volume sets it: as far as the box's top casts
- * its shadow.
+ * progress. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
+ * haze at the ground, `hazeDry` (m^-1, the sun screen's slider), at the
+ * humidity of lightingHumidity. Where the case has a lighting already,
+ * `like` (the march's light: a ready-made one, or one computed here), its
+ * levels, rounds, seed and the sun's irradiance, so that only the sun, the
+ * haze and the photons change; else lightbake.js's defaults. The clear air
+ * about an untiled field (`periodic` false, the box's top `bmax[2]`)
+ * follows the sun, as cloudyview.witness's bake_volume sets it: as far as
+ * the box's top casts its shadow. The floor is the one witness draws,
+ * `windSpeed` (witnessWind's: null black, else the sea's wind).
  */
-export function lightingRecipe({ sun, periodic, bmax, like = null }) {
+export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDry,
+                                 like = null }) {
+  if (windSpeed === undefined) {
+    throw new Error("a lighting is made over the floor witness draws: give windSpeed");
+  }
+  const rounds = like ? like.rounds : DEFAULT_ROUNDS;
+  if (!(Number.isInteger(photons) && photons >= rounds && photons % rounds === 0)) {
+    throw new Error(`a lighting's photons are a whole number of its ${rounds} ` +
+                    `rounds; got ${photons}`);
+  }
   if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
     throw new Error("witness's photon density needs the sun above the horizon; " +
                     `got elevation ${sun.elevation} deg`);
   }
-  let air;
   if (like) {
-    // Made again from its two numbers, so that the air is this page's
-    // arithmetic, held to the air the lighting was made in.
-    air = witnessAir({ hazeDry: like.air.haze_dry,
-                       relativeHumidity: like.air.relative_humidity });
-    if (!sameAir(air, like.air)) {
+    // The held lighting's air made again from its two numbers, so that the
+    // air this page makes is held to the air that lighting was made in.
+    const made = witnessAir({ hazeDry: like.air.haze_dry,
+                              relativeHumidity: like.air.relative_humidity });
+    if (!sameAir(made, like.air)) {
       throw new Error("the air of this case's lighting is not the air this page " +
                       `makes of it: ${JSON.stringify(like.air)}`);
     }
-  } else {
-    air = witnessAir({ hazeDry: DEFAULT_HAZE,
-                       relativeHumidity: DEFAULT_RELATIVE_HUMIDITY });
   }
+  const air = witnessAir({ hazeDry, relativeHumidity: lightingHumidity(like) });
   return {
     sunAzimuth: sun.azimuth, sunElevation: sun.elevation, air,
     margin: periodic ? 0.0 : bmax[2] / Math.tan(sun.elevation * Math.PI / 180),
     levelDz: like ? like.levelDz : LEVEL_DZ,
     levels: like ? like.levels : LEVELS,
-    photons: like ? like.photons : DEFAULT_PHOTONS,
-    rounds: like ? like.rounds : DEFAULT_ROUNDS,
+    photons,
+    rounds,
     seed: like ? like.seed : 0,
     sunIrradiance: like ? [...like.sunIrradiance] : [...SUN_IRRADIANCE],
+    windSpeed,
   };
+}
+
+/**
+ * How long a lighting of `photons` takes on this machine, from `runs`, the
+ * case's computations here ({ photons, seconds, walkSeconds }: Compute to
+ * witness drawing, and the walk's part of it): { seconds, kind }, kind
+ * "about" or "at most", or null with no run to go by.
+ *
+ * A count computed before: the mean of its times. Otherwise the time is
+ * taken to grow with the photons, ever more slowly toward a + b photons:
+ * the walk's time per photon falls as more of them fill the card (on
+ * congestus, 2.2 s for a million and 39 s for a hundred million;
+ * benchmarking/2026-12-17-browser-lighting/results.md). So beyond the
+ * counts computed, the line through the two nearest, which can only
+ * promise more than it delivers: "about", and never under the time
+ * outside the walk. Below the only count computed, its time; above it,
+ * its time outside the walk held and its walk scaled with the photons;
+ * between two counts, the lesser of those two: each "at most", as a line
+ * between two counts would promise less than it delivers.
+ */
+export function lightingWait(runs, photons) {
+  if (!(Number.isInteger(photons) && photons > 0)) {
+    throw new Error(`lightingWait: photons are a positive whole number; got ${photons}`);
+  }
+  for (const r of runs) {
+    if (!(r.photons > 0 && r.seconds > 0 && r.walkSeconds >= 0 &&
+          r.walkSeconds <= r.seconds)) {
+      throw new Error(`lightingWait: not a computation's times: ${JSON.stringify(r)}`);
+    }
+  }
+  if (!runs.length) return null;
+  const byCount = new Map();
+  for (const r of runs) byCount.set(r.photons, [...(byCount.get(r.photons) ?? []), r]);
+  const mean = (n, f) => byCount.get(n).reduce((t, r) => t + f(r), 0) / byCount.get(n).length;
+  const time = (n) => mean(n, (r) => r.seconds);
+  const outside = (n) => mean(n, (r) => r.seconds - r.walkSeconds);
+  const scaledFrom = (n) => outside(n) + mean(n, (r) => r.walkSeconds) * photons / n;
+  if (byCount.has(photons)) return { seconds: time(photons), kind: "about" };
+  const counts = [...byCount.keys()].sort((a, b) => a - b);
+  const below = counts.filter((n) => n < photons);
+  const above = counts.filter((n) => n > photons);
+  if (below.length && above.length) {
+    return { seconds: Math.min(time(above[0]), scaledFrom(below.at(-1))), kind: "at most" };
+  }
+  if (counts.length === 1) {
+    return { seconds: above.length ? time(above[0]) : scaledFrom(below[0]),
+             kind: "at most" };
+  }
+  const [n1, n2] = above.length ? above.slice(0, 2) : below.slice(-2);
+  const b = (time(n2) - time(n1)) / (n2 - n1);
+  if (!(b > 0)) {
+    throw new Error("lightingWait: this case's computations took no longer for " +
+                    `more photons: ${JSON.stringify(runs)}`);
+  }
+  return { seconds: Math.max(time(n1) + b * (photons - n1), outside(counts[0])),
+           kind: "about" };
+}
+
+/**
+ * A turn of the browser's own: a frame, so that a line set just before is
+ * drawn and a Cancel is heard, before more work on the main thread; or 50
+ * ms, for a tab that is hidden and draws no frames.
+ */
+function browserTurn() {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 50);
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
 }
 
 /**
@@ -106,10 +246,15 @@ export async function computeLighting(device, scene, recipe,
   if (hasIce && !scene.iceTexture) {
     throw new Error("this case has an ice fraction, and it has not been read");
   }
+  if (recipe.windSpeed !== null && !scene.oceanView) {
+    throw new Error("the lighting is made over the sea, and the scene holds no " +
+                    "wave tile");
+  }
   const field = new FieldOnDevice(device, {
     volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
     bmax: scene.bmax, periodic, zLevels: scene.zLevels,
     iceView: hasIce ? scene.iceView : null });
+  if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
   let baker = null;
   try {
     const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
@@ -125,6 +270,11 @@ export async function computeLighting(device, scene, recipe,
                       "the bound they are sampled against, so the photon " +
                       "density would be wrong there");
     }
+    // The bake's last steps and marchLightOf each hold the page for a few
+    // tenths of a second: the browser draws between them, and a Cancel
+    // stops here.
+    await browserTurn();
+    signal?.throwIfAborted();
     // The field it was computed on is let go here: the march holds its own,
     // and checks this light against it by shape, box, tiling, levels and
     // ice, as it does a file's.
@@ -140,16 +290,16 @@ export class WitnessScreen {
   /**
    * witness on `scene` (a Scene) lit by `light` (lightfile.js parseLight's,
    * or lightmarch.js marchLightOf's), tiled as `periodic`, over `floor`
-   * (WITNESS_FLOORS). The ice fraction must be on the scene already where
-   * the light has ice.
+   * (WITNESS_FLOORS), its grid of the depth toward the sun made as `grid`
+   * (K.WITNESS_GRID_RULES: the tier's) asks of this field. The ice fraction
+   * must be on the scene already where the light has ice.
    */
-  static async create(device, scene, light, { periodic, floor = "sea" }) {
+  static async create(device, scene, light, { periodic, floor = "sea", grid }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
-    if (!WITNESS_FLOORS.includes(floor)) {
-      throw new Error(`witness's floor is one of ${WITNESS_FLOORS.join(", ")}; ` +
-                      `got ${floor}`);
-    }
+    const windSpeed = witnessWind(floor);
+    // Before anything is built: a lighting made over another floor.
+    requireFloor(floorWind(light.floor), windSpeed);
     if (floor === "sea" && !scene.oceanView) {
       throw new Error("the floor is the sea, and the scene holds no wave tile");
     }
@@ -161,18 +311,20 @@ export class WitnessScreen {
     w.device = device;
     w.scene = scene;
     w.light = light;
+    w.voxels = scene.shape.reduce((a, n) => a * n, 1);
+    const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
     w.field = new FieldOnDevice(device, {
       volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
       bmax: scene.bmax, periodic, zLevels: scene.zLevels,
       iceView: light.hasIce ? scene.iceView : null });
     w.floor = floor;
-    w.windSpeed = floor === "sea" ? DEFAULT_WIND_SPEED : null;
+    w.windSpeed = windSpeed;
     if (floor === "sea") w.field.setSea(scene.oceanView);
     try {
       const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
                                                   loadPhasePackage(PHASE)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
-                                            { tauDivisor: TAU_DIVISOR });
+                                            { tauDivisor });
     } catch (err) {
       w.field.destroy();
       throw err;
@@ -184,10 +336,6 @@ export class WitnessScreen {
     // its own view between frames.
     w.frameUniformBuf = uniform("witness-frame-uniforms");
     w.meterUniformBuf = uniform("witness-meter-uniforms");
-    const tau = w.marcher.tauTex.createView();
-    const sea = { sea: floor === "sea" };
-    w.frameScene = w.field.sceneGroup(tau, w.frameUniformBuf, sea);
-    w.meterScene = w.field.sceneGroup(tau, w.meterUniformBuf, sea);
     // The frame's parameters and the meter's: the sea's pixel angle is the
     // picture's, and the meter's picture is smaller.
     const params = (label) => device.createBuffer({
@@ -195,12 +343,88 @@ export class WitnessScreen {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     w.paramsBuf = params("witness-screen-params");
     w.meterParamsBuf = params("witness-meter-params");
-    w.group = w.marcher.screenGroup(w.paramsBuf);
-    w.meterGroup = w.marcher.screenGroup(w.meterParamsBuf);
-    w._written = { frame: null, meter: null };
+    w._bindGrid();
     w.settings = null;
     w.frames = 0;
+    w._gridWanted = tauDivisor;
+    w._gridAsked = tauDivisor;
+    w._gridRun = null;
+    w._gridFailed = null;
+    w._destroyed = false;
     return w;
+  }
+
+  /** The groups over the grid of the depth toward the sun and the even
+   *  term, made again whenever the grid is (_wantGrid); the parameters,
+   *  which carry the grid's divisor, are written again before the next
+   *  encode. */
+  _bindGrid() {
+    const tau = this.marcher.tauTex.createView();
+    const sea = { sea: this.floor === "sea" };
+    this.frameScene = this.field.sceneGroup(tau, this.frameUniformBuf, sea);
+    this.meterScene = this.field.sceneGroup(tau, this.meterUniformBuf, sea);
+    this.group = this.marcher.screenGroup(this.paramsBuf);
+    this.meterGroup = this.marcher.screenGroup(this.meterParamsBuf);
+    this._written = { frame: null, meter: null };
+  }
+
+  /** Voxels a texel side of the grid of the depth toward the sun drawn
+   *  with now: 1, 2 or 4. */
+  get tauDivisor() { return this.marcher.tauDivisor; }
+
+  /** The grid, for the menu: { divisor, bytes, fullBytes, rule, wanted,
+   *  waiting }: the divisor and bytes drawn with now, the full grid's
+   *  bytes, the rule asked, the divisor it is being filled at (null when it
+   *  is not), and the divisor the settings ask for that waits to be filled
+   *  (setSettings' fillGrid; null when none does). */
+  get grid() {
+    const bytes = (div) => K.WITNESS_GRID_TEXEL_BYTES * this.field.shape.reduce(
+      (a, n) => a * Math.ceil(n / div), 1);
+    return { divisor: this.tauDivisor, bytes: bytes(this.tauDivisor),
+             fullBytes: bytes(1), rule: this.settings?.grid ?? null,
+             wanted: this._gridRun ? this._gridWanted : null,
+             waiting: this._gridAsked !== this.tauDivisor && this._gridAsked !== this._gridFailed
+               && !(this._gridRun && this._gridAsked === this._gridWanted)
+               ? this._gridAsked : null };
+  }
+
+  /** Settled when the grid is the one the settings ask for (at once where
+   *  it is); rejects where filling it failed. */
+  get gridReady() { return this._gridRun ?? Promise.resolve(); }
+  /** Whether the grid is being filled: a frame drawn meanwhile shares the
+   *  card with the fill. */
+  get gridFilling() { return this._gridRun !== null; }
+
+  /**
+   * Fill the grid at `divisor` where it is not, after any fill under way:
+   * the frames go on with the grid they have until the new one is in its
+   * place (LightMarcher.setTauDivisor). Returns the fill's promise, or
+   * null when there is nothing to do. A divisor whose fill failed is not
+   * tried again on this screen: it keeps the grid it has (which the menu
+   * shows), rather than failing again at every rung of a hold.
+   */
+  _wantGrid(divisor) {
+    this._gridWanted = divisor;
+    if (this._gridRun) return this._gridRun;
+    if (this.marcher.tauDivisor === divisor || divisor === this._gridFailed) return null;
+    const run = (async () => {
+      try {
+        while (!this._destroyed && this.marcher.tauDivisor !== this._gridWanted
+               && this._gridWanted !== this._gridFailed) {
+          try {
+            await this.marcher.setTauDivisor(this._gridWanted);
+          } catch (err) {
+            this._gridFailed = this._gridWanted;
+            throw err;
+          }
+          if (!this._destroyed) this._bindGrid();
+        }
+      } finally {
+        this._gridRun = null;
+      }
+    })();
+    this._gridRun = run;
+    return run;
   }
 
   get sunAzimuth() { return this.light.sunAzimuth; }
@@ -212,14 +436,28 @@ export class WitnessScreen {
   sceneState() { return this.field.sceneState(); }
 
   /**
-   * The march's settings, a tier's QUALITY_PRESETS[tier].witness:
-   * { stepVoxels, nearVoxels }. Returns whether they changed, which is a
-   * change of the picture.
+   * The march's settings, a tier's QUALITY_PRESETS[tier].witness or a
+   * still's: { stepVoxels, nearVoxels, onStepVoxels, grid }, onStepVoxels
+   * the ray on from the sea's step, `grid` the grid's rule
+   * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
+   * grid, it is filled in the background (gridReady), and drawn with from
+   * the frame after; with `fillGrid` false it is only noted (grid.waiting),
+   * and the frames go on with the grid in hand until settings are given
+   * again with fillGrid. Returns whether the march's settings changed,
+   * which is a change of the picture (so is the grid's, the renderer's to
+   * see).
    */
-  setSettings(settings) {
-    const key = `${settings.stepVoxels}|${settings.nearVoxels}`;
-    if (this.settings && this.settingsKey === key) return false;
+  setSettings(settings, { fillGrid = true } = {}) {
+    for (const k of ["stepVoxels", "nearVoxels", "onStepVoxels"]) {
+      if (!(settings[k] >= 0)) {
+        throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
+      }
+    }
+    this._gridAsked = K.witnessGridDivisor(settings.grid, this.voxels);
+    if (fillGrid) this._wantGrid(this._gridAsked);
+    const key = `${settings.stepVoxels}|${settings.nearVoxels}|${settings.onStepVoxels}`;
     this.settings = { ...settings };
+    if (this.settingsKey === key) return false;
     this.settingsKey = key;
     this._written = { frame: null, meter: null };
     return true;
@@ -240,6 +478,7 @@ export class WitnessScreen {
       meter ? this.meterParamsBuf : this.paramsBuf, 0,
       this.marcher.screenParams(width, {
         stepVoxels: this.settings.stepVoxels, nearVoxels: this.settings.nearVoxels,
+        onStepVoxels: this.settings.onStepVoxels,
         windSpeed: this.windSpeed, fov: sea ? fov : null }));
     this._written[which] = key;
   }
@@ -290,10 +529,17 @@ export class WitnessScreen {
       .filter(([, n]) => n > 0));
   }
 
+  /** Let go of the screen; a grid being filled is let finish first, since
+   *  its passes write the marcher's buffers. */
   destroy() {
-    this.marcher.destroy();
-    this.field.destroy();
-    retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
-                             this.paramsBuf, this.meterParamsBuf);
+    this._destroyed = true;
+    const go = () => {
+      this.marcher.destroy();
+      this.field.destroy();
+      retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
+                               this.paramsBuf, this.meterParamsBuf);
+    };
+    if (this._gridRun) this._gridRun.then(go, go);
+    else go();
   }
 }

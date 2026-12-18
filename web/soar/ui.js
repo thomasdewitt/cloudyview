@@ -12,6 +12,7 @@ import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
+import { PHOTON_CHOICES, SUN_SCREEN_HAZE_SLIDER, hazeDryOfSlider } from "./witnessscreen.js";
 
 /** Where the mode lives between sessions. Shared with tutorial.js. */
 export const MODE_KEY = "soar.mode";
@@ -117,8 +118,12 @@ function sliderRow(label, { min, max, step, value, format, onInput }) {
 // edge instead of the centre — anything where one would want to SEE the view
 // while the panel is up. Navigation and questions stay
 // centred.
-const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track",
-                               ...SUN_SCREEN_PANELS]);
+const DOCKED_PANELS = new Set(["quality", "sun", "terminal", "capture", "track"]);
+// The sun screen is aimed by the picture, the clouds' shadows and the light
+// on them, and is taller than the bottom dock leaves the picture room for:
+// it docks narrow to the right edge (the minimap is at the top left), in
+// both its states.
+const SIDE_PANELS = new Set(SUN_SCREEN_PANELS);
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,
@@ -225,8 +230,12 @@ export class UI {
     // A mode that does not carry a control cannot leave that control on: the
     // new menu has no ice row and the new mode refuses I, so ice detection
     // left running would be a picture with no way back out of it. Cancels a
-    // pending activation too — see viewer.disableIceMode.
-    if (!this.allows("ice")) this.app.disableIceMode?.();
+    // pending activation too — see viewer.disableIceMode, which gives witness
+    // back where it lent the picture, and says what to where it cannot.
+    if (!this.allows("ice")) {
+      const back = this.app.disableIceMode?.();
+      if (back) this.say(`Ice detection off. ${back}`, 6);
+    }
     this.app.tutorial?.onModeChange(mode);
   }
 
@@ -457,6 +466,7 @@ export class UI {
     // the picture stays visible while it is being tuned — a centred box
     // sits exactly on top of the thing the sliders move.
     this.menu.classList.toggle("dock-bottom", DOCKED_PANELS.has(name));
+    this.menu.classList.toggle("dock-side", SIDE_PANELS.has(name));
     // The pause menu is two columns; every other centred panel is one.
     this.menu.classList.toggle("wide", name === "main");
     this._syncQualityPreview();
@@ -593,7 +603,10 @@ export class UI {
     const iceNote = app.scene.iceNote;
     add(appearance, "ice", item(
       `Ice detection: ${app.iceModeOn ? "on" : "off"}`,
-      iceNote ?? "false-color the ice fraction — liquid red, ice cyan",
+      iceNote ?? (app.renderer?.witnessActive
+        ? "false-color the ice fraction — drawn by glimpse; witness comes " +
+          "back when it goes off"
+        : "false-color the ice fraction — liquid red, ice cyan"),
       // Reopened after the toggle settles, not before: the first activation
       // reads a volume, and a row that said "on" while it was still loading
       // would be describing a picture that is not on screen yet. Only if the
@@ -618,7 +631,8 @@ export class UI {
     add(appearance, "periodic",
         item(`Periodic domain: ${app.renderer.periodic ? "on" : "off"}`,
              "wrap the field laterally",
-             () => { app.togglePeriodic(); this.open("main"); }));
+             // Under witness the sun screen takes the switch over.
+             () => { if (!app.togglePeriodic()) this.open("main"); }));
     // No minimap, flyer or fullscreen row. Each was a row whose whole content
     // was a state and the key that cycles it, and the Controls panel is where
     // the keys are — so they are stated there, once, with their availability.
@@ -718,6 +732,20 @@ export class UI {
     tierRow = buildTierRow();
     head.append(tierRow);
     m.append(head);
+    // Under witness, the grid of the depth toward the sun in use, one being
+    // filled, and one the auto tier's choice waits to fill until the camera
+    // is still.
+    if (r.witnessActive) {
+      const g = r.witness.grid;
+      const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
+      m.append(el("div", "row note", g.wanted !== null
+        ? `Depth toward the sun: ${K.witnessGridName(g.divisor)}, being filled at ` +
+          `${K.witnessGridName(g.wanted)}…`
+        : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${gib(g.bytes)}` +
+          (g.divisor > 1 ? ` (full resolution: ${gib(g.fullBytes)})` : "") +
+          (g.waiting !== null
+            ? `; ${K.witnessGridName(g.waiting)} once the camera is still` : "") + "."));
+    }
     // Called from every Advanced control's first hand-change: flips the
     // custom state and re-renders the tier row IN PLACE — the panel must not
     // rebuild wholesale under a hand still dragging a slider.
@@ -764,8 +792,11 @@ export class UI {
       row.append(`${label}: `, b);
       return row;
     };
-    m.append(boolRow("Stored sun shadows",
-                     () => app.lightCacheOn, (v) => app.setLightCache(v)));
+    // glimpse's alone: witness draws without them.
+    if (!app.renderer.witnessActive) {
+      m.append(boolRow("Stored sun shadows",
+                       () => app.lightCacheOn, (v) => app.setLightCache(v)));
+    }
 
     m.append(el("div", "divider"));
     // Two columns while docked at the bottom: the panel exists to be looked
@@ -953,9 +984,12 @@ export class UI {
     m.append(this._header("witness", "Change the sun"));
     m.append(el("div", "row note",
                 "The picture is glimpse's, to aim the sun by. witness's light " +
-                "is the photon density computed for the sun you choose."));
+                "is the photon density for the sun you choose."));
     if (s?.error) m.append(el("div", "row note", `Not done: ${s.error}`));
-    const lightings = app.sceneLightings;
+    const tiling = app.sunScreenTilingNote();
+    if (tiling) m.append(el("div", "row note", tiling));
+    // The case's own lightings are for its own tiling.
+    const lightings = app.readyMadeFitsTiling ? app.sceneLightings : [];
     if (lightings.length) {
       m.append(el("h3", null, "Ready-made"));
       lightings.forEach((block, i) => {
@@ -968,6 +1002,7 @@ export class UI {
       m.append(el("h3", null, "Another sun"));
     }
     this._sunControls("witnessSun");
+    if (s) this._sunScreenAir(s);
     let recipe = null;
     let why = null;
     try {
@@ -975,13 +1010,73 @@ export class UI {
     } catch (err) {
       why = err.message;
     }
+    // The photons, the reader's: fewer for a slower machine. The wait of
+    // each is said once this case has been computed here: before that this
+    // machine's time is not known.
+    const million = (n) => `${(n / 1e6).toLocaleString("en-US")} million`;
+    m.append(el("h3", null, "Photons"));
+    m.append(segmented(
+      // "1 M", not "1 million": three words a chip wrap the row in a
+      // narrow panel or a wider face. The note below spells them out.
+      PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
+      (v) => Number(v) === app.lightingPhotons,
+      (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
+    const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
+    m.append(el("div", "row note", waits.every(([, w]) => w)
+      ? `On this machine: ${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.`
+      : "More photons, less noise in the light, and a longer wait: a " +
+        "million suits a laptop, a hundred million a fast graphics card."));
+    const wait = recipe ? app.sunScreenWait(recipe.photons) : null;
     m.append(item("Compute photon density for this sun",
-                  recipe ? `${recipe.photons.toLocaleString("en-US")} photons`
+                  recipe ? `${recipe.photons.toLocaleString("en-US")} photons` +
+                           (wait ? `, ${wait}` : "")
                          : why,
                   () => app.computeSunLighting()));
     m.append(el("div", "divider"));
-    m.append(item("Cancel", "Back to the sun and the lighting you had",
-                  () => this.open("main")));
+    m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
+  }
+
+  /** The sun screen's air: its dry haze at the ground, the quantity, range,
+   *  step and words of behold's row in the capture panel, and what glimpse
+   *  draws for it meanwhile (viewer/sunscreen.js sunScreenPreview). */
+  _sunScreenAir(s) {
+    const app = this.app;
+    const m = this.menu;
+    m.append(el("h3", null, "Air"));
+    const km = (d) => `${d < 10 ? d.toFixed(1) : d.toFixed(0)} km`;
+    const note = el("div", "row note");
+    const held = el("div", "row warn");
+    const refresh = () => {
+      const air = app.sunScreenAir;
+      const p = app.sunScreenPreview;
+      note.textContent =
+        "Haze is the dry aerosol's extinction at sea level, per metre; the " +
+        `humidity (${Math.round(air.relative_humidity * 100)}%) swells it. ` +
+        `Light at the ground falls to 1/e in ${km(p.eFoldingKm)}, the ` +
+        "molecules included. glimpse draws a haze about as thick, thinning " +
+        "with height as witness's does.";
+      // Empty, the row is not drawn (viewer.css .row.warn:empty).
+      held.textContent = p.held
+        ? `glimpse's haze goes no ${p.held === "haziest" ? "thicker" : "thinner"}: ` +
+          `the picture here is held at 1/e in ${km(p.heldKm)}.`
+        : "";
+    };
+    const { min, max, step } = SUN_SCREEN_HAZE_SLIDER;
+    m.append(sliderRow("Dry haze at the ground", {
+      min, max, step, value: s.hazeDry * 1e5,
+      format: (v) => `${v.toFixed(1)}e-5`,
+      onInput: (v) => { app.setSunScreenHaze(hazeDryOfSlider(v)); refresh(); },
+    }));
+    refresh();
+    m.append(note, held);
+  }
+
+  /** What the sun screen's Cancel puts back. */
+  _sunScreenBack() {
+    const s = this.app.sunScreen;
+    const tiling = s && s.before.periodic !== this.app.renderer.periodic;
+    return tiling ? "Back to the sun, the tiling and the lighting you had"
+                  : "Back to the sun and the lighting you had";
   }
 
   /** The sun screen while the photon density is computed: how far it is,
@@ -993,9 +1088,11 @@ export class UI {
     if (c) {
       m.append(el("div", "row note",
                   `For the sun at elevation ${c.recipe.sunElevation.toFixed(1)}°, ` +
-                  `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°: ` +
-                  `${c.recipe.photons.toLocaleString("en-US")} photons. The ` +
-                  "picture is glimpse's until it is done."));
+                  `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°, the field ` +
+                  `${this.app.renderer.periodic ? "tiled" : "untiled"}: ` +
+                  `${c.recipe.photons.toLocaleString("en-US")} photons, in dry ` +
+                  `haze ${(c.recipe.air.haze_dry * 1e5).toFixed(1)}e-5 per metre. ` +
+                  "The picture is glimpse's until it is done."));
     }
     const stage = el("div", "row");
     const bar = el("div", "progress-bar");
@@ -1004,14 +1101,20 @@ export class UI {
     this._sunProgress = { stage, bar };
     this.refreshSunScreen();
     m.append(el("div", "divider"));
-    m.append(item("Cancel", "Back to the sun and the lighting you had",
-                  () => this.open("main")));
+    m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
   }
 
-  /** Bring the computing panel's stage and bar up to the sun screen's. */
+  /** Bring the computing panel's stage and bar up to the sun screen's. A
+   *  stage with no share (null: the photons are done, and what is left is
+   *  not counted) is its line alone over a full bar. */
   refreshSunScreen() {
     const c = this.app.sunScreen?.computing;
     if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
+    if (c.share === null) {
+      this._sunProgress.stage.textContent = c.stage;
+      this._sunProgress.bar.firstChild.style.width = "100%";
+      return;
+    }
     const share = Math.max(0, Math.min(1, c.share ?? 0));
     this._sunProgress.stage.textContent = `${c.stage} — ${(share * 100).toFixed(0)}%`;
     this._sunProgress.bar.firstChild.style.width = `${share * 100}%`;
@@ -1062,7 +1165,7 @@ export class UI {
       ["G", app.witnessUnavailable
         ? `glimpse; witness — ${app.witnessUnavailable}`
         : `glimpse or witness (now: ${app.renderer.rendererKind})`],
-      ...(this.allows("quality")
+      ...(this.allows("quality") && !app.renderer.witnessActive
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),
       // Like B and M above: a field that cannot carry the mode owes the
@@ -1084,8 +1187,13 @@ export class UI {
     const m = this.menu;
     m.append(this._header(null, "Render in a terminal"));
 
+    // The witness command takes neither this lighting nor the tier's march
+    // (--light reads only its own saved light; the march has no flags), so
+    // under witness glimpse is offered for what it keeps: the camera and
+    // the sun.
     m.append(segmented(
-      [["glimpse — exactly this view", "glimpse"],
+      [[app.renderer.witnessActive ? "glimpse — this camera and sun"
+                                   : "glimpse — exactly this view", "glimpse"],
        ["behold — path traced", "behold"]],
       (v) => v === app.terminalRenderer,
       (v) => { app.terminalRenderer = v; this.open("terminal"); }));
@@ -1251,14 +1359,18 @@ export class UI {
     const m = this.menu;
     m.append(this._header("capture", "Still image"));
 
-    // Which renderer makes the still: this view's own, or behold's path
+    // Which renderer makes the still: glimpse's march, witness's from the
+    // lighting held (the one flown until one is chosen), or behold's path
     // tracer, which follows the light where soar marches it.
     const running = app.beholdRun?.status === "running";
+    const busy = running ? { disabled: true, tip: "behold is rendering" } : null;
+    const whyNotWitness = app.witnessStillWhyNot();
     const head = [el("h3", null, "renderer"), segmented(
-      [["soar", "soar", running ? { disabled: true,
-                                    tip: "behold is rendering" } : {}],
+      [["glimpse", "glimpse", busy ?? {}],
+       ["witness", "witness", busy ?? (whyNotWitness
+         ? { disabled: true, tip: `${whyNotWitness}.` } : {})],
        ["behold", "behold"]],
-      (v) => v === app.captureRenderer,
+      (v) => v === app.captureKind,
       (v) => { app.captureRenderer = v; this.open("capture"); })];
 
     // The size is the running render's until it ends.
@@ -1280,6 +1392,10 @@ export class UI {
       return;
     }
     m.append(...head);
+    if (app.captureKind === "witness") {
+      this._captureWitness(whyNotWitness);
+      return;
+    }
 
     // A capture picks its own tier — the still leans expensive by default —
     // and marches what a PARKED view at that tier converges to, at the
@@ -1313,6 +1429,66 @@ export class UI {
                   "samples per pixel, then a PNG download · shortcut: P",
                   () => app.saveScreenshot()));
 
+    m.append(el("div", "row",
+      "For video: press R while flying to record a track."));
+    m.append(el("div", "divider"));
+    m.append(this._backButton());
+  }
+
+  /**
+   * The capture panel's still with witness chosen, below the renderer and
+   * size rows: its rays a pixel, the overlays switch, and Save, which says
+   * why not where witness cannot draw this view (`whyNot`).
+   */
+  _captureWitness(whyNot) {
+    const app = this.app;
+    const m = this.menu;
+    const row = el("div", "seg-row");
+    const group = el("div", "seg-group");
+    group.append(el("h3", null, "rays a pixel"));
+    group.append(segmented(
+      K.WITNESS_STILL_RAYS.map((n) => [n.toLocaleString("en-US"), String(n)]),
+      (v) => Number(v) === app.witnessStillRays,
+      (v) => { app.witnessStillRays = Number(v); this.open("capture"); }));
+    row.append(group, flipSwitch(
+      "Include flyer and minimap",
+      () => app.captureOverlays,
+      (v) => { app.captureOverlays = v; }));
+    m.append(row);
+    const settings = app.witnessStillSettings();
+    const grid = K.witnessGridName(K.witnessGridDivisor(settings.grid,
+                                                        app.renderer.witness.voxels));
+    m.append(el("div", "row note",
+                "From the lighting held, in steps of " +
+                `${settings.stepVoxels} voxel; the shadow toward the sun is read from ` +
+                `its grid at ${grid}` + (settings.nearVoxels > 0
+                  ? `, after marching it for the first ${settings.nearVoxels} voxels ` +
+                    "from each point."
+                  : ".")));
+    // The march toward the sun before the grid: sharper shadow edges where
+    // the grid is at half, for minutes a still on the big fields.
+    m.append(item(this._stillAdvancedOpen ? "Advanced ▾" : "Advanced ▸",
+                  this._stillAdvancedOpen ? null : "march toward the sun first",
+                  () => {
+                    this._stillAdvancedOpen = !this._stillAdvancedOpen;
+                    this.open("capture");
+                  }));
+    if (this._stillAdvancedOpen) {
+      m.append(el("h3", null, "March toward the sun first"));
+      m.append(segmented(
+        K.WITNESS_STILL_NEAR.map((n) => [n ? `${n} voxels` : "none", String(n)]),
+        (v) => Number(v) === app.witnessStillNear,
+        (v) => { app.witnessStillNear = Number(v); this.open("capture"); }));
+      m.append(el("div", "row note",
+                  "Marched from each point before the grid is read: a few percent " +
+                  "of the cloud's pixels nearer the march all the way where the grid " +
+                  "is at half, and many times the still's time on the big fields."));
+    }
+    m.append(el("div", "divider"));
+    m.append(item("Save a still",
+                  whyNot ?? `${app.witnessStillRays.toLocaleString("en-US")} rays ` +
+                            "a pixel, then a PNG download · shortcut: P",
+                  () => app.saveScreenshot(), { disabled: Boolean(whyNot) }));
     m.append(el("div", "row",
       "For video: press R while flying to record a track."));
     m.append(el("div", "divider"));

@@ -73,16 +73,15 @@ export const ice = {
    * before — a half-uploaded fraction would paint the unread part liquid-red,
    * which is a picture rather than a wait. Every toggle after that is
    * immediate.
+   *
+   * The false colour is drawn by glimpse's march; witness's has none. Under
+   * witness, glimpse draws while ice detection is on, and witness is given
+   * back when it goes off (disableIceMode).
    */
   async toggleIceMode() {
-    // The false colour is drawn by glimpse's march; witness's has none.
-    if (!this.iceModeOn && this.renderer?.witnessActive) {
-      this.ui.say("Ice detection is drawn by glimpse. G switches to it.", 5);
-      return;
-    }
     if (this.iceModeOn) {                 // off is always free
-      this.disableIceMode();
-      this.ui.say("Ice detection off.", 4);
+      const back = this.disableIceMode();
+      this.ui.say(`Ice detection off.${back ? ` ${back}` : ""}`, back ? 6 : 4);
       return;
     }
     // The read in flight is for this scene: the toast is already saying so.
@@ -117,26 +116,63 @@ export const ice = {
     // belongs to this scene); the mode does not come on behind a menu that
     // has no row to turn it off again.
     if (request !== this._iceRequest) return;
+    // witness lends the picture to glimpse for as long as the mode is on.
+    const lent = this.renderer.witnessActive;
+    if (lent) {
+      try {
+        await this._showGlimpse();
+      } catch (err) {
+        this.ui.say(`Ice detection stays off: glimpse could not draw (${err.message}).`, 8);
+        return;
+      }
+      if (this.scene !== scene || request !== this._iceRequest) return;
+    }
+    this._iceLentByWitness = lent;
     this.iceModeOn = true;
     this.renderer.iceMode = true;
     this._syncIceReadout();
-    this.ui.say("Ice detection on — liquid burns red, ice glows cyan.", 4);
+    this.ui.say("Ice detection on — liquid burns red, ice glows cyan." +
+                (lent ? "\n\nglimpse draws it; witness comes back when it goes off." : ""),
+                lent ? 6 : 4);
     this._wake("iceMode");
   },
 
   /**
    * Turn ice detection off and cancel any activation still waiting on a read.
    *
-   * Called by the toggle and by ui.setMode when the mode being entered has no
-   * ice control. Silent: the caller says whatever needs saying.
+   * Called by the toggle, by ui.setMode when the mode being entered has no
+   * ice control, and by a switch to witness, which draws no false colour.
+   * Where witness lent the picture (toggleIceMode), it is given back. Says
+   * nothing: returns what there is to say about witness, or null.
    */
   disableIceMode() {
     this._iceRequest += 1;         // discards a pending activation
-    if (!this.iceModeOn) return;
+    if (!this.iceModeOn) return null;
     this.iceModeOn = false;
     this.renderer.iceMode = false;
     this._syncIceReadout();
     this._wake("iceMode");
+    const lent = this._iceLentByWitness;
+    this._iceLentByWitness = false;
+    if (!lent || this.renderer.witnessActive) return null;
+    return this._witnessBack();
+  },
+
+  /**
+   * witness again after ice detection, where its lighting still fits the
+   * field as it tiles (the tiling may have changed under glimpse); the sun
+   * goes back to the lighting's, as G does. What to say about it.
+   */
+  _witnessBack() {
+    if (!this.renderer.witness || this.witnessNeedsLighting) {
+      return "glimpse stays: witness has no lighting for the field as it " +
+             "tiles now. G computes one.";
+    }
+    this.setRenderer("witness").catch((err) => {
+      console.error(err);
+      this.ui.say(`Not back to witness: ${err.message}`, 8);
+    });
+    return "Back to witness.";
   },
 
   _iceReadoutEl() {

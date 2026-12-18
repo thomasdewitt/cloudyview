@@ -18,8 +18,9 @@
 // is integer addition, so none of these moves a count.
 //
 // The browser's bake is witness's: the field in the air (atmosphere.Air
-// with one relative humidity), over a black floor. The Python host's sky
-// table and its test of the unscattered beam are not here.
+// with one relative humidity), over a black floor or the path tracer's sea
+// (windSpeed). The Python host's sky table and its test of the unscattered
+// beam are not here.
 //
 // A signal stops it after the batch in flight; the bake then throws, since
 // a light with fewer rounds than asked is not the light asked for.
@@ -27,13 +28,14 @@
 "use strict";
 
 import { BrickBuilder, brickDims } from "./bricks.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
+import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
          heightTableTexture, uneven } from "./levels.js";
 import { DEFAULT_OCEAN_REFLECTANCE, UNIFORM_NBYTES } from "./constants.js";
-import { BUDGET_S, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE, phaseBufferOf,
+import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
+         WIND_RANGE_M_S, phaseBufferOf,
          loadTransportSources } from "./pathtracer.js";
 import { airNumbers } from "./behold.js";
 
@@ -68,7 +70,9 @@ export const GRID_MAX = 512;
 export const GRID_HEADROOM_M = 2000.0;
 export const GRID_CLEAR_MIN = 0.05;
 // witness.py's: the photons and rounds of a bake.
-export const DEFAULT_PHOTONS = 2 ** 26;
+// cloudyview.witness's DEFAULT_PHOTONS: the middle of the sun screen's
+// three counts (witnessscreen.js PHOTON_CHOICES).
+export const DEFAULT_PHOTONS = 10_000_000;
 export const DEFAULT_ROUNDS = 8;
 // The status words (lightbake.wgsl LbStatus).
 const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
@@ -139,6 +143,24 @@ export function witnessAir({ hazeDry, relativeHumidity }) {
            haze: n.haze_most, haze_height: n.haze_height,
            haze_albedo: [...n.haze_albedo], haze_g: n.haze_g,
            haze_dry: hazeDry, relative_humidity: relativeHumidity };
+}
+
+/** What a floor is called: null black, else the sea's wind (m/s). */
+function floorName(windSpeed) {
+  return windSpeed === null ? "a black floor" : `the sea at ${windSpeed} m/s`;
+}
+
+/**
+ * Raise unless a light made over the floor `made` (null black, else the
+ * sea's wind, m/s) may be marched over the floor `asked`: a light in air is
+ * marched only over the floor it was made over, since the sea's light is in
+ * its cloud and its air (lightbake.py BakedLight.require_floor).
+ */
+export function requireFloor(made, asked) {
+  if (made !== asked) {
+    throw new Error(`this lighting was made over ${floorName(made)}; witness ` +
+                    `here draws ${floorName(asked)}`);
+  }
 }
 
 /** Whether two airs (witnessAir's) are the same, to the bit. */
@@ -259,17 +281,23 @@ export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
 }
 
 /** The words of the air's profile buffer before its grid. */
+// How the bake draws a scattering's angle in cloud, in describePhase's
+// hash (lightbake.py's PHASE_DRAW, ASCII): a light baked another way (each
+// channel's own function, before 2026-12-17) is refused.
+export const PHASE_DRAW = "one angle from the channels' mean phase function";
+
 /**
  * What the cloud scatters with, as lightbake.py's describe_phase names it: a
  * SHA-256 of the bake's tables as the GPU reads them (phaseBufferOf of
- * liquid and, with `hasIce`, ice) and then each one's coalbedo as float64,
- * or "none" for absent ice. A lighting carries it, and a march over another
- * phase function refuses the lighting. Hex.
+ * liquid and, with `hasIce`, ice), then PHASE_DRAW, then each one's
+ * coalbedo as float64, or "none" for absent ice. A lighting carries it, and
+ * a march over another phase function refuses the lighting. Hex.
  */
 export async function describePhase(pkg, hasIce) {
   const tables = phaseBufferOf(pkg, ["liquid", hasIce ? "ice" : null]);
   const coalbedo = (c) => new Uint8Array(Float64Array.from(c).buffer);
   const parts = [new Uint8Array(tables.buffer, tables.byteOffset, tables.byteLength),
+                 new TextEncoder().encode(PHASE_DRAW),
                  coalbedo(pkg.meta.liquid_coalbedo),
                  hasIce ? coalbedo(pkg.meta.ice_coalbedo)
                         : new TextEncoder().encode("none")];
@@ -290,13 +318,14 @@ export function levelWords(levels) {
 /**
  * The shader's LbParams for a bake in air, but for the words each round
  * sets (roundParams). Every argument is a plain number or array, as
- * LightBaker.bake computes them.
+ * LightBaker.bake computes them. `windSpeed` (m/s) makes the floor the sea,
+ * as the march's params take it; null leaves it black.
  */
 export function bakeParams({
   cellDims, cellSize, cells, cellVoxels, sunIrradiance, liquidCoalbedo,
   iceCoalbedo, hasIce, seed, weightRoulette, sunHalfAngleDeg, skyArea,
   sunArea, air, margin, period, domainLo, levelDz, levels, gridCell,
-  gridDims,
+  gridDims, windSpeed = null,
 }) {
   const e = Array.from(sunIrradiance);
   const eRef = dot3(e, LUM);
@@ -332,6 +361,10 @@ export function bakeParams({
   p.set(gridCell, 52);
   ints[55] = levelWords(levels);
   ints.set(gridDims, 56);
+  if (windSpeed !== null) {
+    ints[30] = 1;
+    p[31] = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
+  }
   return p;
 }
 
@@ -372,11 +405,17 @@ export function cellFlux(sums, { rounds, eRef, area, perRound, volumes }) {
   const flux = new Float32Array(n * 3);
   const se = new Float32Array(n);
   const [r, g, b, sq] = sums;
+  const [l0, l1, l2] = LUM;
+  const energy = eRef * area;
+  // Per cell, with nothing made per cell: this runs over every cell of the
+  // box (some 25 M over congestus).
   for (let i = 0; i < n; i++) {
-    const conv = eRef * area / (perRound * volumes[i]);
-    const rgb = [r[i], g[i], b[i]];
-    for (let c = 0; c < 3; c++) flux[3 * i + c] = rgb[c] / rounds * conv;
-    const lum = (rgb[0] * LUM[0] + rgb[1] * LUM[1] + rgb[2] * LUM[2]) / rounds;
+    const conv = energy / (perRound * volumes[i]);
+    const ri = r[i], gi = g[i], bi = b[i];
+    flux[3 * i] = ri / rounds * conv;
+    flux[3 * i + 1] = gi / rounds * conv;
+    flux[3 * i + 2] = bi / rounds * conv;
+    const lum = (ri * l0 + gi * l1 + bi * l2) / rounds;
     const variance = Math.max(sq[i] / rounds - lum * lum, 0.0) *
                      rounds / (rounds - 1);
     se[i] = Math.sqrt(variance / rounds) * conv;
@@ -501,17 +540,21 @@ export function gridFlux(gridSum, gridSq, { rounds, clear, gridCell, levelDz,
   const gz = gridDims[2];
   const grid = new Float32Array(cells * 3);
   const gridSe = new Float32Array(cells);
+  const [l0, l1, l2] = LUM;
+  const least = GRID_CLEAR_MIN * full;
   for (let i = 0; i < cells; i++) {
-    const seen = clear[i] >= GRID_CLEAR_MIN * full;
+    const seen = clear[i] >= least;
     const conv = seen ? perWeight / Math.max(clear[i], 1.0) : 0.0;
-    const mean = [0, 1, 2].map((c) => gridSum[3 * i + c] / rounds);
-    const lum = mean[0] * LUM[0] + mean[1] * LUM[1] + mean[2] * LUM[2];
+    const m0 = gridSum[3 * i] / rounds;
+    const m1 = gridSum[3 * i + 1] / rounds;
+    const m2 = gridSum[3 * i + 2] / rounds;
+    const lum = m0 * l0 + m1 * l1 + m2 * l2;
     const variance = Math.max(gridSq[i] / rounds - lum * lum, 0.0) *
                      rounds / (rounds - 1);
     const z = i % gz;
-    for (let c = 0; c < 3; c++) {
-      grid[3 * i + c] = seen ? mean[c] * conv : profile[3 * z + c];
-    }
+    grid[3 * i] = seen ? m0 * conv : profile[3 * z];
+    grid[3 * i + 1] = seen ? m1 * conv : profile[3 * z + 1];
+    grid[3 * i + 2] = seen ? m2 * conv : profile[3 * z + 2];
     gridSe[i] = Math.sqrt(variance / rounds) * conv;
   }
   return { grid, gridSe };
@@ -794,11 +837,14 @@ export class LightBaker {
       magFilter: "linear", minFilter: "linear" });
     b.storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
                      GPUBufferUsage.COPY_DST;
-    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
-                                     size: b.cells * 4, usage: b.storageUsage });
     const bricks = await BrickBuilder.create(d, sources.bricks,
                                              { periodic: field.periodic });
+    openAllocations(d);
+    b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
+                                     size: b.cells * 4, usage: b.storageUsage });
     bricks.build(field.volumeView, field.shape, b.cellVoxels, b.majorantBuf);
+    await closeAllocations(d, "the photon walk's majorant grid", b.cells * 4 * 3,
+                           [b.paramsBuf, b.majorantBuf]);
     b._majorants = null;
     return b;
   }
@@ -849,6 +895,10 @@ export class LightBaker {
    *   sunIrradiance (SUN_IRRADIANCE), levelDz, levels, gridM, photons,
    *     rounds, seed, weightRoulette, sunHalfAngleDeg — as lightbake.py's
    *     bake;
+   *   windSpeed — null for a black floor, else the sea at this wind (m/s at
+   *     12.5 m, WIND_RANGE_M_S), the march's to draw at the same wind
+   *     (BakedLight.requireFloor); the field must hold the wave tile
+   *     (FieldOnDevice.setSea);
    *   lanes — photons in flight at once (DEFAULT_LANES; fewer where the
    *     device's buffers are smaller): changes no photon;
    *   budgetS — a batch's time on the GPU (pathtracer.js's BUDGET_S);
@@ -862,7 +912,7 @@ export class LightBaker {
       gridM = GRID_M, photons = DEFAULT_PHOTONS, rounds = DEFAULT_ROUNDS,
       seed = 0, weightRoulette = 0.1, sunHalfAngleDeg = SUN_HALF_ANGLE_DEG,
       lanes: lanesWanted = DEFAULT_LANES, budgetS = BUDGET_S,
-      onProgress = null, signal = null,
+      windSpeed = null, onProgress = null, signal = null,
     } = opts;
     const f = this.field;
     const d = this.device;
@@ -879,6 +929,13 @@ export class LightBaker {
     }
     if (!(sunElevation > 0)) {
       throw new Error("with air the sun must be above the horizon");
+    }
+    if (windSpeed !== null) {
+      const [lo, hi] = WIND_RANGE_M_S;
+      if (!(windSpeed >= lo && windSpeed <= hi)) {
+        throw new Error(`the sea needs a wind speed from ${lo.toFixed(2)} to ` +
+                        `${hi} m/s (WIND_RANGE_M_S); got ${windSpeed}`);
+      }
     }
     let margin;
     if (f.periodic) {
@@ -943,16 +1000,19 @@ export class LightBaker {
       weightRoulette, sunHalfAngleDeg, skyArea: col.skyArea,
       sunArea: col.sunArea, air, margin, period: col.period,
       domainLo: col.domainLo, levelDz, levels, gridCell: col.gridCell,
-      gridDims: col.gridDims,
+      gridDims: col.gridDims, windSpeed,
     });
     const uniforms = f.writeUniforms(sunAzimuth, sunElevation);
-    const scene = f.sceneGroup();
+    const scene = f.sceneGroup(null, f.uniformBuf, { sea: windSpeed !== null });
     const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
 
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
     const lanes = Math.max(WORKGROUP, Math.min(lanesWanted, most32,
                                                65535 * WORKGROUP));
+    // The walk's buffers, from here to its groups: what fails to fit ends
+    // the walk (closeAllocations) before a batch is sent.
     const temporary = [];
+    openAllocations(d);
     const make = (label, size, usage = this.storageUsage) => {
       const buf = d.createBuffer({ label, size, usage });
       temporary.push(buf);
@@ -980,6 +1040,8 @@ export class LightBaker {
     const foldGroup = this._group("lb_fold", {
       0: { buffer: this.paramsBuf }, 3: status, 4: tally[0], 5: tally[1],
       6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3] });
+    await closeAllocations(d, "the photon walk's buffers",
+                           temporary.reduce((t, buf) => t + buf.size, 0), temporary);
 
     const readStatus = async () => {
       await statusRead.mapAsync(GPUMapMode.READ);
@@ -1017,6 +1079,12 @@ export class LightBaker {
     const stats = { lanes, cellVoxels: this.cellVoxels, dispatches: 0,
                     events: 0, violations: 0, cut: 0, largestCounter: 0 };
     let perSubmit = 1;
+    // The batch a round begins with: as its predecessor's first batch sized
+    // it, with every lane flying. A round's last batches have few lanes
+    // flying and are fast; the size they lead to, carried into the next
+    // round, ran its full lanes up to 4096 dispatches past its last photon
+    // (benchmarking/2026-12-17-browser-lighting/results.md).
+    let roundSubmit = 1;
     let steps = STEPS;
     const tStart = performance.now();
     const perCell = [Math.ceil(Math.min(this.cells, ROW) / WORKGROUP),
@@ -1039,6 +1107,8 @@ export class LightBaker {
         let stepped = lanes;
         let spareLanes = 0;
         let got = 0;
+        perSubmit = roundSubmit;
+        let firstBatch = true;
         while (got < perRound) {
           const t0 = performance.now();
           enc = d.createCommandEncoder({ label: "lightbake-batch" });
@@ -1055,9 +1125,14 @@ export class LightBaker {
                          seconds: (performance.now() - tStart) / 1000 });
           if (stopped()) stop();
           // The batch to the budget: more dispatches, or fewer events in
-          // each where one alone is over it. Neither changes a photon.
+          // each where one alone is over it. Neither is meant to change a
+          // photon, but on congestus the result does depend on the
+          // dispatches a batch, so on when lanes are packed; cause not
+          // found (benchmarking/2026-12-17-browser-lighting/results.md).
           perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
                                                    Math.max(took, 1e-4)), 1), 4096);
+          if (firstBatch) roundSubmit = perSubmit;
+          firstBatch = false;
           if (perSubmit === 1 && took > 2 * budgetS && steps > 1) {
             steps = Math.max(1, Math.floor(steps * budgetS / took));
             roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
@@ -1147,6 +1222,11 @@ export class LightBaker {
       const majorants = await this.majorants();
       const { flux, se } = cellFlux(sumWords, { rounds, eRef, area, perRound,
                                                 volumes });
+      // Which cells the walk read the cloud of (a majorant set). A loop: a
+      // mapped Uint8Array.from over the box's cells (some 25 M over
+      // congestus) takes seconds.
+      const complete = new Uint8Array(majorants.length);
+      for (let i = 0; i < majorants.length; i++) complete[i] = majorants[i] >= 0 ? 1 : 0;
       const perWeight = eRef * area / perRound;
       const prof = profileOf(levelRows, { levels, levelDz, perWeight,
                                           period: col.period });
@@ -1158,7 +1238,7 @@ export class LightBaker {
         profile: prof.profile, gridDims: col.gridDims });
       return new BakedLight({
         sun: flux, sunSe: se,
-        complete: Uint8Array.from(majorants, (v) => (v >= 0 ? 1 : 0)),
+        complete,
         cellVoxels: this.cellVoxels, cellDims: [...this.cellDims],
         shape: [...f.shape], bmin: [...f.bmin], bmax: [...f.bmax],
         periodic: f.periodic, field: f, sunAzimuth, sunElevation,
@@ -1170,7 +1250,7 @@ export class LightBaker {
         photons: { sun: photons },
         stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
                  leaving: prof.leaving, steps },
-        air: { ...air }, margin, levelDz, profile: prof.profile,
+        air: { ...air }, windSpeed, margin, levelDz, profile: prof.profile,
         profileSe: prof.profileSe, profileRadiance: prof.profileRadiance,
         airGrid: grid, airGridSe: gridSe, airGridDims: [...col.gridDims],
         airGridCell: [...col.gridCell], airGridLo: [...col.domainLo],
@@ -1217,6 +1297,13 @@ export class BakedLight {
       throw new Error(`this lighting was made in other air: ` +
                       `${JSON.stringify(this.air)}; asked for ${JSON.stringify(air)}`);
     }
+  }
+
+  /** Raise unless a march over the floor `windSpeed` (null black, else
+   *  the sea's wind) may read this light: only the floor it was made over
+   *  (lightbake.py require_floor). */
+  requireFloor(windSpeed) {
+    requireFloor(this.windSpeed, windSpeed);
   }
 
   /** The sun's flux (there is no sky table in the browser). */

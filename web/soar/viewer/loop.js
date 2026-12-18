@@ -77,10 +77,13 @@ export const loop = {
    * inherit a march chosen to keep flight smooth — captures pass their
    * tier's parked LOD (see _captureLook). Everything else follows the live
    * view; a capture overrides haze and exposure on top, in
-   * _captureViewKwargs.
+   * _captureViewKwargs. While the sun screen is open glimpse draws in the
+   * air chosen there (sunScreenPreview), thinning with height, in place of
+   * the flyer's own haze and switch, which are left as they are.
    */
   _viewKwargs({ lodStrength = this._liveLodStrength(),
                 tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER } = {}) {
+    const preview = this.sunScreenPreview;
     return {
       camera: this.camera,
       jitter: true,
@@ -90,8 +93,8 @@ export const loop = {
       toneMapGamma: this.toneMapGamma,
       toneMapWhitePoint: this.toneMapWhitePoint,
       contrast: this.contrast,
-      haze: this.haze,
-      hazeHeightDependent: this.hazeHeightDependent,
+      haze: preview ? preview.haze : this.haze,
+      hazeHeightDependent: preview ? true : this.hazeHeightDependent,
       lightMarchLodDegrees: K.APP_LIGHT_MARCH_LOD_DEGREES * lodStrength,
       viewStepLodDegrees: K.APP_VIEW_STEP_LOD_DEGREES * lodStrength,
       frameIndex: this.frameIndex,
@@ -153,7 +156,9 @@ export const loop = {
     // So does the sun screen's photon density while it is computed
     // (viewer/sunscreen.js): a preview frame between its batches only slows
     // it (on congestus, 53 s with glimpse drawing against 22 s without).
-    if (this._capturing || this._sunScreen?.computing) {
+    // And while glimpse's stored sun shadows are made again at once, on the
+    // way back from witness (viewer/witnessing.js _prepareGlimpseCache).
+    if (this._capturing || this._sunScreen?.computing || this._preparingGlimpse) {
       this._raf = requestAnimationFrame(() => this._frame(generation));
       return;
     }
@@ -202,6 +207,15 @@ export const loop = {
       this._lastSignature !== null && signature !== this._lastSignature;
     this.renderer.setCameraMoving(cameraMoved);
     this._lastSignature = signature;
+    // A tier the auto tier picked keeps witness's grid of the depth toward
+    // the sun while the camera moves or the probe runs (the probe flies a
+    // still camera as if it moved, and may confirm its verdict a second
+    // later), its frames judged on the grid in hand; once the camera is
+    // still, the grid the tier asks for is filled.
+    if (!cameraMoved && !this._probe && this._confirmTimer === null
+        && this.renderer.witnessGridHeld) {
+      this.renderer.releaseWitnessGrid();
+    }
     // The clock runs on the simulation's dt (the camera's clock, so a stall
     // cannot jump the steam either). Where the steam is drawn live
     // (Renderer.liveSteamActive: the city at Medium and up) it runs paused
@@ -369,7 +383,19 @@ export const loop = {
     // no longer exists — and everything below it touches state that release
     // has already torn down.
     if (!this._loopAlive(generation)) return;
-    if (measuring && this._probe) {
+    // A frame drawn while witness's grid of the depth toward the sun is
+    // being filled (a tier that asks for another divisor) shares the card
+    // with the fill: no tier's cost, so neither the probe nor the governor
+    // hears of it. The probe's warm-up starts again after.
+    const gridFilling = this.renderer.witnessActive && this.renderer.witness.gridFilling;
+    if (gridFilling) {
+      if (this._probe) {
+        this._probe.frame = 0;
+        this._probe.samples = [];
+      } else {
+        this._governorReset();
+      }
+    } else if (measuring && this._probe) {
       this._probeFrame(this._probe.clock === "queue"
         // The queue clock's own round-trip cost rides on every reading;
         // calibration measured it, so take it back off.

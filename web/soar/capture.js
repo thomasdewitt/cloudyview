@@ -13,7 +13,10 @@ const STILL_FORMAT = "rgba8unorm";
 
 /**
  * Render `frames` accumulated passes at `size` into an offscreen target and
- * read the result back as an ImageData.
+ * read the result back as an ImageData: the tier's parked passes
+ * (captureFrames) unless `frames` is given. `witness`, with witness
+ * drawing, is its march's settings for the still (K.WITNESS_STILL) in place
+ * of the tier's.
  *
  * Render scale is forced to 1.0 for the duration: a still has no framerate to
  * protect, and capturing the flight's downscaled target would be a strictly
@@ -22,12 +25,13 @@ const STILL_FORMAT = "rgba8unorm";
  * spent — the caller resets it.
  */
 export async function renderStill(device, renderer, view, size, tier,
-                                  overlays = null, onProgress = null) {
+                                  overlays = null, onProgress = null,
+                                  { frames = null, witness = null } = {}) {
   const target = createOfflineTarget(device, size, "soar-still");
-  await renderer.beginOffline(tier);
+  await renderer.beginOffline(tier, { witness });
   try {
     await renderAccumulated(
-      renderer, target.view, size, view, captureFrames(tier), overlays,
+      renderer, target.view, size, view, frames ?? captureFrames(tier), overlays,
       onProgress && ((done, total) =>
         onProgress(STILL_MARCH_SHARE * done / total)));
     // The read-back is where the GPU is actually waited on. It gets the rest

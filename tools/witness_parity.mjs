@@ -11,10 +11,11 @@
 // halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
 // order, z fastest (the texture's (nz, ny, nx)), and phase.data the
 // package's rows, base64. `bake` is LightBaker.bake's options but for air
-// and phase, with hazeDry and relativeHumidity for the air; `views` is a
-// list of { view, march } (packUniforms' view, and render's options: a
-// windSpeed there draws the sea, whose wave tile is loaded from /soar/ocean
-// as the app loads it); and
+// and phase, with hazeDry and relativeHumidity for the air (a windSpeed
+// there lights the field over the sea); `views` is a list of { view, march }
+// (packUniforms' view, and render's options: a windSpeed there draws the
+// sea, and must be the bake's). The sea's wave tile is loaded from
+// /soar/ocean as the app loads it. And
 // lightFile, when given, a light file (cloudyview/soar/lightfile.py) of the
 // same field, gzipped and base64, which is read (web/soar/lightfile.js),
 // held to the light computed here, and drawn in the same views.
@@ -66,8 +67,8 @@ async (input) => {
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
   const sources = await LB.loadWitnessSources(new URL("/soar/shader/", location.href));
-  const withSea = input.cases.some((c) => (c.views ?? []).some(
-    (v) => (v.march?.windSpeed ?? null) !== null));
+  const withSea = input.cases.some((c) => (c.bake?.windSpeed ?? null) !== null ||
+    (c.views ?? []).some((v) => (v.march?.windSpeed ?? null) !== null));
   let ocean = null;
   if (withSea) {
     const SC = await import("/soar/scene.js");
@@ -115,6 +116,7 @@ async (input) => {
       airGrid: toB64(light.airGrid), airGridSe: toB64(light.airGridSe),
       airGridDims: light.airGridDims, airGridCell: light.airGridCell,
       airGridLo: light.airGridLo, margin: light.margin, air: light.air,
+      windSpeed: light.windSpeed,
       ice: light.ice, phase: light.phase, stats: light.stats,
       progress: { last: progress.at(-1), total: light.photons.sun,
                   rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
@@ -122,6 +124,7 @@ async (input) => {
     };
     if (c.views?.length) {
       const here = LM.marchLightOf(light);
+      r.floor = here.floor;
       const march = await LM.LightMarcher.create(
         field, here, sources, phase,
         { ...(c.marcher ?? {}), majorantBuf: baker.majorantBuf });
@@ -134,6 +137,7 @@ async (input) => {
         const read = LF.parseLight(new Uint8Array(raw));
         r.fileSame = Object.fromEntries(["flux", "j", "grid", "profile"]
           .map((k) => [k, sameBytes(here[k], read[k])]));
+        r.fileFloor = read.floor;
         // The majorants built afresh, as for a light read in the app.
         const fromFile = await LM.LightMarcher.create(field, read, sources,
                                                       phase, c.marcher ?? {});

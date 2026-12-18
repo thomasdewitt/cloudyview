@@ -76,6 +76,9 @@ export const commands = {
       } : {}),
       render: {
         renderer: "soar-web",
+        // The march that made the picture: "glimpse", or "witness", whose
+        // lighting and settings the witness block below gives.
+        march: look.tier === "witness" ? "witness" : "glimpse",
         size,
         // "custom" when the capture carried the session's hand-set look;
         // `quality` is then the preset that supplied lighting method and spp
@@ -116,13 +119,16 @@ export const commands = {
         view_step_lod_degrees:
           K.APP_VIEW_STEP_LOD_DEGREES * look.lodStrength,
       },
+      ...(look.tier === "witness" ? { witness: this._witnessStillMeta(look) } : {}),
       timestamp: new Date().toISOString(),
       // glimpse, not behold: the still was rendered by the glimpse/soar
       // renderer, so this is the command that reproduces THIS image —
       // nests, wrap and image controls included. At the capture's look
       // rather than the live view's, for the same reason as the render
-      // block above.
-      reproduction_command: this.glimpseCommand({
+      // block above. A witness still has none: the witness command marches
+      // at its own settings and from the source file, not the field drawn
+      // here, so the witness block says what this one was made with.
+      reproduction_command: look.tier === "witness" ? null : this.glimpseCommand({
         size,
         lodStrength: look.lodStrength,
         haze: look.haze,
@@ -130,6 +136,32 @@ export const commands = {
         exposure: look.exposure,
         quality: look.preset,
       }),
+    };
+  },
+
+  /** What a witness still was made with (renderMetadata): its lighting,
+   *  the floor it was made over and drawn over, and the march's settings. */
+  _witnessStillMeta(look) {
+    const w = this.renderer.witness;
+    const light = w.light;
+    return {
+      rays_per_pixel: look.rays,
+      step_voxels: K.WITNESS_STILL.stepVoxels,
+      near_voxels: this.witnessStillSettings().nearVoxels,
+      on_step_voxels: K.WITNESS_STILL.onStepVoxels,
+      // Voxels a texel side of the grid of the depth toward the sun, as
+      // the still's rule gives this field.
+      tau_divisor: K.witnessGridDivisor(K.WITNESS_STILL.grid, w.voxels),
+      floor: light.floor,
+      lighting: {
+        sun: { azimuth: light.sunAzimuth, elevation: light.sunElevation },
+        periodic: light.periodic, photons: light.photons, rounds: light.rounds,
+        seed: light.seed, air: light.air, margin: light.margin,
+        level_dz: light.levelDz, levels: light.levels,
+        // A ready-made lighting's place in the demo's list, or null for one
+        // computed in the page.
+        demo_lighting: w.lightingIndex ?? null,
+      },
     };
   },
 

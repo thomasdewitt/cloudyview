@@ -65,10 +65,11 @@ export const witnessing = {
     if (light.hasIce && !scene.iceTexture) {
       await this.readIceFraction(scene, (message, share) => progress?.(message, share));
     }
-    progress?.("Preparing the lighting…", 0);
+    progress?.("Preparing the lighting…", null);
     return WitnessScreen.create(this.device, scene, light,
                                 { periodic: light.periodic,
-                                  floor: wantedWitnessFloor() });
+                                  floor: wantedWitnessFloor(),
+                                  grid: this.renderer.witnessGridRule });
   },
 
   /** The demo's ready-made lighting `index`, fetched, checked against the
@@ -89,15 +90,82 @@ export const witnessing = {
   async _holdScreen(screen) {
     this.renderer.setWitness(screen);
     this.renderer.onWitnessProblem = (message) => this.ui.say(message, 10);
+    this.renderer.onWitnessGrid = (event) => this._witnessGridEvent(event);
     await this.renderer.prepareWitness();
   },
 
-  /** Draw with `kind`'s march, as it stands: the checks are the caller's. */
+  /** What the renderer says of witness's grid being filled again for a
+   *  tier (Renderer._watchWitnessGrid): said when it is slow or fails, and
+   *  the picture drawn again when it is in place. */
+  _witnessGridEvent({ state, divisor, error }) {
+    if (state === "slow" && this.renderer.witnessActive) {
+      this.ui.say(`Preparing witness's grid of the depth toward the sun at ` +
+                  `${K.witnessGridName(divisor)}…`, 4);
+    } else if (state === "failed") {
+      this.ui.say(`witness kept its grid of the depth toward the sun: filling it at ` +
+                  `${K.witnessGridName(divisor)} failed (${error?.message || error}).`, 10);
+    } else if (state === "done") {
+      if (this.ui.panel === "quality") this.ui.open("quality");
+      this._wake("witness grid");
+    }
+  },
+
+  /**
+   * Draw with `kind`'s march, as it stands: the checks are the caller's.
+   * witness lets glimpse's stored sun shadows go; glimpse needs them held,
+   * and after witness _showGlimpse makes them again first.
+   */
   _showRenderer(kind) {
+    // witness draws no false colour: ice detection goes off before it.
+    if (kind === "witness" && this.iceModeOn) {
+      this._iceLentByWitness = false;
+      this.disableIceMode();
+    }
     this.renderer.setRendererKind(kind);
+    if (kind === "witness") this.renderer.releaseLightCache();
     // The two cost differently: the tier is measured again.
     this._beginAutoTier();
     this._wake("renderer");
+  },
+
+  /** glimpse, from witness or not: its stored sun shadows made first
+   *  where witness let them go (_prepareGlimpseCache), the one wait. Throws
+   *  what stops it, witness still drawing. */
+  async _showGlimpse() {
+    const scene = this.scene;
+    await this._prepareGlimpseCache();
+    if (this.scene !== scene) return;
+    this._showRenderer("glimpse");
+  },
+
+  /**
+   * glimpse's cache of the depth toward the sun, let go while witness
+   * drew, made again and filled at once: 64 planes a step with the live
+   * frames held off (the loop's _preparingGlimpse), said on screen unless
+   * a still is being taken. A change of sun inside glimpse bakes it 8
+   * planes a frame instead (setSun), as it always has. On a failure the
+   * cache is let go again: witness is still drawing.
+   */
+  async _prepareGlimpseCache() {
+    const r = this.renderer;
+    if (r.lightCacheHeld) return;
+    const scene = this.scene;
+    this._preparingGlimpse = true;
+    if (!this._capturing) this.ui.say("Preparing glimpse's stored sun shadows…", 4);
+    try {
+      await r.allocateLightCache();
+      if (this.scene !== scene) return;
+      r.startLightBake(this._viewKwargs());
+      await r.finishLightBake();
+      // Done on the card before glimpse's first frame and its probe.
+      await r.device.queue.onSubmittedWorkDone();
+    } catch (err) {
+      if (r.witnessActive) r.releaseLightCache();
+      throw err;
+    } finally {
+      this._preparingGlimpse = false;
+      this._wake("glimpse's shadows");
+    }
   },
 
   /**
@@ -158,26 +226,38 @@ export const witnessing = {
                         "is outside the sun the viewer flies under");
       }
     }
-    this._showRenderer(kind);
+    if (kind === "glimpse") await this._showGlimpse();
+    else this._showRenderer(kind);
   },
 
-  /** G: glimpse <-> witness, said on screen either way. Where the case has
-   *  no lighting yet, G opens the sun screen, which computes one. */
+  /** Whether witness has no lighting for the field as it tiles now, held
+   *  or ready-made: G then opens the sun screen. */
+  get witnessNeedsLighting() {
+    const held = this.renderer.witness;
+    if (held) return held.periodic !== this.renderer.periodic;
+    return !this.sceneLightings.length || !this.readyMadeFitsTiling;
+  },
+
+  /** G: glimpse <-> witness, said on screen either way. Where there is no
+   *  lighting for the field as it tiles, G opens the sun screen, which
+   *  computes one. */
   toggleRenderer() {
     const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
-    if (to === "witness" && !this.renderer.witness && !this.witnessUnavailable &&
-        !this.sceneLightings.length) {
+    if (to === "witness" && !this.witnessUnavailable && this.witnessNeedsLighting) {
       this.openSunScreen();
       return;
     }
     const say = (message, share) => this.ui.say(
       `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    const ice = to === "witness" && this.iceModeOn;
     this.setRenderer(to, say).then(() => {
       const w = this.renderer.witness;
+      const off = ice && !this.iceModeOn
+        ? "\n\nIce detection is off: glimpse draws it." : "";
       this.ui.say(to === "witness"
         ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°. G for glimpse.`
-        : "glimpse. G for witness.", 5);
+          `${w.sunElevation}°. G for glimpse.${off}`
+        : "glimpse. G for witness.", to === "witness" && off ? 8 : 5);
     }, (err) => {
       console.error(err);
       this.ui.say(`Not switched to ${to}: ${err.message}`, 8);

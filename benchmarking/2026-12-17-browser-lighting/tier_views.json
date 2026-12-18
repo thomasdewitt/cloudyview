@@ -1,0 +1,237 @@
+{
+ "congestus": {
+  "bmin": [
+   -5.0,
+   -5.0,
+   25.0
+  ],
+  "bmax": [
+   20475.0,
+   20475.0,
+   3875.0
+  ],
+  "sun": {
+   "azimuth": 100.0,
+   "elevation": 51.5
+  },
+  "periodic": true,
+  "even": false,
+  "views": {
+   "opening": {
+    "position": [
+     15525.53856580608,
+     7314.90951749632,
+     12.499999999562506
+    ],
+    "azimuth": 249.48,
+    "elevation": 45.92
+   },
+   "under": {
+    "position": [
+     10235.0,
+     10235.0,
+     12.5
+    ],
+    "azimuth": 190.0,
+    "elevation": -2.0
+   },
+   "down30": {
+    "position": [
+     10235.0,
+     10235.0,
+     300.0
+    ],
+    "azimuth": 100.0,
+    "elevation": -30.0
+   }
+  }
+ },
+ "dycoms": {
+  "bmin": [
+   -2.5,
+   -2.5,
+   540.0
+  ],
+  "bmax": [
+   3197.5,
+   3197.5,
+   882.5
+  ],
+  "sun": {
+   "azimuth": 211.0,
+   "elevation": 30.5
+  },
+  "periodic": true,
+  "even": false,
+  "views": {
+   "opening": {
+    "position": [
+     1597.5,
+     1597.5,
+     12.429577465006274
+    ],
+    "azimuth": 231.84,
+    "elevation": 11.84
+   },
+   "under": {
+    "position": [
+     1597.5,
+     1597.5,
+     270.0
+    ],
+    "azimuth": 301.0,
+    "elevation": -2.0
+   },
+   "down30": {
+    "position": [
+     1597.5,
+     1597.5,
+     300.0
+    ],
+    "azimuth": 211.0,
+    "elevation": -30.0
+   }
+  }
+ },
+ "stratified": {
+  "bmin": [
+   -50.0,
+   -50.0,
+   7011.44384765625
+  ],
+  "bmax": [
+   102350.0,
+   102350.0,
+   14933.978515625
+  ],
+  "sun": {
+   "azimuth": 277.0,
+   "elevation": 4.5
+  },
+  "periodic": true,
+  "even": false,
+  "views": {
+   "opening": {
+    "position": [
+     26118.073056819198,
+     84626.4236475904,
+     12.500000003210044
+    ],
+    "azimuth": 278.16,
+    "elevation": 21.8
+   },
+   "under": {
+    "position": [
+     51150.0,
+     51150.0,
+     3505.721923828125
+    ],
+    "azimuth": 7.0,
+    "elevation": -2.0
+   },
+   "down30": {
+    "position": [
+     51150.0,
+     51150.0,
+     300.0
+    ],
+    "azimuth": 277.0,
+    "elevation": -30.0
+   }
+  }
+ },
+ "utah-convection": {
+  "bmin": [
+   -12.5,
+   -12.5,
+   2562.5
+  ],
+  "bmax": [
+   51187.5,
+   51187.5,
+   14937.5
+  ],
+  "sun": {
+   "azimuth": 65.0,
+   "elevation": 45.5
+  },
+  "periodic": true,
+  "even": false,
+  "views": {
+   "opening": {
+    "position": [
+     27576.15495569152,
+     18450.409679104003,
+     12.49999999728126
+    ],
+    "azimuth": 44.28,
+    "elevation": 25.76
+   },
+   "under": {
+    "position": [
+     25587.5,
+     25587.5,
+     1281.25
+    ],
+    "azimuth": 155.0,
+    "elevation": -2.0
+   },
+   "down30": {
+    "position": [
+     25587.5,
+     25587.5,
+     300.0
+    ],
+    "azimuth": 65.0,
+    "elevation": -30.0
+   }
+  }
+ },
+ "twpice": {
+  "bmin": [
+   102400.0,
+   0.0,
+   0.0
+  ],
+  "bmax": [
+   204800.0,
+   102400.0,
+   17897.5
+  ],
+  "sun": {
+   "azimuth": 235.0,
+   "elevation": 70.0
+  },
+  "periodic": false,
+  "even": true,
+  "views": {
+   "opening": {
+    "position": [
+     144917.6467175936,
+     31006.134805401598,
+     1112.5000000006853
+    ],
+    "azimuth": 50.16,
+    "elevation": 23.0
+   },
+   "under": {
+    "position": [
+     153600.0,
+     51200.0,
+     0.0
+    ],
+    "azimuth": 325.0,
+    "elevation": -2.0
+   },
+   "down30": {
+    "position": [
+     153600.0,
+     51200.0,
+     300.0
+    ],
+    "azimuth": 235.0,
+    "elevation": -30.0
+   }
+  }
+ }
+}

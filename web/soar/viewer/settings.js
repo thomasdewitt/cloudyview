@@ -53,6 +53,10 @@ export const settings = {
   /** K: flip reading the sun from the light cache. Same setting as the
    *  Advanced panel's row; marks the quality Custom. */
   toggleLightCache() {
+    if (this.renderer.witnessActive) {
+      this.ui.say("Stored sun shadows are glimpse's; witness draws without them.", 4);
+      return;
+    }
     const on = !this.lightCacheOn;
     this.setLightCache(on);
     this.markQualityCustom();
@@ -112,7 +116,7 @@ export const settings = {
    *
    * Off is uniform haze — the sea-level extinction at every altitude, which
    * is unphysical and is the cheapest range lever in the renderer: an
-   * exponential atmosphere at a 2.5 km scale height lets an upward ray leave
+   * exponential atmosphere at a 1.5 km scale height lets an upward ray leave
    * the haze without ever reaching the cutoff optical depth, so only the
    * range ceiling bounds it. Changes what the march computes, so the
    * accumulated frames are of a different sky and cannot be kept.
@@ -323,14 +327,20 @@ export const settings = {
     this._wake("lens water");
   },
 
+  /**
+   * The menu's tiling switch. Under witness the other tiling is another
+   * lighting, so the sun screen opens with the field tiled the other way,
+   * to compute it (Cancel puts the tiling back). Returns whether the sun
+   * screen took the switch over: its panel is then up.
+   */
   togglePeriodic() {
     if (this.renderer.witnessActive) {
-      this.ui.say("witness's lighting is for this case as it tiles; G " +
-                  "switches to glimpse, which can change the tiling.", 6);
-      return;
+      this.openSunScreen({ periodic: !this.renderer.periodic });
+      return true;
     }
     this._setPeriodic(!this.renderer.periodic);
     this.ui.say(`Periodic domain ${this.renderer.periodic ? "on" : "off"}.`);
+    return false;
   },
 
   /** Wrap the field laterally, or stop wrapping it: renderer and camera. */
@@ -342,9 +352,10 @@ export const settings = {
     // non-periodic, the sun ray tapers into zero at the domain wall, and
     // reading that cache in a periodic fly paints a lighting seam on every
     // lateral face. Same recovery as setSun: live march while the fresh
-    // bake lands.
+    // bake lands. Under witness there is no cache to bake: it is made for
+    // the tiling then when glimpse draws again (_prepareGlimpseCache).
     this.renderer.invalidateLightCache();
-    this.renderer.startLightBake(this._viewKwargs());
+    if (this.renderer.lightCacheHeld) this.renderer.startLightBake(this._viewKwargs());
     this._wake("periodic");
   },
 };

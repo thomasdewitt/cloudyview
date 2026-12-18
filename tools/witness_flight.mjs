@@ -4,7 +4,8 @@
 //
 //   node tools/witness_flight.mjs --web web --demos DIR --demo congestus \
 //       [--cdp 9333] [--size 1920x1080] [--floor sea|black] [--tier high] \
-//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--out DIR]
+//       [--camera X,Y,Z,AZIMUTH,ELEVATION] [--sun AZIMUTH,ELEVATION] [--retile]
+//       [--stills] [--ice] [--out DIR]
 //
 // DIR is a demo set (index.json and the demos' folders), served at
 // /soar/demos in place of the site's, so a scratch copy whose meta.json
@@ -33,6 +34,22 @@
 // the lighting there were, then one runs to the end, timed (the walk alone,
 // and all of it up to witness drawing with the new lighting).
 //
+// --retile switches the tiling under witness from the menu, as a hand would:
+// the sun screen must open with the field tiled the other way and the panel
+// saying why; Cancel must put back the tiling, witness and its lighting;
+// then the photon density for the other tiling is computed, and witness must
+// draw with a lighting for the field as it now tiles (after --sun, if both).
+//
+// --stills saves two stills from the capture panel while witness flies, as
+// its Save does: witness's (STILL_RAYS rays a pixel, the near march) and
+// glimpse's (the panel's tier). Each must leave witness flying, and its
+// PNG's metadata must name the march that made it; with --out both PNGs are
+// written there.
+//
+// --ice presses I under witness, as a hand does: glimpse must draw the
+// false colour with the readout, and I again must give witness back. Then
+// I and G: G to witness must turn ice detection off. The demo must have ice.
+//
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
 // --tier) and moving.png (W held for MOVE_S, taken while still moving): the
@@ -59,6 +76,14 @@ const tier = option("--tier", "high");
 const outDir = option("--out", null);
 const cameraAt = option("--camera", null)?.split(",").map(Number) ?? null;
 const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
+const retile = argv.includes("--retile");
+const stills = argv.includes("--stills");
+const iceCheck = argv.includes("--ice");
+const STILL_RAYS = 64;
+// The witness still's march toward the sun before the grid: not the
+// default (0), so the metadata shows the panel's choice reached the march.
+const STILL_NEAR = 4;
+const STILL_SIZE = [1280, 720];
 const CANCEL_AT = 0.25;
 const WARMUP = 3;
 const SAMPLES = 15;
@@ -67,7 +92,8 @@ const MOVE_S = 3;
 if (!demosDir || !demo) {
   console.error("usage: node tools/witness_flight.mjs --web web --demos DIR " +
                 "--demo ID [--cdp 9333] [--size WxH] [--floor sea|black] " +
-                "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--out DIR]");
+                "[--tier high] [--camera X,Y,Z,AZ,EL] [--sun AZ,EL] [--retile] " +
+                "[--stills] [--ice] [--out DIR]");
   process.exit(2);
 }
 if (outDir) mkdirSync(outDir, { recursive: true });
@@ -126,9 +152,26 @@ try {
   }
   console.log(`witness up after ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
               `(${await tab.eval(`window.soar.renderer.rendererKind`)})`);
+  // Auto quality probes witness as glimpse, by witness's own cost ratios;
+  // headless, by the frames' cadence (the queue clock is refused there).
+  const auto = await tab.eval(`(() => { const s = window.soar;
+    return { on: s._autoTier, tier: s.renderer.qualityTier, probing: !!s._probe,
+             said: document.getElementById("toast")?.textContent ?? "" }; })()`);
+  console.log(`auto quality gave witness ${auto.tier}` +
+              `${auto.probing ? ", and is probing it" : ""}: "${auto.said}"`);
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
   if (sunTo) {
     const [az, el] = sunTo;
+    // The Compute line's note and where the panel sits, as drawn.
+    const SCREEN_NOW = `(() => {
+      const s = window.soar;
+      const line = [...s.ui.menu.querySelectorAll("button.item")].find(
+        (b) => b.firstChild?.textContent === "Compute photon density for this sun");
+      const r = s.ui.menu.getBoundingClientRect();
+      return { note: line?.querySelector(".note")?.textContent ?? null,
+               box: [r.left, r.top, r.right, r.bottom].map(Math.round),
+               page: [innerWidth, innerHeight] };
+    })()`;
     const cancelled = await tab.eval(`(async () => {
       const s = window.soar;
       const before = { kind: s.renderer.rendererKind, azimuth: s.sunAzimuth,
@@ -138,6 +181,7 @@ try {
       if (s.renderer.rendererKind !== "glimpse" || s.ui.panel !== "witnessSun") {
         throw new Error("the sun screen did not open with glimpse drawing");
       }
+      window.__firstScreen = ${SCREEN_NOW};
       s.setSun({ azimuth: ${az}, elevation: ${el} });
       const running = s.computeSunLighting();
       for (;;) {
@@ -147,6 +191,7 @@ try {
         if (c.stage === "Computing photon density" && c.share >= ${CANCEL_AT}) break;
         await new Promise((ok) => setTimeout(ok, 50));
       }
+      window.__computingScreen = ${SCREEN_NOW};
       const share = s.sunScreen.computing.share;
       s.ui.open("main");                      // leaving the screen cancels
       await running;
@@ -163,6 +208,18 @@ try {
     })()`, 900000);
     console.log(`sun screen: cancelled at ${(100 * cancelled).toFixed(0)}% of the ` +
                 "photons; the sun and the lighting were put back");
+    const first = await tab.eval(`window.__firstScreen`);
+    const computing = await tab.eval(`window.__computingScreen`);
+    const covers = (b) => ((b.box[2] - b.box[0]) / b.page[0] * 100).toFixed(0);
+    console.log(`sun screen: panel at ${JSON.stringify(first.box)} of ` +
+                `${first.page.join("x")} (${covers(first)}% of the width), and at ` +
+                `${JSON.stringify(computing.box)} computing (${covers(computing)}%)`);
+    console.log(`sun screen: before any computation the Compute line says ` +
+                `"${first.note}"`);
+    if (/about/.test(first.note ?? "about")) {
+      console.log("the Compute line says a time before one is known");
+      await done(1);
+    }
     const made = await tab.eval(`(async () => {
       const s = window.soar;
       s.openSunScreen();
@@ -175,16 +232,87 @@ try {
       if (!s.renderer.witnessActive || w.sunAzimuth !== ${az} || w.sunElevation !== ${el}) {
         throw new Error("witness is not drawing with the new lighting");
       }
+      // The next sun's Compute line, now that this machine's time is known.
+      s.openSunScreen();
+      const next = ${SCREEN_NOW}.note;
+      s.ui.open("main");
       s.resume({ capture: false });
       const L = s.lastLighting;
       return { seconds, walk: L.walkSeconds, photons: L.photons,
                cut: L.stats.cut, violations: L.stats.violations,
-               dispatches: L.stats.dispatches };
+               dispatches: L.stats.dispatches, next };
     })()`, 1800000);
     console.log(`sun screen: photon density for the sun at ${az}, ${el} ` +
                 `(${made.photons.toLocaleString("en-US")} photons, ${made.cut} cut ` +
                 `short, ${made.dispatches} dispatches): the walk ${made.walk.toFixed(1)} s, ` +
                 `${made.seconds.toFixed(1)} s until witness drew with it`);
+    console.log(`sun screen: after it the Compute line says "${made.next}"`);
+    if (!/about/.test(made.next ?? "")) {
+      console.log("the Compute line does not say the wait after a computation");
+      await done(1);
+    }
+  }
+  if (retile) {
+    // The menu's row, clicked: from the pause menu, as a hand reaches it.
+    const ROW = `[...window.soar.ui.menu.querySelectorAll("button.item")].find(
+      (b) => b.firstChild?.textContent.startsWith("Periodic domain"))`;
+    const cancelled = await tab.eval(`(async () => {
+      const s = window.soar;
+      const before = { periodic: s.renderer.periodic, screen: s.renderer.witness,
+                       kind: s.renderer.rendererKind };
+      s.pause("main");
+      ${ROW}.click();
+      const opened = { panel: s.ui.panel, kind: s.renderer.rendererKind,
+                       periodic: s.renderer.periodic,
+                       note: s.sunScreenTilingNote(),
+                       readyMade: [...s.ui.menu.querySelectorAll("h3")]
+                         .some((h) => h.textContent === "Ready-made"),
+                       cancel: [...s.ui.menu.querySelectorAll("button.item")]
+                         .find((b) => b.firstChild?.textContent === "Cancel")
+                         ?.querySelector(".note")?.textContent };
+      s.ui.open("main");                      // leaving the screen cancels
+      const back = { periodic: s.renderer.periodic, kind: s.renderer.rendererKind,
+                     same: s.renderer.witness === before.screen };
+      return { before: { periodic: before.periodic, kind: before.kind }, opened, back };
+    })()`);
+    const o = cancelled.opened;
+    console.log(`retile: the switch under witness opened ${o.panel} with glimpse ` +
+                `drawing ${o.kind === "glimpse"}, the field ` +
+                `${o.periodic ? "tiled" : "untiled"} (was ` +
+                `${cancelled.before.periodic ? "tiled" : "untiled"}); ready-made ` +
+                `offered ${o.readyMade}`);
+    console.log(`retile: the panel says "${o.note}"; Cancel: "${o.cancel}"`);
+    const b = cancelled.back;
+    if (o.panel !== "witnessSun" || o.kind !== "glimpse" ||
+        o.periodic === cancelled.before.periodic || !o.note || o.readyMade ||
+        b.periodic !== cancelled.before.periodic || b.kind !== "witness" || !b.same) {
+      console.log(`retile: wrong: ${JSON.stringify(cancelled)}`);
+      await done(1);
+    }
+    console.log("retile: Cancel put back the tiling, witness and its lighting");
+    const made = await tab.eval(`(async () => {
+      const s = window.soar;
+      const was = s.renderer.periodic;
+      ${ROW}.click();
+      const t = performance.now();
+      await s.computeSunLighting();
+      const seconds = (performance.now() - t) / 1000;
+      if (s.sunScreen) throw new Error(s.sunScreen.error ?? "the sun screen is still open");
+      const w = s.renderer.witness;
+      const got = { was, periodic: s.renderer.periodic, witness: s.renderer.witnessActive,
+                    lit: w.periodic, margin: w.light.margin, seconds,
+                    walk: s.lastLighting.walkSeconds };
+      s.resume({ capture: false });
+      return got;
+    })()`, 1800000);
+    console.log(`retile: computed for the field ${made.periodic ? "tiled" : "untiled"}: ` +
+                `witness ${made.witness ? "draws" : "does not draw"} with a lighting ` +
+                `for it ${made.lit ? "tiled" : "untiled"}, margin ${made.margin} m; ` +
+                `the walk ${made.walk.toFixed(1)} s, ${made.seconds.toFixed(1)} s in all`);
+    if (made.periodic === made.was || !made.witness || made.lit !== made.periodic) {
+      console.log(`retile: wrong: ${JSON.stringify(made)}`);
+      await done(1);
+    }
   }
   if (cameraAt) {
     const [x, y, z, az, el] = cameraAt;
@@ -194,6 +322,131 @@ try {
       window.soar._wake("witness_flight"); return true; })()`);
   }
   await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
+
+  if (iceCheck) {
+    const got = await tab.eval(`(async () => {
+      const s = window.soar;
+      const toast = () => document.getElementById("toast").textContent;
+      const until = async (ok, what) => {
+        const t = performance.now();
+        while (!ok()) {
+          if (performance.now() - t > 120000) throw new Error("waiting for " + what + "; " + toast());
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      };
+      const key = (k) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
+      const state = () => ({ kind: s.renderer.rendererKind, ice: s.iceModeOn,
+                             drawn: s.renderer.iceModeActive, said: toast() });
+      if (s.ui.isOpen) s.resume({ capture: false });   // keys reach the flight
+      const out = { start: state() };
+      key("i");
+      await until(() => s.iceModeOn, "ice detection on");
+      out.on = state();
+      await new Promise((r) => setTimeout(r, 1500));
+      const c = document.querySelector("canvas");
+      out.picture = c.toDataURL("image/png");
+      key("i");
+      await until(() => s.renderer.rendererKind === "witness", "witness back");
+      out.off = state();
+      key("i");
+      await until(() => s.iceModeOn, "ice detection on again");
+      key("g");
+      await until(() => s.renderer.rendererKind === "witness" && /^witness,/.test(toast()),
+                  "witness after G");
+      out.g = state();
+      return out;
+    })()`, 300000);
+    const line = (name, st) => console.log(`ice ${name}: drawing ${st.kind}, ice ${st.ice}, ` +
+      `false colour ${st.drawn}; "${st.said.replace(/\n+/g, " / ")}"`);
+    line("at start", got.start);
+    line("after I", got.on);
+    line("after I again", got.off);
+    line("after I then G", got.g);
+    if (outDir) {
+      mkdirSync(outDir, { recursive: true });
+      writeFileSync(join(outDir, "ice.png"),
+                    Buffer.from(got.picture.split(",")[1], "base64"));
+    }
+    const ok = got.start.kind === "witness" && !got.start.ice &&
+      got.on.kind === "glimpse" && got.on.ice && got.on.drawn &&
+      got.off.kind === "witness" && !got.off.ice && !got.off.drawn &&
+      got.g.kind === "witness" && !got.g.ice && /Ice detection is off/.test(got.g.said);
+    if (!ok) {
+      console.log("ice: wrong");
+      await done(1);
+    }
+  }
+
+  if (stills) {
+    for (const kind of ["witness", "glimpse"]) {
+      const got = await tab.eval(`(async () => {
+        const s = window.soar;
+        const blobs = [];
+        const make = URL.createObjectURL;
+        const nearBefore = s.witnessStillNear;
+        URL.createObjectURL = (b) => { blobs.push(b); return make.call(URL, b); };
+        try {
+          s.captureRenderer = ${JSON.stringify(kind)};
+          s.witnessStillRays = ${STILL_RAYS};
+          s.witnessStillNear = ${STILL_NEAR};
+          s.captureSize = ${JSON.stringify(STILL_SIZE)};
+          s.pause("capture");
+          const chips = [...s.ui.menu.querySelectorAll(".segmented button")];
+          const chip = (label) => chips.find((b) => b.textContent === label);
+          const panel = { on: chips.filter((b) => b.classList.contains("on"))
+                                   .map((b) => b.textContent),
+                          witnessDisabled: chip("witness")?.disabled ?? null,
+                          rays: chip("${STILL_RAYS}") !== undefined };
+          const t = performance.now();
+          await s.saveScreenshot();
+          const seconds = (performance.now() - t) / 1000;
+          const said = document.getElementById("toast").textContent;
+          s.resume({ capture: false });
+          const png = blobs.at(-1);
+          if (!png) throw new Error("no PNG was made: " + said);
+          const bytes = new Uint8Array(await png.arrayBuffer());
+          const text = new TextDecoder("latin1").decode(bytes);
+          const at = text.indexOf("{", text.indexOf("cloudyview.render.v1") - 20);
+          let meta = null;
+          for (let end = text.indexOf("}", at); end > 0; end = text.indexOf("}", end + 1)) {
+            try { meta = JSON.parse(text.slice(at, end + 1)); break; } catch { /* longer */ }
+          }
+          let b64 = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            b64 += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          }
+          return { panel, seconds, flying: s.renderer.rendererKind,
+                   said, march: meta?.render?.march ?? null, witness: meta?.witness ?? null,
+                   command: meta?.reproduction_command ?? null, png: btoa(b64) };
+        } finally {
+          URL.createObjectURL = make;
+          s.captureRenderer = null;
+          s.witnessStillNear = nearBefore;
+        }
+      })()`, 1800000);
+      console.log(`still (${kind}): the panel's chips on ${JSON.stringify(got.panel.on)}, ` +
+                  `witness disabled ${got.panel.witnessDisabled}, rays row ${got.panel.rays}; ` +
+                  `"${got.said}" in ${got.seconds.toFixed(1)} s; flying ${got.flying} after; ` +
+                  `metadata march ${got.march}` +
+                  (got.witness ? `, ${got.witness.rays_per_pixel} rays, near ` +
+                                 `${got.witness.near_voxels}, grid /${got.witness.tau_divisor}, floor ` +
+                                 `${JSON.stringify(got.witness.floor)}` : "") +
+                  `, command ${got.command ? "given" : "none"}`);
+      const ok = got.flying === "witness" && got.march === kind &&
+        got.panel.on.includes(kind) && (kind === "witness"
+          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command &&
+            got.witness.near_voxels === STILL_NEAR && [1, 2, 4].includes(got.witness.tau_divisor)
+          : got.witness === null && Boolean(got.command));
+      if (outDir) {
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(join(outDir, `still-${kind}.png`), Buffer.from(got.png, "base64"));
+      }
+      if (!ok) {
+        console.log(`still (${kind}): wrong`);
+        await done(1);
+      }
+    }
+  }
 
   // At rest: the accumulation and the exposure settle.
   await sleep(REST_S);

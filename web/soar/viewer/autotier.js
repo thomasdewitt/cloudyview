@@ -25,14 +25,31 @@ export const autotier = {
     return K.QUALITY_TIERS_CHEAPEST_FIRST[0];
   },
 
-  /** Arm the probe for a freshly loaded field, unless the user opted out. */
+  /**
+   * Arm the probe for a freshly loaded field or a renderer just chosen,
+   * unless the user opted out. The walk starts from the floor, so the
+   * renderer is put there first: the probe's samples are of the tier it
+   * names. witness is probed as glimpse is, by its own tiers' costs
+   * (_costRatios).
+   */
   _beginAutoTier() {
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
     this._confirmed = false;
     this._governor = null;
     if (!this._autoTier) { this._probe = null; return; }
-    this._armProbe(K.QUALITY_TIERS_CHEAPEST_FIRST[0]);
+    const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
+    if (this.renderer.qualityTier !== floor) {
+      this.renderer.setQualityTier(floor, null, { holdGrid: true });
+    }
+    this._armProbe(floor);
+  },
+
+  /** What a tier costs over the one below it, for the renderer drawing:
+   *  glimpse's or witness's (constants.js). */
+  _costRatios() {
+    return this.renderer.witnessActive ? K.WITNESS_COST_RATIO_TO_NEXT
+                                       : K.AUTO_TIER_COST_RATIO_TO_NEXT;
   },
 
   _armProbe(tier) {
@@ -159,7 +176,7 @@ export const autotier = {
       probe.tier = next;
       probe.frame = 0;
       probe.samples = [];
-      this.renderer.setQualityTier(next);
+      this.renderer.setQualityTier(next, null, { holdGrid: true });
     };
 
     if (probe.clock === "cadence") {
@@ -178,14 +195,14 @@ export const autotier = {
       let tier = probe.tier;
       if (!holds && probe.climbedFrom) {
         tier = probe.climbedFrom;
-        this.renderer.setQualityTier(tier);
+        this.renderer.setQualityTier(tier, null, { holdGrid: true });
       }
       this._probe = null;
       this._settleAutoTier(tier, probe.medians[tier] ?? measured, "cadence");
       return;
     }
 
-    const next = escalateQualityTier(probe.tier, measured);
+    const next = escalateQualityTier(probe.tier, measured, this._costRatios());
     if (next) {
       climb(next);
       return;
@@ -388,7 +405,7 @@ export const autotier = {
   /** One governor tier move: renderer, defaults, and a quiet announcement. */
   _governorSetTier(tier, from, medianMs, verb, toast) {
     this.qualityTier = tier;
-    this.renderer.setQualityTier(tier);
+    this.renderer.setQualityTier(tier, null, { holdGrid: true });
     this._applyTierDefaults(tier);
     console.info(
       `soar: auto quality ${verb} to ${tier} — ${from} measured ` +

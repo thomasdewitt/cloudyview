@@ -309,6 +309,14 @@ export class Renderer {
     this._rendererKind = "glimpse";
     // Told what the checks of witness's capped loops find: (message).
     this.onWitnessProblem = null;
+    // Told of witness's grid of the depth toward the sun being filled again
+    // for a tier (_watchWitnessGrid): { state: "slow" | "done" | "failed",
+    // divisor, error }.
+    this.onWitnessGrid = null;
+    // Whether witness's grid stays as it is for the tier the app last picked
+    // itself (setQualityTier's holdGrid) until the viewer lets it be filled
+    // (releaseWitnessGrid).
+    this._witnessGridHeld = false;
     this.canvasFormat = canvasFormat;
     this.periodic = true;
     this.qualityTier = K.DEFAULT_QUALITY_TIER;
@@ -714,10 +722,12 @@ export class Renderer {
 
   get flightRenderScale() { return this._flightRenderScale; }
 
-  /** The render scale `tier` flies at in this scene: its own, or over the
-   *  night city with the reprojected history on, its cityRenderScale. */
+  /** The render scale `tier` flies at in this scene: under witness its
+   *  witness's, else its own, or over the night city with the reprojected
+   *  history on, its cityRenderScale. */
   _tierFlightScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
+    if (this.witnessActive) return preset.witness.renderScale;
     return this.scene.city && this.reproject.on
       ? preset.cityRenderScale : preset.renderScale;
   }
@@ -731,12 +741,20 @@ export class Renderer {
         !== K.QUALITY_PRESETS[this.qualityTier].holdRenderScale;
   }
 
-  setQualityTier(tier, cameraMoving = null) {
+  /**
+   * Fly at `tier`. `holdGrid` is for a tier the app picks itself (the auto
+   * tier's probe and governor): witness's grid of the depth toward the sun
+   * stays as it is, the frames judged on the grid in hand, until the viewer
+   * lets the tier's own be filled (releaseWitnessGrid, once the camera is
+   * still). A tier picked by hand has its grid filled at once.
+   */
+  setQualityTier(tier, cameraMoving = null, { holdGrid = false } = {}) {
     if (!(tier in K.QUALITY_PRESETS)) {
       throw new Error(`unknown quality tier '${tier}'.`);
     }
     if (cameraMoving !== null) this._cameraMoving = Boolean(cameraMoving);
     this.qualityTier = tier;
+    this._witnessGridHeld = Boolean(holdGrid);
     // Both scales come from the tier. A hand-set scale does not survive a
     // tier change, and never has — the tier is the coarser choice.
     this._flightRenderScale = this._tierFlightScale(tier);
@@ -821,13 +839,14 @@ export class Renderer {
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
           `tier '${step.sampling}'.`);
       }
-      // The cost gate below is glimpse's, under witness too: witness's
-      // tiers are not measured yet.
+      // witness's march at the rung's sampling, on the tier's own grid: a
+      // held view is not worth filling the grid again for.
+      const witness = { ...sampling.witness, grid: preset.witness.grid };
       rungs.push({
         scale: step.scale,
         stepFactor: sampling.stepFactor,
         lightStepFactor: sampling.lightStepFactor,
-        witness: sampling.witness,
+        witness,
         // What this rung is expected to cost relative to the one below it.
         // Pixels go as the square of the scale. The view march takes a step
         // every stepFactor voxels, so halving the step factor doubles the
@@ -840,8 +859,11 @@ export class Renderer {
         // not afford. Crude, and deliberately so: it is a gate, not a
         // model, and it only has to be right to within the factor of safety
         // in HOLD_MAX_FRAME_MS.
+        // Under witness the march alone: the pixels and the step.
         costRatio: (step.scale / below.scale) ** 2
-                 * (preset.lightCache
+                 * (this.witnessActive
+                    ? below.witness.stepVoxels / witness.stepVoxels
+                    : preset.lightCache
                     ? below.stepFactor / sampling.stepFactor
                     : (2 / 3) * (below.stepFactor / sampling.stepFactor)
                       + (1 / 3) * (below.lightStepFactor
@@ -867,7 +889,9 @@ export class Renderer {
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
-    const witnessMoved = this.witness?.setSettings(rung.witness) ?? false;
+    const witnessMoved = this.witness?.setSettings(
+      rung.witness, { fillGrid: !this._witnessGridHeld }) ?? false;
+    this._watchWitnessGrid();
     // A new rung is the same view sampled differently: the count starts
     // again, and a reprojected history is kept to begin from.
     if (changed || (witnessMoved && this.witnessActive)) {
@@ -936,9 +960,12 @@ export class Renderer {
       && this._accumCount >= this.parkedAccumFrames;
   }
 
-  /** Jittered marches per presented frame — 1 everywhere but Max. */
+  /** Jittered marches per presented frame — 1 everywhere but Max (under
+   *  witness, its rays a pixel). */
   get sppPerFrame() {
-    return K.QUALITY_PRESETS[this.qualityTier].sppPerFrame ?? 1;
+    const preset = K.QUALITY_PRESETS[this.qualityTier];
+    if (this.witnessActive) return preset.witness.rays;
+    return preset.sppPerFrame ?? 1;
   }
 
   /** Samples a held view settles at, which is a property of the tier. */
@@ -1022,8 +1049,55 @@ export class Renderer {
     }
     this.witness?.destroy();
     this.witness = screen;
-    screen?.setSettings(this._holdLadder[this._holdRung].witness);
+    screen?.setSettings(this._holdLadder[this._holdRung].witness,
+                        { fillGrid: !this._witnessGridHeld });
+    this._watchWitnessGrid();
     if (this.witnessActive) this._resetAccumulation();
+  }
+
+  /** Whether witness's grid is held for a tier the app picked
+   *  (setQualityTier's holdGrid). */
+  get witnessGridHeld() { return this._witnessGridHeld; }
+
+  /** Let witness's grid be filled for the tier flown, where it was held:
+   *  the viewer's, once the camera is still. */
+  releaseWitnessGrid() {
+    if (!this._witnessGridHeld) return;
+    this._witnessGridHeld = false;
+    this.witness?.setSettings(this._holdLadder[this._holdRung].witness);
+    this._watchWitnessGrid();
+  }
+
+  /** The grid rule of witness's march as the tier flies: what a witness
+   *  screen made now is made with (WitnessScreen.create's `grid`). */
+  get witnessGridRule() {
+    return K.QUALITY_PRESETS[this.qualityTier].witness.grid;
+  }
+
+  /**
+   * Where witness's grid of the depth toward the sun is being filled again
+   * (a tier, or a still, asks this field for another), tell onWitnessGrid:
+   * "slow" when it takes longer than WITNESS_GRID_SLOW_MS (the frames go
+   * on with the grid they had), then "done" or "failed" (the old grid
+   * stays). Once a fill.
+   */
+  _watchWitnessGrid() {
+    const w = this.witness;
+    const wanted = w?.grid.wanted ?? null;
+    if (wanted === null || this._witnessGridWatched === w.gridReady) return;
+    const run = w.gridReady;
+    this._witnessGridWatched = run;
+    const timer = setTimeout(
+      () => this.onWitnessGrid?.({ state: "slow", divisor: wanted }),
+      K.WITNESS_GRID_SLOW_MS);
+    run.then(() => {
+      clearTimeout(timer);
+      this.onWitnessGrid?.({ state: "done", divisor: w.tauDivisor });
+    }, (err) => {
+      clearTimeout(timer);
+      console.error(`soar: filling witness's grid: ${err?.message || err}`);
+      this.onWitnessGrid?.({ state: "failed", divisor: wanted, error: err });
+    });
   }
 
   /** Make the sample with `kind`'s march: "glimpse", or "witness" where a
@@ -1033,6 +1107,12 @@ export class Renderer {
       throw new Error(`unknown renderer '${kind}': ${K.RENDERERS.join(", ")}`);
     }
     if (kind === this._rendererKind) return;
+    // Every glimpse march reads the cache's green, the cloud overhead: it
+    // is made again before glimpse draws after witness (releaseLightCache).
+    if (kind === "glimpse" && !this._lightTauTex) {
+      throw new Error("glimpse's stored sun shadows were let go while witness drew: " +
+                      "make them again (allocateLightCache, startLightBake) first");
+    }
     if (kind === "witness") {
       if (!this.witness) throw new Error("witness has no lighting for this scene");
       if (this.witness.periodic !== this.periodic) {
@@ -1041,7 +1121,12 @@ export class Renderer {
                         `and it is drawn ${this.periodic ? "tiled" : "untiled"}`);
       }
     }
+    // The tier's render scale is each renderer's own: a scale that was the
+    // tier's goes over to the other's, and one set by hand stays.
+    const tiers = this._flightRenderScale === this._tierFlightScale(this.qualityTier);
     this._rendererKind = kind;
+    if (tiers) this._flightRenderScale = this._tierFlightScale(this.qualityTier);
+    this._applyEffectiveQuality();
     this._resetAccumulation();
   }
 
@@ -1845,7 +1930,7 @@ export class Renderer {
     // ~42% ghost of the old one for a frame before the average restarted.
     // In flight the key changes every frame anyway, and the motion blend is
     // the point, so a moving camera is left to it.
-    const methodKey = witness ? `witness|${witness.settingsKey}`
+    const methodKey = witness ? `witness|${witness.settingsKey}|${witness.tauDivisor}`
       : `${lighting.lightCache}|${lighting.aheadMarch}|${lighting.fineGradient}`;
     if (this._accumMethod !== undefined && methodKey !== this._accumMethod
         && !this._cameraMoving) {
@@ -2070,9 +2155,13 @@ export class Renderer {
    * concessions — a frame someone is waiting to fly out of — and a capture
    * has no frame to protect.
    */
-  async beginOffline(tier = "high") {
+  async beginOffline(tier = "high", { witness = null } = {}) {
     if (this._offline) {
       throw new Error("beginOffline: an offline render is already running.");
+    }
+    if (witness && !this.witnessActive) {
+      throw new Error("beginOffline: witness's settings are given and witness " +
+                      "is not drawing");
     }
     this._offline = { scale: this.flightRenderScale,
                       tier: this.qualityTier,
@@ -2088,6 +2177,13 @@ export class Renderer {
     const parked = K.QUALITY_PRESETS.high;
     this.stepFactor = parked.stepFactor;
     this.lightStepFactor = parked.lightStepFactor;
+    // witness's march for the capture (a still's K.WITNESS_STILL) in place
+    // of the tier's, on the grid its rule asks of the field (waited for
+    // below); endOffline's setQualityTier puts the tier's back.
+    if (witness) {
+      this.witness.setSettings(witness);
+      this._watchWitnessGrid();
+    }
     // Most tiers read the sun-tau cache, and a capture must not race a
     // half-done bake: the frames before completion would light differently
     // from the frames after. Finish it here — the capture owns the GPU. The
@@ -2096,6 +2192,16 @@ export class Renderer {
     // the event loop, so it is awaited rather than spun on; a failed compile
     // throws, and the session is put back the way it was before rethrowing.
     try {
+      if (witness) {
+        await this.witness.gridReady;
+        // A still is drawn on the grid its rule asks of the field, or not at
+        // all: its metadata says which.
+        const want = K.witnessGridDivisor(witness.grid, this.witness.voxels);
+        if (this.witness.tauDivisor !== want) {
+          throw new Error(`witness's grid of the depth toward the sun could not be ` +
+                          `filled at ${K.witnessGridName(want)} for the still`);
+        }
+      }
       await this.finishLightBake();
     } catch (err) {
       this.endOffline();
@@ -2641,6 +2747,9 @@ export class Renderer {
 
   get lightCacheReady() { return this._lightCacheReady; }
 
+  /** Whether the cache's texture is held (allocateLightCache), baked or not. */
+  get lightCacheHeld() { return this._lightTauTex !== null; }
+
   /**
    * The lighting method a march from this renderer runs now: the flag
    * packUniforms writes into the block AND the switch the march module is
@@ -2678,6 +2787,22 @@ export class Renderer {
     }
     this._lightBake = null;
     this._lightCacheReady = false;
+  }
+
+  /**
+   * Let the cache go: witness draws without it (its march and the passes
+   * drawn with it read none of glimpse's group 0 but the lens's density),
+   * and on Utah's field it is 992 MiB. The march's group goes back on the
+   * 1x1x1 stand-in; glimpse cannot be drawn again until the cache is
+   * allocated and baked anew (setRendererKind says so).
+   */
+  releaseLightCache() {
+    this.invalidateLightCache();
+    if (!this._lightTauTex) return;
+    retireAfterSubmittedWork(this.device, this._lightTauTex);
+    this._lightTauTex = null;
+    this._lightCacheDims = null;
+    this.refreshBindGroup();
   }
 
   /**

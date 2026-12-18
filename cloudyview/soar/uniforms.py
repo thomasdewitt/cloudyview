@@ -284,7 +284,7 @@ class ViewState:
     # deliberately no per-term override (see look.HAZE_ANCHOR).
     haze: float = look.DEFAULT_HAZE
     # Whether that aerosol thins with height. The exponential profile is the
-    # physical one, but with a 2.5 km scale height an upward ray leaves the
+    # physical one, but with a 1.5 km scale height an upward ray leaves the
     # haze entirely, and nothing then bounds how far it marches except the
     # range ceiling. Uniform haze puts the same extinction at every altitude,
     # which is unphysical and ends every ray at about the same distance, so
