@@ -68,7 +68,7 @@ Options:
 | `--white-point`           | `15.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
 | `--haze`                  | `1.0`        | Aerosol amount, as soar's haze slider: -0.22 (clearest) to 2.5                |
-| `--haze-height-dependent` | off          | Thin the haze with height on a 2500 m scale height                            |
+| `--haze-height-dependent` | off          | Thin the haze with height on a 1500 m scale height                            |
 | `--lod`                   | `0.5`        | Angular level of detail; smaller is finer and slower                          |
 | `--periodic`              | off          | Wrap the domain in x and y, as soar does for LES fields                       |
 | `--nest-group GROUP`      | —            | NetCDF group in the same file holding a finer field to render as a nest       |
