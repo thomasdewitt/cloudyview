@@ -77,10 +77,13 @@ export const loop = {
    * inherit a march chosen to keep flight smooth — captures pass their
    * tier's parked LOD (see _captureLook). Everything else follows the live
    * view; a capture overrides haze and exposure on top, in
-   * _captureViewKwargs.
+   * _captureViewKwargs. While the sun screen is open glimpse draws in the
+   * air chosen there (sunScreenPreview), thinning with height, in place of
+   * the flyer's own haze and switch, which are left as they are.
    */
   _viewKwargs({ lodStrength = this._liveLodStrength(),
                 tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER } = {}) {
+    const preview = this.sunScreenPreview;
     return {
       camera: this.camera,
       jitter: true,
@@ -90,8 +93,8 @@ export const loop = {
       toneMapGamma: this.toneMapGamma,
       toneMapWhitePoint: this.toneMapWhitePoint,
       contrast: this.contrast,
-      haze: this.haze,
-      hazeHeightDependent: this.hazeHeightDependent,
+      haze: preview ? preview.haze : this.haze,
+      hazeHeightDependent: preview ? true : this.hazeHeightDependent,
       lightMarchLodDegrees: K.APP_LIGHT_MARCH_LOD_DEGREES * lodStrength,
       viewStepLodDegrees: K.APP_VIEW_STEP_LOD_DEGREES * lodStrength,
       frameIndex: this.frameIndex,

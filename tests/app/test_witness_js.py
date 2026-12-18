@@ -778,14 +778,14 @@ def test_the_page_says_which_floor():
 
 def test_a_new_sun_is_lit_as_the_case_was():
     """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
-    the sun and the photons, the reader's, and nothing else: the air,
-    levels, rounds, seed and the sun's irradiance of the lighting held, the
-    air made again by this page and held to it. Without one, what
-    cloudyview.witness's bake_volume takes. The clear air about an untiled
-    field follows the sun as bake_volume sets it; a tiled one has none. A
-    sun on or below the horizon, a lighting whose air this page makes
-    differently, and photons that are not a whole number of rounds are
-    refused."""
+    the sun, the photons and the air's dry haze, the reader's, and nothing
+    else: the humidity, levels, rounds, seed and the sun's irradiance of the
+    lighting held, whose air is made again by this page and held to it.
+    Without one, what cloudyview.witness's bake_volume takes. The clear air
+    about an untiled field follows the sun as bake_volume sets it; a tiled
+    one has none. A sun on or below the horizon, a lighting whose air this
+    page makes differently, no dry haze, and photons that are not a whole
+    number of rounds are refused."""
     from cloudyview import scene as cv_scene
     from cloudyview.witness import DEFAULT_ROUNDS
     from cloudyview.radiance import SUN_IRRADIANCE
@@ -805,24 +805,29 @@ def test_a_new_sun_is_lit_as_the_case_was():
         const sea = S.witnessWind("sea");
         console.log(JSON.stringify({
           like: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                        photons: 1_000_000, like: INPUT.like }),
+                        photons: 1_000_000, hazeDry: 7e-5, like: INPUT.like }),
+          hazier: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                          photons: 1_000_000, hazeDry: 1.25e-4, like: INPUT.like }),
           open: tried({ sun, periodic: false, bmax: INPUT.bmax, windSpeed: sea,
-                        photons: 1_000_000, like: INPUT.like }),
+                        photons: 1_000_000, hazeDry: 7e-5, like: INPUT.like }),
           none: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: null,
-                        photons: 100_000_000 }),
+                        photons: 100_000_000, hazeDry: INPUT.defaultHaze }),
           low: tried({ sun: { azimuth: 0, elevation: 0 }, periodic: true,
-                       bmax: INPUT.bmax, windSpeed: sea, photons: 1_000_000 }),
+                       bmax: INPUT.bmax, windSpeed: sea, photons: 1_000_000,
+                       hazeDry: 7e-5 }),
           off: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                       photons: 1_000_000, like: off }),
+                       photons: 1_000_000, hazeDry: 7e-5, like: off }),
+          hazeless: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                            photons: 1_000_000, like: INPUT.like }),
           floorless: tried({ sun, periodic: true, bmax: INPUT.bmax,
-                             photons: 1_000_000 }),
+                             photons: 1_000_000, hazeDry: 7e-5 }),
           photonless: tried({ sun, periodic: true, bmax: INPUT.bmax,
-                              windSpeed: sea }),
+                              windSpeed: sea, hazeDry: 7e-5 }),
           uneven: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
-                          photons: 1_000_002, like: INPUT.like }),
+                          photons: 1_000_002, hazeDry: 7e-5, like: INPUT.like }),
         }));
     """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
-          "bmax": bmax})
+          "bmax": bmax, "defaultHaze": cv_scene.DEFAULT_HAZE})
     r = got["like"]
     assert (r["sunAzimuth"], r["sunElevation"]) == (250.0, 30.0)
     # Over the floor witness draws: the sea at behold's default wind.
@@ -830,6 +835,10 @@ def test_a_new_sun_is_lit_as_the_case_was():
     assert got["none"]["windSpeed"] is None
     assert got["floorless"].startswith("refused") and "floor" in got["floorless"]
     assert r["air"] == like_air
+    # Another dry haze, at the held lighting's humidity.
+    assert got["hazier"]["air"] == lb.air_description(
+        Air(haze_dry=1.25e-4, relative_humidity=0.6))
+    assert got["hazeless"].startswith("refused") and "haze_dry" in got["hazeless"]
     assert r["margin"] == 0.0
     for key in ("levelDz", "levels", "rounds", "seed", "sunIrradiance"):
         assert r[key] == like[key], key

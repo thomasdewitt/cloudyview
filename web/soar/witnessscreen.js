@@ -27,8 +27,9 @@ import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          witnessAir } from "./lightbake.js";
 import { CAPPED, LightMarcher, floorWind, marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
-import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
+import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
+import { HAZE_MIN, hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -67,20 +68,64 @@ const PHASE = new URL("./phase/default.json", import.meta.url).href;
 // the choice starts at lightbake.js's DEFAULT_PHOTONS, the middle.
 export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
 
+// The sun screen's dry haze at the ground, the same quantity, range and
+// step as behold's row in the capture panel (ui.js): 0 to 20e-5 per metre in
+// steps of 0.5e-5, the slider moving in units of 1e-5.
+export const SUN_SCREEN_HAZE_SLIDER = Object.freeze({ min: 0, max: 20, step: 0.5 });
+
+/** The dry haze (m^-1) at slider position `v` (SUN_SCREEN_HAZE_SLIDER):
+ *  v / 1e5, which is the double that "5e-5" parses to, so a slider at 5
+ *  names the air the demos' lightings were made in to the bit. v * 1e-5
+ *  misses that double at 15 of the 41 steps. */
+export function hazeDryOfSlider(v) {
+  return v / 1e5;
+}
+
+/**
+ * The relative humidity witness's next lighting is made at: that of `like`,
+ * the lighting held (the march's light), else behold's. One number for the
+ * whole air, which the sun screen does not change.
+ */
+export function lightingHumidity(like = null) {
+  return like ? like.air.relative_humidity : DEFAULT_RELATIVE_HUMIDITY;
+}
+
+/**
+ * glimpse's haze for the sun screen's preview of witness's air `air`
+ * (witnessAir's): the haze setting whose e-folding length at the ground
+ * (spectral.js hazeEFoldingKm) is that of the air's green extinction there,
+ * the molecules' and the humid haze's. The preview draws it thinning with
+ * height (hazeHeightDependent), on AERIAL_SCALE_HEIGHT_M, witness's 1.5 km.
+ * Held to glimpse's range, HAZE_MIN to HAZE_MAX.
+ * { haze, eFoldingKm: the air's, held: null, "clearest" or "haziest",
+ *   heldKm: glimpse's e-folding length where held, else null }.
+ */
+export function glimpsePreviewHaze(air) {
+  const beta = air.rayleigh[1] + air.haze;   // m^-1, green, at the ground
+  const eFoldingKm = 1e-3 / beta;
+  const haze = hazeFromEFoldingKm(eFoldingKm);
+  const held = haze < HAZE_MIN ? "clearest" : haze > K.HAZE_MAX ? "haziest" : null;
+  const drawn = held === "clearest" ? HAZE_MIN : held === "haziest" ? K.HAZE_MAX : haze;
+  return { haze: drawn, eFoldingKm, held,
+           heldKm: held ? hazeEFoldingKm(drawn) : null };
+}
+
 /**
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
  * degrees) is made with: LightBaker.bake's options but the phase and the
- * progress. `photons` is the reader's (PHOTON_CHOICES). Where the case has a
- * lighting already, `like` (the march's light: a ready-made one, or one
- * computed here), its air, levels, rounds, seed and the sun's irradiance,
- * so that only the sun and the photons change; else behold's air and
- * lightbake.js's defaults. The clear air about an untiled field (`periodic`
- * false, the box's top `bmax[2]`) follows the sun, as cloudyview.witness's
- * bake_volume sets it: as far as the box's top casts its shadow. The floor
- * is the one witness draws, `windSpeed` (witnessWind's: null black, else
- * the sea's wind).
+ * progress. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
+ * haze at the ground, `hazeDry` (m^-1, the sun screen's slider), at the
+ * humidity of lightingHumidity. Where the case has a lighting already,
+ * `like` (the march's light: a ready-made one, or one computed here), its
+ * levels, rounds, seed and the sun's irradiance, so that only the sun, the
+ * haze and the photons change; else lightbake.js's defaults. The clear air
+ * about an untiled field (`periodic` false, the box's top `bmax[2]`)
+ * follows the sun, as cloudyview.witness's bake_volume sets it: as far as
+ * the box's top casts its shadow. The floor is the one witness draws,
+ * `windSpeed` (witnessWind's: null black, else the sea's wind).
  */
-export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, like = null }) {
+export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDry,
+                                 like = null }) {
   if (windSpeed === undefined) {
     throw new Error("a lighting is made over the floor witness draws: give windSpeed");
   }
@@ -93,20 +138,17 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, like =
     throw new Error("witness's photon density needs the sun above the horizon; " +
                     `got elevation ${sun.elevation} deg`);
   }
-  let air;
   if (like) {
-    // Made again from its two numbers, so that the air is this page's
-    // arithmetic, held to the air the lighting was made in.
-    air = witnessAir({ hazeDry: like.air.haze_dry,
-                       relativeHumidity: like.air.relative_humidity });
-    if (!sameAir(air, like.air)) {
+    // The held lighting's air made again from its two numbers, so that the
+    // air this page makes is held to the air that lighting was made in.
+    const made = witnessAir({ hazeDry: like.air.haze_dry,
+                              relativeHumidity: like.air.relative_humidity });
+    if (!sameAir(made, like.air)) {
       throw new Error("the air of this case's lighting is not the air this page " +
                       `makes of it: ${JSON.stringify(like.air)}`);
     }
-  } else {
-    air = witnessAir({ hazeDry: DEFAULT_HAZE,
-                       relativeHumidity: DEFAULT_RELATIVE_HUMIDITY });
   }
+  const air = witnessAir({ hazeDry, relativeHumidity: lightingHumidity(like) });
   return {
     sunAzimuth: sun.azimuth, sunElevation: sun.elevation, air,
     margin: periodic ? 0.0 : bmax[2] / Math.tan(sun.elevation * Math.PI / 180),

@@ -12,7 +12,7 @@ import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
-import { PHOTON_CHOICES } from "./witnessscreen.js";
+import { PHOTON_CHOICES, SUN_SCREEN_HAZE_SLIDER, hazeDryOfSlider } from "./witnessscreen.js";
 
 /** Where the mode lives between sessions. Shared with tutorial.js. */
 export const MODE_KEY = "soar.mode";
@@ -1002,6 +1002,7 @@ export class UI {
       m.append(el("h3", null, "Another sun"));
     }
     this._sunControls("witnessSun");
+    if (s) this._sunScreenAir(s);
     let recipe = null;
     let why = null;
     try {
@@ -1035,6 +1036,41 @@ export class UI {
     m.append(item("Cancel", this._sunScreenBack(), () => this.open("main")));
   }
 
+  /** The sun screen's air: its dry haze at the ground, the quantity, range,
+   *  step and words of behold's row in the capture panel, and what glimpse
+   *  draws for it meanwhile (viewer/sunscreen.js sunScreenPreview). */
+  _sunScreenAir(s) {
+    const app = this.app;
+    const m = this.menu;
+    m.append(el("h3", null, "Air"));
+    const km = (d) => `${d < 10 ? d.toFixed(1) : d.toFixed(0)} km`;
+    const note = el("div", "row note");
+    const held = el("div", "row warn");
+    const refresh = () => {
+      const air = app.sunScreenAir;
+      const p = app.sunScreenPreview;
+      note.textContent =
+        "Haze is the dry aerosol's extinction at sea level, per metre; the " +
+        `humidity (${Math.round(air.relative_humidity * 100)}%) swells it. ` +
+        `Light at the ground falls to 1/e in ${km(p.eFoldingKm)}, the ` +
+        "molecules included. glimpse draws a haze about as thick, thinning " +
+        "with height as witness's does.";
+      // Empty, the row is not drawn (viewer.css .row.warn:empty).
+      held.textContent = p.held
+        ? `glimpse's haze goes no ${p.held === "haziest" ? "thicker" : "thinner"}: ` +
+          `the picture here is held at 1/e in ${km(p.heldKm)}.`
+        : "";
+    };
+    const { min, max, step } = SUN_SCREEN_HAZE_SLIDER;
+    m.append(sliderRow("Dry haze at the ground", {
+      min, max, step, value: s.hazeDry * 1e5,
+      format: (v) => `${v.toFixed(1)}e-5`,
+      onInput: (v) => { app.setSunScreenHaze(hazeDryOfSlider(v)); refresh(); },
+    }));
+    refresh();
+    m.append(note, held);
+  }
+
   /** What the sun screen's Cancel puts back. */
   _sunScreenBack() {
     const s = this.app.sunScreen;
@@ -1054,8 +1090,9 @@ export class UI {
                   `For the sun at elevation ${c.recipe.sunElevation.toFixed(1)}°, ` +
                   `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°, the field ` +
                   `${this.app.renderer.periodic ? "tiled" : "untiled"}: ` +
-                  `${c.recipe.photons.toLocaleString("en-US")} photons. The ` +
-                  "picture is glimpse's until it is done."));
+                  `${c.recipe.photons.toLocaleString("en-US")} photons, in dry ` +
+                  `haze ${(c.recipe.air.haze_dry * 1e5).toFixed(1)}e-5 per metre. ` +
+                  "The picture is glimpse's until it is done."));
     }
     const stage = el("div", "row");
     const bar = el("div", "progress-bar");
