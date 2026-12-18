@@ -730,3 +730,88 @@ has turned through about 60 degrees, mostly in two or three forward
 scatterings, which f = g counts as none and gives out evenly; the first
 scattering is exact. That would make it low toward the sun from above and
 from below alike.
+
+## The peak's light counted more than once, and congestus from above (2026-12-18)
+
+The same split on two views it had not been run on, over a black floor in
+both renderers and the bake, so that every part is cloud or air
+(480 x 270, tiled, 2048 spp, 2^27 photons; luminance, parts over the
+tracer's whole). The switches are scratch, as before.
+
+**DYCOMS's base toward the sun** (up30a0): witness 0.847. By angle from the
+sun, witness / tracer: 1.65 within 4 degrees (the tracer's own error is 1.3 %
+over that disc and 23 % in its innermost half degree: a few bright samples
+hold the light there), 0.85 at 4 to 6, then falling steadily to 0.71 at 14 to 17. So the shortfall is not a missing aureole:
+close to the sun witness is too bright, and what is missing is spread over
+the whole view and grows away from the sun, light scattered many times that
+the even term gives out evenly. The tracer's light is 93 % last scattered by
+cloud after the first order; witness gives 42 % there, and 18 % as first
+scattering where the tracer has 3 % (some of that is the labelling above).
+
+**Why it is too bright close to the sun.** The first scattering's two legs,
+the beam to the point and the ray to the camera, are both thinned by c = 1 -
+omega f, which counts the light turned by the peak as still in the beam. The
+peak is also in the phase function of the scattering between them. Along a
+line of depth t toward the sun the light turned by the peak alone is
+exp(-c t) - exp(-t), and the march gives f t exp(-c t): more by f t / (1 -
+exp(-f t)), which is 1.1 at t = 0.5, 2.3 at 4 and 4.1 at 8 (checked at 8 by
+drawing 4 million photons: 0.0180, 0.0180 by the formula, 0.0733 as the
+march has it). Over DYCOMS's columns, at the sun's slant, 2.7.
+
+**Counting it once is not enough** (a trial: the peak's part of the first
+scattering seen through the exact cloud, the rest as now). `corona.py`'s
+layer against a tracer that follows the peak whole, its error under 0.05 % a
+ring, at the layer's own depth (column 0.3 to 3, median 0.9; 16384 spp) and
+at four times it (`--tau-scale 4`, 65536 spp):
+
+| degrees | 0-0.75 | 0.75-1.5 | 1.5-2 | 2-3 | 3-4 | 4-6 | 6-8 | 8-10 | 10-15 | all |
+|---|---|---|---|---|---|---|---|---|---|---|
+| thin, now | 1.36 | 1.27 | 0.89 | 0.98 | 0.96 | 0.95 | 0.91 | 0.88 | 0.84 | 1.146 |
+| thin, once | 1.11 | 1.03 | 0.73 | 0.81 | 0.81 | 0.83 | 0.83 | 0.82 | 0.80 | 0.956 |
+| thick, now | 3.28 | 2.47 | 0.93 | 0.99 | 0.90 | 0.82 | 0.72 | 0.67 | 0.64 | 1.576 |
+| thick, once | 1.57 | 1.19 | 0.46 | 0.51 | 0.52 | 0.55 | 0.57 | 0.58 | 0.59 | 0.850 |
+
+Within 1.5 degrees it mends most of the error. Beyond, it makes every ring
+darker, and DYCOMS's base goes from 0.847 to 0.749: the light counted twice
+was standing in for light that is missing. The rings stay as sharp as
+before, where the tracer's are washed out in the thick layer, because n
+turns through the peak spread the light about root n times as wide and the
+march spreads it once. So it is not proposed alone. What would be right is
+the peak's light once and spread by its number of turns (the peak's n-fold
+self-convolutions weighted by the Poisson share at depth f t, a table in
+depth and angle for each phase function), together with a forward shape for
+the light scattered more than once, which is the larger term. Neither is
+built.
+
+**Congestus 60 degrees down, toward the sun** (dn60a0), cloud pixels, with
+the march as it is and with f = g^2 in k and the even weight (isotropic):
+
+| | tracer | now | f = g^2 |
+|---|---|---|---|
+| whole | 1.000 | 1.010 | 1.335 |
+| first scattering, cloud | 0.022 | 0.032 | 0.032 |
+| light scattered more than once, last by cloud | 0.799 | 0.743 | 1.081 |
+| light last scattered by air | 0.179 | 0.235 | 0.221 |
+
+What f = g^2 adds is all the cells' even light. The first scattering does
+not move and is 1 % of the whole, so pairing the beam's thinning with g^2
+would not help. Looking away from the sun (dn60a180) it is the same: 0.903
+to 1.132, the even light from 0.590 to 0.827 against 0.752.
+
+These ratios are not the ones over a sea (1.061 and 1.225 for the same
+view): there the sea gives 29 % of the light in cloud pixels. In absolute
+luminance f = g^2 is over by the same amount in both, 0.0116 and 0.0122;
+witness as it is by 0.0032 over the sea and 0.0004 over the black floor.
+
+**The air over a black floor.** In the same view the floor's pixels, all of
+them air, are 1.132, and 1.082 looking away from the sun. The first
+scattering is exact (to 0.0005 of the whole) and all of the excess is light
+the air scattered after something else had. Over the sea the same pixels are
+1.001, but there the sea is 80 % of the light, and the excess would be 2.6 %
+of it: either the sea makes the air's light right or its own error hides the
+excess, and this split does not say which. The excess hardly depends on the
+distance to the nearest cloud in the picture (1.12 beside it, 1.14 far from
+it). The cause is not found. A reading, not tested: the selection of clear
+lines of sight, with the other sign. The line down to a clear floor pixel
+meets no cloud top, while J's light in that direction is the period's
+average, which does.

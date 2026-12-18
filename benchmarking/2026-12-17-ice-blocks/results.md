@@ -39,25 +39,40 @@ stratified (1024 x 1024 x 300, 99.98 % of cloudy voxels pure ice):
 So halving the resolution costs nothing that shows in either demo, and the
 whole of the change is the edges' mend.
 
-Not yet measured on utah-convection itself (2048 x 2048 x 495): the run on
-12-18 found the card shared and stopped for want of its memory.
+utah-convection itself (2048 x 2048 x 495) was run without the filled
+share, so the two changes are not told apart there, only their sum, which is
+smaller than on the coarse demo:
+
+| view | block / before, the light the same | > 2 % off | and the light's ice per block too | > 2 % off |
+|---|---|---|---|---|
+| opening | 0.9980 | 0.22 % | 0.9973 | 0.46 % |
+| under | 1.0002 | 0.02 % | 0.9994 | 1.5 % |
+| dn30a0 | 1.0025 | 2.2 % | 1.0026 | 3.8 % |
+| dn30a180 | 0.9999 | 0.01 % | 1.0001 | 0.02 % |
 
 The path tracer, which reads the share through the same shader, agrees in
-the mean: block over voxel 0.989 to 1.002 on stratified and 0.992 to 1.003
-on utah-convection-coarse, its own seeds 0.9994 to 1.0004 apart. Its share
-of pixels more than 2 % off says nothing here: at 1024 samples two seeds of
-the same scene put 75 to 87 % of the pixels that far apart. It was not run
-with the filled share.
+the mean: block over voxel 0.989 to 1.002 on stratified, 0.992 to 1.003 on
+utah-convection-coarse and 0.997 to 1.002 on utah-convection, its own seeds
+0.9994 to 1.0004 apart. Its share of pixels more than 2 % off says nothing
+here: at 1024 samples two seeds of the same scene put 73 to 89 % of the
+pixels that far apart. It was not run with the filled share.
 
 ## The light
 
 A light baked with the share per block against one baked with it per voxel,
-marched through the same field: 0.9989 to 0.9996 on stratified and 0.9977 to
-1.0020 on utah-convection-coarse, no more than 0.2 % of cloud pixels more
-than 2 % off. Two seeds of one bake are 0.9994 to 1.0014 apart. So the light
-moves by 0.2 % at most, a little more than the bake's noise. A lighting has
-to be made again all the same, because its file names the ice file it was
-made with (size and CRC-32) and the app refuses it beside another.
+marched through the same field, over cloud pixels:
+
+| demo | coarse / full | > 2 % off | two seeds of one bake | > 2 % off |
+|---|---|---|---|---|
+| stratified | 0.9989 to 0.9996 | 0 | 1.0004 to 1.0014 | 0 to 1.0 % |
+| utah-convection-coarse | 0.9977 to 1.0020 | 0 to 0.2 % | 0.9994 to 1.0000 | 0 to 1.0 % |
+| utah-convection | 0.9992 to 1.0001 | 0 to 1.5 % | 0.9985 to 1.0004 | 4.9 to 19 % |
+
+On utah-convection the light's change is within the bake's noise; on the
+smaller two it is up to 0.23 % in the mean, somewhat more than the noise. A
+lighting has to be made again all the same, because its file names the ice
+file it was made with (size and CRC-32) and the app refuses it beside
+another.
 
 ## Bytes
 
@@ -73,4 +88,4 @@ made with (size and CRC-32) and the app refuses it beside another.
 On 12-17 it was killed at 85 GB on utah-convection: the filled share put
 float64 block sums on the field's own grid. That share is now asked for with
 `--filled` and is for small fields. Loading utah-convection and making the
-other two peaks at 35 GB.
+other two peaks at 35 GB, and the whole run at 12.3 GB on the card.
