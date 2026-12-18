@@ -68,7 +68,8 @@ export const witnessing = {
     progress?.("Preparing the lighting…", null);
     return WitnessScreen.create(this.device, scene, light,
                                 { periodic: light.periodic,
-                                  floor: wantedWitnessFloor() });
+                                  floor: wantedWitnessFloor(),
+                                  grid: this.renderer.witnessGridRule });
   },
 
   /** The demo's ready-made lighting `index`, fetched, checked against the
@@ -89,7 +90,24 @@ export const witnessing = {
   async _holdScreen(screen) {
     this.renderer.setWitness(screen);
     this.renderer.onWitnessProblem = (message) => this.ui.say(message, 10);
+    this.renderer.onWitnessGrid = (event) => this._witnessGridEvent(event);
     await this.renderer.prepareWitness();
+  },
+
+  /** What the renderer says of witness's grid being filled again for a
+   *  tier (Renderer._watchWitnessGrid): said when it is slow or fails, and
+   *  the picture drawn again when it is in place. */
+  _witnessGridEvent({ state, divisor, error }) {
+    if (state === "slow" && this.renderer.witnessActive) {
+      this.ui.say(`Preparing witness's grid of the depth toward the sun at ` +
+                  `${K.witnessGridName(divisor)}…`, 4);
+    } else if (state === "failed") {
+      this.ui.say(`witness kept its grid of the depth toward the sun: filling it at ` +
+                  `${K.witnessGridName(divisor)} failed (${error?.message || error}).`, 10);
+    } else if (state === "done") {
+      if (this.ui.panel === "quality") this.ui.open("quality");
+      this._wake("witness grid");
+    }
   },
 
   /** Draw with `kind`'s march, as it stands: the checks are the caller's. */
@@ -188,15 +206,12 @@ export const witnessing = {
     const ice = to === "witness" && this.iceModeOn;
     this.setRenderer(to, say).then(() => {
       const w = this.renderer.witness;
-      // Under auto quality, what it did with witness's tier, which this
-      // line would otherwise wipe.
-      const tier = this._autoTier ? `\n\nAuto quality: ${this._witnessTierLine()}.` : "";
       const off = ice && !this.iceModeOn
         ? "\n\nIce detection is off: glimpse draws it." : "";
       this.ui.say(to === "witness"
         ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°. G for glimpse.${tier}${off}`
-        : "glimpse. G for witness.", to === "witness" && (tier || off) ? 8 : 5);
+          `${w.sunElevation}°. G for glimpse.${off}`
+        : "glimpse. G for witness.", to === "witness" && off ? 8 : 5);
     }, (err) => {
       console.error(err);
       this.ui.say(`Not switched to ${to}: ${err.message}`, 8);

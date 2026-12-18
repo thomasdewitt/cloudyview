@@ -369,7 +369,19 @@ export const loop = {
     // no longer exists — and everything below it touches state that release
     // has already torn down.
     if (!this._loopAlive(generation)) return;
-    if (measuring && this._probe) {
+    // A frame drawn while witness's grid of the depth toward the sun is
+    // being filled (a tier that asks for another divisor) shares the card
+    // with the fill: no tier's cost, so neither the probe nor the governor
+    // hears of it. The probe's warm-up starts again after.
+    const gridFilling = this.renderer.witnessActive && this.renderer.witness.gridFilling;
+    if (gridFilling) {
+      if (this._probe) {
+        this._probe.frame = 0;
+        this._probe.samples = [];
+      } else {
+        this._governorReset();
+      }
+    } else if (measuring && this._probe) {
       this._probeFrame(this._probe.clock === "queue"
         // The queue clock's own round-trip cost rides on every reading;
         // calibration measured it, so take it back off.

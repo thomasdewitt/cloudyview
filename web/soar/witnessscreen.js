@@ -25,7 +25,7 @@ import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, TAU_DIVISOR, floorWind, marchLightOf } from "./lightmarch.js";
+import { CAPPED, LightMarcher, floorWind, marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
@@ -248,10 +248,11 @@ export class WitnessScreen {
   /**
    * witness on `scene` (a Scene) lit by `light` (lightfile.js parseLight's,
    * or lightmarch.js marchLightOf's), tiled as `periodic`, over `floor`
-   * (WITNESS_FLOORS). The ice fraction must be on the scene already where
-   * the light has ice.
+   * (WITNESS_FLOORS), its grid of the depth toward the sun made as `grid`
+   * (K.WITNESS_GRID_RULES: the tier's) asks of this field. The ice fraction
+   * must be on the scene already where the light has ice.
    */
-  static async create(device, scene, light, { periodic, floor = "sea" }) {
+  static async create(device, scene, light, { periodic, floor = "sea", grid }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
     const windSpeed = witnessWind(floor);
@@ -268,6 +269,8 @@ export class WitnessScreen {
     w.device = device;
     w.scene = scene;
     w.light = light;
+    w.voxels = scene.shape.reduce((a, n) => a * n, 1);
+    const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
     w.field = new FieldOnDevice(device, {
       volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
       bmax: scene.bmax, periodic, zLevels: scene.zLevels,
@@ -279,7 +282,7 @@ export class WitnessScreen {
       const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
                                                   loadPhasePackage(PHASE)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
-                                            { tauDivisor: TAU_DIVISOR });
+                                            { tauDivisor });
     } catch (err) {
       w.field.destroy();
       throw err;
@@ -291,10 +294,6 @@ export class WitnessScreen {
     // its own view between frames.
     w.frameUniformBuf = uniform("witness-frame-uniforms");
     w.meterUniformBuf = uniform("witness-meter-uniforms");
-    const tau = w.marcher.tauTex.createView();
-    const sea = { sea: floor === "sea" };
-    w.frameScene = w.field.sceneGroup(tau, w.frameUniformBuf, sea);
-    w.meterScene = w.field.sceneGroup(tau, w.meterUniformBuf, sea);
     // The frame's parameters and the meter's: the sea's pixel angle is the
     // picture's, and the meter's picture is smaller.
     const params = (label) => device.createBuffer({
@@ -302,12 +301,82 @@ export class WitnessScreen {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     w.paramsBuf = params("witness-screen-params");
     w.meterParamsBuf = params("witness-meter-params");
-    w.group = w.marcher.screenGroup(w.paramsBuf);
-    w.meterGroup = w.marcher.screenGroup(w.meterParamsBuf);
-    w._written = { frame: null, meter: null };
+    w._bindGrid();
     w.settings = null;
     w.frames = 0;
+    w._gridWanted = tauDivisor;
+    w._gridRun = null;
+    w._gridFailed = null;
+    w._destroyed = false;
     return w;
+  }
+
+  /** The groups over the grid of the depth toward the sun and the even
+   *  term, made again whenever the grid is (_wantGrid); the parameters,
+   *  which carry the grid's divisor, are written again before the next
+   *  encode. */
+  _bindGrid() {
+    const tau = this.marcher.tauTex.createView();
+    const sea = { sea: this.floor === "sea" };
+    this.frameScene = this.field.sceneGroup(tau, this.frameUniformBuf, sea);
+    this.meterScene = this.field.sceneGroup(tau, this.meterUniformBuf, sea);
+    this.group = this.marcher.screenGroup(this.paramsBuf);
+    this.meterGroup = this.marcher.screenGroup(this.meterParamsBuf);
+    this._written = { frame: null, meter: null };
+  }
+
+  /** Voxels a texel side of the grid of the depth toward the sun drawn
+   *  with now: 1, 2 or 4. */
+  get tauDivisor() { return this.marcher.tauDivisor; }
+
+  /** The grid, for the menu: { divisor, bytes, fullBytes, rule, wanted }:
+   *  the divisor and bytes drawn with now, the full grid's bytes, the rule
+   *  asked, and the divisor it is being filled at (null when it is not). */
+  get grid() {
+    const bytes = (div) => K.WITNESS_GRID_TEXEL_BYTES * this.field.shape.reduce(
+      (a, n) => a * Math.ceil(n / div), 1);
+    return { divisor: this.tauDivisor, bytes: bytes(this.tauDivisor),
+             fullBytes: bytes(1), rule: this.settings?.grid ?? null,
+             wanted: this._gridRun ? this._gridWanted : null };
+  }
+
+  /** Settled when the grid is the one the settings ask for (at once where
+   *  it is); rejects where filling it failed. */
+  get gridReady() { return this._gridRun ?? Promise.resolve(); }
+  /** Whether the grid is being filled: a frame drawn meanwhile shares the
+   *  card with the fill. */
+  get gridFilling() { return this._gridRun !== null; }
+
+  /**
+   * Fill the grid at `divisor` where it is not, after any fill under way:
+   * the frames go on with the grid they have until the new one is in its
+   * place (LightMarcher.setTauDivisor). Returns the fill's promise, or
+   * null when there is nothing to do. A divisor whose fill failed is not
+   * tried again on this screen: it keeps the grid it has (which the menu
+   * shows), rather than failing again at every rung of a hold.
+   */
+  _wantGrid(divisor) {
+    this._gridWanted = divisor;
+    if (this._gridRun) return this._gridRun;
+    if (this.marcher.tauDivisor === divisor || divisor === this._gridFailed) return null;
+    const run = (async () => {
+      try {
+        while (!this._destroyed && this.marcher.tauDivisor !== this._gridWanted
+               && this._gridWanted !== this._gridFailed) {
+          try {
+            await this.marcher.setTauDivisor(this._gridWanted);
+          } catch (err) {
+            this._gridFailed = this._gridWanted;
+            throw err;
+          }
+          if (!this._destroyed) this._bindGrid();
+        }
+      } finally {
+        this._gridRun = null;
+      }
+    })();
+    this._gridRun = run;
+    return run;
   }
 
   get sunAzimuth() { return this.light.sunAzimuth; }
@@ -319,10 +388,13 @@ export class WitnessScreen {
   sceneState() { return this.field.sceneState(); }
 
   /**
-   * The march's settings, a tier's QUALITY_PRESETS[tier].witness or
-   * K.WITNESS_STILL: { stepVoxels, nearVoxels, onStepVoxels }, onStepVoxels
-   * the ray on from the sea's step. Returns whether they changed, which is
-   * a change of the picture.
+   * The march's settings, a tier's QUALITY_PRESETS[tier].witness or a
+   * still's: { stepVoxels, nearVoxels, onStepVoxels, grid }, onStepVoxels
+   * the ray on from the sea's step, `grid` the grid's rule
+   * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
+   * grid, it is filled in the background (gridReady), and drawn with from
+   * the frame after. Returns whether the march's settings changed, which
+   * is a change of the picture (so is the grid's, the renderer's to see).
    */
   setSettings(settings) {
     for (const k of ["stepVoxels", "nearVoxels", "onStepVoxels"]) {
@@ -330,9 +402,10 @@ export class WitnessScreen {
         throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
       }
     }
+    this._wantGrid(K.witnessGridDivisor(settings.grid, this.voxels));
     const key = `${settings.stepVoxels}|${settings.nearVoxels}|${settings.onStepVoxels}`;
-    if (this.settings && this.settingsKey === key) return false;
     this.settings = { ...settings };
+    if (this.settingsKey === key) return false;
     this.settingsKey = key;
     this._written = { frame: null, meter: null };
     return true;
@@ -404,10 +477,17 @@ export class WitnessScreen {
       .filter(([, n]) => n > 0));
   }
 
+  /** Let go of the screen; a grid being filled is let finish first, since
+   *  its passes write the marcher's buffers. */
   destroy() {
-    this.marcher.destroy();
-    this.field.destroy();
-    retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
-                             this.paramsBuf, this.meterParamsBuf);
+    this._destroyed = true;
+    const go = () => {
+      this.marcher.destroy();
+      this.field.destroy();
+      retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
+                               this.paramsBuf, this.meterParamsBuf);
+    };
+    if (this._gridRun) this._gridRun.then(go, go);
+    else go();
   }
 }

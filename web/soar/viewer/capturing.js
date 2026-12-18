@@ -50,9 +50,19 @@ export const capturing = {
     return null;
   },
 
+  /** A witness still's march: Max's (K.WITNESS_STILL), with the march
+   *  toward the sun before the grid chosen in the capture panel. */
+  witnessStillSettings() {
+    if (!K.WITNESS_STILL_NEAR.includes(this.witnessStillNear)) {
+      throw new Error(`a witness still marches ${K.WITNESS_STILL_NEAR.join(", ")} ` +
+                      `voxels toward the sun first; got ${this.witnessStillNear}`);
+    }
+    return { ...K.WITNESS_STILL, nearVoxels: this.witnessStillNear };
+  },
+
   /** A witness still's look: High's parked look, metered (witness reads
    *  its exposure; the haze and LOD are glimpse's and ride along unread),
-   *  marched with K.WITNESS_STILL at `rays` a pixel. */
+   *  marched with witnessStillSettings at `rays` a pixel. */
   _witnessStillLook(rays) {
     if (!K.WITNESS_STILL_RAYS.includes(rays)) {
       throw new Error(`a witness still takes ${K.WITNESS_STILL_RAYS.join(", ")} ` +
@@ -512,7 +522,7 @@ export const capturing = {
         look.preset, stillOverlays,
         (fraction) => this.ui.showProgress(
           `Rendering a ${size[0]}x${size[1]} still…`, fraction),
-        kind === "witness" ? { frames: look.rays, witness: K.WITNESS_STILL } : {});
+        kind === "witness" ? { frames: look.rays, witness: this.witnessStillSettings() } : {});
       this.ui.showProgress("Encoding…", 0.95);
       const blob = await imageDataToPng(image, this.renderMetadata(size, look));
       download(blob, timestampedName("cloudyview_soar", ".png"));

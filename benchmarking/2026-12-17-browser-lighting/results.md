@@ -207,3 +207,138 @@ every time. Two runs.
 - Headless, the whole water frame is 65.5 ms; Marigold's window gives 78
   ms. What is left, about 12 ms a frame, is outside what headless Chrome
   can fence (the swap chain, the compositor, Helium itself).
+
+## 2026-12-17 (Opus 5.5) — witness's tiers in the app, and where the auto tier lands
+
+The tiers are Marigold's table, from Cirrus's study
+(`benchmarking/2026-12-16-witness/`). No tier marches toward the sun before
+the grid.
+
+| tier | scale | rays a pixel | step | ray on | grid of the depth toward the sun |
+|---|---|---|---|---|---|
+| max | 1 | 4 | 0.5 | 0.5 | full if ≤ 1 GiB, else half |
+| high | 1 | 1 | 1 | 4 | the same |
+| medium | 0.6 | 1 | 1 | 4 | the same |
+| low | 0.35 | 1 | 1 | 4 | half |
+| minimal | 0.2 | 1 | 1.5 | 6 | half if ≤ 256 MiB, else a quarter |
+
+The full grid is the field's voxels × 2 bytes. DYCOMS, TWP-ICE and
+stratified get the full grid in the top three tiers; congestus (3.0 GiB)
+and Utah (3.9 GiB) get half, and a quarter at Minimal.
+
+`tier_frames.mjs` (headless Chrome on the RTX 5080) chooses each tier as
+the Quality panel does and waits for its grid. It then draws the whole
+frame with drawFrame, as the live loop calls it, into an offscreen target
+of the canvas's format at 1920 x 1080 and 100°. The camera moves 3 m a
+frame and each frame is fenced on an idle queue; the figure is the median
+of 11 after 4. The views are Cirrus's three (`tier_views.json`, from
+`score_air.view_of`): the opening; under the cloud, 2° down, at half the
+cloud base; and 300 m up, 30° down toward the sun. The last two have the
+horizon in them. DYCOMS and Utah have no ready-made lighting, so each had
+one computed in the page, 10 M photons at its own sun.
+
+ms a frame, opening / under / down30:
+
+| tier | DYCOMS | congestus | Utah |
+|---|---|---|---|
+| minimal | 6.5 / 7.6 / 7.6 | 5.4 / 11.7 / 8.5 | 6.6 / 7.6 / 5.6 |
+| low | 15.1 / 19.3 / 14.2 | 5.7 / 15.6 / 16.5 | 20.2 / 26.6 / 20.2 |
+| medium | 31.9 / 34.2 / 31.9 | 15.0 / 42.9 / 36.0 | 32.9 / 40.2 / 35.9 |
+| high | 74.8 / 78.3 / 77.2 | 26.7 / 74.0 / 84.5 | 77.1 / 82.4 / 77.1 |
+| max | 838 / 950 / 1080 | 125 / 584 / 623 | 468 / 620 / 712 |
+
+- The frames wrote the words the tiers ask for. On congestus (10 m
+  voxels): Minimal step 15 m, ray on 60 m, one grid texel a cell (/4);
+  Low to Max at /2, two a cell. On DYCOMS (2.5 m): /1 from Medium up.
+- The frames drew at the tier's flight scale: 384 x 216, 672 x 378,
+  1152 x 648, then 1920 x 1080. The run recorded here printed the held
+  rung's scale (0.25, 0.5 and 1 for the three lowest), which the live
+  loop climbed to while the grid settled; the script now prints the
+  flight scale. The live loop is held off while the frames
+  are timed (`_capturing`).
+- A tier that changes the divisor fills the grid again in 1.8 to 2.0 s on
+  these fields. The app says "Preparing witness's grid of the depth toward
+  the sun at …" after 60 ms, and the frames go on with the old grid until
+  the new one is in place.
+- High is too slow to fly here, as expected: 74 to 85 ms in every view
+  but congestus's opening (27 ms). Max flown live is 0.5 to 1.1 s a frame
+  (four marches). The still draws one ray a frame, so it doesn't
+  multiply them.
+
+### The cost ratios
+
+Each ratio is a tier's frame over the one below it, in the same view:
+
+| | measured, 9 views | by pixels × step |
+|---|---|---|
+| minimal → low | 1.06 to 3.61 | 4.6 |
+| low → medium | 1.51 to 2.75 | 2.9 |
+| medium → high | 1.72 to 2.42 | 2.8 |
+
+`WITNESS_COST_RATIO_TO_NEXT` is the largest of each row, rounded up:
+3.7, 2.8 and 2.5. The probe climbs while `measured × ratio < 25 ms`,
+which is 0.75 of 33.3, as for glimpse. The ratios fall below pixels ×
+step most at the two lowest tiers. On this card, 5 to 8 ms of Minimal's
+frame doesn't shrink with the march. A slower card should come nearer
+the ratios of the work, and there a climb lands on a tier up to a quarter
+dearer than predicted, which the governor corrects.
+
+### Where the auto tier lands (RTX 5080, 1080p)
+
+By the probe's rule, from the frames above, starting at Minimal:
+
+| | queue clock | cadence clock (climb while ≤ 41.7 ms) |
+|---|---|---|
+| DYCOMS, opening | Low (15.1 ms; Medium predicted 42) | Medium (High 75 breaks it) |
+| congestus, opening | Medium (15.0; High predicted 38) | High (26.7) |
+| Utah, opening | Low (20.2; Medium predicted 57) | Medium |
+| under / down30, all three | Minimal, except Utah down30: Low | |
+
+The landing therefore depends on which clock the browser's calibration
+picks. Headless Chrome refuses the queue clock for canvas frames, and its
+loop doesn't wait on the GPU, so this can't be run end to end headless.
+The table is the rule applied to the measured frames, not an observed
+probe. The headless page does probe witness now:
+`tools/witness_flight.mjs` on congestus says "auto quality gave witness
+minimal, and is probing it".
+
+A frame drawn while the grid is being filled shares the card with the
+fill, and is no tier's cost. Climbs from Minimal to Low on congestus and
+Utah, and from Low to Medium on DYCOMS, start a fill. So the loop now
+gives neither the probe nor the governor such a frame, and the probe's
+count starts again after the fill.
+
+### Smoothing, hold rungs and parked frames
+
+These are glimpse's, unchanged. `flight_look` was a scratch script, not
+kept. On congestus's opening it drew each tier's frame after 24 frames of
+flight at the camera's speed (1500 m/s at 30 frames a second), then drew
+on with the camera still, through the hold ladder's climb (`holdTick`),
+until the view parked. The pictures showed no ghosting at the cloud edges
+in flight. Minimal's flying frame is softer, as its scale makes it.
+Flying against parked, RMS on 0–255: Minimal 1.58, Low 1.12, Medium 0.95,
+High 0.85, Max 0.58. Each tier's parked view against Max's parked: 1.01,
+0.48, 0.39, 0.36. Under witness the hold ladder climbs Minimal 0.2→0.25,
+Low 0.35→0.5 and Medium 0.6→1, the top rung sampled as High is. That rung
+costs about High's frame here, inside the 400 ms gate. A held view keeps
+the tier's grid, which is not worth filling again to hold. One view,
+straight flight, no turning: a turn would show ghosting more than this
+check does.
+
+### The still
+
+The still uses Max's settings (step 0.5, ray on 0.5) at 64, 256 or 1024
+rays a pixel, on the grid Max's rule gives the field. Under Advanced it
+offers a march toward the sun before the grid: 0 (the default), 4 or 16
+voxels. The PNG records `near_voxels` and `tau_divisor`. The still takes
+High as its tier (one march a frame) and draws `rays` frames. It refuses
+to draw unless its grid is the one its rule asks for.
+`tools/witness_flight.mjs --stills` on congestus: 64 rays, near 4, grid
+/2, 1280 x 720 in 3.2 s.
+
+### Not ported
+
+Cirrus's a7c5c0f, Python's round-start rule and the 4096 cap
+(`SUBMIT_CAP`), is the twin of what lightbake.js already does
+(`roundSubmit`, the cap of 4096). Its shader change is a comment. Nothing
+to port.
