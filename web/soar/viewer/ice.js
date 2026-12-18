@@ -98,8 +98,11 @@ export const ice = {
       this.ui.say(this.scene.iceNote, 6);
       return;
     }
+    // Named here, not inside the read below: under witness the share is
+    // already on the card, the read is skipped, and the check after
+    // _showGlimpse still needs it.
+    const scene = this.scene;
     if (!this.scene.iceTexture) {
-      const scene = this.scene;
       try {
         await this.readIceFraction(scene, (message, done) => this.ui.say(
           `${message}${done > 0 && done < 1
