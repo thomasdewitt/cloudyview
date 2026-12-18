@@ -294,11 +294,14 @@ export const load = {
     // witness where the page asks for it (?renderer, DEFAULT_RENDERER) and
     // the case has a lighting for it. Where it cannot, glimpse flies and the
     // reason is said; nothing of witness is loaded unasked.
-    if (wantedRenderer() === "witness" && !this.witnessUnavailable &&
-        !this.sceneLightings.length) {
+    const asked = wantedRenderer() === "witness";
+    if (asked && this.witnessUnavailable) {
+      this.ui.say("Flying glimpse: witness cannot draw this case. " +
+                  this.witnessUnavailable, 10);
+    } else if (asked && !this.sceneLightings.length) {
       // Nothing is computed unasked: G opens the sun screen.
       this.ui.say(`Flying glimpse: ${NO_LIGHTING}`, 10);
-    } else if (wantedRenderer() === "witness") {
+    } else if (asked) {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {

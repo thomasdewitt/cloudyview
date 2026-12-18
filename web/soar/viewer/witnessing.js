@@ -243,7 +243,12 @@ export const witnessing = {
    *  computes one. */
   toggleRenderer() {
     const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
-    if (to === "witness" && !this.witnessUnavailable && this.witnessNeedsLighting) {
+    const why = to === "witness" ? this.witnessUnavailable : null;
+    if (why) {
+      this.ui.say(`Not switched to witness: ${why}`, 8);
+      return;
+    }
+    if (to === "witness" && this.witnessNeedsLighting) {
       this.openSunScreen();
       return;
     }

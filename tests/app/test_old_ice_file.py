@@ -28,6 +28,8 @@ _JS = """
                    iceShape: [4, 4, 2], voxelsPerValue: 2 };
     const sources = {
       old: { ...demo, iceShape: null, voxelsPerValue: null },
+      // …and one that names a ready-made lighting all the same.
+      oldLit: { ...demo, iceShape: null, voxelsPerValue: null },
       now: demo,
       none: null,
       // A file somebody dropped has no block to be out of date.
@@ -39,8 +41,11 @@ _JS = """
     for (const [name, iceSource] of Object.entries(sources)) {
       const scene = new Scene({}, { shape: [8, 8, 4], bmin: [0, 0, 0],
         bmax: [8, 8, 4], zLevels: [0.5, 1.5, 2.5, 3.5], prebaked: true,
-        iceSource, iceTexture: null });
-      const said = [], read = [];
+        iceSource, iceTexture: null,
+        // Read at all, this block throws: it is no format the viewer knows.
+        demoMeta: name === "oldLit" ? { lights: [{ format: "unread" }] } : null });
+      const said = [], read = [], errors = [];
+      console.error = (err) => errors.push(String(err));
       const viewer = Object.assign(
         Object.create(Object.defineProperties({}, {
           ...Object.getOwnPropertyDescriptors(ice),
@@ -60,7 +65,7 @@ _JS = """
       out[name] = {
         has: scene.hasIce, available: scene.iceAvailable, note: scene.iceNote,
         witness: witnessProblem(scene), behold: viewer.beholdProblem([320, 180]),
-        onI, onG: said, read, on: viewer.iceModeOn,
+        onI, onG: said, read, errors, on: viewer.iceModeOn,
         kind: viewer.renderer.rendererKind,
       };
     }
@@ -96,6 +101,9 @@ def test_witness_and_behold_refuse_it_before_any_work(said):
     # G says it at once: no sun to choose for a lighting that cannot be made.
     assert old["onG"] == [f"Not switched to witness: {old['witness']}"]
     assert old["kind"] == "glimpse"
+    # A fact about the demo, not something that went wrong in the page.
+    assert old["errors"] == []
+    assert said["oldLit"]["onG"] == old["onG"], "before its lighting is looked at"
 
 
 def test_the_loader_still_refuses_the_file_itself(said):
