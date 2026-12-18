@@ -488,9 +488,6 @@ class PathTracer:
                     adapter.limits["max-storage-buffer-binding-size"],
                 "max-buffer-size": adapter.limits["max-buffer-size"]})
         self.device = d = device
-        self._module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_pathtrace(), periodic=self.periodic,
-            nested=False, uneven_levels=self.uneven_levels))
 
         vis = wgpu.ShaderStage.COMPUTE
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
@@ -528,10 +525,6 @@ class PathTracer:
             {"binding": 8, "visibility": vis, "buffer": read_only},
         ])
         self._bricks = BrickBuilder(d, periodic=self.periodic)
-        self._pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                self._scene_layout, self._empty_layout, self._path_layout]),
-            compute={"module": self._module, "entry_point": "pt_step"})
         # pt_guide reads the scene and the parameters and writes one buffer.
         self._guide_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -549,18 +542,10 @@ class PathTracer:
             {"binding": 7, "visibility": vis, "buffer": storage},
             {"binding": 10, "visibility": vis, "buffer": storage},
         ])
-        self._pack_pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                self._scene_layout, self._empty_layout, self._pack_layout]),
-            compute={"module": self._module, "entry_point": "pt_pack"})
-        self._guide_pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                self._scene_layout, self._empty_layout, self._guide_layout]),
-            compute={"module": self._module, "entry_point": "pt_guide"})
-        self._least_pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                self._scene_layout, self._empty_layout, self._least_layout]),
-            compute={"module": self._module, "entry_point": "pt_guide_least"})
+        # The pipelines by the form a field is stored in (_pipelines_for),
+        # and those of the field held, set with it.
+        self._compiled = {}
+        self._pipelines = None
 
         self._uniform_buf = d.create_buffer(
             size=UNIFORM_NBYTES,
@@ -598,6 +583,7 @@ class PathTracer:
             (1, 1, 1), "2d", "rgba32float", np.zeros(4, np.float32), 16)
         self._level_z_tex = None
         self._levels_key = None
+        self._store = None
         self._vol_tex = None
         self._majorant_buf = None
         self._brick = None
@@ -607,6 +593,27 @@ class PathTracer:
         self._scatterers = {}
         self._peak_share = 0.0
         self._guide = None
+
+    def _pipelines_for(self, bricks: bool) -> dict:
+        """The pipelines, by entry point, for a field stored as bricks or
+        whole: a switch of the module (FIELD_BRICKS), so they are compiled
+        with the first field of each form, and kept."""
+        if bricks not in self._compiled:
+            d = self.device
+            module = d.create_shader_module(code=shader.specialize(
+                shader.assemble_pathtrace(), periodic=self.periodic,
+                nested=False, uneven_levels=self.uneven_levels,
+                field_bricks=bricks))
+            self._compiled[bricks] = {
+                entry: d.create_compute_pipeline(
+                    layout=d.create_pipeline_layout(bind_group_layouts=[
+                        self._scene_layout, self._empty_layout, layout]),
+                    compute={"module": module, "entry_point": entry})
+                for entry, layout in (("pt_step", self._path_layout),
+                                      ("pt_pack", self._pack_layout),
+                                      ("pt_guide", self._guide_layout),
+                                      ("pt_guide_least", self._least_layout))}
+        return self._compiled[bricks]
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
         tex = self.device.create_texture(
@@ -651,10 +658,13 @@ class PathTracer:
             raise ValueError("the extinction field must be finite and "
                              "non-negative in half precision")
         # Every voxel in one texture, or the field's bricks that hold cloud
-        # (fieldbricks.py): bindings 1 and 11, and the block's row 21.
+        # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
+        # module's FIELD_BRICKS. Its pipelines are compiled here, so that no
+        # render's time holds a compile.
         self._store = fieldbricks.FieldStore(self.device, half,
                                              bricks=bricks)
         self._vol_tex = self._store.vol
+        self._pipelines = self._pipelines_for(self._store.bricks)
         # The majorants, from the field as the shader reads it
         # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
         self._majorant_buf = self._bricks.build(self._store, brick)
@@ -782,7 +792,7 @@ class PathTracer:
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(
                                  state, view,
-                                 field=self._store.uniform_row).tobytes())
+                                 field=self._store.shape).tobytes())
         z = self._set_levels(state)
         brick_size, _, guide_step = brick_geometry(
             self._shape, state.bmin, state.bmax, self._brick, z)
@@ -807,7 +817,7 @@ class PathTracer:
         ])
         enc = d.create_command_encoder()
         cp = enc.begin_compute_pass()
-        cp.set_pipeline(self._guide_pipeline)
+        cp.set_pipeline(self._pipelines["pt_guide"])
         cp.set_bind_group(0, self._scene_group())
         cp.set_bind_group(1, self._empty_group)
         cp.set_bind_group(2, group)
@@ -854,8 +864,8 @@ class PathTracer:
             {"binding": 11, "resource": whole(least)}])
         enc = d.create_command_encoder()
         for pipeline, group, count in (
-                (self._guide_pipeline, guide_group, corners),
-                (self._least_pipeline, least_group, bricks)):
+                (self._pipelines["pt_guide"], guide_group, corners),
+                (self._pipelines["pt_guide_least"], least_group, bricks)):
             cp = enc.begin_compute_pass()
             cp.set_pipeline(pipeline)
             cp.set_bind_group(0, scene_group)
@@ -984,7 +994,7 @@ class PathTracer:
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(
                                  state, view,
-                                 field=self._store.uniform_row).tobytes())
+                                 field=self._store.shape).tobytes())
         pixels = w * h
         if pixels > MAX_ROUND_TICKETS:
             raise ValueError(f"an image of {pixels} pixels is more than one "
@@ -1100,7 +1110,7 @@ class PathTracer:
                 t0 = time.perf_counter()
                 enc = d.create_command_encoder()
                 cp = enc.begin_compute_pass()
-                cp.set_pipeline(self._pipeline)
+                cp.set_pipeline(self._pipelines["pt_step"])
                 cp.set_bind_group(0, scene_group)
                 cp.set_bind_group(1, self._empty_group)
                 cp.set_bind_group(2, path_groups[cur])
@@ -1138,7 +1148,7 @@ class PathTracer:
                     enc = d.create_command_encoder()
                     enc.clear_buffer(lane_bufs[1 - cur])
                     cp = enc.begin_compute_pass()
-                    cp.set_pipeline(self._pack_pipeline)
+                    cp.set_pipeline(self._pipelines["pt_pack"])
                     cp.set_bind_group(0, scene_group)
                     cp.set_bind_group(1, self._empty_group)
                     cp.set_bind_group(2, pack_groups[cur])

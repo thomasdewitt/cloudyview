@@ -649,7 +649,8 @@ export class LightMarcher {
       label: "lightmarch",
       code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
                                               lightCache: false,
-                                              unevenLevels: f.uneven }),
+                                              unevenLevels: f.uneven,
+                                              fieldBricks: f.store.bricks }),
     });
     const vis = GPUShaderStage.COMPUTE;
     const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
@@ -1179,7 +1180,8 @@ export class LightMarcher {
       label: `lm_screen(${key})`,
       code: specializeShader(this.sources.march, {
         periodic: f.periodic, nested: false, lightCache: false,
-        unevenLevels: f.uneven, toneMap, motionGuide: guide }),
+        unevenLevels: f.uneven, fieldBricks: f.store.bricks,
+        toneMap, motionGuide: guide }),
     });
     const entry = { pipeline: null, promise: null, error: null };
     entry.promise = d.createRenderPipelineAsync({

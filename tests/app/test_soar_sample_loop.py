@@ -79,7 +79,8 @@ _JS = textwrap.dedent("""
     function stubRenderer(tier) {
       const r = Object.create(Renderer.prototype);
       r.device = device;
-      r.scene = { bmin: [0, 0, 0], bmax: [1000, 1000, 1000], minVoxelM: 100 };
+      r.scene = { bmin: [0, 0, 0], bmax: [1000, 1000, 1000], minVoxelM: 100,
+                  store: { bricks: false } };
       r.periodic = false;
       r.qualityTier = tier;
       r._flightRenderScale = K.QUALITY_PRESETS[tier].renderScale;
@@ -110,7 +111,7 @@ _JS = textwrap.dedent("""
         dtView: r.dtView, dtLight: r.dtLight, periodic: false,
         oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
         oceanFifDx: 1, oceanTileExtent: 1, oceanEnabled: false, oceanMaxLod: 0,
-        fieldRow: [10, 10, 10, 0],
+        fieldShape: [10, 10, 10],
       });
       r._encodeBlit = (enc, src, view, fmt, exact) => {
         log.push({ blit: src.label });

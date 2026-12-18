@@ -41,7 +41,9 @@ class BrickBuilder:
         self.periodic = bool(periodic)
         d = device
         self.module = d.create_shader_module(code=shader.specialize(
-            assemble(), periodic=self.periodic, nested=False))
+            assemble(), periodic=self.periodic, nested=False,
+            # For either form of field: BrParams says which, build by build.
+            field_bricks=False))
         vis = wgpu.ShaderStage.COMPUTE
         rw = {"buffer": {"type": "storage"}}
         uni = {"buffer": {"type": "uniform"}}

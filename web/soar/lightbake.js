@@ -675,7 +675,7 @@ export class FieldOnDevice {
              oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
              oceanTileExtent: 102.4, oceanEnabled: false, oceanMaxLod: 10,
              nested: false, clockPeriodS: null,
-             fieldRow: this.store.uniformRow };
+             fieldShape: this.store.shape };
   }
 
   /** The uniform block's words for this sun and `view` (packUniforms'
@@ -804,7 +804,8 @@ export class LightBaker {
       label: "lightbake",
       code: specializeShader(sources.bake, { periodic: field.periodic,
                                              nested: false, lightCache: false,
-                                             unevenLevels: field.uneven }),
+                                             unevenLevels: field.uneven,
+                                             fieldBricks: field.store.bricks }),
     });
     const vis = GPUShaderStage.COMPUTE;
     const uni = { buffer: { type: "uniform" } };

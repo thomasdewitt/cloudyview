@@ -360,7 +360,8 @@ class LightMarcher:
         self.liquid, self.ice = liquid, ice
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightmarch.wgsl"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
+            field_bricks=f.store.bricks))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},

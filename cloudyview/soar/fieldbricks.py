@@ -191,8 +191,9 @@ def _write_r16(device, tex, array: np.ndarray, texels: int = 1 << 24) -> None:
 
 class FieldStore:
     """A field (nx, ny, nz) on a device, as the shader reads the outer
-    level: `vol` (binding 1), `index` (binding 11) and `uniform_row` (row 21
-    of the block).
+    level: `vol` (binding 1), `index` (binding 11), `shape` (row 21 of the
+    block) and `bricks`, whether it is stored as its bricks that hold cloud
+    (the switch FIELD_BRICKS of every module that samples it).
 
     The form is store_as_bricks' choice from the field's occupancy unless
     `bricks` says (True or False: for a test, or to time one form against
@@ -232,11 +233,6 @@ class FieldStore:
             {"bytes_per_row": iz * 4, "rows_per_image": iy}, (iz, iy, ix))
         # What the field holds on the card, in bytes.
         self.nbytes = held.size * 2 + index.size * 4
-
-    @property
-    def uniform_row(self) -> tuple:
-        """Row 21 of the uniform block (uniforms.wgsl)."""
-        return (*(float(v) for v in self.shape), 1.0 if self.bricks else 0.0)
 
     def destroy(self) -> None:
         self.vol.destroy()

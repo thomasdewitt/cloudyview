@@ -1194,6 +1194,7 @@ export class Renderer {
       periodic: this.periodic,
       nested: Boolean(this.scene.nested),
       unevenLevels: this.scene.unevenLevels,
+      fieldBricks: this.scene.store.bricks,
       toneMap,
       surface: this.scene.city ? "city" : "ocean",
       lightCache: lighting.lightCache,
@@ -3206,7 +3207,7 @@ export class Renderer {
       dtLightNest: this.dtLightNest,
       city: Boolean(s.city),
       cityOffsetM: s.cityOffsetM ?? [0.0, 0.0],
-      fieldRow: s.store.uniformRow,
+      fieldShape: s.store.shape,
     };
   }
 }

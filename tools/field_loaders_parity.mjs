@@ -67,7 +67,7 @@ async (input) => {
   const field = async (scene) => {
     const s = scene.store, t = s.indexTexture;
     return {
-      shape: s.shape, sceneShape: scene.shape, bricks: s.bricks, row: s.uniformRow,
+      shape: s.shape, sceneShape: scene.shape, bricks: s.bricks,
       texture: await read(s.texture),
       index: s.index && {
         shape: [t.depthOrArrayLayers, t.height, t.width],

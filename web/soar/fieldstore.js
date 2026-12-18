@@ -16,6 +16,10 @@ export class FieldStore {
    * every voxel of it, or its bricks' atlas; `index`, with bricks, their
    * index as fieldbricks.js brickIndex makes it, kept beside its texture
    * (binding 11) for the code that looks a voxel up, else null.
+   *
+   * `shape` is row 21 of the uniform block, and `bricks`, whether the field
+   * is stored as its bricks, the switch FIELD_BRICKS of every module that
+   * samples it (uniforms.wgsl).
    */
   constructor({ shape, texture, index, indexTexture }) {
     this.shape = [...shape];
@@ -25,8 +29,6 @@ export class FieldStore {
     this.indexTexture = indexTexture;
     this.view = texture.createView();
     this.indexView = indexTexture.createView();
-    // Row 21 of the uniform block (uniforms.wgsl).
-    this.uniformRow = [...this.shape, this.bricks ? 1 : 0];
   }
 
   /** What the field holds on the card, in bytes. */

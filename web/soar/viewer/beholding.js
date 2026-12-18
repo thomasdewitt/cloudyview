@@ -111,7 +111,8 @@ export const beholding = {
     this._beholdPhase ??= await loadPhasePackage(
       new URL("../phase/default.json", import.meta.url).href);
     const tracer = await PathTracer.create(
-      this.device, this._beholdSources, { periodic, unevenLevels });
+      this.device, this._beholdSources,
+      { periodic, unevenLevels, fieldBricks: scene.store.bricks });
     tracer.setField({
       store: scene.store, zLevels: scene.zLevels, iceView: scene.iceView,
     });

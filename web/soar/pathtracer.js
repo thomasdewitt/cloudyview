@@ -283,13 +283,16 @@ export class PathTracer {
    * binding). `sources` is loadTracerSources'. `periodic`: the field
    * repeats along x and y, and every scene traced must say the same.
    * `unevenLevels`: the field's levels are unevenly spaced (levels.js), and
-   * every field set must say the same.
+   * `fieldBricks`: it is stored as its bricks (fieldstore.js FieldStore's
+   * `bricks`); every field set must say the same of both.
    */
-  static async create(device, sources, { periodic, unevenLevels = false }) {
+  static async create(device, sources,
+                      { periodic, unevenLevels = false, fieldBricks }) {
     const t = new PathTracer();
     t.device = device;
     t.periodic = Boolean(periodic);
     t.unevenLevels = Boolean(unevenLevels);
+    t.fieldBricks = fieldBricks;
     const d = device;
     t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic });
     const module = d.createShaderModule({
@@ -297,7 +300,8 @@ export class PathTracer {
       code: specializeShader(sources.tracer, { periodic: t.periodic,
                                                nested: false,
                                                lightCache: false,
-                                               unevenLevels: t.unevenLevels }),
+                                               unevenLevels: t.unevenLevels,
+                                               fieldBricks }),
     });
     const vis = GPUShaderStage.COMPUTE;
     const tex3d = { sampleType: "float", viewDimension: "3d" };
@@ -407,6 +411,11 @@ export class PathTracer {
       throw new Error(`the field's levels are ${isUneven ? "uneven" : "even"} ` +
                       `and this PathTracer was made with unevenLevels ` +
                       `${this.unevenLevels}`);
+    }
+    if (store.bricks !== this.fieldBricks) {
+      throw new Error(`the field is stored ${store.bricks ? "as bricks" : "whole"} ` +
+                      `and this PathTracer was made with fieldBricks ` +
+                      `${this.fieldBricks}`);
     }
     const maj = this.bricks.build(store, brick);
     const d = this.device;
@@ -622,7 +631,7 @@ export class PathTracer {
     });
     const ints = new Uint32Array(params.buffer);
     const lanes = Math.min(Math.max(lanesWanted, WORKGROUP), 65535 * WORKGROUP);
-    const uniforms = packUniforms({ ...state, fieldRow: f.store.uniformRow },
+    const uniforms = packUniforms({ ...state, fieldShape: f.store.shape },
                                   view);
     d.queue.writeBuffer(this.uniformBuf, 0, uniforms);
     const sceneGroup = this._sceneGroup(sea);

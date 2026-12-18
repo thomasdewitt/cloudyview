@@ -320,7 +320,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         out[gid.x] = mc_fresnel(out[gid.x], 1.34);
     }
 }
-""", periodic=False, nested=False)
+""", periodic=False, nested=False, field_bricks=False)
     d = soar_gpu_adapter().request_device_sync()
     module = d.create_shader_module(code=code)
     buf = d.create_buffer_with_data(
@@ -412,7 +412,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
         out[gid.x] = vec4<f32>(on.dir, on.thr.x);
     }}
 }}
-""", periodic=False, nested=False)
+""", periodic=False, nested=False, field_bricks=False)
     d = soar_gpu_adapter().request_device_sync()
     buf = d.create_buffer(size=count * 16, usage=(wgpu.BufferUsage.STORAGE
                                                   | wgpu.BufferUsage.COPY_SRC))

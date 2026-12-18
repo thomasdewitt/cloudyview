@@ -51,11 +51,12 @@ async (input) => {
   let ocean = null;
   const out = {};
   for (const c of input.cases) {
-    const tracer = await PT.PathTracer.create(
-      device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels });
     const store = await FS.storeField(
       device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
       { bricks: c.bricks });
+    const tracer = await PT.PathTracer.create(
+      device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels,
+                         fieldBricks: store.bricks });
     let iceView = null;
     if (c.ice) {
       // Per block or per voxel (cloudyview/ice_share.py): its own shape.

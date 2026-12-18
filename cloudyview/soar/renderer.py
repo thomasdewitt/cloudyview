@@ -179,14 +179,13 @@ class SoarRenderer:
         self.surface = check_surface(surface)
 
         # One module per set of compile-time switches (see _spec), compiled
-        # when a render first asks for it. The default lighting (the march
-        # to the sun at every sample) is compiled here so that a shader that
-        # does not compile fails at construction, not at the first frame.
+        # when a render first asks for it. None is compiled here: FIELD_BRICKS
+        # is the field's, so the first is compiled with the upload
+        # (upload_volume).
         self._shader_source = (shader_source if shader_source is not None
                                else shader.assemble(self.surface))
         self._modules = {}
         self._pipelines = {}
-        self._module_for(self._spec(light_cache=False))
         self._accum_module = device.create_shader_module(code=_ACCUM_SHADER)
 
         self._uniform_buf = device.create_buffer(
@@ -364,7 +363,9 @@ class SoarRenderer:
 
         It is stored as one texture of every voxel or as its bricks that
         hold cloud, by fieldbricks.store_as_bricks' rule; `bricks` (True or
-        False) says which instead, for a test or a timing.
+        False) says which instead, for a test or a timing. A renderer may be
+        given fields of either form one after another: the form is a switch
+        of every module (FIELD_BRICKS), and the modules of both are kept.
         """
         wgpu = self.wgpu
         nx, ny, nz = sigma.shape
@@ -376,12 +377,17 @@ class SoarRenderer:
         if self._store is not None:
             self._store.destroy()
         # Every voxel in one texture, or the field's bricks that hold cloud
-        # (fieldbricks.py): bindings 1 and 11, and the block's row 21.
+        # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
+        # modules' FIELD_BRICKS.
         self._store = fieldbricks.FieldStore(self.device, sigma,
                                              bricks=bricks)
         self._vol_tex = self._store.vol
         self._light_cache_key = None
         self._bind_group = None
+        # The default lighting (the march to the sun at every sample), so
+        # that a shader that does not compile fails here and not at the
+        # first frame.
+        self._module_for(self._spec(light_cache=False))
 
     # Texels per write_texture call: the fp16 copy of the field is made a
     # slab at a time, never whole.
@@ -528,12 +534,16 @@ class SoarRenderer:
     def _spec(self, *, light_cache: bool, ahead_march: bool = True,
               fine_gradient: bool = True) -> dict:
         """The module's compile-time switches: this renderer's attributes
-        as they stand now plus a lighting method. Every module and pipeline
-        cache here keys on the whole of it, so an attribute changed after
-        construction can never be served a module compiled for the old
+        as they stand now and the form the field is stored in, plus a
+        lighting method. Every module and pipeline cache here keys on the
+        whole of it, so an attribute changed after construction, or a field
+        of the other form, can never be served a module compiled for the old
         value."""
+        if self._store is None:
+            raise RuntimeError("No volume uploaded; call upload_volume() first.")
         return dict(periodic=self.periodic, nested=self.nested,
                     uneven_levels=self.uneven_levels,
+                    field_bricks=self._store.bricks,
                     tone_map=self.tone_map,
                     light_cache=bool(light_cache),
                     ahead_march=bool(ahead_march),
@@ -820,7 +830,7 @@ class SoarRenderer:
             bake_state.dt_light_nest = step_voxel(
                 nest_box, (nx, ny, nz), self.uneven_levels) * light_step
         base = pack_uniforms(bake_state, view,
-                          field=self._store.uniform_row)
+                          field=self._store.shape)
         bake_pipeline = self._bake_pipeline()
         for ix in range(cx):
             u = base.copy()
@@ -952,7 +962,7 @@ class SoarRenderer:
                                      "subpixel": i >= 1,
                                      "jitter_scale": 1.0})
             u = pack_uniforms(state, pass_view,
-                          field=self._store.uniform_row)
+                          field=self._store.shape)
             queue.write_buffer(self._uniform_buf, 0, u.tobytes())
             prev_w = 0.0 if i == 0 else i / (i + 1.0)
             samp_w = 1.0 if i == 0 else 1.0 / (i + 1.0)
@@ -1044,7 +1054,7 @@ class SoarRenderer:
         if self._lens_out is None or self._lens_out[0] != (w, h):
             self._lens_out = ((w, h), self._make_target((w, h), ACCUM_FORMAT))
         u = pack_uniforms(state, view,
-                          field=self._store.uniform_row)
+                          field=self._store.shape)
         u[SLOT_LENS_DT] = dt
         self.device.queue.write_buffer(self._uniform_buf, 0, u.tobytes())
         prev, nxt = self._lens_index, 1 - self._lens_index

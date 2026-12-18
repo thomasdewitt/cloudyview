@@ -277,7 +277,7 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
-// Extinction (m^-1) from the outer level stored as bricks (u.field_bricks;
+// Extinction (m^-1) from the outer level stored as bricks (FIELD_BRICKS;
 // fieldbricks.wgsl says how): what sample_level returns from the one texture
 // of every voxel, read from the bricks that hold cloud.
 //
@@ -318,7 +318,7 @@ fn sample_sigma_pinned(q: vec3<f32>, in_nest: bool) -> f32 {
         return sample_level(nest_vol, nest_level_z, q, u.nest_bmin,
                             u.nest_bmax, false);
     }
-    if (u.field_bricks > 0.5) {
+    if (FIELD_BRICKS) {
         return sample_field_bricks(q);
     }
     return sample_level(vol, level_z, q, u.bmin, u.bmax, PERIODIC_DOMAIN);
