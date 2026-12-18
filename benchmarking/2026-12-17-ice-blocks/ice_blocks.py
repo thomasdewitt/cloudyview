@@ -12,9 +12,18 @@ views it names), under three ice shares:
 
   voxel     the share per voxel as it was before 2026-12-17: 0 in every
             voxel without extinction;
-  filled    per voxel, the empty voxels filled as ice_share fills them
-            (ice_share.ice_share with per = 1);
-  block     per 2 x 2 x 2 block (ice_share.ice_share), as now.
+  block     per 2 x 2 x 2 block (ice_share.ice_share), as now;
+  filled    with --filled, per voxel, the empty voxels filled as ice_share
+            fills them (per = 1), which tells the fill's part of the change
+            from the halving's. Its block sums are float64 on the field's
+            own grid, 16 bytes a voxel and more: only for a small field (on
+            utah-convection it took the process past 85 GB).
+
+Run a large field in a scope of its own with a memory cap, so that a run
+that outgrows it is the only thing killed:
+
+    systemd-run --user --scope --quiet -p MemoryMax=40G \\
+        -p MemorySwapMax=0 uv run --extra dev python ...
 
 The path tracer renders each view with `voxel` and with `block`, from the
 same seed, so that the two runs' paths stay together until the shares
@@ -36,8 +45,8 @@ import dataclasses
 import gc
 import json
 import math
+import resource
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -66,6 +75,33 @@ def compare(a, b, mask):
             "q99": float(np.quantile(np.abs(r - 1.0), 0.99))}
 
 
+def peak_gb():
+    """The most this process has held resident, in GB."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9
+
+
+def fields(demo, demo_src, filled):
+    """The demo as score_air.load gives it, the extinction in half precision
+    as the GPU takes it, and its ice shares, eight bits each."""
+    sigma, share, bmin, bmax, periodic, spec, step = sa.load(demo, demo_src)
+    if share is None:
+        raise SystemExit(f"{demo} has no ice")
+    print(f"{demo}: loaded {sigma.shape}, peak {peak_gb():.1f} GB",
+          flush=True)
+
+    def read(i0, i1):
+        total = sigma[i0:i1].astype(np.float64)
+        return total, share[i0:i1] * total
+
+    shares = {name: ice_share.share_of_sums(
+        *ice_share.block_sums(read, sigma.shape, per))
+        for name, per in [("block", 2)] + [("filled", 1)] * filled}
+    shares["voxel"] = ice_share.texels(share, sigma.shape)
+    half = sigma.astype(np.float16)
+    print(f"  shares made, peak {peak_gb():.1f} GB", flush=True)
+    return half, shares, bmin, bmax, periodic, spec, step
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -78,24 +114,16 @@ def main():
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--spp", type=int, default=1024)
     ap.add_argument("--photons", type=int, default=1 << 27)
+    ap.add_argument("--filled", action="store_true",
+                    help="the third share (the head of the file); small "
+                         "fields only")
     ap.add_argument("--rh", type=float, default=sa.DEFAULT_RELATIVE_HUMIDITY)
     ap.add_argument("--haze", type=float, default=sa.DEFAULT_HAZE)
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    sigma, share, bmin, bmax, periodic, spec, step = sa.load(
-        args.demo, args.main / "data" / "demos")
-    if share is None:
-        raise SystemExit(f"{args.demo} has no ice")
-    t = time.perf_counter()
-    ice_sigma = share.astype(np.float64) * sigma
-    shares = {"voxel": share,
-              "filled": ice_share.ice_share(sigma, ice_sigma, per=1),
-              "block": ice_share.ice_share(sigma, ice_sigma)}
-    del ice_sigma
-    print(f"{args.demo}: field {sigma.shape}, shares in "
-          f"{time.perf_counter() - t:.0f} s; block {shares['block'].shape}",
-          flush=True)
+    sigma, shares, bmin, bmax, periodic, spec, step = fields(
+        args.demo, args.main / "data" / "demos", args.filled)
     sun = spec["sun"]
     views = {n: sa.view_of(n, spec, sigma, bmin, bmax, args.width)
              for n in args.view}
@@ -133,7 +161,7 @@ def main():
     margin = None if periodic else bmax[2] / math.tan(
         math.radians(sun["elevation"]))
     lights, marches, depth = {}, {}, {}
-    for name in ("voxel", "filled", "block"):
+    for name in ["voxel"] + ["filled"] * args.filled + ["block"]:
         field = FieldOnDevice(sigma, bmin=bmin, bmax=bmax, periodic=periodic,
                               ice_fraction=shares[name])
         baker = LightBaker(field)
@@ -170,8 +198,6 @@ def main():
                                             tracers["voxel", 0, v]),
         "tracer noise: seed 1 / seed 0": lambda v: (tracers["voxel", 1, v],
                                                     tracers["voxel", 0, v]),
-        "witness read: filled / voxel": lambda v: (
-            marches["filled", "voxel", 0, v], marches["voxel", "voxel", 0, v]),
         "witness read: block / voxel": lambda v: (
             marches["block", "voxel", 0, v], marches["voxel", "voxel", 0, v]),
         "witness light: block's / voxel's": lambda v: (
@@ -181,6 +207,11 @@ def main():
         "witness all: block / voxel": lambda v: (
             marches["block", "block", 0, v], marches["voxel", "voxel", 0, v]),
     }
+    if args.filled:
+        pairs["witness read: filled / voxel"] = lambda v: (
+            marches["filled", "voxel", 0, v], marches["voxel", "voxel", 0, v])
+        pairs["witness read: block / filled"] = lambda v: (
+            marches["block", "voxel", 0, v], marches["filled", "voxel", 0, v])
     out = {"demo": args.demo, "field": list(sigma.shape),
            "block": list(shares["block"].shape), "periodic": periodic,
            "spp": args.spp, "photons": args.photons, "views": {}}
@@ -198,6 +229,7 @@ def main():
                   f"{100 * c['off']:5.2f}% > 2% off, q99 {c['q99']:.3f} | "
                   f"all {al['ratio']:.4f}, {100 * al['off']:5.2f}%",
                   flush=True)
+    print(f"\npeak {peak_gb():.1f} GB", flush=True)
     (args.out / "ice_blocks.json").write_text(json.dumps(out, indent=1))
 
 
