@@ -342,3 +342,124 @@ Cirrus's a7c5c0f, Python's round-start rule and the 4096 cap
 (`SUBMIT_CAP`), is the twin of what lightbake.js already does
 (`roundSubmit`, the cap of 4096). Its shader change is a comment. Nothing
 to port.
+
+## 2026-12-17 (Opus 5.5) — A governor that steps down, replayed on congestus; turning, per tier
+
+Marigold flew congestus at 1560 x 888 in Helium with auto on. Auto chose
+High, the cadence clock's column above. High flew the opening at 60
+frames a second and the view down onto the water at 18 to 19, and stayed
+High for 30 s, as the climb-only governor says it should. Her question:
+how often would a step-down rule fire in an ordinary flight, and would it
+bounce? The rule: a window median over 50 ms in two windows running
+steps down one rung. It is not built.
+
+`flight_frames.mjs` times witness's whole frame at each point 30 m apart
+along a flight of W held for 30 s. W flies level along the azimuth at the
+camera's speed, 1500 m/s, as camera.js `move` does. Each tier is chosen as
+the menu chooses it, then the frames are drawn offscreen and fenced, one
+a point in order. Three flights: witness_flight's, from the opening view;
+Marigold's, from (0, 0, 300 m) at azimuth 90° and 30° down onto the
+water; and a level cruise across the sun through the cloud layer, at
+1500 m, azimuth 190°, elevation 0.
+
+ms a frame, the median and the 10 to 90 % range:
+
+| flight | High | Medium | Low |
+|---|---|---|---|
+| opening, 1560 x 888 | 12.9 (10.8–16.1) | 7.5 | 4.4 |
+| water, 1560 x 888 | 51.9 (50.8–53.9) | 26.5 | 11.8 |
+| cruise, 1560 x 888 | 40.2 (15–44.5) | 17.0 | 8.6 |
+| opening, 1920 x 1080 | 17.0 (13.9–21.2) | 9.5 | 5.4 |
+| water, 1920 x 1080 | 67.7 (65.6–69.9) | 34.8 | 14.9 |
+| cruise, 1920 x 1080 | 51.8 (21.2–59.4) | 23.4 | 11.6 |
+
+At the same size these agree with Marigold's window: the water at 51.9 ms
+against her 53 to 56 ms (18 to 19 frames a second), and the opening under
+a vsync. Presentation therefore adds 1 to 4 ms; the replay takes 3.
+
+`governor_replay.py` walks the clock frame by frame:
+
+- A frame's rAF delta is max(1000/60, frame + 3 ms).
+- The camera goes on by speed × min(delta, 0.1 s).
+- The governor is `_governorFrame`: windows of at least 30 frames and
+  1.5 s; a window holds at a median of 41.7 ms or under; a tier that
+  holds climbs on trial; a trial that breaks steps back and puts the
+  refused rung on a 60 s cooldown; a second strike refuses it for good.
+
+Three governors, each starting at High:
+
+- **As it is:** no moves on any flight.
+- **"Plain":** the step-down added, nothing else changed.
+- **"Strike":** the step-down also counts as a failed trial of the rung
+  it leaves.
+
+**How often it fires.** At 1560 x 888, never on the opening or the
+cruise. The cruise's median is 40 ms: it holds, and the 41.7 to 50 ms
+band between the two thresholds moves nothing. On the water it fires
+once, 3.5 s in. At 1920 x 1080 it also fires on the cruise.
+
+**Whether it bounces.** The plain rule bounces once at once. Medium holds
+over the water (26 to 30 ms), so the governor climbs back to High on
+trial 1.6 s later, and the trial breaks 1.7 s after that. With the
+cooldown, the next trial comes a minute later and is the second strike.
+Over 150 s on the water that is 5 moves under the plain rule, and 3 under
+the strike rule (no bounce at once). Then High is refused for good.
+
+Alternating flights give the same counts. Two orders were run: water,
+opening and cruise in 20 s stretches; and opening 20 s, water 20, opening
+30, cruise 20, water 20, opening 30. Both gave 5 moves (plain) or 3
+(strike) in 150 to 160 s, at both sizes. The bouncing is bounded by the
+two strikes, not by the regimes.
+
+The cost is the other way round. Once High is refused, the light
+stretches fly at Medium too, although High flies the opening at 60
+frames a second at 1560 x 888. Time at High:
+
+| flight | as it is | step-down |
+|---|---|---|
+| water first | 100 % | 3 to 6 % |
+| opening first | 100 % | 19 to 23 % |
+
+The second trial lands wherever the cooldown puts it: in a water stretch,
+or at a cruise into the water.
+
+The replay's limits:
+
+- The 3 ms of presentation is taken from Marigold's one water figure.
+- A flight longer than its 45 km line repeats the line. That jumps where
+  the line is not along an axis of the 20.48 km period; the water's is.
+- A change of flight in a sequence is a jump where a hand would turn.
+
+### Turning, per tier
+
+**Offscreen** (a scratch `turn_look.mjs`): congestus at 1560 x 888, each
+tier parked, then turned at 90° a second for 30 frames at the frame
+interval a window would give it:
+
+- the opening: 16.7 ms for every tier;
+- the cruise: High 42, Medium 19, Low and Minimal 16.7 ms.
+
+The last turning frame was compared with the parked frame at the same
+heading. RMS on 0 to 255:
+
+| | edges, opening | elsewhere, opening | edges, cruise |
+|---|---|---|---|
+| Minimal | 1.60 | 0.53 | 1.62 |
+| Low | 1.03 | 0.44 | 1.18 |
+| Medium | 0.88 | 0.46 | 1.40 |
+| High | 0.82 | 0.42 | 1.05 |
+
+The edge band is the parked frame's top 5 % of gradient, widened by 3
+pixels. The 99th percentile is at most 5. Correlating the rows shows no
+shift: the turning frame is at its own heading, not behind it.
+
+**In a real window** (scratch `turn_window.mjs`): a headed Chromium on
+the desktop (x11, Vulkan, 1560 x 1000), with the live loop running. The
+camera was turned at 90° a second by a rAF driver, and the window grabbed
+with xwd 1 s into the turn. The loop kept 59.4 to 60.3 frames a second at
+every tier, 1.5° a frame. Mid-turn, the cloud edges show no trail or
+double edge at any tier; Minimal is softer, as its 0.2 scale makes it.
+
+Not looked at: turns faster than 90° a second, and a turn over the water
+at High's 18 frames a second in a window. The cruise's 3.8° a frame at
+High covers that rate offscreen.
