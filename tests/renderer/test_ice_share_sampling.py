@@ -4,12 +4,13 @@ verbatim with the level mapping it uses (volume.wgsl), run on the card.
 The share is stored one value per 2 x 2 x 2 voxels of the field, counted from
 the field's origin, the last block of an odd axis partial
 (cloudyview/ice_share.py), or for comparison one per voxel. The shader takes
-the voxels per value from the two textures' sizes, ceil(field / values), and
-measures the position on the field's grid. The model here does the same in
-float64: the point's place among the field's voxels (on uneven levels, among
-its levels), divided by the voxels per value, read trilinearly with clamp.
-A share measured on its own texture's grid instead would put the values of an
-odd axis up to half a value out, which the tolerance is far below.
+the voxels per value from the field's size and the share's, ceil(field /
+values), and measures the position on the field's grid. The model here does
+the same in float64: the point's place among the field's voxels (on uneven
+levels, among its levels), divided by the voxels per value, read trilinearly
+with clamp. A share measured on its own texture's grid instead would put the
+values of an odd axis up to half a value out, which the tolerance is far
+below.
 """
 
 import numpy as np
@@ -21,16 +22,15 @@ from tests.renderer.test_soar_volume_sampling import (_extract_wgsl_function,
                                                       trilinear_clamp)
 
 HARNESS = """
-struct Box { bmin: vec3<f32>, bmax: vec3<f32> }
+struct Box { bmin: vec3<f32>, bmax: vec3<f32>, field_dims: vec3<f32> }
 var<private> u: Box;
-@group(0) @binding(0) var vol: texture_3d<f32>;
 @group(0) @binding(1) var ice_frac: texture_3d<f32>;
 @group(0) @binding(2) var vol_samp: sampler;
 @group(0) @binding(3) var vol_wrap_samp: sampler;
 @group(0) @binding(4) var level_z: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> queries: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> results: array<f32>;
-@group(0) @binding(7) var<storage, read> box: array<vec4<f32>, 2>;
+@group(0) @binding(7) var<storage, read> box: array<vec4<f32>, 3>;
 const UNEVEN_LEVELS: bool = %s;
 const PERIODIC_DOMAIN: bool = false;
 fn wrap_to_domain(p: vec3<f32>) -> vec3<f32> { return p; }
@@ -41,7 +41,7 @@ fn wrap_to_domain(p: vec3<f32>) -> vec3<f32> { return p; }
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= arrayLength(&queries)) { return; }
-    u = Box(box[0].xyz, box[1].xyz);
+    u = Box(box[0].xyz, box[1].xyz, box[2].xyz);
     results[i] = ice_fraction_at(queries[i].xyz);
 }
 """
@@ -69,10 +69,6 @@ def probe():
         for uneven in (False, True)}
 
     def run(field_shape, share, points, bmin, bmax, table):
-        nx, ny, nz = field_shape
-        vol = device.create_texture(
-            size=(nz, ny, nx), dimension="3d", format="r16float",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING)
         ix, iy, iz = share.shape
         ice = device.create_texture(
             size=(iz, iy, ix), dimension="3d", format="r8unorm",
@@ -98,8 +94,8 @@ def probe():
         query[:, :3] = points
         qbuf = device.create_buffer_with_data(
             data=query.tobytes(), usage=wgpu.BufferUsage.STORAGE)
-        boxes = np.zeros((2, 4), np.float32)
-        boxes[0, :3], boxes[1, :3] = bmin, bmax
+        boxes = np.zeros((3, 4), np.float32)
+        boxes[:, :3] = bmin, bmax, field_shape
         bbuf = device.create_buffer_with_data(
             data=boxes.tobytes(), usage=wgpu.BufferUsage.STORAGE)
         nbytes = 4 * len(points)
@@ -111,8 +107,6 @@ def probe():
             usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
         c = wgpu.ShaderStage.COMPUTE
         layout = device.create_bind_group_layout(entries=[
-            {"binding": 0, "visibility": c,
-             "texture": {"sample_type": "float", "view_dimension": "3d"}},
             {"binding": 1, "visibility": c,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
             {"binding": 2, "visibility": c, "sampler": {"type": "filtering"}},
@@ -131,7 +125,6 @@ def probe():
             compute={"module": modules[table is not None],
                      "entry_point": "main"})
         group = device.create_bind_group(layout=layout, entries=[
-            {"binding": 0, "resource": vol.create_view()},
             {"binding": 1, "resource": ice.create_view()},
             {"binding": 2, "resource": clamp},
             {"binding": 3, "resource": clamp},
@@ -152,7 +145,7 @@ def probe():
         out = np.frombuffer(bytearray(staging.read_mapped()),
                             np.float32).astype(np.float64)
         staging.unmap()
-        for t in (vol, ice, tab):
+        for t in (ice, tab):
             t.destroy()
         return out
 

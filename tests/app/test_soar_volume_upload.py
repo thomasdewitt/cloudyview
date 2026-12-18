@@ -6,7 +6,7 @@ than 2 GB outright, so the STEAM desert case (2048 x 2048 x 495, 4.15 GB) could
 not be opened at all — while the same field loaded from its netCDF worked,
 because ingest has always uploaded slab by slab.
 
-So scene.js chunks it. Chunking a volume upload is index arithmetic against a
+So volumetexture.js chunks it. Chunking a volume upload is index arithmetic against a
 texture whose axes are permuted (width=nz, height=ny, depth=nx), which is
 exactly the kind of code that is obviously right and off by one: a wrong
 subarray window writes the field shifted, and a shifted extinction field still
@@ -39,11 +39,11 @@ import pytest
 
 from tests.conftest import REPO
 
-SCENE_JS = REPO / "web" / "soar" / "scene.js"
+UPLOAD_JS = REPO / "web" / "soar" / "volumetexture.js"
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("node") is None or not SCENE_JS.exists(),
-    reason="needs node and web/soar/scene.js")
+    shutil.which("node") is None or not UPLOAD_JS.exists(),
+    reason="needs node and web/soar/volumetexture.js")
 
 # The limit that made this necessary. Firefox's message names 2 GB; the chunk
 # size is far below it, and the assertion is that we stay under the real cap
@@ -127,7 +127,7 @@ _JS = textwrap.dedent("""
     process.stdout.write(JSON.stringify(
       { calls, drains, progress, refused, openScopes: scopes,
         drainBytes: UPLOAD_DRAIN_BYTES }));
-""") % SCENE_JS.as_posix()
+""") % UPLOAD_JS.as_posix()
 
 
 def upload(shape, tmp_path, truncate=0, refuse_at=-1):
@@ -270,7 +270,7 @@ _USAGE_JS = textwrap.dedent("""
     await createVolumeTexture(device, [512, 2048, 2048], "t");
     await createVolumeTexture(device, [512, 2048, 2048], "t", "r8unorm");
     process.stdout.write(JSON.stringify(made));
-""") % SCENE_JS.as_posix()
+""") % UPLOAD_JS.as_posix()
 
 
 def test_volume_textures_allow_the_render_target_clear(tmp_path):

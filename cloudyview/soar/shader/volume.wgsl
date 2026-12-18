@@ -87,7 +87,7 @@ fn level_coord_z(z: f32) -> vec2<f32> {
     if (UNEVEN_LEVELS) {
         return table_coord_z(level_z, z, u.bmin.z, u.bmax.z);
     }
-    let n = f32(textureDimensions(vol, 0).x);
+    let n = u.field_dims.z;
     return vec2<f32>((z - u.bmin.z) / (u.bmax.z - u.bmin.z) * n - 0.5,
                      n / (u.bmax.z - u.bmin.z));
 }
@@ -106,7 +106,7 @@ fn nest_coord_z(z: f32) -> vec2<f32> {
 // The height of data coordinate g in the outer level: level_coord_z
 // inverted, from the height table's last row.
 fn level_height(g: f32) -> f32 {
-    let n = textureDimensions(vol, 0).x;
+    let n = u32(u.field_dims.z);
     if (UNEVEN_LEVELS) {
         let row = textureDimensions(level_z, 0).y - 1u;
         let i = u32(clamp(floor(g), 0.0, f32(n - 1u)));
@@ -122,14 +122,14 @@ fn level_height(g: f32) -> f32 {
 // the outer box with texels even in level index (the light cache, the ice
 // fraction, the tracer's haze share) reads z at this times its depth.
 fn level_frac_z(z: f32) -> f32 {
-    let n = f32(textureDimensions(vol, 0).x);
+    let n = u.field_dims.z;
     return (level_coord_z(z).x + 0.5) / n;
 }
 
 // The height at fraction f of the outer box counted in levels:
 // level_frac_z inverted.
 fn level_frac_height(f: f32) -> f32 {
-    let n = f32(textureDimensions(vol, 0).x);
+    let n = u.field_dims.z;
     return level_height(f * n - 0.5);
 }
 
@@ -159,7 +159,7 @@ fn level_voxel_size(p: vec3<f32>, in_nest: bool) -> vec3<f32> {
         }
         return nest_voxel;
     }
-    var voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+    var voxel = (u.bmax - u.bmin) / u.field_dims;
     if (UNEVEN_LEVELS) {
         voxel.z = 1.0 / level_coord_z(p.z).y;
     }
@@ -277,11 +277,49 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
+// Extinction (m^-1) from the outer level stored as bricks (u.field_bricks;
+// fieldbricks.wgsl says how): what sample_level returns from the one texture
+// of every voxel, read from the bricks that hold cloud.
+//
+// The data coordinate is sample_level's. It is wrapped along a tiled axis
+// and held to the outermost voxel centres along the others, which is what
+// the repeat and clamp samplers do; the read is then made inside the brick
+// of its lower corner. The taper is sample_level's.
+//
+// Not bit for bit sample_level's value: the filter's weights are rounded
+// from a coordinate in the atlas, not in the field. On three fields the
+// pictures agreed to 4 parts in a million of their mean
+// (benchmarking/2026-12-17-field-bricks).
+fn sample_field_bricks(q: vec3<f32>) -> f32 {
+    let dims = u.field_dims;
+    var g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    if (UNEVEN_LEVELS) {
+        g.z = table_coord_z(level_z, q.z, u.bmin.z, u.bmax.z).x;
+    }
+    var taper = edge_taper(g.z, dims.z);
+    if (PERIODIC_DOMAIN) {
+        g.x = g.x - floor(g.x / dims.x) * dims.x;
+        g.y = g.y - floor(g.y / dims.y) * dims.y;
+        // The subtraction can round up to the period itself.
+        if (g.x >= dims.x) { g.x = 0.0; }
+        if (g.y >= dims.y) { g.y = 0.0; }
+    } else {
+        taper = taper * edge_taper(g.x, dims.x) * edge_taper(g.y, dims.y);
+        g.x = clamp(g.x, 0.0, dims.x - 1.0);
+        g.y = clamp(g.y, 0.0, dims.y - 1.0);
+    }
+    g.z = clamp(g.z, 0.0, dims.z - 1.0);
+    return field_bricks_at(g) * taper;
+}
+
 // Extinction from a chosen level at an already-wrapped point.
 fn sample_sigma_pinned(q: vec3<f32>, in_nest: bool) -> f32 {
     if (NESTED && in_nest) {
         return sample_level(nest_vol, nest_level_z, q, u.nest_bmin,
                             u.nest_bmax, false);
+    }
+    if (u.field_bricks > 0.5) {
+        return sample_field_bricks(q);
     }
     return sample_level(vol, level_z, q, u.bmin, u.bmax, PERIODIC_DOMAIN);
 }
@@ -336,9 +374,9 @@ fn level_steps(q: vec3<f32>, nested_here: bool) -> vec2<f32> {
                 / level_data_dims(nest_vol);
             across = min(voxel.x, voxel.y);
         } else {
-            spacing = table_spacing(level_z, textureDimensions(vol, 0).x,
+            spacing = table_spacing(level_z, u32(u.field_dims.z),
                                     level_coord_z(q.z).x);
-            let voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+            let voxel = (u.bmax - u.bmin) / u.field_dims;
             across = min(voxel.x, voxel.y);
         }
         steps = steps * min(1.0, spacing / across);

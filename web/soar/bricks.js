@@ -1,5 +1,5 @@
 // The majorant grid of the Monte Carlo programs, built on the GPU from the
-// field's texture: shader/bricks.wgsl's host in the browser, the twin of
+// field as it is stored: shader/bricks.wgsl's host in the browser, the twin of
 // cloudyview/soar/bricks.py. The head of bricks.wgsl says what the grid holds.
 
 "use strict";
@@ -8,7 +8,7 @@ import { retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 
 export const BRICKS_FILE = "bricks.wgsl";
-const PARAMS_NBYTES = 32;
+const PARAMS_NBYTES = 48;
 const WORKGROUP = 64;
 const ROW = 1 << 21;            // bricks.wgsl's BR_ROW
 
@@ -40,7 +40,9 @@ export class BrickBuilder {
     b.fieldLayout = device.createBindGroupLayout({
       label: "bricks-field",
       entries: [{ binding: 1, visibility: vis,
-                  texture: { sampleType: "float", viewDimension: "3d" } }],
+                  texture: { sampleType: "float", viewDimension: "3d" } },
+                { binding: 11, visibility: vis,
+                  texture: { sampleType: "uint", viewDimension: "3d" } }],
     });
     const empty = device.createBindGroupLayout({ entries: [] });
     b.emptyGroup = device.createBindGroup({ layout: empty, entries: [] });
@@ -68,18 +70,20 @@ export class BrickBuilder {
   }
 
   /**
-   * The grid of the field in `volumeView` (the field `shape` = [nx, ny, nz],
-   * stored (nz, ny, nx)), in a storage buffer of float32 per brick:
-   * `majorantBuf` if given, else a new one (STORAGE, COPY_SRC, COPY_DST).
-   * Submitted, not waited for: the queue orders what reads it after.
+   * The grid of the field in `store` (a fieldbricks.js FieldStore: every
+   * voxel in one texture, or the field's own bricks, which are not this
+   * grid's), in a storage buffer of float32 per brick: `majorantBuf` if
+   * given, else a new one (STORAGE, COPY_SRC, COPY_DST). Submitted, not
+   * waited for: the queue orders what reads it after.
    */
-  build(volumeView, shape, brickVoxels, majorantBuf = null) {
+  build(store, brickVoxels, majorantBuf = null) {
     const d = this.device;
     const c = brickVoxels;
     if (!(Number.isInteger(c) && c >= 1)) {
       throw new Error(`a brick is a whole number of voxels, 1 or more; got ${c}`);
     }
-    const [nx, ny] = shape;
+    const { shape } = store;
+    const [nx, ny, nz] = shape;
     if (this.periodic && (nx % c || ny % c)) {
       throw new Error(`a tiled field's bricks must tile its sides: ${nx} x ` +
                       `${ny} voxels are not whole bricks of ${c}`);
@@ -100,12 +104,14 @@ export class BrickBuilder {
         size: PARAMS_NBYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       d.queue.writeBuffer(buf, 0, new Uint32Array(
-        [dims[0], dims[1], dims[2], count, c, axis, 0, 0]));
+        [dims[0], dims[1], dims[2], count,
+         c, axis, store.bricks ? 1 : 0, 0, nx, ny, nz, 0]));
       return buf;
     });
     const fieldGroup = d.createBindGroup({
       layout: this.fieldLayout,
-      entries: [{ binding: 1, resource: volumeView }] });
+      entries: [{ binding: 1, resource: store.view },
+                { binding: 11, resource: store.indexView }] });
     const group = (name, resources) => d.createBindGroup({
       layout: this.layouts[name],
       entries: Object.entries(resources).map(([binding, buffer]) =>

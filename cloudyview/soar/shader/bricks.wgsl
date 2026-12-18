@@ -23,11 +23,17 @@ struct BrParams {
     // Bricks per field axis (x, y, z), and their number.
     brick_dims: vec3<u32>,
     bricks: u32,
-    // Voxels per brick side. The axis of a br_reach pass. Two spares.
+    // Voxels per brick side. The axis of a br_reach pass. 1 when the field
+    // is stored as its own bricks (uniforms.wgsl row 21 field_bricks; this
+    // program binds no uniform block), which are not this grid's. A spare.
     brick_voxels: u32,
     axis: u32,
-    spare0: u32,
+    field_bricks: u32,
     spare1: u32,
+    // The field's size in voxels (x, y, z): `vol`, when it is the atlas of
+    // the field's bricks, has not the field's size. A spare.
+    field_dims: vec3<u32>,
+    spare2: u32,
 };
 
 @group(2) @binding(0) var<uniform> br: BrParams;
@@ -71,6 +77,19 @@ fn br_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
     if (PERIODIC_DOMAIN) {
         v = vec3<i32>(br_wrap_index(x, n.x), br_wrap_index(y, n.y), v.z);
     }
+    if (br.field_bricks == 1u) {
+        // fieldbricks.wgsl says how the field lies in the atlas; this is
+        // one voxel of it, exactly.
+        let b = v / FIELD_BRICK_VOXELS;
+        let e = textureLoad(field_brick_index, vec3<i32>(b.z, b.y, b.x), 0).r;
+        if (e == FIELD_BRICK_EMPTY) {
+            return 0.0;
+        }
+        let slot = vec3<i32>(i32(e & 1023u), i32((e >> 10u) & 1023u),
+                             i32((e >> 20u) & 1023u));
+        let a = slot * (FIELD_BRICK_VOXELS + 1) + (v - b * FIELD_BRICK_VOXELS);
+        return textureLoad(vol, vec3<i32>(a.z, a.y, a.x), 0).r;
+    }
     return textureLoad(vol, vec3<i32>(v.z, v.y, v.x), 0).r;
 }
 
@@ -86,7 +105,7 @@ fn br_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let c = br_unflat(i);
-    let n = vec3<i32>(textureDimensions(vol, 0).zyx);
+    let n = vec3<i32>(br.field_dims);
     let side = i32(br.brick_voxels);
     let first = c * side - vec3<i32>(1);
     let last = (c + vec3<i32>(1)) * side;

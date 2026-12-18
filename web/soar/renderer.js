@@ -279,10 +279,11 @@ function stageFormats(entry) {
 export class Renderer {
   /**
    * `scene` supplies the resident GPU resources and the field geometry:
-   * {volumeView, nestView, oceanView, bmin, bmax, minVoxelM,
+   * {store, nestView, oceanView, bmin, bmax, minVoxelM,
    *  minVoxelNestM, nested, nestBmin, nestBmax, oceanFifDx, oceanTileExtent,
-   *  surfacePeriod, clockPeriod, oceanMaxLod}. oceanView is binding 3, the
-   *  surface's tile (the ocean's normals, the city's density).
+   *  surfacePeriod, clockPeriod, oceanMaxLod}. `store` is the cloud field
+   *  as it is stored (fieldbricks.js FieldStore). oceanView is binding 3,
+   *  the surface's tile (the ocean's normals, the city's density).
    */
   constructor(device, shaders, scene,
               { canvasFormat, lensSource, mathSource }) {
@@ -405,6 +406,9 @@ export class Renderer {
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
         { binding: 10, visibility: rayVis,
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
+        // Where the field's bricks are, when it is stored as bricks.
+        { binding: 11, visibility: rayVis,
+          texture: { sampleType: "uint", viewDimension: "3d" } },
       ],
     });
     // Group 1: the surface pre-pass's targets — the final surface, which
@@ -688,7 +692,7 @@ export class Renderer {
       layout: this.rayLayout,
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
-        { binding: 1, resource: scene.volumeView },
+        { binding: 1, resource: scene.store.view },
         { binding: 2, resource: this.volSampler },
         { binding: 3, resource: scene.oceanView },
         { binding: 4, resource: this.oceanSampler },
@@ -700,6 +704,7 @@ export class Renderer {
             scene.iceView ?? this._iceDummy.createView() },
         { binding: 9, resource: levelZ },
         { binding: 10, resource: nestLevelZ },
+        { binding: 11, resource: scene.store.indexView },
       ],
     });
   }
@@ -3201,6 +3206,7 @@ export class Renderer {
       dtLightNest: this.dtLightNest,
       city: Boolean(s.city),
       cityOffsetM: s.cityOffsetM ?? [0.0, 0.0],
+      fieldRow: s.store.uniformRow,
     };
   }
 }

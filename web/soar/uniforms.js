@@ -107,6 +107,11 @@ export function packUniforms(state, view) {
     // running clock with it undefined throws. Mirrors
     // SceneState.clock_period_s (UNSTATED / None / a number).
     clockPeriodS,
+    // Row 21, from the host that holds the field's textures: the field's
+    // size in voxels (nx, ny, nz), and 1 or 0 for whether it is stored as
+    // bricks (fieldbricks.js FieldStore's uniformRow). Mirrors
+    // pack_uniforms' `field`.
+    fieldRow,
   } = state;
 
   const {
@@ -200,6 +205,14 @@ export function packUniforms(state, view) {
       "Periodic domains require the sun above the horizon (the light march " +
       `exits only through the domain top); got sun_elevation=${sunElevation}. ` +
       "Turn periodic off for a below-horizon sun.");
+  }
+
+  if (!(fieldRow?.length === 4
+        && fieldRow.slice(0, 3).every((n) => Number.isInteger(n) && n >= 1)
+        && (fieldRow[3] === 0 || fieldRow[3] === 1))) {
+    throw new Error("the state's fieldRow is the field's size in voxels " +
+                    "(nx, ny, nz) and 1 or 0 for bricks; got " +
+                    `${JSON.stringify(fieldRow)}.`);
   }
 
   const origin = camera.position;
@@ -327,6 +340,7 @@ export function packUniforms(state, view) {
       `filterFootprint must be in (0, 1]; got ${filterFootprint}.`);
   }
   row(20, periodic ? 1.0 : 0.0, lightCache ? 1.0 : 0.0, filterFootprint, 0.0);
+  row(21, fieldRow[0], fieldRow[1], fieldRow[2], fieldRow[3]);
   return u;
 }
 

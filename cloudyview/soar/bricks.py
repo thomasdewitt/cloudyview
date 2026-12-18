@@ -12,7 +12,7 @@ import numpy as np
 from . import shader
 
 PROGRAM = "bricks.wgsl"
-PARAMS_NBYTES = 32
+PARAMS_NBYTES = 48
 WORKGROUP = 64
 ROW = 1 << 21              # bricks.wgsl's BR_ROW
 REACH_CAP = 32             # bricks.wgsl's BR_REACH_CAP
@@ -47,7 +47,9 @@ class BrickBuilder:
         uni = {"buffer": {"type": "uniform"}}
         self.field_layout = d.create_bind_group_layout(entries=[
             {"binding": 1, "visibility": vis,
-             "texture": {"sample_type": "float", "view_dimension": "3d"}}])
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}}])
         empty = d.create_bind_group_layout(entries=[])
         self.empty_group = d.create_bind_group(layout=empty, entries=[])
 
@@ -67,9 +69,10 @@ class BrickBuilder:
                 compute={"module": self.module, "entry_point": name})
             for name, lay in self.layouts.items()}
 
-    def build(self, vol_tex, shape, brick_voxels: int, majorant_buf=None):
-        """The grid of the field in `vol_tex` ((nz, ny, nx) texels, the field
-        (nx, ny, nz) = `shape`), in a storage buffer of float32 per brick;
+    def build(self, store, brick_voxels: int, majorant_buf=None):
+        """The grid of the field in `store` (a fieldbricks.FieldStore: every
+        voxel in one texture, or the field's own bricks, which are not this
+        grid's), in a storage buffer of float32 per brick;
         `majorant_buf` is written if given, else made (STORAGE, COPY_SRC,
         COPY_DST). Submitted, not waited for: the queue orders what reads it
         after."""
@@ -77,7 +80,8 @@ class BrickBuilder:
         c = int(brick_voxels)
         if c < 1:
             raise ValueError(f"a brick is at least 1 voxel; got {brick_voxels}")
-        nx, ny, nz = (int(v) for v in shape)
+        shape = store.shape
+        nx, ny, nz = shape
         if self.periodic and (nx % c or ny % c):
             raise ValueError(f"a tiled field's bricks must tile its sides: "
                              f"{nx} x {ny} voxels are not whole bricks of {c}")
@@ -100,9 +104,12 @@ class BrickBuilder:
             words[3] = count
             words[4] = c
             words[5] = axis
+            words[6] = 1 if store.bricks else 0
+            words[8:11] = shape
             d.queue.write_buffer(buf, 0, words.tobytes())
         field_group = d.create_bind_group(layout=self.field_layout, entries=[
-            {"binding": 1, "resource": vol_tex.create_view()}])
+            {"binding": 1, "resource": store.vol.create_view()},
+            {"binding": 11, "resource": store.index.create_view()}])
 
         def whole(buf):
             return {"buffer": buf, "offset": 0, "size": buf.size}

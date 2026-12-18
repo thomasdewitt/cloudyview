@@ -19,6 +19,7 @@ import numpy as np
 
 from .. import atmosphere, ice_share, levels, radiance, scattering
 from . import shader
+from . import fieldbricks
 from .bricks import BrickBuilder, brick_dims
 from .renderer import write_r16_volume
 from .surfaces import ocean_tile_texture
@@ -509,6 +510,8 @@ class PathTracer:
             {"binding": 8, "visibility": vis, "texture": tex3d},
             {"binding": 9, "visibility": vis, "texture": table},
             {"binding": 10, "visibility": vis, "texture": table},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
         ])
         # Group 1 is the march's per-frame targets; the tracer has none.
         self._empty_layout = d.create_bind_group_layout(entries=[])
@@ -619,7 +622,7 @@ class PathTracer:
 
     def upload_volume(self, sigma: np.ndarray, *,
                       ice_fraction: Optional[np.ndarray] = None,
-                      brick: int = 4) -> None:
+                      brick: int = 4, bricks=None) -> None:
         """Upload the (nx, ny, nz) extinction field (m^-1) and the majorant
         of every brick of `brick` cells a side.
 
@@ -629,6 +632,10 @@ class PathTracer:
         or per voxel, uint8 or a float in [0, 1] (ice_share.texels); without
         it the field scatters as liquid. It is stored in eight bits, the form
         the browser holds it in.
+
+        `brick` is the majorant grid's. `bricks` is another matter: whether
+        the field itself is stored as its bricks that hold cloud (True or
+        False; by default fieldbricks.store_as_bricks' rule).
         """
         wgpu = self.wgpu
         nx, ny, nz = sigma.shape
@@ -643,14 +650,14 @@ class PathTracer:
         if not np.all(np.isfinite(half)) or np.any(half < 0):
             raise ValueError("the extinction field must be finite and "
                              "non-negative in half precision")
-        self._vol_tex = self.device.create_texture(
-            size=(nz, ny, nx), dimension="3d", format="r16float",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-        write_r16_volume(self.device, self._vol_tex, half)
-        # The majorants, from the texture as the shader reads it
+        # Every voxel in one texture, or the field's bricks that hold cloud
+        # (fieldbricks.py): bindings 1 and 11, and the block's row 21.
+        self._store = fieldbricks.FieldStore(self.device, half,
+                                             bricks=bricks)
+        self._vol_tex = self._store.vol
+        # The majorants, from the field as the shader reads it
         # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
-        self._majorant_buf = self._bricks.build(self._vol_tex, (nx, ny, nz),
-                                                brick)
+        self._majorant_buf = self._bricks.build(self._store, brick)
         self._brick = int(brick)
         self._shape = (nx, ny, nz)
         self._brick_dims = brick_dims((nx, ny, nz), brick)
@@ -726,6 +733,7 @@ class PathTracer:
                                             or self._dummy_table
                                             ).create_view()},
                 {"binding": 10, "resource": self._dummy_table.create_view()},
+                {"binding": 11, "resource": self._store.index.create_view()},
             ])
 
     def _set_levels(self, state: SceneState):
@@ -772,7 +780,9 @@ class PathTracer:
             sun_azimuth=math.degrees(math.atan2(dx, dy)),
             sun_elevation=math.degrees(math.asin(max(-1.0, min(1.0, dz)))))
         d.queue.write_buffer(self._uniform_buf, 0,
-                             pack_uniforms(state, view).tobytes())
+                             pack_uniforms(
+                                 state, view,
+                                 field=self._store.uniform_row).tobytes())
         z = self._set_levels(state)
         brick_size, _, guide_step = brick_geometry(
             self._shape, state.bmin, state.bmax, self._brick, z)
@@ -972,7 +982,9 @@ class PathTracer:
         phase_buf = self._phase_buf[3]
         w, h = (int(v) for v in view.render_size)
         d.queue.write_buffer(self._uniform_buf, 0,
-                             pack_uniforms(state, view).tobytes())
+                             pack_uniforms(
+                                 state, view,
+                                 field=self._store.uniform_row).tobytes())
         pixels = w * h
         if pixels > MAX_ROUND_TICKETS:
             raise ValueError(f"an image of {pixels} pixels is more than one "
@@ -1031,6 +1043,7 @@ class PathTracer:
             {"binding": 9, "resource": (self._level_z_tex
                                         or self._dummy_table).create_view()},
             {"binding": 10, "resource": self._dummy_table.create_view()},
+            {"binding": 11, "resource": self._store.index.create_view()},
         ])
 
         def whole(buf, size):

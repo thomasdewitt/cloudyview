@@ -7,10 +7,11 @@
 //       --input cases.json --output lights.json
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
-// bmin, bmax, zLevels, sigma, ice, bake, views } ] }, with sigma the field's
-// halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
-// order, z fastest (the texture's (nz, ny, nx)), and phase.data the
-// package's rows, base64. `bake` is LightBaker.bake's options but for air
+// bmin, bmax, zLevels, sigma, ice, bricks, bake, views } ] }, with sigma the
+// field's halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
+// order, z fastest (the texture's (nz, ny, nx)), bricks whether the field is
+// stored as its bricks (true or false; null for web/soar/fieldbricks.js's
+// rule), and phase.data the package's rows, base64. `bake` is LightBaker.bake's options but for air
 // and phase, with hazeDry and relativeHumidity for the air (a windSpeed
 // there lights the field over the sea); `views` is a list of { view, march }
 // (packUniforms' view, and render's options: a windSpeed there draws the
@@ -47,6 +48,7 @@ async (input) => {
   const LB = await import("/soar/lightbake.js");
   const LM = await import("/soar/lightmarch.js");
   const LF = await import("/soar/lightfile.js");
+  const FS = await import("/soar/fieldstore.js");
   const sameBytes = (a, b) => {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
@@ -80,12 +82,9 @@ async (input) => {
                   data: new Float32Array(b64(input.phase.data).buffer) };
   const out = {};
   for (const c of input.cases) {
-    const [nx, ny, nz] = c.shape;
-    const vol = device.createTexture({
-      size: [nz, ny, nx], dimension: "3d", format: "r16float",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    device.queue.writeTexture({ texture: vol }, b64(c.sigma),
-                              { bytesPerRow: nz * 2, rowsPerImage: ny }, [nz, ny, nx]);
+    const store = await FS.storeField(
+      device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
+      { bricks: c.bricks });
     let ice = null;
     if (c.ice) {
       // Per block or per voxel (cloudyview/ice_share.py): its own shape.
@@ -97,7 +96,7 @@ async (input) => {
                                 { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
     }
     const field = new LB.FieldOnDevice(device, {
-      volumeView: vol.createView(), shape: c.shape, bmin: c.bmin, bmax: c.bmax,
+      store, bmin: c.bmin, bmax: c.bmax,
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
     if (ocean) field.setSea(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
@@ -148,7 +147,7 @@ async (input) => {
     out[c.label] = r;
     baker.destroy();
     field.destroy();
-    vol.destroy();
+    store.destroy();
     ice?.destroy();
   }
   ocean?.texture.destroy();

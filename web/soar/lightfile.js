@@ -162,7 +162,8 @@ export function demoLights(meta) {
  * Raise unless `light` (parseLight's) was made for the demo whose meta.json
  * is `meta`, read from the files whose gzip trailers were `trailers`
  * ({volume, ice}: {bytes, crc32}; ice null when it was not fetched, as it
- * is not until it is needed).
+ * is not until it is needed). The field's file is the one the page
+ * downloads: for a demo stored as bricks, their atlas (meta.volume.bricks).
  */
 export function requireDemo(light, meta, trailers) {
   const v = meta.volume;
@@ -183,7 +184,7 @@ export function requireDemo(light, meta, trailers) {
   } else {
     for (const key of ["volume", "ice"]) {
       const want = files[key];
-      const block = meta[key] ?? null;
+      const block = (key === "volume" ? v.bricks : null) ?? meta[key] ?? null;
       if ((want === null) !== (block === null)) { why.push(key); continue; }
       if (want === null) continue;
       if (want.file !== block.file || want.bytes !== block.bytes ||

@@ -209,7 +209,7 @@ export const ice = {
     const ice = scene.iceTexture;
     const iceDims = [ice.depthOrArrayLayers, ice.height, ice.width];
     const per = [nx, ny, nz].map((n, a) => Math.ceil(n / iceDims[a]));
-    // The 2-texel copies need the room, in both textures.
+    // The 2-texel copies need the room, in both fields.
     if (nz < 2 || iceDims[2] < 2) return;
 
     const p = this.flyer && this.flyerEnabled
@@ -235,8 +235,10 @@ export const ice = {
         coordZ(scene.zLevels, p[2]))));
       zCentre = scene.zLevels[iz];
     }
-    const iz0 = Math.min(iz, nz - 2);   // 4-byte copy alignment wants 2 texels
-    const jz = Math.floor(iz / per[2]);
+    // Where the voxel is stored; nowhere, when its brick holds no cloud.
+    const pair = scene.store.texelPair([ix, iy, iz]);
+    if (!pair) { this._setIceReadout(0.0, 0.0); return; }
+    const jz = Math.floor(iz / per[2]);    // 4-byte copies want 2 texels
     const jz0 = Math.min(jz, iceDims[2] - 2);
 
     this._iceProbeBuf ??= this.device.createBuffer({
@@ -244,10 +246,9 @@ export const ice = {
       size: 16,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
-    const origin = { x: iz0, y: iy, z: ix };   // texture is (w=z, h=y, d=x)
     const enc = this.device.createCommandEncoder({ label: "ice-probe" });
     enc.copyTextureToBuffer(
-      { texture: scene.volumeTexture, origin },
+      { texture: scene.store.texture, origin: pair.origin },
       { buffer: this._iceProbeBuf, offset: 0 }, [2, 1, 1]);
     enc.copyTextureToBuffer(
       { texture: ice, origin: { x: jz0, y: Math.floor(iy / per[1]),
@@ -260,13 +261,12 @@ export const ice = {
       const raw = this._iceProbeBuf.getMappedRange().slice(0);
       this._iceProbeBuf.unmap();
       this._iceProbePending = false;
-      const k = iz - iz0;
       // Two texels of each texture, in the two formats they are stored in:
       // fp16 extinction from byte 0, uint8 ice fraction from byte 8. The
       // fraction comes back through the same 1/255 the write quantized with,
       // so the readout is what the shader is sampling rather than what the
       // file said.
-      const sigma = fromHalf(new Uint16Array(raw, 0, 2)[k]);
+      const sigma = fromHalf(new Uint16Array(raw, 0, 2)[pair.at]);
       const f = new Uint8Array(raw, 8, 2)[jz - jz0] / 255.0;
       // sigma = (P_liq * lwc + P_ice * iwc) * rho_air, f = ice share of it.
       const rho = rhoAirAt(zCentre);

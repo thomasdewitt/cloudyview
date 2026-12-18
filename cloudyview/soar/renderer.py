@@ -22,7 +22,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from .. import levels
-from . import shader
+from . import fieldbricks, shader
 from .tiers import LIGHT_CACHE_DIVISOR, QUALITY_PRESETS
 from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS, SURFACE_STAGES,
                        SURFACE_TILE_SCHEMAS, VEIL_STAGES, check_surface,
@@ -210,6 +210,7 @@ class SoarRenderer:
             mag_filter="linear", min_filter="linear", mipmap_filter="linear")
 
         self._vol_tex = None
+        self._store = None
         self._nest_tex = self._dummy_volume()
         # Binding 7 starts as the same 1x1x1 zero texture the nest uses;
         # bake_light_cache replaces it with a real cache, and render() calls
@@ -288,7 +289,7 @@ class SoarRenderer:
                None if state.nest_bmax is None else tuple(state.nest_bmax))
         if key == self._levels_key:
             return
-        nz = self._vol_tex.size[0]
+        nz = self._store.shape[2]
         z = (levels.even_levels(nz, state.bmin[2], state.bmax[2])
              if state.z_levels is None else state.z_levels)
         self._level_z_tex.destroy()
@@ -348,7 +349,7 @@ class SoarRenderer:
                 (side, side, 1))
         return tex
 
-    def upload_volume(self, sigma: np.ndarray) -> None:
+    def upload_volume(self, sigma: np.ndarray, *, bricks=None) -> None:
         """Upload the extinction field.
 
         `sigma` is (nx, ny, nz) — the field itself, with no border of any
@@ -360,6 +361,10 @@ class SoarRenderer:
         its edges (a linear taper into zero, or the periodic lateral wrap) is
         computed by the shader (sample_level in shader/volume.wgsl) from the
         texels uploaded here, so a 2048-cell axis fits a 2048-texel limit.
+
+        It is stored as one texture of every voxel or as its bricks that
+        hold cloud, by fieldbricks.store_as_bricks' rule; `bricks` (True or
+        False) says which instead, for a test or a timing.
         """
         wgpu = self.wgpu
         nx, ny, nz = sigma.shape
@@ -368,12 +373,13 @@ class SoarRenderer:
             raise ValueError(
                 f"Volume {nx}x{ny}x{nz} exceeds this device's 3D texture "
                 f"limit of {limit} on one axis.")
-        if self._vol_tex is not None:
-            self._vol_tex.destroy()
-        self._vol_tex = self.device.create_texture(
-            size=(nz, ny, nx), dimension="3d", format="r16float",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-        self._write_r16_volume(self._vol_tex, sigma)
+        if self._store is not None:
+            self._store.destroy()
+        # Every voxel in one texture, or the field's bricks that hold cloud
+        # (fieldbricks.py): bindings 1 and 11, and the block's row 21.
+        self._store = fieldbricks.FieldStore(self.device, sigma,
+                                             bricks=bricks)
+        self._vol_tex = self._store.vol
         self._light_cache_key = None
         self._bind_group = None
 
@@ -444,6 +450,8 @@ class SoarRenderer:
             {"binding": 8, "visibility": vis, "texture": tex3d},
             {"binding": 9, "visibility": vis, "texture": table},
             {"binding": 10, "visibility": vis, "texture": table},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
@@ -689,6 +697,7 @@ class SoarRenderer:
                 {"binding": 9, "resource": self._level_z_tex.create_view()},
                 {"binding": 10,
                  "resource": self._nest_level_z_tex.create_view()},
+                {"binding": 11, "resource": self._store.index.create_view()},
             ])
         return self._bind_group
 
@@ -720,7 +729,7 @@ class SoarRenderer:
         # field's: as many as it has, with the box half a layer beyond them.
         if self._vol_tex is not None and state.z_levels is not None:
             levels.check_box(state.z_levels, state.bmin[2], state.bmax[2],
-                             self._vol_tex.size[0])
+                             self._store.shape[2])
         if state.nested and state.nest_z_levels is not None:
             levels.check_box(state.nest_z_levels, state.nest_bmin[2],
                              state.nest_bmax[2], self._nest_tex.size[0])
@@ -780,7 +789,7 @@ class SoarRenderer:
             raise ValueError(f"divisor must be in [1, 8]; got {divisor}.")
         divisor = int(divisor)
         # Volume texture is (w=nz, h=ny, d=nx); the cache mirrors it.
-        vz, vy, vx = self._vol_tex.size
+        vx, vy, vz = self._store.shape
         cz = max(1, -(-vz // divisor))
         cy = max(1, -(-vy // divisor))
         cx = max(1, -(-vx // divisor))
@@ -810,7 +819,8 @@ class SoarRenderer:
             nest_box = np.subtract(state.nest_bmax, state.nest_bmin)
             bake_state.dt_light_nest = step_voxel(
                 nest_box, (nx, ny, nz), self.uneven_levels) * light_step
-        base = pack_uniforms(bake_state, view)
+        base = pack_uniforms(bake_state, view,
+                          field=self._store.uniform_row)
         bake_pipeline = self._bake_pipeline()
         for ix in range(cx):
             u = base.copy()
@@ -941,7 +951,8 @@ class SoarRenderer:
                                      "frame_index": view.frame_index + i,
                                      "subpixel": i >= 1,
                                      "jitter_scale": 1.0})
-            u = pack_uniforms(state, pass_view)
+            u = pack_uniforms(state, pass_view,
+                          field=self._store.uniform_row)
             queue.write_buffer(self._uniform_buf, 0, u.tobytes())
             prev_w = 0.0 if i == 0 else i / (i + 1.0)
             samp_w = 1.0 if i == 0 else 1.0 / (i + 1.0)
@@ -1032,7 +1043,8 @@ class SoarRenderer:
                 for tex in self._lens_state]
         if self._lens_out is None or self._lens_out[0] != (w, h):
             self._lens_out = ((w, h), self._make_target((w, h), ACCUM_FORMAT))
-        u = pack_uniforms(state, view)
+        u = pack_uniforms(state, view,
+                          field=self._store.uniform_row)
         u[SLOT_LENS_DT] = dt
         self.device.queue.write_buffer(self._uniform_buf, 0, u.tobytes())
         prev, nxt = self._lens_index, 1 - self._lens_index

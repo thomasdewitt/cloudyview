@@ -14,14 +14,14 @@
 // the field's origin (cloudyview/ice_share.py: 2, the last block of an odd
 // axis partial; 1 for a share at the field's own resolution). `per` is
 // ceil(voxels / values), which is that whole number for both and for the
-// 1-texel stand-in, so the position is measured on the FIELD's grid (`vol`,
-// and on uneven levels its levels) and divided by it, never on the ice
-// texture's own dims: 495 levels are 248 values, and 495 / 248 is not 2.
+// 1-texel stand-in, so the position is measured on the FIELD's grid
+// (u.field_dims, and on uneven levels its levels) and divided by it, never
+// on the ice texture's own dims: 495 levels are 248 values, and 495 / 248 is
+// not 2.
 fn ice_fraction_at(p: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     let tex_dims = vec3<f32>(textureDimensions(ice_frac, 0));
-    let vol_dims = vec3<f32>(textureDimensions(vol, 0));
-    let field = vec3<f32>(vol_dims.z, vol_dims.y, vol_dims.x);
+    let field = u.field_dims;
     let per = ceil(field / vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x));
     var data_g = (((q - u.bmin) / (u.bmax - u.bmin)) * field) / per - 0.5;
     if (UNEVEN_LEVELS) {

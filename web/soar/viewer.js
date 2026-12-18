@@ -33,6 +33,7 @@ import { readLensWater, settings } from "./viewer/settings.js";
 import { exposure } from "./viewer/exposure.js";
 import { ice } from "./viewer/ice.js";
 import { FLYERS, overlays } from "./viewer/overlays.js";
+import { flyerShader } from "./flyer.js";
 import { capturing } from "./viewer/capturing.js";
 import { beholding } from "./viewer/beholding.js";
 import {
@@ -318,8 +319,10 @@ export class Viewer {
     this.lensSource = shaders.lens;
     this.mathSource = shaders.math;
     this.hudSource = await (await fetch("hud.wgsl")).text();
-    this.birdSource = await (await fetch("bird.wgsl")).text();
-    this.dartSource = await (await fetch("dart.wgsl")).text();
+    this.birdSource = flyerShader(await (await fetch("bird.wgsl")).text(),
+                                  shaders.fieldBricks);
+    this.dartSource = flyerShader(await (await fetch("dart.wgsl")).text(),
+                                  shaders.fieldBricks);
     this.progress = progress;
 
     // The UI is built before the field loads, because loading a file asks

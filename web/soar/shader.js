@@ -11,6 +11,9 @@
 /** The shared file the reprojection pass also includes (reproject.js): the
  *  stratified sequences, to know where each march sample's ray went. */
 const MATH_FILE = "math.wgsl";
+/** And the one the flyers' shaders include (flyer.js flyerShader): the read
+ *  of a field stored as bricks. */
+const FIELD_BRICKS_FILE = "fieldbricks.wgsl";
 
 /** The files of `surface`'s module, in the order they are joined. */
 export function shaderFiles(manifest, surface) {
@@ -39,9 +42,10 @@ export function assembleShader(manifest, texts, surface) {
 
 /**
  * Fetch the manifest under `baseUrl` and every file it names. Returns each
- * surface's module source, the lens-water source the present pass includes
- * and math.wgsl for the reprojection pass:
- * `{ modules: { ocean: "...", city: "..." }, lens: "...", math: "..." }`.
+ * surface's module source, the lens-water source the present pass includes,
+ * math.wgsl for the reprojection pass and fieldbricks.wgsl for the flyers:
+ * `{ modules: { ocean: "...", city: "..." }, lens: "...", math: "...",
+ * fieldBricks: "..." }`.
  *
  * A deployed manifest carries a `root`: tools/stage_deploy.py stages the
  * files under a folder named by a hash of all of them. The manifest itself
@@ -62,8 +66,10 @@ export async function loadShaders(baseUrl) {
   const surfaces = Object.keys(manifest.surfaces);
   const names = [...new Set(surfaces.flatMap((s) => shaderFiles(manifest, s))),
                  manifest.lens];
-  if (!names.includes(MATH_FILE)) {
-    throw new Error(`the shader manifest does not list ${MATH_FILE}.`);
+  for (const file of [MATH_FILE, FIELD_BRICKS_FILE]) {
+    if (!names.includes(file)) {
+      throw new Error(`the shader manifest does not list ${file}.`);
+    }
   }
   const bodies = await Promise.all(names.map((n) => get(root + n)));
   const texts = Object.fromEntries(names.map((n, i) => [n, bodies[i]]));
@@ -72,6 +78,7 @@ export async function loadShaders(baseUrl) {
       surfaces.map((s) => [s, assembleShader(manifest, texts, s)])),
     lens: texts[manifest.lens],
     math: texts[MATH_FILE],
+    fieldBricks: texts[FIELD_BRICKS_FILE],
   };
 }
 

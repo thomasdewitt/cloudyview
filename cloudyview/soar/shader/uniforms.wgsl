@@ -194,11 +194,25 @@ struct Uniforms {
     light_cache_flag: f32,
     filter_footprint: f32,
     bake_slice: f32,
+    // Row 21. The outer field's size in voxels, (nx, ny, nz), as floats,
+    // and field_bricks: 1.0 when the field is stored as its bricks that
+    // hold cloud (binding 1 is then their atlas and binding 11 says where
+    // each is; fieldbricks.wgsl), 0.0 when binding 1 holds
+    // every voxel. The host that holds the field's textures writes the row.
+    // The shader reads the field's size here and never from binding 1.
+    // field_bricks is read at every sample and is not a compile-time
+    // switch: the choice is the field's, made when it is loaded, and a
+    // switch would double the modules a host compiles.
+    field_dims: vec3<f32>,
+    field_bricks: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // The outer level's extinction field (m^-1). r32float or filterable r16float;
-// either reads as texture_3d<f32>, and both levels share one format.
+// either reads as texture_3d<f32>, and both levels share one format. With
+// u.field_bricks it is the atlas of the field's bricks (fieldbricks.wgsl
+// says how they lie in it), and its size is the atlas's: the field's is
+// u.field_dims.
 @group(0) @binding(1) var vol: texture_3d<f32>;
 // Trilinear, clamp-to-edge on all three axes.
 @group(0) @binding(2) var vol_samp: sampler;
@@ -219,10 +233,10 @@ struct Uniforms {
 // overhead. Always bound: a 1x1x1 zero texture while there is no finished
 // bake.
 @group(0) @binding(7) var light_tau: texture_3d<f32>;
-// The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), per
-// voxel of the outer level, in the texel layout of `vol`. Always bound: a
-// 1x1x1 zero texture when the field has no ice variable. Read only in
-// ice-detection mode (u.ice_mode).
+// The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), one
+// value per block of the outer level's voxels, laid out as a field is (z
+// fastest); ice.wgsl ice_fraction_at reads it. Always bound: a 1x1x1 zero
+// texture when the field has no ice variable.
 @group(0) @binding(8) var ice_frac: texture_3d<f32>;
 // The heights of the levels, where they are uneven: the outer level's
 // height table and the nest's (cloudyview/levels.py height_table says what
@@ -231,6 +245,10 @@ struct Uniforms {
 // UNEVEN_LEVELS.
 @group(0) @binding(9) var level_z: texture_2d<f32>;
 @group(0) @binding(10) var nest_level_z: texture_2d<f32>;
+// With u.field_bricks, where each brick of the outer field is in the atlas
+// (binding 1), as fieldbricks.wgsl reads it. Always bound: a 1x1x1 texture,
+// never read, without u.field_bricks.
+@group(0) @binding(11) var field_brick_index: texture_3d<u32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;

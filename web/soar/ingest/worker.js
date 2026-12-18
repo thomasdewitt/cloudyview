@@ -26,6 +26,10 @@ import {
 import { SIGMA_ICE_PREFACTOR } from "../constants.js";
 import { IceBlockSums, iceShareShape } from "../iceshare.js";
 import {
+  BRICK_SIDE, atlasLayers, brickIndex, occupancy, storeAsBricks,
+} from "../fieldbricks.js";
+import { stagedPlanes } from "./stagedplanes.js";
+import {
   pluginsNeeded, installPlugins, assertFiltersSupported,
 } from "./filters.js";
 import { makeHalfWriter } from "../half.js";
@@ -355,6 +359,11 @@ async function open({ file, choice = null }) {
  * padding. queue.writeTexture has no such rule, and the per-voxel work is a
  * multiply-add against a precomputed rho_air(z) — no exp per voxel.
  *
+ * `brickTextureLimit` is the device's maxTextureDimension3D, for a level that
+ * may be stored as its bricks that hold cloud: it is, where the rule of
+ * fieldbricks.js says so of the field as cropped, and the slabs are then the
+ * layers of the bricks' atlas. Null for a level always stored whole.
+ *
  * `iceOnly` runs the same read for the ice-fraction volume alone (the
  * ice-detection mode, loaded on demand rather than with the field): the
  * ice's share per 2 x 2 x 2 block of the field's voxels (iceshare.js), and
@@ -365,7 +374,8 @@ async function open({ file, choice = null }) {
  * disagree: the band the share is posted into is the extinction's.
  */
 async function extinction({ group, units, label, slabBudget, choice = null,
-                            iceFrom = null, iceOnly = false, iceCrop = null }) {
+                            iceFrom = null, brickTextureLimit = null,
+                            iceOnly = false, iceCrop = null }) {
   const description = describeGroup(root, group, choice);
   // The loader asks this question before any read; reaching here without an
   // answer is a bug in the asking, and reading anyway would place the field
@@ -762,6 +772,18 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     ? Math.max(1, Math.floor(ICE_PART_BYTES / (iceShape[1] * iceShape[2])))
     : 0;
 
+  // How the cropped field is stored: whole, or as its bricks that hold cloud.
+  const shape = [nx, ny, zCount];
+  let plane = null, held = null, packing = null, atlasSlabs = 0;
+  if (!iceOnly && brickTextureLimit !== null) {
+    plane = stagedPlanes(staged, shape, zLo);
+    held = occupancy(shape, plane);
+    if (storeAsBricks(held.share)) {
+      packing = brickIndex(held.used, held.count, brickTextureLimit);
+      atlasSlabs = Math.ceil(held.count / (packing.atlas[1] * packing.atlas[2]));
+    }
+  }
+
   // Coordinates follow the crop; everything downstream derives the domain box
   // from them, so this is what actually moves bmin.z/bmax.z onto the cloud.
   const zCoords = Array.from(coords.z.slice(zLo, zHi + 1));
@@ -769,18 +791,38 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     (n, s) => n + (s.z0 + s.local.z > zLo && s.z0 <= zHi ? 1 : 0), 0);
   post({
     type: "volume", label,
-    shape: [nx, ny, zCount],
+    shape,
+    // { atlas, index } for createFieldStore, or null: stored whole.
+    bricks: packing,
+    bricksUsed: packing ? held.count : null,
     zCrop: [zLo, zHi],
     zCropped: cropped,
     coords: { x: Array.from(coords.x), y: Array.from(coords.y), z: zCoords },
     // Only the slabs that survive the crop are sent, so this is the count the
     // receiver checks against — not the tile count of the read.
-    slabs: iceOnly ? 0 : keptSlabs,
+    slabs: iceOnly ? 0 : packing ? atlasSlabs : keptSlabs,
     // The ice pass's share, per block, in parts of a few x planes tagged
     // field: "ice"; the receiver allocates its texture at iceShape.
     iceSlabs: iceOnly ? Math.ceil(iceShape[0] / icePlanes) : 0,
     iceShape,
   });
+
+  // The atlas, a layer of bricks at a time. The tiles are all held until the
+  // last layer: the bricks at the far edges store the voxels of the near ones.
+  if (packing) {
+    const [, ay, az] = packing.atlas.map((n) => n * BRICK_SIDE);
+    let done = 0;
+    for (const { x, data } of atlasLayers(shape, plane, held.used, packing.atlas)) {
+      const bytes = data.byteLength;       // read before the transfer, as below
+      await spendCredit(bytes);
+      post({
+        type: "slab", label, field: "sigma",
+        origin: [0, 0, x * BRICK_SIDE], size: [az, ay, BRICK_SIDE],
+        done: (++done) / atlasSlabs, bytes, data,
+      }, [data.buffer]);
+    }
+    staged.length = 0;
+  }
 
   // z is the fastest axis, so a z sub-range is a stride-copy of runs.
   const trimZ = (bytes, slab, lo, depth) => {

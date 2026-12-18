@@ -653,6 +653,10 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     (("periodic", None, True), "tiling"),
     # A demo without the key tiles, as the app reads it.
     (("periodic", None, "absent"), "tiling"),
+    # A demo stored as bricks, whose field is the atlas's file: right, and a
+    # lighting made when the demo was one volume.
+    (("bricks", "file", "volume.bin.gz"), None),
+    (("bricks", "file", "bricks.bin.gz"), "volume file"),
 ])
 def test_a_light_names_its_demo(tmp_path, change, why):
     """requireDemo: the field and the demo's files, sizes and CRC-32s."""
@@ -672,6 +676,12 @@ def test_a_light_names_its_demo(tmp_path, change, why):
         key, field, value = change
         if key == "trailer":
             trailers["volume"]["crc32"] += value
+        elif key == "bricks":
+            volume = meta["volume"]
+            volume["bricks"] = {
+                k: volume.pop(k)
+                for k in ("file", "bytes", "bytes_uncompressed")}
+            volume["bricks"][field] = value
         elif key == "periodic" and value == "absent":
             del meta["periodic"]
         elif key == "periodic":

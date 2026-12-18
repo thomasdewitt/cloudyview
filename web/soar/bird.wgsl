@@ -57,11 +57,17 @@ struct BirdUniforms {
     // scene's tone map is per-frame state now, so the bird's copy takes the
     // same values or it reads as a sticker with its own camera.
     display: vec4<f32>,
+    // The cloud field as the renderer's uniform block has it (uniforms.wgsl
+    // row 21): xyz = its size in voxels, w = 1 when it is stored as bricks.
+    field: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> bu: BirdUniforms;
 @group(0) @binding(1) var vol: texture_3d<f32>;
 @group(0) @binding(2) var vol_samp: sampler;
+// The bricks' index, read by field_bricks_at: shader/fieldbricks.wgsl, which
+// flyer.js flyerShader joins to this file.
+@group(0) @binding(3) var field_brick_index: texture_3d<u32>;
 
 const PART_ARM: f32 = 1.0;
 const PART_PRIMARY: f32 = 2.0;
@@ -105,10 +111,16 @@ fn ray_box(origin: vec3<f32>, inv_dir: vec3<f32>) -> vec2<f32> {
 
 // The field's box maps onto the texture's [0, 1]: voxel i's centre is at
 // (i + 0.5) / N, as in the renderer's sample_level (shader/volume.wgsl). The
-// texture's axes are (z, y, x).
+// texture's axes are (z, y, x). A field stored as bricks is read at the same
+// place, held to the outermost voxel centres as the clamp sampler holds it.
 fn sample_sigma(p: vec3<f32>) -> f32 {
     let g = clamp((p - bu.bmin.xyz) / (bu.bmax.xyz - bu.bmin.xyz),
                   vec3<f32>(0.0), vec3<f32>(1.0));
+    if (bu.field.w > 0.5) {
+        let dims = bu.field.xyz;
+        return field_bricks_at(clamp(g * dims - 0.5, vec3<f32>(0.0),
+                                     dims - 1.0));
+    }
     return textureSampleLevel(vol, vol_samp, vec3<f32>(g.z, g.y, g.x), 0.0).r;
 }
 

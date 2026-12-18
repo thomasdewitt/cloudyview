@@ -35,7 +35,6 @@ GPU the window server draws with.
 """
 
 import argparse
-import gzip
 import json
 import subprocess
 import sys
@@ -50,6 +49,7 @@ sys.path.insert(0, str(REPO / "tests"))
 sys.path.insert(0, str(REPO / "tools"))
 
 from conftest import build_soar_level                         # noqa: E402
+from cloudyview.soar import demovolume                         # noqa: E402
 from cloudyview.soar.renderer import SoarRenderer, step_voxel # noqa: E402
 from cloudyview.soar.surfaces import (surface_cell_m,         # noqa: E402
                                       surface_clock_period_s,
@@ -88,16 +88,12 @@ def flight_presets() -> dict:
 
 
 def level_from_demo(demo_dir: Path) -> NestedLevel:
-    """The field of a baked demo (meta.json + volume.bin.gz): the bytes the
-    browser is served."""
+    """The field of a baked demo (meta.json and the field's files, whole or
+    as bricks): the half floats the browser is served."""
     meta = json.loads((demo_dir / "meta.json").read_text())
     vol = meta["volume"]
-    if vol["format"] != "r16float":
-        raise SystemExit(f"unsupported demo volume format {vol['format']!r}")
-    raw = gzip.decompress((demo_dir / vol["file"]).read_bytes())
-    nx, ny, nz = vol["shape_xyz"]
     # C-order (nx, ny, nz), z fastest: the layout upload_volume takes.
-    sigma = np.frombuffer(raw, dtype=np.float16).reshape(nx, ny, nz)
+    sigma = demovolume.read(demo_dir, vol)
     z = vol.get("z_levels")
     return NestedLevel(sigma=sigma,
                        bmin=np.asarray(vol["bmin"], dtype=np.float64),

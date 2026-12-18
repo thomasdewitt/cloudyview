@@ -903,7 +903,9 @@ async function refreshFlyPair() {
   // halves can be late (the meta comes with the rail, the limits with the
   // adapter probe) and neither is on the path to a first paint.
   await railSettled;
-  const shape = metaById.get(more.id)?.volume?.shape_xyz;
+  // What goes on the card: the field, or its bricks' atlas (fieldbricks.js).
+  const volume = metaById.get(more.id)?.volume;
+  const shape = volume?.bricks?.atlas_shape_xyz ?? volume?.shape_xyz;
   // No meta means no claim. fetchNumbers already logged it, and a case whose
   // meta is unreadable fails loudly in the loader — the same choice the rail
   // makes for a row with no numbers.

@@ -397,12 +397,12 @@ fn lm_step_at(p: vec3<f32>, camera: bool) -> f32 {
 // The view ray keeps lm_step_at: there what occludes what is exact, and
 // this step moves its optical depth by more than lm_step_at's own error.
 fn lm_step_along(p: vec3<f32>, d: vec3<f32>) -> f32 {
-    let voxel = (u.bmax - u.bmin) / level_data_dims(vol);
+    let voxel = (u.bmax - u.bmin) / u.field_dims;
     var side = min(min(voxel.x, voxel.y), voxel.z);
     var tall = voxel.z;
     if (UNEVEN_LEVELS) {
         side = min(voxel.x, voxel.y);
-        tall = table_spacing(level_z, textureDimensions(vol, 0).x,
+        tall = table_spacing(level_z, u32(u.field_dims.z),
                              level_coord_z(wrap_to_domain(p).z).x);
     }
     let a = max(abs(d), vec3<f32>(1e-9));
@@ -464,7 +464,7 @@ fn lm_tau_sun(p: vec3<f32>) -> f32 {
 // lm.cell_voxels / lm.tau_per_cell voxels a side, rounded up.
 fn lm_tau_dims() -> vec3<u32> {
     let k = lm.cell_voxels / lm.tau_per_cell;
-    return (textureDimensions(vol, 0) + vec3<u32>(k - 1u)) / k;
+    return (vec3<u32>(u.field_dims.zyx) + vec3<u32>(k - 1u)) / k;
 }
 
 // The grid of the optical depth toward the sun: two texels along z per

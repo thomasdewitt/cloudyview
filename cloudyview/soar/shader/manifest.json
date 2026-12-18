@@ -3,6 +3,7 @@
   "core": [
     "uniforms.wgsl",
     "math.wgsl",
+    "fieldbricks.wgsl",
     "volume.wgsl",
     "clouds.wgsl",
     "sky.wgsl",

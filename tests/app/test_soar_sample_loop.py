@@ -110,6 +110,7 @@ _JS = textwrap.dedent("""
         dtView: r.dtView, dtLight: r.dtLight, periodic: false,
         oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
         oceanFifDx: 1, oceanTileExtent: 1, oceanEnabled: false, oceanMaxLod: 0,
+        fieldRow: [10, 10, 10, 0],
       });
       r._encodeBlit = (enc, src, view, fmt, exact) => {
         log.push({ blit: src.label });

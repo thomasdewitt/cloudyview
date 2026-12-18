@@ -12,8 +12,9 @@
 // actually differ. A subclass supplies:
 //
 //   MESH        {data, vertexCount, stride, attributes} from its mesh module
-//   SHADER_URL  its own .wgsl, which must declare the SAME uniform block
 //   LABEL       for buffer/pipeline labels and error messages
+//   its own .wgsl (bird.wgsl, dart.wgsl), given to init() as flyerShader's
+//               text, which must declare the SAME uniform block
 //   _frame()    -> [right, forward, up], the local->world rotation columns
 //   _species(u) writes the slots whose meaning is the subclass's own:
 //               bmin.w and the whole of `anim`. See the two shaders.
@@ -45,8 +46,8 @@
 //
 // --- Public API -----------------------------------------------------------
 //
-//   const flyer = new Bird(device, { volumeView, sampler, bmin, bmax });
-//   await flyer.init(targetFormat[, shaderSource]);
+//   const flyer = new Bird(device, { store, sampler, bmin, bmax });
+//   await flyer.init(targetFormat, flyerShader(birdWgsl, fieldBricksWgsl));
 //   flyer.update(dtSeconds, camera);
 //   flyer.writeUniforms(camera, [outW, outH], { sunAzimuth, ... });
 //   flyer.encodePass(commandEncoder, targetView, targetFormat, [outW, outH]);
@@ -71,7 +72,7 @@ import { directionFromAzimuthElevation, mod360,
          spectralLightingColors } from "./spectral.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 
-export const UNIFORM_NBYTES = 3 * 64 + 8 * 16;   // 3 mat4 + 8 vec4
+export const UNIFORM_NBYTES = 3 * 64 + 9 * 16;   // 3 mat4 + 9 vec4
 export const DEG = Math.PI / 180.0;
 
 const NEAR = 0.5, FAR = 400.0;
@@ -197,39 +198,48 @@ export function attitudeFrame(headingDeg, pitchDeg, bankDeg) {
   ];
 }
 
+/** A flyer's module: its own .wgsl, and shader/fieldbricks.wgsl (shader.js
+ *  loadShaders' fieldBricks), which reads the cloud field where it is
+ *  stored as bricks. */
+export function flyerShader(source, fieldBricks) {
+  if (typeof source !== "string" || typeof fieldBricks !== "string") {
+    throw new Error("a flyer's shader needs its own text and fieldbricks.wgsl's.");
+  }
+  return `${source}\n${fieldBricks}`;
+}
+
 /**
  * GPU resources and the shared half of a flyer's state.
  *
- * Shares the scene's resident sigma texture and sampler with the raymarcher
+ * Shares the scene's resident cloud field and sampler with the raymarcher
  * and draws as a second, tiny raster pass: own depth buffer for
  * self-occlusion, alpha-blended over the finished volume frame.
  */
 export class Flyer {
   /**
-   * `volumeView` and `sampler` are the raymarcher's own (Scene.volumeView,
-   * Renderer.volSampler); `bmin`/`bmax` are the outer domain AABB in metres,
+   * `store` and `sampler` are the raymarcher's own (Scene.store, a
+   * fieldbricks.js FieldStore, and Renderer.volSampler); `bmin`/`bmax` are the outer domain AABB in metres,
    * which is what the shader's occlusion march clips against. The nest, if
    * any, is deliberately not consulted — this is an attenuation estimate, not
    * the picture.
    *
-   * `spec` is the subclass's own {mesh, shaderUrl, label, distance, drop}.
+   * `spec` is the subclass's own {mesh, label, distance, drop}.
    */
-  constructor(device, { volumeView, sampler, bmin, bmax }, spec) {
+  constructor(device, { store, sampler, bmin, bmax }, spec) {
     const label = spec.label;
     if (!device) throw new Error(`${label} needs a GPUDevice.`);
-    if (!volumeView || !sampler) {
+    if (!store || !sampler) {
       throw new Error(
-        `${label} needs the raymarcher's volume view and sampler: its ` +
+        `${label} needs the raymarcher's cloud field and sampler: its ` +
         "fragment stage attenuates by the same extinction field.");
     }
     this.device = device;
-    this.volumeView = volumeView;
+    this.store = store;
     this.sampler = sampler;
     this.bmin = [...bmin];
     this.bmax = [...bmax];
 
     this.label = label;
-    this.shaderUrl = spec.shaderUrl;
     this.distance = spec.distance;
     this.drop = spec.drop;
 
@@ -266,6 +276,8 @@ export class Flyer {
           texture: { sampleType: "float", viewDimension: "3d" } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "filtering" } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "uint", viewDimension: "3d" } },
       ],
     });
     this._pipelineLayout = device.createPipelineLayout({
@@ -301,8 +313,9 @@ export class Flyer {
       entries: [
         { binding: 0, resource: { buffer: this._ubuf, offset: 0,
                                   size: UNIFORM_NBYTES } },
-        { binding: 1, resource: this.volumeView },
+        { binding: 1, resource: this.store.view },
         { binding: 2, resource: this.sampler },
+        { binding: 3, resource: this.store.indexView },
       ],
     });
   }
@@ -312,23 +325,17 @@ export class Flyer {
   // ------------------------------------------------------------------
 
   /**
-   * Compile the shader and build the pipeline for `targetFormat`, asking up
-   * front for both failures WebGPU otherwise reports asynchronously. Pass
-   * `shaderSource` to skip the fetch (a bundled build, or a test).
+   * Compile the shader (flyerShader's text) and build the pipeline for
+   * `targetFormat`, asking up front for both failures WebGPU otherwise
+   * reports asynchronously.
    */
-  async init(targetFormat, shaderSource = null) {
+  async init(targetFormat, source) {
     if (typeof targetFormat !== "string") {
       throw new Error(
         `${this.label}.init needs a target texture format; got ${targetFormat}.`);
     }
-    let source = shaderSource;
-    if (source === null) {
-      const response = await fetch(this.shaderUrl);
-      if (!response.ok) {
-        throw new Error(
-          `Could not fetch ${this.shaderUrl} (HTTP ${response.status}).`);
-      }
-      source = await response.text();
+    if (typeof source !== "string") {
+      throw new Error(`${this.label}.init needs its shader's text.`);
     }
     this._shader = this.device.createShaderModule(
       { label: this.label, code: source });
@@ -563,6 +570,7 @@ export class Flyer {
     u[70] = light.ambient[2];
     u[71] = sheenGain ?? this.constructor.SHEEN_GAIN;
     u[76] = toneMapWhitePoint; u[77] = contrast; u[78] = 0.0; u[79] = 0.0;
+    u.set(this.store.uniformRow, 80);
     // u[59] (bmin.w) and u[72..75] (anim) are the subclass's.
     this._species(u);
     this.device.queue.writeBuffer(this._ubuf, 0, u);

@@ -9,10 +9,10 @@
 
 "use strict";
 
-import {
-  Scene, createVolumeTexture, writeVolumeSlab, createNestDummy,
-  UPLOAD_DRAIN_BYTES,
-} from "../scene.js";
+import { Scene, createNestDummy } from "../scene.js";
+import { createFieldStore } from "../fieldstore.js";
+import { createVolumeTexture, writeVolumeSlab, UPLOAD_DRAIN_BYTES }
+  from "../volumetexture.js";
 import { volumeAABB, domainExtent, nestablePairs } from "../field.js";
 import { SPEC_FLOOR_TEXTURE_3D, retireAfterSubmittedWork } from "../gpu.js";
 import { T } from "./strings.js";
@@ -81,12 +81,17 @@ class WorkerLink {
  * Upload one level's extinction field, slab by slab as the worker produces
  * it, so the JS heap never holds the whole volume.
  *
+ * `nest`: the level is a nest, whose field is always one texture of every
+ * voxel (state.texture). Otherwise the worker says how the field is stored
+ * and it arrives in a FieldStore (state.store; state.texture is its texture).
+ *
  * `iceOnly` is the deferred ice-fraction pass (loadIceVolume): the same
  * stream carrying only slabs tagged field:"ice", so no extinction texture is
  * allocated and no minimap arrives.
  */
-function levelReceiver(device, label, onProgress, ack, { iceOnly = false } = {}) {
-  const state = { texture: null, dims: null, geometry: null,
+function levelReceiver(device, label, onProgress, ack,
+                       { nest = false, iceOnly = false } = {}) {
+  const state = { store: null, texture: null, dims: null, geometry: null,
                   volume: null, tiles: 0, slabsDone: 0, error: null,
                   queuedBytes: 0,
                   iceTexture: null, iceSlabs: 0, iceSlabsDone: 0 };
@@ -156,9 +161,13 @@ function levelReceiver(device, label, onProgress, ack, { iceOnly = false } = {})
       state.volume = message;
       state.slabs = message.slabs;
       state.dims = message.shape.slice();
-      if (!iceOnly) {
+      if (nest) {
         state.texture = await createVolumeTexture(
           device, state.dims, `the field in ${label}`);
+      } else if (!iceOnly) {
+        state.store = await createFieldStore(
+          device, state.dims, message.bricks, `the field in ${label}`);
+        state.texture = state.store.texture;
       }
       // Ice-detection mode: the ice's share, one value per 2 x 2 x 2 voxels
       // of the field (iceshare.js), a sixteenth of the field's bytes. r8unorm
@@ -185,7 +194,7 @@ function levelReceiver(device, label, onProgress, ack, { iceOnly = false } = {})
       state.queuedBytes += message.data.byteLength;
 
       // Bound the staging memory a multi-gigabyte field can pile up — see
-      // UPLOAD_DRAIN_BYTES in scene.js, which the demo path's whole-field
+      // UPLOAD_DRAIN_BYTES in volumetexture.js, which the demo path's whole-field
       // upload chunks by as well.
       if (state.queuedBytes >= UPLOAD_DRAIN_BYTES) {
         state.queuedBytes = 0;
@@ -599,7 +608,7 @@ export async function loadFileScene(
           `part ${n} of ${of}` +
           (level.shape ? ` (${level.shape.join(" x ")} cells)` : ""),
           0.05 + share * (index + (phase === "read" ? done : 1 + done) / 2)),
-        (bytes) => link.notify("ack", { bytes }));
+        (bytes) => link.notify("ack", { bytes }), { nest: index > 0 });
       receivers.set(label, receiver);
       progress(`Reading ${label}…`, 0.05 + share * index);
       // Whichever comes first: the worker finishing, or the upload failing.
@@ -617,6 +626,10 @@ export async function loadFileScene(
           // (see above), so `index` is 0 whenever it is set; the guard is
           // there so that a later nested case cannot pick it up by accident.
           iceFrom: index === 0 ? iceFrom : null,
+          // The outer level may be stored as its bricks that hold cloud
+          // (fieldbricks.js storeAsBricks); a nest never is.
+          brickTextureLimit: index === 0
+            ? device.limits.maxTextureDimension3D : null,
         }),
         receiver.failed,
       ]);
@@ -652,6 +665,13 @@ export async function loadFileScene(
           "vertical held no cloud). The domain box and the march follow the " +
           "crop; the ocean stays at z = 0.");
       }
+      if (crop.bricks) {
+        const { index: bricks } = crop.bricks;
+        console.info(
+          `cloudyview: '${label}' stored as its bricks that hold cloud: ` +
+          `${crop.bricksUsed} of ${bricks.length}, ` +
+          `${(receiver.state.store.bytes / 2 ** 20).toFixed(0)} MB on the card.`);
+      }
       if (!receiver.state.albedo) {
         throw new Error(`The overhead map for '${label}' never arrived.`);
       }
@@ -674,8 +694,7 @@ export async function loadFileScene(
       outer.receiver.state.volume.coords.z);
 
     const scene = new Scene(device, {
-      volumeTexture: outer.receiver.state.texture,
-      volumeView: outer.receiver.state.texture.createView(),
+      store: outer.receiver.state.store,
       shape: outerShape,
       bmin, bmax,
       // Each level at its own height (levels.js): the cropped coordinates,
@@ -793,7 +812,8 @@ export async function loadFileScene(
     for (const receiver of receivers.values()) {
       await receiver.settled().catch(() => {});
       retireAfterSubmittedWork(
-        device, receiver.state.texture, receiver.state.iceTexture);
+        device, receiver.state.store ?? receiver.state.texture,
+        receiver.state.iceTexture);
     }
     retireAfterSubmittedWork(device, nestDummy);
     throw err;

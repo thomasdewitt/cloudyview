@@ -7,10 +7,11 @@
 //       --input cases.json --output films.json
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
-// sigma, ice, zLevels, brick, sea, state, view, peakShare, trace } ] }, with
-// sigma the field's halves and ice its eight-bit fraction (or null), both
-// base64 in (x, y, z) order, z fastest (the texture's (nz, ny, nx)), and
-// phase.data the package's rows, base64. `trace` is trace()'s options but
+// sigma, ice, bricks, zLevels, brick, sea, state, view, peakShare, trace } ] },
+// with sigma the field's halves and ice its eight-bit fraction (or null), both
+// base64 in (x, y, z) order, z fastest (the texture's (nz, ny, nx)), bricks
+// whether the field is stored as its bricks (true or false; null for
+// web/soar/fieldbricks.js's rule), and phase.data the package's rows, base64. `trace` is trace()'s options but
 // for state and view; a hazeShare in it is { data: base64 halves, shape }.
 // films.json: { adapter, results: { label: { film, uniforms, params, ... } } }.
 //
@@ -37,6 +38,7 @@ async (input) => {
     return btoa(s);
   };
   const PT = await import("/soar/pathtracer.js");
+  const FS = await import("/soar/fieldstore.js");
   const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
   const { loadOceanTile } = await import("/soar/scene.js");
   const K = await import("/soar/constants.js");
@@ -51,12 +53,9 @@ async (input) => {
   for (const c of input.cases) {
     const tracer = await PT.PathTracer.create(
       device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels });
-    const [nx, ny, nz] = c.shape;
-    const vol = device.createTexture({
-      size: [nz, ny, nx], dimension: "3d", format: "r16float",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-    device.queue.writeTexture({ texture: vol }, b64(c.sigma),
-                              { bytesPerRow: nz * 2, rowsPerImage: ny }, [nz, ny, nx]);
+    const store = await FS.storeField(
+      device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
+      { bricks: c.bricks });
     let iceView = null;
     if (c.ice) {
       // Per block or per voxel (cloudyview/ice_share.py): its own shape.
@@ -68,8 +67,7 @@ async (input) => {
                                 { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
       iceView = ice.createView();
     }
-    tracer.setField({ volumeView: vol.createView(), shape: c.shape,
-                      zLevels: c.zLevels, iceView, brick: c.brick });
+    tracer.setField({ store, zLevels: c.zLevels, iceView, brick: c.brick });
     if (c.sea) {
       ocean ??= await loadOceanTile(device, new URL("/soar/ocean", location.href).href,
                                     null, { schema: K.SURFACE_TILE_SCHEMAS.ocean });
@@ -143,7 +141,7 @@ async (input) => {
                   rising: progress.every((v, i) => i === 0 || v >= progress[i - 1]) },
     };
     tracer.destroy();
-    vol.destroy();
+    store.destroy();
   }
   return { results: out, errors };
 }`;
