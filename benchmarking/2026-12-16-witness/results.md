@@ -584,3 +584,149 @@ the deck all clear already): opening floor 0.859 and 0.858.
 tracer marched with the grid and 0.859 with the profile alone, so neither
 J nor the grid's columns move it. Its cause is elsewhere; the sea's own
 reflection of the low sky under the deck is next to look at.
+
+## Where the light goes wrong: the split, the light at points, the first moment (2026-12-17)
+
+What remains of TWP-ICE's dark air once its walls are out (tiled in both
+renderers, `--tile`), and DYCOMS's dark opening sea, taken apart in both
+renderers alike. The switches were scratch and are not kept: they multiply
+terms inside the shared WGSL's shipped paths. A tracer limit on the order
+of scattering (which also ends a path at the sea), and a filter on the kind
+of the camera path's first event (air, cloud, sea); in the march the same
+kinds, and the first scattering alone (no J, no even light, no sea body, no
+ray on from the sea; past the sea everything is the sea's). One bake per
+case, marched per part; the march's parts add up to its whole exactly. The
+kinds are the same thing in both renderers only where the camera's leg
+crosses no cloud (clear sky, the floor): through cloud the march lights the
+air behind it through the similarity-scaled transmittance and calls that
+air, where the tracer's path has scattered in the cloud first, and the
+march's first scattering in cloud carries the peak along the camera's leg,
+which the tracer counts as a second. 480 wide, the sea at 5 m/s, 2^27
+photons, the tracer at 2048 spp; luminance sums, witness over the tracer.
+
+**TWP-ICE, tiled.** The sun's first scattering is 0.02 to 0.2 % of the
+light in every kind of pixel, in both renderers: the anvil (0.93 to 1.00
+cloud cover from 10 to 14 km) shades the whole period, so the stored
+shadow cannot be the cause. What is low is the light last scattered by
+the air: under view clear sky 0.845, opening view's floor (the air before
+the sea) 0.864, under view thin 0.88. Last scattered by cloud: under view
+0.94, opening view 0.995. With a black floor (no sea in either renderer
+or the bake), under view clear sky 0.852, all 0.900: not the sea. Thin
+cloud's own part is 0.17 to 0.33 of the tracer's, the labelling above,
+and 5 to 9 % of thin pixels.
+
+**The light at points** (`cube_points.py`, `scatter_points.py`,
+`lobe_bins.py`, `sym_points.py`). The tracer's radiance arriving
+at a point, as six cube faces of 48^2 at 4096 spp, against the bake there.
+At grid cells' centres in clear air (a column clear to 6 km at 125 and
+875 m, a cell beside a tower at 875 m, a clear cell at 5 km) the grid's
+flux is the tracer's scalar flux to 1.5 % (1.015, 1.010, 1.002, 0.997); the
+profile alone would give 0.67 to 0.88. Along the under view's rays (3
+degrees up, square to the sun, 1, 3, 10 and 20 km out, 52 to 1047 m up):
+grid flux 1.016, 1.017, 0.984, 1.005; the light the molecules scatter
+toward the camera 0.980, 0.986, 0.990, 0.985; the haze's 0.683, 0.717,
+0.888, 0.855. The haze's lobe is forward (g 0.7), so what it scatters
+toward the camera is the light already travelling that way. The bake's J
+holds the light by direction folded about the sun's vertical plane
+(azimuth 0 to pi), and at these points the light is not symmetric about
+it: the haze's light toward the camera against toward its mirror across
+the plane, 0.0423 / 0.0232 at 1 km, 0.0467 / 0.0248 at 3 km, 0.0558 /
+0.0384 at 10 km, 0.0616 / 0.0521 at 20 km. The fold's mean at 1 km,
+0.0328, is what the tracer's own radiance gives put in the bake's bins
+(0.0327, 0.77 of exact); finer bins (48 in the vertical cosine, 32 in
+azimuth) give the same, so the bins' resolution is not it. The rest, 0.88
+to 1.05, is the period's shape against the point's. Over the domain, 16
+points of clear air 100 m up: toward over mirror 0.50 to 1.69, geometric
+mean 1.017, sd 0.30; with the field's cloud removed, 0.984 (sd 0.001, the
+faces' pixels across the lobe). The field is symmetric on average and
+strongly not at a point: which side a point's light comes from is set by
+the towers about it, and the grid's columns carry its amount but not its
+direction. This qualifies "Not the shape of J" in the section before: the
+period's shape is right on average over the field and not at a point.
+Whether the under view's points are chance or a selection (a clear line
+of sight brighter along itself than the average direction) is not yet
+tested.
+
+**DYCOMS's opening sea.** Its floor (0.859) is 95 % the sea's own light
+after the sunlit facets, 0.851 of the tracer's; the air before it is 0.97.
+With the water's body black in both renderers and the bake, 0.857: what is
+missing is what the facets reflect. The opening view stands under the
+deck, 12 m up, looking toward the sun's azimuth (232 against 211), and
+sees the sea 1 to 17 degrees down: the deck's base mirrored toward the
+sun. Seen directly from below (the table's first column, below), the base
+is 0.74 to 0.85 of the tracer toward the sun, 0.96 to 1.08 square to it
+and 1.08 to 1.23 away; the profile alone is within 0.01 of these, so it is
+the cloud's light, not the air's. The light below the deck runs along the
+sun's beam and downward (the net flux tallied in the bake, below: F over
+the scalar flux -0.45 vertically and +0.29 along the beam at the base,
+its size 0.23 to 0.48 over the cloud's cells, 5 to 95 %), and the march's
+even light is isotropic in a cell.
+
+**The first moment, a trial** (scratch, not kept: it changes what a cell
+stores). The bake tallied each cell's net flux F (a vector, luminance,
+floats); the march's even term became (Phi + 3 g' F.w) / (4 pi), w the
+light's direction toward the camera, with the light the march counts as
+the sun's beam (the peak, E (exp(-c tau) - exp(-tau))) taken out of F as
+it is out of Phi. Three forms: g' = g / (1 + g) (delta-Eddington's, which
+goes with a forward share f = g^2) on the present k = sigma (1 - omega g);
+g' = g on the same k, as a bound; and the consistent one, f = g^2 in the
+view's k = sigma (1 - omega g^2) and the even weight, with g' = g / (1 +
+g). With f = g, as now, the scaled scattering is isotropic (g' = (g - f)
+/ (1 - f) = 0), so the first two count part of the asymmetry twice. The
+form with f = g^2 is one expression in `lightmarch.wgsl`; the bake, the
+stored sun depth and the camera leg's peak are untouched, and the even
+terms evaluated fall 15 to 35 % (rays end sooner in the scaled cloud).
+Cloud pixels; dnDEGaREL looks at the top from 1 km over the box,
+upDEGaREL at the base from half way up to it (REL 0 toward the sun, 90
+square, 180 away):
+
+| DYCOMS | isotropic | g/(1+g) | g | f = g^2 |
+|---|---|---|---|---|
+| up10a0 | 0.759 | 0.899 | 1.020 | 0.815 |
+| up10a90 | 1.081 | 1.152 | 1.213 | 1.051 |
+| up10a180 | 1.227 | 1.090 | 0.972 | 1.031 |
+| up30a0 | 0.846 | 1.018 | 1.167 | 0.897 |
+| up30a90 | 0.961 | 1.110 | 1.239 | 1.016 |
+| up30a180 | 1.079 | 1.093 | 1.105 | 1.058 |
+| up60a0 | 0.771 | 0.990 | 1.180 | 0.933 |
+| up85a0 | 0.737 | 0.932 | 1.101 | 0.955 |
+| opening, cloud | 0.898 | 1.033 | 1.150 | 0.954 |
+| opening, floor | 0.859 | 0.986 | 1.095 | 0.896 |
+| under, cloud | 1.085 | 1.136 | 1.180 | 1.051 |
+| dn30a0 | 0.638 | 0.730 | 0.809 | 0.855 |
+| dn30a90 | 0.977 | 0.911 | 0.855 | 1.066 |
+| dn30a180 | 0.929 | 0.650 | 0.410 | 0.739 |
+| dn60a0 | 0.851 | 0.871 | 0.888 | 1.122 |
+
+| congestus | isotropic | g/(1+g) | g | f = g^2 |
+|---|---|---|---|---|
+| opening | 0.926 | 0.966 | 1.000 | 0.988 |
+| under | 1.012 | 1.060 | 1.101 | 1.016 |
+| dn30a0 | 0.797 | 0.859 | 0.913 | 0.957 |
+| dn30a180 | 0.953 | 0.844 | 0.751 | 0.865 |
+| dn60a0 | 1.061 | 0.991 | 0.930 | 1.133 |
+
+Where 3 g' F.w exceeds Phi the term would go negative and was clamped at
+zero: never with g' = g / (1 + g), on either k; with g' = g, 3.5 % of the
+even terms in DYCOMS's dn30a180, 1.1 % in congestus's, 0.08 % in dn60a0.
+F averaged to cells of 8 voxels (the ratio F / Phi over blocks of 2^3
+cells, times each cell's Phi) moves no entry by more than 0.009 from
+cells of 4, for both g/(1+g) and f = g^2: stored at 8, a vector is 31 MiB
+on Utah where 4 is 248.
+
+Below the deck the first moment does most of it: the base's spread over
+direction goes from 0.74 to 1.23 to 0.82 to 1.06 with f = g^2, and the
+opening view's sea from 0.859 to 0.896 (0.986 with g/(1+g) on the present
+k). From above it turns the error over rather than shrinking it: toward
+the sun 0.638 to 0.855, away from it 0.929 to 0.739, at 60 degrees down
+0.851 to 1.122, and congestus alike. A cosine on the even light is the
+right sign at the base and too much at the top, so it is not the form.
+The view from above is also the larger finding: as things are, a top seen
+30 degrees down is 0.64 to 0.98 of the tracer by azimuth on DYCOMS and
+0.80 to 1.06 on congestus, where the four tiled demos' opening and under
+views (the 0.90 to 1.08 quoted so far) look at no top that way. A
+reading, not tested: 30 degrees down toward a sun 30 degrees up, the light
+has turned through about 60 degrees, mostly in two or three forward
+scatterings, which f = g counts as none and gives out evenly; the first
+scattering is exact. That would make it low toward the sun from above and
+from below alike.
