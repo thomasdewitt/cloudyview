@@ -485,6 +485,10 @@ try {
     const U = await import("${server.base}/soar/uniforms.js");
     s._capturing = true;                       // the live loop stays off
     try {
+      // The tier's grid of the depth toward the sun may still be filling, on
+      // a busy card for longer than the flight so far: a draw timed then
+      // shares the card with the fill, and its end unwrites the parameters.
+      await w.gridReady;
       await d.queue.onSubmittedWorkDone();
       const size = [${W}, ${H}];
       const look = s._captureLook(${JSON.stringify(tier)});
@@ -514,13 +518,15 @@ try {
       sample.destroy();
       guide.destroy();
       ms.sort((a, b) => a - b);
-      return { median: ms[ms.length >> 1], low: ms[0], high: ms[ms.length - 1] };
+      return { median: ms[ms.length >> 1], low: ms[0], high: ms[ms.length - 1],
+               grid: w.tauDivisor };
     } finally {
       s._capturing = false;
       s._wake("witness_flight");
     }
   })()`);
-  console.log(`witness's sample at ${W}x${H}, 1 ray a pixel, ${tier}'s settings: ` +
+  console.log(`witness's sample at ${W}x${H}, 1 ray a pixel, ${tier}'s settings, ` +
+              `grid /${timing.grid}: ` +
               `median ${timing.median.toFixed(1)} ms (${timing.low.toFixed(1)}` +
               `-${timing.high.toFixed(1)} over ${SAMPLES})`);
   for (const line of said) console.log(`  ${line}`);
