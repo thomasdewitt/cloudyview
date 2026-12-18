@@ -10,7 +10,7 @@
 //
 //   node tools/pinned_still.mjs --web DIR [--cdp PORT]
 //        [--scenes city,day] [--tiers high,low,max] [--size 640x360]
-//        [--save DIR]
+//        [--save DIR] [--demos DIR]
 //
 // DIR is a checkout's web/ directory WITH soar/demos present (the symlink
 // into the site's demo store): the day scene is the TWP-ICE demo over the
@@ -24,7 +24,8 @@
 //
 // Output: one line per still, "scene/tier sha256[:16] mean-rgb camera". --save
 // DIR also writes each still there as scene-tier.png (the exact bytes the
-// hash is of), for looking at what a changed hash changed.
+// hash is of), for looking at what a changed hash changed. --demos serves
+// another directory as the demo set, in place of web/soar/demos.
 // Exit 0; 2 when it cannot run.
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -51,7 +52,7 @@ if (saveDir) mkdirSync(saveDir, { recursive: true });
 if (!webDir) {
   console.error("usage: node tools/pinned_still.mjs --web DIR [--cdp PORT] " +
                 "[--scenes city,day] [--tiers high,low,max] [--size WxH] " +
-                "[--save DIR]");
+                "[--save DIR] [--demos DIR]");
   process.exit(2);
 }
 
@@ -60,7 +61,9 @@ const SCENES = {
   day: { mode: "research", demo: "twpice" },
 };
 
-const server = await serveTree(webDir);
+const demosDir = option("--demos", null);
+const server = await serveTree(
+  webDir, demosDir ? { mounts: { "/soar/demos": demosDir } } : {});
 let tab = null;
 const done = async (code) => { await tab?.close(); server.close(); process.exit(code); };
 try {

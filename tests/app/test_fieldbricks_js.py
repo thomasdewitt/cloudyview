@@ -54,6 +54,8 @@ _JS = textwrap.dedent("""
 def _lumps(shape, seed, lumps):
     rng = np.random.default_rng(seed)
     s = np.zeros(shape, np.float16)
+    if lumps == 0:
+        return s
     for _ in range(lumps):
         c = [int(rng.integers(0, n)) for n in shape]
         box = tuple(slice(max(0, k - 4), k + 4) for k in c)
@@ -70,7 +72,9 @@ def _lumps(shape, seed, lumps):
     ((48, 33, 21), 5), ((64, 48, 17), 5), ((32, 32, 32), 5),
     # An axis shorter than a brick, sides a voxel over whole bricks, and
     # enough bricks for several layers of the atlas.
-    ((20, 7, 40), 2), ((65, 49, 33), 8), ((130, 96, 70), 60)])
+    ((20, 7, 40), 2), ((65, 49, 33), 8), ((130, 96, 70), 60),
+    # Clear air alone.
+    ((40, 20, 33), 0)])
 def test_the_browser_packs_what_python_packs(tmp_path, shape, lumps):
     s = _lumps(shape, sum(shape), lumps)
     (tmp_path / "field.bin").write_bytes(s.tobytes())
@@ -87,7 +91,7 @@ def test_the_browser_packs_what_python_packs(tmp_path, shape, lumps):
     assert js["count"] == used.sum()
     assert js["share"] == used.mean()
     assert np.array_equal(read("used.bin", np.uint8).reshape(used.shape), used)
-    assert tuple(js["atlas"]) == fb.atlas_counts(int(used.sum()))
+    assert tuple(n * fb.BRICK_VOXELS + n for n in js["atlas"]) == atlas.shape
     assert np.array_equal(read("index.bin", np.uint32).reshape(index.shape),
                           index)
     assert read("atlas.bin", np.uint16).tobytes() == atlas.tobytes()
@@ -195,14 +199,11 @@ def test_the_rule_and_the_numbers_are_pythons():
         == fb.EMPTY
 
 
-def test_no_bricks_and_too_many_are_refused():
-    for used, limit, words in (("new Uint8Array(8)", 2048, "no extinction"),
-                               ("new Uint8Array(4096).fill(1)", 256,
-                                "texture limit of 256")):
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             'import * as F from "%s"; const u = %s;'
-             "F.brickIndex(u, u.reduce((a, v) => a + v, 0), %d);"
-             % ((SOAR / "fieldbricks.js").as_uri(), used, limit)],
-            capture_output=True, text=True)
-        assert proc.returncode != 0 and words in proc.stderr
+def test_more_bricks_than_a_texture_holds_are_refused():
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e",
+         'import * as F from "%s";'
+         "F.brickIndex(new Uint8Array(4096).fill(1), 4096, 256);"
+         % (SOAR / "fieldbricks.js").as_uri()],
+        capture_output=True, text=True)
+    assert proc.returncode != 0 and "texture limit of 256" in proc.stderr

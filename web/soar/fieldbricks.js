@@ -112,10 +112,9 @@ export function occupancy(shape, plane) {
  * maxTextureDimension3D.
  */
 export function brickIndex(used, count, textureLimit) {
-  if (count === 0) {
-    throw new Error("the field has no extinction anywhere: no bricks");
-  }
-  const [ax, ay, az] = atlasCounts(count);
+  // A field with no extinction anywhere stores no brick: the atlas has the
+  // size of one, which nothing is written into and no entry names.
+  const [ax, ay, az] = atlasCounts(Math.max(count, 1));
   const most = Math.max(ax, ay, az);
   if (most * BRICK_SIDE > textureLimit || most > ATLAS_BRICKS_MAX) {
     throw new Error(

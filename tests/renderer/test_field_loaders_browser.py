@@ -25,7 +25,7 @@ import pytest
 import xarray as xr
 
 from cloudyview import optical_depth
-from cloudyview.soar import fieldbricks
+from cloudyview.soar import demovolume, fieldbricks
 from tests.conftest import REPO
 
 CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
@@ -85,31 +85,22 @@ def texels(got, kind):
                          kind).reshape(got["shape"])
 
 
-def demo_files(sigma, bricked, **changed):
-    """A demo's directory, as little of one as the loader reads: `changed`
-    goes over meta.json's bricks block."""
+def demo_files(out, sigma, bricked, **changed):
+    """A demo's directory, as little of one as the loader reads, its field
+    written into `out` as tools/prebake_demos.py writes one: `changed` goes
+    over meta.json's bricks block."""
     nx, ny, nz = sigma.shape
+    out.mkdir()
     files = {"map.bin": b64(np.zeros((ny, nx), np.float32).tobytes())}
     volume = {"shape_xyz": [nx, ny, nz], "bmin": [0.0, 0.0, 0.0],
               "bmax": [100.0 * nx, 100.0 * ny, 50.0 * nz],
-              "format": "r16float", "compression": "gzip"}
-
-    def put(name, raw):
-        files[name] = b64(gzip.compress(raw, mtime=0))
-        return {"file": name, "bytes_uncompressed": len(raw)}
-
+              "format": "r16float", "compression": "gzip",
+              **demovolume.write(
+                  out, sigma, lambda path, raw: path.write_bytes(
+                      gzip.compress(raw, mtime=0)), bricks=bricked)}
     if bricked:
-        used = fieldbricks.occupancy(sigma)
-        atlas, index = fieldbricks.pack(sigma, used)
-        volume["bricks"] = {
-            "voxels": fieldbricks.BRICK_VOXELS, "count": int(used.sum()),
-            "used": float(used.mean()), "atlas_shape_xyz": list(atlas.shape),
-            **put("bricks.bin.gz", atlas.tobytes()),
-            "index": {"shape_xyz": list(index.shape), "format": "r32uint",
-                      **put("brick-index.bin.gz", index.tobytes())},
-            **changed}
-    else:
-        volume.update(put("volume.bin.gz", sigma.tobytes()))
+        volume["bricks"].update(changed)
+    files.update({p.name: b64(p.read_bytes()) for p in out.iterdir()})
     files["meta.json"] = b64(json.dumps({
         "id": "test", "title": "test", "periodic": True, "volume": volume,
         "map": {"file": "map.bin", "shape_yx": [ny, nx]}}).encode())
@@ -141,11 +132,12 @@ def loaded(tmp_path_factory):
                       "data": b64((work / f"{name}.nc").read_bytes())})
     sigma = lumps(SHAPE, 5, 6, 0, SHAPE[2] - 1).astype(np.float16)
     used = int(fieldbricks.occupancy(sigma).sum())
-    demos = [demo_files(sigma, True), demo_files(sigma, False),
-             demo_files(sigma, True, voxels=8),
-             demo_files(sigma, True, atlas_shape_xyz=[18, 34, 34]),
-             demo_files(sigma, True, count=used + 1),
-             demo_files(sigma, True, atlas_shape_xyz=[17, 17, 17])]
+    demos = [demo_files(work / f"demo{i}", sigma, bricked, **changed)
+             for i, (bricked, changed) in enumerate([
+                 (True, {}), (False, {}), (True, {"voxels": 8}),
+                 (True, {"atlas_shape_xyz": [18, 34, 34]}),
+                 (True, {"count": used + 1}),
+                 (True, {"atlas_shape_xyz": [17, 17, 17]})])]
     (work / "in.json").write_text(json.dumps(
         {"files": files, "demos": demos}))
     proc = subprocess.run(
