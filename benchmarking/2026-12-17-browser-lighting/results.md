@@ -646,3 +646,34 @@ Notes:
   air) is 1.09 GiB on Utah and 0.85 on congestus.
 - What nvidia-smi counts beyond the app's objects (485 and 789 MiB) is
   Chrome's and the driver's. It is not separable from here.
+
+## 2026-12-17 (Opus 5.5) — glimpse's cache of the depth toward the sun, timed: kept under witness
+
+The question was whether glimpse's cache (`soar-light-tau`, rg16float at
+half the field's resolution) could be let go while witness draws and made
+again on the way back. It is 992 MiB on Utah and 772 on congestus. The
+rule given was to do it if the fill takes under about 2 s.
+
+It was timed by `cache_fill.mjs` in the same window as above (1516 x 813,
+60 Hz, auto quality on). Both fields have 1024 planes at half resolution.
+The app bakes 8 planes a frame (`LIGHT_CACHE_BAKE_SLICES_PER_FRAME`), so
+the fill is at least 128 frames.
+
+| | Utah | congestus |
+|---|---|---|
+| the sun set again, parked (three runs) | 2.12–2.13 s, 128 frames, at Low | 2.12–2.14 s, at High |
+| the same, flying | 2.5–3.6 s, at Medium | 2.2 s, at High |
+| witness, then G back to glimpse with the cache to fill | 4.4 s, 144 frames | 2.5 s |
+| the bake's own time, 64 planes a step, frames held off | 0.61 s | 0.37 s |
+
+The bake doesn't step while a probe runs, and a switch starts glimpse's
+probe. On the way back the probe ended at 0.26–0.32 s, and the fill then
+went at the frames' pace.
+
+So the cache stays held under witness. The bake's own work is under
+0.7 s: the 2.1 s and more come from the 8-planes-a-frame pacing. Meanwhile
+glimpse marches to the sun live, and its sky visibility (the cache's
+green) is part-filled.
+
+The targets of tiers flown earlier stay too. `_targetsFor` keeps up to 6
+sizes on purpose, for the hold ladder's rungs: "held instead of churned".
