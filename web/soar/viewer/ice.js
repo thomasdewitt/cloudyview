@@ -66,9 +66,10 @@ export const ice = {
    * alien green sky) plus the dart-tip condensate readout.
    *
    * The first activation for a field reads its ice fraction, which is a
-   * second pass over the file and a second volume the size of the first. That
-   * is why nothing happens until somebody asks: a flight that never presses I
-   * pays none of it. The mode comes on when the volume is there and not
+   * second pass over the file and a second volume, a sixteenth of the first's
+   * bytes (one byte per 2 x 2 x 2 voxels against two per voxel). That is why
+   * nothing happens until somebody asks: a flight that never presses I pays
+   * none of it. The mode comes on when the volume is there and not
    * before — a half-uploaded fraction would paint the unread part liquid-red,
    * which is a picture rather than a wait. Every toggle after that is
    * immediate.
