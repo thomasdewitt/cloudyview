@@ -117,7 +117,15 @@ export const ice = {
     if (request !== this._iceRequest) return;
     // witness lends the picture to glimpse for as long as the mode is on.
     const lent = this.renderer.witnessActive;
-    if (lent) this._showRenderer("glimpse");
+    if (lent) {
+      try {
+        await this._showGlimpse();
+      } catch (err) {
+        this.ui.say(`Ice detection stays off: glimpse could not draw (${err.message}).`, 8);
+        return;
+      }
+      if (this.scene !== scene || request !== this._iceRequest) return;
+    }
     this._iceLentByWitness = lent;
     this.iceModeOn = true;
     this.renderer.iceMode = true;

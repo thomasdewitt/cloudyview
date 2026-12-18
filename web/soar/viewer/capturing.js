@@ -504,6 +504,7 @@ export const capturing = {
     }
     try {
       // The live accumulation is spent by the still anyway (endOffline).
+      if (kind === "glimpse") await this._prepareGlimpseCache();
       if (kind !== flown) this.renderer.setRendererKind(kind);
       look.exposure = await this._meterCaptureExposure(look, size);
       if (flyerDrawn) {
@@ -531,6 +532,9 @@ export const capturing = {
       this.ui.say(`Could not save the still: ${err.message}`, 5);
     } finally {
       if (this.renderer.rendererKind !== flown) this.renderer.setRendererKind(flown);
+      // A glimpse still taken from witness made the stored sun shadows
+      // again, finished or not: witness lets them go.
+      if (flown === "witness") this.renderer.releaseLightCache();
       this.ui.hideProgress();
       this._capturing = false;
       // The capture owned the renderer's quality state and its accumulation;

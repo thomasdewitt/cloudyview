@@ -197,6 +197,9 @@ export class Viewer {
     // One-shot second opinion on a low auto-tier verdict — see
     // _settleAutoTier and AUTO_TIER_CONFIRM_FROM.
     this._confirmTimer = null;
+    // Set while glimpse's stored sun shadows are made again at once
+    // (viewer/witnessing.js _prepareGlimpseCache): the live loop waits.
+    this._preparingGlimpse = false;
     this._confirmed = false;
     // The in-flight tier governor — armed when the probe settles, fed one
     // rAF delta per marched camera-moving frame. See the GOVERNOR_* block

@@ -110,7 +110,11 @@ export const witnessing = {
     }
   },
 
-  /** Draw with `kind`'s march, as it stands: the checks are the caller's. */
+  /**
+   * Draw with `kind`'s march, as it stands: the checks are the caller's.
+   * witness lets glimpse's stored sun shadows go; glimpse needs them held,
+   * and after witness _showGlimpse makes them again first.
+   */
   _showRenderer(kind) {
     // witness draws no false colour: ice detection goes off before it.
     if (kind === "witness" && this.iceModeOn) {
@@ -118,9 +122,50 @@ export const witnessing = {
       this.disableIceMode();
     }
     this.renderer.setRendererKind(kind);
+    if (kind === "witness") this.renderer.releaseLightCache();
     // The two cost differently: the tier is measured again.
     this._beginAutoTier();
     this._wake("renderer");
+  },
+
+  /** glimpse, from witness or not: its stored sun shadows made first
+   *  where witness let them go (_prepareGlimpseCache), the one wait. Throws
+   *  what stops it, witness still drawing. */
+  async _showGlimpse() {
+    const scene = this.scene;
+    await this._prepareGlimpseCache();
+    if (this.scene !== scene) return;
+    this._showRenderer("glimpse");
+  },
+
+  /**
+   * glimpse's cache of the depth toward the sun, let go while witness
+   * drew, made again and filled at once: 64 planes a step with the live
+   * frames held off (the loop's _preparingGlimpse), said on screen unless
+   * a still is being taken. A change of sun inside glimpse bakes it 8
+   * planes a frame instead (setSun), as it always has. On a failure the
+   * cache is let go again: witness is still drawing.
+   */
+  async _prepareGlimpseCache() {
+    const r = this.renderer;
+    if (r.lightCacheHeld) return;
+    const scene = this.scene;
+    this._preparingGlimpse = true;
+    if (!this._capturing) this.ui.say("Preparing glimpse's stored sun shadows…", 4);
+    try {
+      await r.allocateLightCache();
+      if (this.scene !== scene) return;
+      r.startLightBake(this._viewKwargs());
+      await r.finishLightBake();
+      // Done on the card before glimpse's first frame and its probe.
+      await r.device.queue.onSubmittedWorkDone();
+    } catch (err) {
+      if (r.witnessActive) r.releaseLightCache();
+      throw err;
+    } finally {
+      this._preparingGlimpse = false;
+      this._wake("glimpse's shadows");
+    }
   },
 
   /**
@@ -181,7 +226,8 @@ export const witnessing = {
                         "is outside the sun the viewer flies under");
       }
     }
-    this._showRenderer(kind);
+    if (kind === "glimpse") await this._showGlimpse();
+    else this._showRenderer(kind);
   },
 
   /** Whether witness has no lighting for the field as it tiles now, held

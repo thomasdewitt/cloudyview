@@ -49,8 +49,28 @@ export const sunscreen = {
                   elevation: this.sunElevation, periodic: this.renderer.periodic },
         computing: null, error: null,
       };
-      if (this.renderer.witnessActive) this._showRenderer("glimpse");
+      if (this.renderer.witnessActive) {
+        // The screen opens once glimpse draws: its stored sun shadows are
+        // made again first.
+        const s = this._sunScreen;
+        this._showGlimpse().then(() => {
+          if (this._sunScreen !== s) return;
+          // Another field loaded meanwhile: no screen for this one.
+          if (this.renderer.witnessActive) this._sunScreen = null;
+          else this._openSunScreenPanel(periodic);
+        }, (err) => {
+          console.error(err);
+          if (this._sunScreen === s) this._sunScreen = null;
+          this.ui.say(`The sun screen needs glimpse, which could not draw: ${err.message}`, 8);
+        });
+        return;
+      }
     }
+    this._openSunScreenPanel(periodic);
+  },
+
+  /** The rest of openSunScreen, with glimpse drawing. */
+  _openSunScreenPanel(periodic) {
     if (periodic !== null && periodic !== this.renderer.periodic) {
       this._setPeriodic(periodic);
     }

@@ -677,3 +677,64 @@ green) is part-filled.
 
 The targets of tiers flown earlier stay too. `_targetsFor` keeps up to 6
 sizes on purpose, for the hold ladder's rungs: "held instead of churned".
+
+## 2026-12-17 (Opus 5.5) — glimpse's cache let go under witness and made again at once on G: what it saves and what G costs
+
+The previous section kept the cache under witness. The decision went the
+other way after it: the fill's own work is under 0.7 s, and only the
+pacing made it 2 s. So under witness the cache is now freed. On the way
+back to glimpse (G, the sun screen's preview, ice detection, a still), it
+is filled at once, 64 planes a step, with the frames held off and the
+"Preparing…" line shown. Then glimpse draws. A change of sun inside
+glimpse still fills at 8 planes a frame (commit 41d7221).
+
+Measured in the same window as above: headed Chromium, 1516 x 813,
+60 Hz, device scale 1, auto quality on. "Before" is f34650d, the commit
+under 41d7221, run by the same scripts.
+
+What the page holds under witness (`alloc_demo.mjs`, flown 6 s and
+stopped, at High), in MiB:
+
+| | Utah, before | Utah, after | congestus, before | congestus, after |
+|---|---|---|---|---|
+| the app's, in all | 8207 | 7195 | 6428 | 5662 |
+| nvidia-smi, for the page | 8692 | 7645 | 7217 | 6370 |
+
+`soar-light-tau` is gone from the live objects. Its 1-texel dummy is
+bound in its place. The app's total fell by 1012 MiB on Utah and 766 on
+congestus, against a cache of 992 and 772. The remainder is the targets
+of earlier tiers, which differ from run to run.
+
+G from witness back to glimpse (`glimpse_back.mjs`): parked, three round
+trips each. Times are from the key to glimpse's first frame, in seconds.
+
+| | Utah | congestus |
+|---|---|---|
+| before (the cache kept and full) | 0.011, 0.019, 0.023 | 0.019, 0.015, 0.015 |
+| after | 0.87, 0.99, 0.97 | 0.65, 0.62, 0.54 |
+
+After, the wait is almost all in the preparation: 0.86–0.97 s on Utah and
+0.53–0.63 s on congestus, before glimpse is switched in. The bake's own
+time, timed in the previous section, was 0.61 s and 0.37 s. The rest of
+the preparation (about 0.3 s and 0.2 s) was not broken down. The
+allocation, with its check for running out of memory, is part of it. The
+first frame was done on the card within 1 ms of being submitted, both
+before and after.
+
+Under glimpse after the switch, the page holds what it did before:
+congestus 7301–7329 MiB against 7294–7308. Utah's figures move with the
+tier glimpse settles at.
+
+Seen in both versions, and not caused by this change: on Utah, witness
+came back from a round trip at Minimal, parked. It had been at High or
+Medium before the first G. On congestus it stayed at High. Not looked
+into.
+
+Checks on 41d7221:
+
+- CPU suite: 476 passed, 1 skipped.
+- `tests/renderer/test_witness_browser.py`: 15 passed.
+- `tools/browser_smoke.mjs`: 40 ok, 0 failed, 4 skipped.
+  - Pointer lock, twice: this Chrome doesn't grant it to a DevTools
+    click.
+  - K and I on the city: that mode has neither control.

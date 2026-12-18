@@ -153,7 +153,9 @@ export const loop = {
     // So does the sun screen's photon density while it is computed
     // (viewer/sunscreen.js): a preview frame between its batches only slows
     // it (on congestus, 53 s with glimpse drawing against 22 s without).
-    if (this._capturing || this._sunScreen?.computing) {
+    // And while glimpse's stored sun shadows are made again at once, on the
+    // way back from witness (viewer/witnessing.js _prepareGlimpseCache).
+    if (this._capturing || this._sunScreen?.computing || this._preparingGlimpse) {
       this._raf = requestAnimationFrame(() => this._frame(generation));
       return;
     }
