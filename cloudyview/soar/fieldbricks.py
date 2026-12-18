@@ -24,8 +24,11 @@ ATLAS_BRICKS_MAX = 1023
 # bricks hold any extinction. A stored brick is (17 / 16)^3 = 1.2 of its own
 # voxels, and a read through the index costs more than a read of the one
 # texture wherever the brick is stored, so bricks pay only where enough of
-# them are empty. benchmarking/2026-12-17-field-bricks has the measurements
-# the number comes from.
+# them are empty. At a half, bricks take at most 60 % of the whole field's
+# memory. Measured (benchmarking/2026-12-17-field-bricks/results.md): under
+# about 30 % stored a frame is mostly the faster through bricks; from 35 to
+# 50 % it is from a quarter faster to 40 % slower by the view; over 60 %
+# slower nearly everywhere. No real field between 36 and 85 % has tried it.
 BRICKS_USED_MAX = 0.5
 
 
@@ -108,9 +111,9 @@ def pack(sigma: np.ndarray, used: np.ndarray, texture_limit: int = 2048):
     """
     side = BRICK_VOXELS + 1
     count = int(used.sum())
-    if count == 0:
-        raise ValueError("the field has no extinction anywhere: no bricks")
-    ax, ay, az = atlas_counts(count)
+    # A field with no extinction anywhere stores no brick; the atlas is one
+    # brick of zeros that no index entry names, since a texture has a size.
+    ax, ay, az = atlas_counts(max(count, 1))
     if max(ax, ay, az) * side > texture_limit or max(ax, ay, az) > ATLAS_BRICKS_MAX:
         raise ValueError(
             f"{count} bricks need an atlas of {ax * side} x {ay * side} x "

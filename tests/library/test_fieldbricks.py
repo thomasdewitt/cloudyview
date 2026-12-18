@@ -63,9 +63,11 @@ def test_the_rule_is_the_share_of_bricks_used():
 
 
 def test_a_field_with_no_extinction_has_no_bricks():
-    s = np.zeros((32, 32, 32), np.float16)
-    with pytest.raises(ValueError, match="no extinction"):
-        fb.pack(s, fb.occupancy(s))
+    s = np.zeros((32, 40, 20), np.float16)
+    atlas, index = fb.pack(s, fb.occupancy(s))
+    assert atlas.shape == (17, 17, 17) and not atlas.any()
+    assert index.shape == (2, 3, 2) and (index == fb.EMPTY).all()
+    assert np.array_equal(fb.unpack(atlas, index, s.shape), s)
 
 
 def test_unpack_refuses_an_index_of_another_field():

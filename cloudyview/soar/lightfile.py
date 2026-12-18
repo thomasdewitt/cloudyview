@@ -37,6 +37,7 @@ from typing import Optional
 
 import numpy as np
 
+from . import demovolume
 from .lightbake import LUM, BakedLight
 from .lightmarch import air_scattered, sea_down
 
@@ -98,7 +99,8 @@ def gzip_trailer(path) -> dict:
 
 def demo_files(demo_dir) -> dict:
     """What a soar demo's field was read from: its volume's and ice's
-    files, each as meta.json names it with its gzip trailer."""
+    files, each as meta.json names it with its gzip trailer. A field stored
+    as bricks is named by its atlas file."""
     demo_dir = Path(demo_dir)
     meta = json.loads((demo_dir / "meta.json").read_text())
     out = {"id": meta["id"]}
@@ -107,7 +109,12 @@ def demo_files(demo_dir) -> dict:
         if block is None:
             out[key] = None
             continue
-        if block.get("compression") != "gzip":
+        compression = block.get("compression")
+        if key == "volume":
+            # The file the page downloads as the field: the atlas, when
+            # the field is stored as bricks (demovolume.py).
+            block = demovolume.field_file(block)
+        if compression != "gzip":
             raise ValueError(f"{demo_dir}: the {key} is not gzipped")
         trailer = gzip_trailer(demo_dir / block["file"])
         if trailer["bytes"] != block["bytes"]:
