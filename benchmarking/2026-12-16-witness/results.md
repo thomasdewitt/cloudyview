@@ -741,12 +741,13 @@ tracer's whole). The switches are scratch, as before.
 **DYCOMS's base toward the sun** (up30a0): witness 0.847. By angle from the
 sun, witness / tracer: 1.65 within 4 degrees (the tracer's own error is 1.3 %
 over that disc and 23 % in its innermost half degree: a few bright samples
-hold the light there), 0.85 at 4 to 6, then falling steadily to 0.71 at 14 to 17. So the shortfall is not a missing aureole:
-close to the sun witness is too bright, and what is missing is spread over
-the whole view and grows away from the sun, light scattered many times that
-the even term gives out evenly. The tracer's light is 93 % last scattered by
-cloud after the first order; witness gives 42 % there, and 18 % as first
-scattering where the tracer has 3 % (some of that is the labelling above).
+hold the light there), 0.85 at 4 to 6, then falling steadily to 0.71 at 14 to
+17. So the shortfall is not a missing aureole: close to the sun witness is
+too bright, and what is missing is spread over the whole view and grows away
+from the sun, light scattered many times that the even term gives out evenly.
+The tracer's light is 93 % last scattered by cloud after the first order;
+witness gives 42 % there, and 18 % as first scattering where the tracer has 3
+% (some of that is the labelling above).
 
 **Why it is too bright close to the sun.** The first scattering's two legs,
 the beam to the point and the ray to the camera, are both thinned by c = 1 -
@@ -806,12 +807,146 @@ witness as it is by 0.0032 over the sea and 0.0004 over the black floor.
 **The air over a black floor.** In the same view the floor's pixels, all of
 them air, are 1.132, and 1.082 looking away from the sun. The first
 scattering is exact (to 0.0005 of the whole) and all of the excess is light
-the air scattered after something else had. Over the sea the same pixels are
-1.001, but there the sea is 80 % of the light, and the excess would be 2.6 %
-of it: either the sea makes the air's light right or its own error hides the
-excess, and this split does not say which. The excess hardly depends on the
-distance to the nearest cloud in the picture (1.12 beside it, 1.14 far from
-it). The cause is not found. A reading, not tested: the selection of clear
-lines of sight, with the other sign. The line down to a clear floor pixel
-meets no cloud top, while J's light in that direction is the period's
-average, which does.
+the air scattered after something else had. The cause is the section after
+this one.
+
+## The air between the clouds: clear lines of sight are not the average (2026-12-18)
+
+congestus tiled, over a black floor except where said, looking 60 degrees
+down from 1 km over the box, toward the sun (dn60a0) and away from it
+(dn60a180); the pixels whose ray meets no cloud down to the floor, all of
+them air. `air_black.py` changes one thing at a time; `air_floor_points.py`
+measures the light at points; `air_points_close.py` adds the points up.
+Luminance throughout.
+
+**What carries the extra light.** Only the air's own source, J: the first
+scattering is exact and no cloud is on the line, so the cells' even light is
+not in it. (Where the line crosses a clear corner of a cell with cloud, 4
+voxels wide, J takes that cell's flux; that is next to clouds, where the
+excess is smallest, below.) J is the bake's light by direction averaged
+over the period at each height, times the grid's flux over the profile's at
+the place. The amount is nearly right and the direction is not.
+
+**What it scales with.** Witness over the tracer for the light scattered
+more than once (the whole less the first scattering), and the excess in
+luminance:
+
+| | dn60a0 | excess | dn60a180 | excess |
+|---|---|---|---|---|
+| as it is (grid of 1 km) | 1.263 | 0.00111 | 1.166 | 0.00087 |
+| grid of 2 km | 1.271 | | 1.186 | |
+| grid of 500 m | 1.251 | | 1.156 | |
+| no grid, the profile alone | 1.643 | | 1.346 | |
+| no haze | 1.082 | 0.00013 | 1.074 | 0.00015 |
+| half the haze | 1.226 | 0.00063 | 1.141 | 0.00050 |
+| twice the haze | 1.263 | 0.00199 | 1.182 | 0.00158 |
+| the haze scattering evenly (g 0 for 0.7) | 1.040 | 0.00032 | 1.054 | 0.00050 |
+| no cloud | 1.002 | 0.00000 | 1.001 | 0.00000 |
+
+Without cloud it is gone; without haze, or without the haze's forward lobe,
+the ratios fall to 1.04-1.08. It grows with the haze, a little less than in
+step. The grid's cell is a small part: going from 2 km to 500 m takes away
+0.02 of 0.27 and 0.03 of 0.19, and it was still falling at 500 m, so light
+lent by a cell that straddles a cloud's edge is there but is not the cause.
+Nor is nearness to cloud: whole ratios of 1.120 within 3 pixels of a cloud and
+1.142 beyond 20. A second seed for the bake gives 1.1320 for 1.1323 (whole).
+
+**The tracer is converged.** Over the same pixels its standard error is 0.04
+and 0.06 %; another seed gives 1.0009 and 0.9989 of it, 8192 samples a pixel
+for 2048 gives 0.9998 and 0.9997, and following the peak whole, its one
+approximation, 0.9992 +- 0.0020 and 0.9941 +- 0.0030.
+
+**The cause: a clear line of sight is a selected one.** 64 points on such
+pixels' rays ("seen"), and 64 at the same heights and for the same
+directions at places drawn evenly over the period, in clear air
+("anywhere"). Witness over the tracer, with the standard error over points:
+
+| | seen, a0 | anywhere, a0 | seen, a180 | anywhere, a180 |
+|---|---|---|---|---|
+| the flux, all directions | 1.043 +- 0.006 | 1.018 +- 0.015 | 1.052 +- 0.007 | 1.013 +- 0.017 |
+| scattered to the camera, molecules | 1.072 +- 0.007 | 1.019 +- 0.016 | 1.052 +- 0.011 | 1.020 +- 0.019 |
+| scattered to the camera, haze | 1.401 +- 0.035 | 1.160 +- 0.082 | 1.230 +- 0.035 | 1.011 +- 0.118 |
+| both, weighted as along the ray | 1.279 +- 0.019 | 1.111 +- 0.056 | 1.160 +- 0.023 | 1.015 +- 0.083 |
+| the same, cloud on the line ahead | | 0.978 +- 0.069 | | 0.830 +- 0.085 |
+| the same, the line ahead clear | | 1.292 +- 0.036 | | 1.300 +- 0.050 |
+
+The points on the rays give the pictures' ratios (1.279 for 1.263, 1.160
+for 1.166), so nothing else is needed. Of the haze's surplus at the seen
+points, 0.32 of the 0.40 (a0) and 0.17 of the 0.23 (a180) arrives from within
+30 degrees of the line ahead. Straight ahead of such a pixel there is only air
+over a black floor; the period's average in that direction has sunlit cloud in
+it, and the haze, scattering forward, takes most of its light from there.
+Sorting the random points by their own line ahead shows the same: too bright
+where it is clear, not where cloud is on it (13 and 14 points, so the second
+is only rough).
+
+This is the effect of "Where the light goes wrong" with the other sign. Near
+the horizon, TWP-ICE's clear lines run on through lit air and are brighter
+than the average, and witness is dark there; looking down on a black floor
+they end in the dark, and witness is bright. It follows the sight line and
+not the place, so no grid of amounts mends it, however fine.
+
+**Over the sea** (5 m/s, the same split): the air's multiply scattered
+light is 1.037 of the tracer's toward the sun, where the sun's glitter
+lights the clear lines from below, and 1.145 away from it. The whole picture
+there is 1.0006 and 1.037: toward the sun the sea is 74 % of the light, and
+in both views the sea's own light after the first scattering is low (0.949
+and 0.816), which hides part of the air's excess. So the 1.001 over the sea
+is partly two errors cancelling.
+
+## Proposals, for Thomas to look at; none is built (2026-12-18)
+
+"The light file" is soar's (`lightfile.py`); "the lightings" the ready-made
+ones beside the demos. The order matters: the first alone makes most of the
+picture worse.
+
+**1. The peak's light once, spread by its number of turns.** Now the first
+scattering's peak is seen through the cloud thinned on both legs. Instead:
+the peak's part through the exact cloud on the camera's leg, with the phase
+function's peak replaced by its spread after the turns already made toward
+the sun, sum over n of Poisson(n; f tau_sun) times the peak convolved with
+itself n + 1 times. That is a table in f tau_sun and angle for each phase
+function and channel, made once from the phase functions.
+- The light file: nothing. The lightings: not remade. The table ships with
+  the phase functions or is made when the page loads.
+- Code: the march's first scattering, and the table in both hosts. One more
+  table read a step in cloud near the sun's direction.
+- Known: counted once but not spread, the excess within 1.5 degrees falls
+  from 3.28 to 1.57 in the thick layer, and everything farther out gets
+  darker (DYCOMS's base 0.847 to 0.749). Not known: what the spread itself
+  gives. It should wash out the rings as the tracer does.
+
+**2. A forward shape for the light scattered more than once.** The larger
+term, and what has to come with 1. Two forms have been tried, both with f =
+g^2 in the march's k, and neither is right everywhere:
+- *A table of shapes by depth toward the sun* (12 depths x 384 directions).
+  The light file gains 18 KB; the bake gains a tally; every lighting is
+  remade, and the file's format number goes up. DYCOMS from above goes from
+  0.64-0.98 to 0.94-0.99. Left: its base toward the sun stays at 0.76-0.78,
+  and congestus 60 degrees down goes from 1.06 to 1.19.
+- *The net flux in each cell*, a direction and a strength. The light file
+  gains three numbers a cell, 31 MiB before compression on full Utah at 8
+  voxels a cell (248 at 4); the bake gains three tallies; every lighting is
+  remade, format number up. DYCOMS's base goes from 0.74-1.23 to 0.82-1.06
+  over
+  direction. Left: from above it is 0.74 to 1.12, the error turned over
+  rather than mended.
+- Both errors left are the even light's, so a third form would be the
+  table's shape turned by the cell's own net flux. Not tried. A trial of it
+  in scratch should come before any format change.
+
+**3. The haze's forward lobe, for the error above** (not asked for; noted
+because the diagnosis points at it). The ray itself knows what is ahead of
+it. Treating the share g^2 of the haze's scattering as no scattering, for the
+light scattered more than once, as the march treats the cloud's forward
+scattering, would make that share of J the light the ray goes on to see:
+dark over a black floor, bright toward a lit horizon, so it should act on
+both signs.
+- The light file: no new section, but J is made with the rest of the haze's
+  phase function, so every lighting is remade. The first scattering and every
+  transmittance of the sun's disc stay exact.
+- Not known: how much it mends (a turn of 15 to 30 degrees is not none, so
+  the share may have to be smaller), and what it does to the contrast of far
+  cloud seen through haze, which it would sharpen.
+
+2 and 3 both remake every lighting, so they would best be settled together.
