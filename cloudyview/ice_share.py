@@ -174,7 +174,14 @@ def texels(share: np.ndarray, field_shape) -> np.ndarray:
     if not np.issubdtype(a.dtype, np.floating):
         raise ValueError(f"an ice share is uint8 or a float in [0, 1]; got "
                          f"{a.dtype}")
-    a = a.astype(np.float32)
-    if not (np.all(np.isfinite(a)) and a.min() >= 0 and a.max() <= 1):
-        raise ValueError("an ice share lies in [0, 1]")
-    return np.rint(a * np.float32(QUANT)).astype(np.uint8)
+    out = np.empty(a.shape, np.uint8)
+    # A slab at a time: a float copy of a whole per-voxel share is 8 GB on
+    # utah-convection.
+    step = max(1, _SLAB_VOXELS // max(1, a.shape[1] * a.shape[2]))
+    for i0 in range(0, a.shape[0], step):
+        part = a[i0:i0 + step].astype(np.float32)
+        if not (np.all(np.isfinite(part)) and part.min() >= 0
+                and part.max() <= 1):
+            raise ValueError("an ice share lies in [0, 1]")
+        out[i0:i0 + step] = np.rint(part * np.float32(QUANT))
+    return out

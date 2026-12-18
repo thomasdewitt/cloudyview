@@ -29,7 +29,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from cloudyview import radiance, scattering
+from cloudyview import ice_share, radiance, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightfile
@@ -83,7 +83,9 @@ def cases():
                dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
                     size=(48, 32), march=dict(seed=7, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
-    # with ice, and few lanes, so that the lanes are packed.
+    # with ice one value per 2 x 2 x 2 voxels as the demos ship it
+    # (cloudyview/ice_share.py), and few lanes, so that the lanes are
+    # packed.
     shape = (32, 32, 24)
     z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
     bottom = z[0] - 0.5 * (z[1] - z[0])
@@ -94,7 +96,8 @@ def cases():
         periodic=True, shape=shape, bmin=[0.0, 0.0, bottom],
         bmax=[3200.0, 3200.0, top], z_levels=z.tolist(),
         sigma=clouds(shape, 4),
-        ice=rng.uniform(0.0, 1.0, shape).astype(np.float32),
+        ice=rng.integers(0, 256, ice_share.coarse_shape(shape),
+                         dtype=np.uint8),
         air=(3e-5, 0.9), sun=(250.0, 45.0),
         bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192),
         browser=dict(lanes=8192),
@@ -123,7 +126,9 @@ def browser_case(c, light_file=None) -> dict:
         bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z_levels"],
         sigma=b64(c["sigma"].astype(np.float16)),
         ice=None if c["ice"] is None else b64(
-            np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
+            ice_share.texels(c["ice"], c["shape"])),
+        iceShape=None if c["ice"] is None else list(
+            ice_share.texels(c["ice"], c["shape"]).shape),
         bake=bake, lightFile=light_file, views=[
             dict(view=js_view(view_of(c, v)),
                  march={CAMEL.get(k, k): val for k, val in v["march"].items()})

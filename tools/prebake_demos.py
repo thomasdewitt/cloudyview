@@ -562,12 +562,11 @@ def _extinction(lwc, z, iwc):
                                                   re_ice=30.0)
 
 
-# Ice's share of the extinction, with the coefficients _extinction uses, at
-# re = 10 um liquid and 30 um ice. rho_air cancels in the ratio, so the
-# fraction is a function of the two mixing ratios alone, which is what
-# optical.js's iceExtinctionFraction is: the browser has to agree with this
-# bake voxel for voxel, or a demo and an uploaded copy of the same field would
-# paint different phases.
+# The coefficients _extinction uses, at re = 10 um liquid and 30 um ice, for
+# the ice's share per block (bake_ice): the sum of the ice's extinction over
+# the sum of the whole, which the browser's ingest takes the same way
+# (optical.js sigmaAt, iceshare.js), or a demo and an uploaded copy of the
+# same field would paint different phases.
 SIGMA_LIQUID_PREFACTOR = float(optical_depth.liquid_mass_extinction(10.0))
 SIGMA_ICE_PREFACTOR = float(optical_depth.ice_mass_extinction(30.0))
 
