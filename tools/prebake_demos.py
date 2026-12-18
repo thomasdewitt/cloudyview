@@ -60,6 +60,7 @@ from cloudyview.soar.uniforms import (DEFAULT_CONTRAST, DEFAULT_EXPOSURE,
                                       DEFAULT_LOD_STRENGTH,
                                       DEFAULT_TONE_MAP_GAMMA,
                                       DEFAULT_TONE_MAP_WHITE_POINT)
+from cloudyview.soar import demovolume, fieldbricks
 from cloudyview.soar.tiers import QUALITY_PRESETS
 from cloudyview.soar.uniforms import camera_world_origin
 from cloudyview.glimpse import NestedLevel, crop_empty_z, render_nested
@@ -789,6 +790,20 @@ def load_demo(spec: dict) -> CloudField:
 
 # --- the shipped volume ----------------------------------------------------
 
+def _say_stored(stored: dict, field_bytes: int) -> None:
+    """One line on how demovolume.write stored a field of `field_bytes`."""
+    if "bricks" not in stored:
+        print(f"    volume.bin.gz {stored['bytes']/1e6:7.1f} MB (from "
+              f"{field_bytes/1e6:.1f} MB, "
+              f"{field_bytes/stored['bytes']:.1f}x)")
+        return
+    b = stored["bricks"]
+    print(f"    bricks.bin.gz {b['bytes']/1e6:7.1f} MB: {b['count']} bricks, "
+          f"{100*b['used']:.1f}% of them, {b['bytes_uncompressed']/1e6:.1f} "
+          f"MB on the card where the whole field is {field_bytes/1e6:.1f}; "
+          f"brick-index.bin.gz {b['index']['bytes']/1e3:.1f} kB")
+
+
 def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
     sigma = np.ascontiguousarray(
         _extinction(field.lwc, field.z, field.iwc), dtype=np.float16)
@@ -797,10 +812,9 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
     # The bare field: no ghost border, and no faces.bin beside it. The
     # browser tapers and wraps in the shader, so toggling periodic still
     # needs no second download and a 2048-cell axis still fits.
-    raw = sigma.tobytes()
-    gz_bytes = _write_gz(out / "volume.bin.gz", raw)
-    print(f"    volume.bin.gz {gz_bytes/1e6:7.1f} MB "
-          f"(from {len(raw)/1e6:.1f} MB, {len(raw)/gz_bytes:.1f}x)")
+    # Whole, or as its bricks that hold cloud: demovolume.write's rule.
+    stored = demovolume.write(out, sigma, _write_gz)
+    _say_stored(stored, sigma.nbytes)
     stale = out / "faces.bin"
     if stale.exists():
         stale.unlink()
@@ -837,9 +851,7 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
             "shape_xyz": [int(nx), int(ny), int(nz)],
             "format": "r16float",
             "compression": "gzip",
-            "file": "volume.bin.gz",
-            "bytes": int(gz_bytes),
-            "bytes_uncompressed": int(len(raw)),
+            **stored,
             "bmin": [float(v) for v in bmin],
             "bmax": [float(v) for v in bmax],
             "z_levels": [float(v) for v in z_levels],
@@ -960,19 +972,10 @@ def baked_level(spec: dict, out: Path) -> NestedLevel:
         raise FileNotFoundError(
             f"{meta_path} — {spec['id']} has no bake to render from")
     volume = json.loads(meta_path.read_text())["volume"]
-    if volume["format"] != "r16float" or volume["compression"] != "gzip":
-        raise ValueError(
-            f"{spec['id']}: volume.bin.gz is {volume['format']}/"
-            f"{volume['compression']}, which this path does not read")
-    raw = gzip.decompress((out / volume["file"]).read_bytes())
-    if len(raw) != volume["bytes_uncompressed"]:
-        raise ValueError(
-            f"{out / volume['file']} unpacks to {len(raw)} bytes, meta.json "
-            f"says {volume['bytes_uncompressed']} — re-bake {spec['id']}")
-    shape = tuple(int(v) for v in volume["shape_xyz"])
-    sigma = np.frombuffer(raw, dtype=np.float16).reshape(shape)
+    sigma = demovolume.read(out, volume)
+    shape = sigma.shape
     print(f"    rendering from the baked volume: {shape}, "
-          f"{len(raw)/1e6:.0f} MB fp16")
+          f"{sigma.nbytes/1e6:.0f} MB fp16")
     # A bake from before the levels' heights were written has none, and is
     # rendered on even levels as the browser draws it.
     z_levels = volume.get("z_levels")
@@ -1227,12 +1230,17 @@ def _index_entry(spec: dict) -> dict:
     volume = meta.get("volume") or {}
     if not volume:
         raise ValueError(f"{meta_path} records no volume")
-    vol = out / volume["file"]
-    if not vol.exists():
-        raise FileNotFoundError(f"{vol} — meta.json names it but it is missing")
-    if int(volume["bytes"]) != vol.stat().st_size:
-        raise ValueError(f"{vol} is {vol.stat().st_size} bytes, meta.json says "
-                         f"{volume['bytes']} — re-bake {spec['id']}")
+    # The field's file, or its two when it is stored as bricks.
+    held = demovolume.field_file(volume)
+    for block in (held, *([held["index"]] if "index" in held else [])):
+        vol = out / block["file"]
+        if not vol.exists():
+            raise FileNotFoundError(
+                f"{vol} — meta.json names it but it is missing")
+        if int(block["bytes"]) != vol.stat().st_size:
+            raise ValueError(
+                f"{vol} is {vol.stat().st_size} bytes, meta.json says "
+                f"{block['bytes']} — re-bake {spec['id']}")
 
     still = meta.get("still") or {}
     if still:
@@ -1246,7 +1254,7 @@ def _index_entry(spec: dict) -> dict:
     return {k: meta[k] for k in ("id", "title", "field", "description", "warning")
             if k in meta} | {
         "base": spec["id"],
-        "bytes": int(volume["bytes"]),
+        "bytes": demovolume.download_bytes(volume),
         "still": still.get("file"),
     }
 
@@ -1281,6 +1289,50 @@ def write_index(strict: bool) -> None:
                                indent=1))
     shape = ", ".join(f"{g['title']} {len(g['demos'])}" for g in groups)
     print(f"\n{path} — {count} demos ({shape}), {total/1e6:.0f} MB of volume")
+
+
+def store_baked(only) -> None:
+    """--bricks-only: put demos that are already baked into the form the
+    rule gives them (demovolume.write), from their own files.
+
+    The field is read from the files meta.json names, half floats, and
+    written again whole or as bricks; meta.json's volume block is the only
+    other thing that changes. The other form's file is left where it is,
+    unnamed, for whoever publishes the set to remove. A lighting names its
+    demo's field by file (cloudyview/soar/lightfile.py), so the lightings of
+    a demo that changes form are refused from then on and are listed here.
+    The index is not rewritten: --index-only does that, and the size it
+    quotes for a demo that changed form is stale until then.
+    """
+    for spec in DEMOS:
+        if only and spec["id"] not in only:
+            continue
+        out = OUT / spec["id"]
+        meta_path = out / "meta.json"
+        print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
+        if not meta_path.exists():
+            raise FileNotFoundError(f"{meta_path} — {spec['id']} has no bake")
+        meta = json.loads(meta_path.read_text())
+        volume = meta["volume"]
+        sigma = demovolume.read(out, volume)
+        share = float(fieldbricks.occupancy(sigma).mean())
+        want = fieldbricks.store_as_bricks(share)
+        print(f"    {100*share:.1f}% of its bricks hold cloud: stored "
+              f"{'as bricks' if want else 'whole'}", flush=True)
+        if want == ("bricks" in volume):
+            print("    already so; nothing written")
+            continue
+        stored = demovolume.write(out, sigma, _write_gz, bricks=want)
+        _say_stored(stored, sigma.nbytes)
+        old = volume["bricks"]["file"] if "bricks" in volume else volume["file"]
+        for key in ("file", "bytes", "bytes_uncompressed", "bricks"):
+            volume.pop(key, None)
+        volume.update(stored)
+        meta_path.write_text(json.dumps(meta, indent=1))
+        print(f"    {old} is no longer named and is left where it is")
+        for light in meta.get("lights") or ():
+            print(f"    {light['file']} names the old file and will be "
+                  "refused: remake it (tools/demo_light.py)")
 
 
 def bake_ice_only(only) -> None:
@@ -1378,6 +1430,11 @@ def main() -> None:
                          "to the existing meta.json and touching nothing else "
                          "on disk; the way to give already-baked demos ice "
                          "without re-baking gigabytes of extinction")
+    ap.add_argument("--bricks-only", action="store_true",
+                    help="put already-baked demos into the form the brick "
+                         "rule gives them (whole, or the bricks that hold "
+                         "cloud), from their own files; meta.json's volume "
+                         "block is the only other thing rewritten")
     ap.add_argument("--size", type=int, nargs=2, default=[3840, 2160],
                     help="still resolution (default 4K)")
     ap.add_argument("--accumulate", type=int, default=192,
@@ -1427,6 +1484,12 @@ def main() -> None:
             ap.error("--from-baked --skip-still renders nothing")
         if args.ice_only:
             ap.error("--from-baked cannot bake ice; see --skip-ice above")
+
+    if args.bricks_only:
+        if args.ice_only or args.from_baked:
+            ap.error("--bricks-only does one thing; run the other separately")
+        store_baked(args.only)
+        return
 
     if args.ice_only:
         if args.skip_ice:

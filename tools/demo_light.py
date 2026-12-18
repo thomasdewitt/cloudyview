@@ -1,8 +1,8 @@
 """Compute witness's light for a soar demo, from the demo's own files, and
 write it as the app reads it (cloudyview/soar/lightfile.py).
 
-The field is read from the demo's volume.bin.gz and ice.bin.gz, the bytes
-the browser uploads, so the light is for the field soar draws to the half
+The field is read from the demo's field file (volume.bin.gz, or its bricks:
+cloudyview/soar/demovolume.py) and ice.bin.gz, the bytes the browser uploads, so the light is for the field soar draws to the half
 float. The light file names those files (their sizes and CRC-32s), and soar
 refuses a light whose demo files differ. The light is made over the floor
 soar draws, the sea at behold's default wind (bake_volume's default), and
@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from cloudyview import ice_share, scene                    # noqa: E402
-from cloudyview.soar import lightfile                      # noqa: E402
+from cloudyview.soar import demovolume, lightfile                      # noqa: E402
 from cloudyview.witness import bake_volume                 # noqa: E402
 
 
@@ -43,15 +43,11 @@ def demo_field(demo_dir: Path) -> dict:
     """bake_volume's field from a demo's files."""
     meta = json.loads((demo_dir / "meta.json").read_text())
     vol = meta["volume"]
-    if vol["format"] != "r16float":
-        raise SystemExit(f"{demo_dir}: the volume is {vol['format']}, not "
-                         "r16float")
     shape = tuple(int(v) for v in vol["shape_xyz"])
-    raw = gzip.decompress((demo_dir / vol["file"]).read_bytes())
-    if len(raw) != vol["bytes_uncompressed"]:
-        raise SystemExit(f"{demo_dir / vol['file']} unpacks to {len(raw)} "
-                         f"bytes; meta.json says {vol['bytes_uncompressed']}")
-    sigma = np.frombuffer(raw, np.float16).reshape(shape)
+    try:
+        sigma = demovolume.read(demo_dir, vol)
+    except ValueError as err:
+        raise SystemExit(str(err))
     ice = None
     if meta.get("ice") is not None:
         block = meta["ice"]
