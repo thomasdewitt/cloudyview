@@ -258,6 +258,7 @@ _JS = textwrap.dedent("""
         oceanZ: 0.0, oceanReflectance: [0.002, 0.0045, 0.0126],
         oceanFifDx: 90.0, oceanTileExtent: TILE, oceanEnabled: true,
         oceanMaxLod: 8, city: true, cityOffsetM: OFFSET,
+        fieldRow: [64, 64, 32, 0],
       };
       const view = {
         outputSize: [64, 36], renderSize: [64, 36],
@@ -282,6 +283,7 @@ _JS = textwrap.dedent("""
         oceanZ: 0.0, oceanReflectance: [0.002, 0.0045, 0.0126],
         oceanFifDx: 90.0, oceanTileExtent: TILE, oceanEnabled: true,
         oceanMaxLod: 8, city, cityOffsetM: OFFSET, clockPeriodS: 1638.4,
+        fieldRow: [64, 64, 32, 0],
       });
       const view = (camera) => ({
         camera, outputSize: [64, 36], renderSize: [64, 36],

@@ -92,9 +92,13 @@ const setup = `(async () => {
         code: () => S.specializeShader(shaders[surface], spec) });
     }
   }
-  for (const f of ["bird.wgsl", "dart.wgsl", "hud.wgsl"]) {
-    jobs.push({ label: f, code: () => text(f) });
+  const F = await import(base + "flyer.js");
+  for (const f of ["bird.wgsl", "dart.wgsl"]) {
+    jobs.push({ label: f + " + shader/fieldbricks.wgsl",
+                code: async () => F.flyerShader(await text(f),
+                                                loaded.fieldBricks) });
   }
+  jobs.push({ label: "hud.wgsl", code: () => text("hud.wgsl") });
   // lens.wgsl is not a module on its own: the present shader includes it.
   jobs.push({ label: "present + shader/lens.wgsl",
               code: () => R.presentShader(loaded.lens) });

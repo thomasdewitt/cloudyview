@@ -277,23 +277,14 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
-// Extinction (m^-1) from the outer level stored as bricks (u.field_bricks):
-// what sample_level returns from the one texture of every voxel, read from
-// the bricks that hold cloud.
-//
-// The field is cut into bricks of FIELD_BRICK_VOXELS voxels a side, counted
-// from voxel 0. A stored brick holds its own voxels and the next voxel
-// beyond its high face on each axis, FIELD_BRICK_VOXELS + 1 a side, so both
-// corners of every trilinear read whose lower corner is in the brick lie
-// inside it and the card's own filtering does the read. Beyond the field's
-// last voxel that next voxel is voxel 0 again along x and y and the last
-// level again along z. A brick in which every stored voxel is zero is not
-// stored, and reads as zero (field_brick_index).
+// Extinction (m^-1) from the outer level stored as bricks (u.field_bricks;
+// fieldbricks.wgsl says how): what sample_level returns from the one texture
+// of every voxel, read from the bricks that hold cloud.
 //
 // The data coordinate is sample_level's. It is wrapped along a tiled axis
 // and held to the outermost voxel centres along the others, which is what
-// the repeat and clamp samplers do; the brick of its lower corner is looked
-// up and the read made inside that brick. The taper is sample_level's.
+// the repeat and clamp samplers do; the read is then made inside the brick
+// of its lower corner. The taper is sample_level's.
 //
 // Not bit for bit sample_level's value: the filter's weights are rounded
 // from a coordinate in the atlas, not in the field. On three fields the
@@ -318,19 +309,7 @@ fn sample_field_bricks(q: vec3<f32>) -> f32 {
         g.y = clamp(g.y, 0.0, dims.y - 1.0);
     }
     g.z = clamp(g.z, 0.0, dims.z - 1.0);
-    let side = f32(FIELD_BRICK_VOXELS);
-    let b = floor(g / side);
-    let e = textureLoad(field_brick_index,
-                        vec3<i32>(i32(b.z), i32(b.y), i32(b.x)), 0).r;
-    if (e == FIELD_BRICK_EMPTY) {
-        return 0.0;
-    }
-    let slot = vec3<f32>(f32(e & 1023u), f32((e >> 10u) & 1023u),
-                         f32((e >> 20u) & 1023u));
-    let a = slot * (side + 1.0) + (g - b * side) + 0.5;
-    let atlas = vec3<f32>(textureDimensions(vol, 0));
-    return textureSampleLevel(vol, vol_samp,
-                              vec3<f32>(a.z, a.y, a.x) / atlas, 0.0).r * taper;
+    return field_bricks_at(g) * taper;
 }
 
 // Extinction from a chosen level at an already-wrapped point.

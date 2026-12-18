@@ -155,7 +155,7 @@ export const load = {
       // that a GPU which cannot hold one says so now, at load, rather than
       // the first time someone presses B.
       const resources = {
-        volumeView: scene.volumeView, sampler: renderer.volSampler,
+        store: scene.store, sampler: renderer.volSampler,
         bmin: scene.bmin, bmax: scene.bmax,
       };
       const built = {};

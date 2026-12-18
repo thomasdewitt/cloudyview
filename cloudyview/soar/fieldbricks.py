@@ -3,9 +3,8 @@ bricks that hold cloud.
 
 A cloud field is mostly clear air. Cut into bricks of BRICK_VOXELS voxels a
 side, a field of scattered cumulus has cloud in a fifth to a third of its
-bricks, and the rest need not be stored. shader/volume.wgsl
-sample_field_bricks says how a stored brick lies in the atlas and how it is
-read; this module makes the atlas and the index from a field, chooses
+bricks, and the rest need not be stored. shader/fieldbricks.wgsl says how a
+stored brick lies in the atlas and how it is read; this module makes the atlas and the index from a field, chooses
 between the two forms by one rule (store_as_bricks), and holds the result on
 a device (FieldStore) for the hosts: bindings 1 and 11 of group 0, and row
 21 of the uniform block.
@@ -14,7 +13,7 @@ web/soar/fieldbricks.js is the browser's twin.
 """
 import numpy as np
 
-# Voxels along a brick's side: uniforms.wgsl FIELD_BRICK_VOXELS.
+# Voxels along a brick's side: fieldbricks.wgsl FIELD_BRICK_VOXELS.
 BRICK_VOXELS = 16
 # The index's entry for a brick that is not stored: FIELD_BRICK_EMPTY.
 EMPTY = 0xFFFFFFFF

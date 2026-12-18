@@ -321,6 +321,8 @@ export class PathTracer {
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
         { binding: 10, visibility: vis,
           texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
+        { binding: 11, visibility: vis,
+          texture: { sampleType: "uint", viewDimension: "3d" } },
       ],
     });
     const emptyLayout = d.createBindGroupLayout({ entries: [] });
@@ -388,13 +390,14 @@ export class PathTracer {
   }
 
   /**
-   * The field: `volumeView` its r16float texture (stored (nz, ny, nx), as
-   * soar holds it), `shape` [nx, ny, nz], `zLevels` the heights of its
-   * levels, each read at its own (levels.js), `iceView` its ice fraction
-   * (r8unorm) or null, and `brick` the voxels a side of the majorant grid's
-   * bricks. The majorants are built here, on the GPU.
+   * The field: `store` its extinction as it is stored (fieldbricks.js
+   * FieldStore), `zLevels` the heights of its levels, each read at its own
+   * (levels.js), `iceView` its ice fraction (r8unorm) or null, and `brick`
+   * the voxels a side of the majorant grid's bricks, which are not the
+   * store's. The majorants are built here, on the GPU.
    */
-  setField({ volumeView, shape, zLevels, iceView = null, brick = 4 }) {
+  setField({ store, zLevels, iceView = null, brick = 4 }) {
+    const { shape } = store;
     if (!zLevels || zLevels.length !== shape[2]) {
       throw new Error(`the field has ${shape[2]} levels and ` +
                       `${zLevels?.length ?? "no"} heights (zLevels) were given`);
@@ -405,14 +408,14 @@ export class PathTracer {
                       `and this PathTracer was made with unevenLevels ` +
                       `${this.unevenLevels}`);
     }
-    const maj = this.bricks.build(volumeView, shape, brick);
+    const maj = this.bricks.build(store, brick);
     const d = this.device;
     if (this.field) {
       retireAfterSubmittedWork(d, this.field.majorants, this.field.levelZ);
     }
     if (this.guide) retireAfterSubmittedWork(d, this.guide.buffer);
     this.guide = null;
-    this.field = { volumeView, shape: [...shape], zLevels: [...zLevels],
+    this.field = { store, shape: [...shape], zLevels: [...zLevels],
                    iceView, brick,
                    brickDims: brickDims(shape, brick), majorants: maj,
                    levelZ: isUneven
@@ -484,7 +487,7 @@ export class PathTracer {
       layout: this.sceneLayout,
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuf } },
-        { binding: 1, resource: f.volumeView },
+        { binding: 1, resource: f.store.view },
         { binding: 2, resource: this.clampSampler },
         { binding: 3, resource: sea ? this.oceanView : this.dummy2d.createView() },
         { binding: 4, resource: this.oceanSampler },
@@ -494,6 +497,7 @@ export class PathTracer {
         { binding: 8, resource: f.iceView ?? this.dummy3d.createView() },
         { binding: 9, resource: f.levelZ.createView() },
         { binding: 10, resource: f.levelZ.createView() },
+        { binding: 11, resource: f.store.indexView },
       ],
     });
   }
@@ -541,7 +545,8 @@ export class PathTracer {
 
   /**
    * Trace `spp` samples in every pixel. `opts`:
-   *   state, view — the scene and the view, as packUniforms takes them;
+   *   state, view — the scene and the view, as packUniforms takes them, the
+   *     block's field row aside, which is setField's;
    *   air — pathtracer.air_numbers' object, and with haze_field on,
    *     hazeShare: { data: Uint16Array of halves, shape: [hx, hy, hz] },
    *     stored (hz, hy, hx) as Air.haze_share() is;
@@ -617,7 +622,8 @@ export class PathTracer {
     });
     const ints = new Uint32Array(params.buffer);
     const lanes = Math.min(Math.max(lanesWanted, WORKGROUP), 65535 * WORKGROUP);
-    const uniforms = packUniforms(state, view);
+    const uniforms = packUniforms({ ...state, fieldRow: f.store.uniformRow },
+                                  view);
     d.queue.writeBuffer(this.uniformBuf, 0, uniforms);
     const sceneGroup = this._sceneGroup(sea);
 

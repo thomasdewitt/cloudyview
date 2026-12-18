@@ -87,7 +87,8 @@ def cases():
     # air, and drawn over it: the sea's glint past the cloud, and the cloud.
     # A million photons, as the sun screen's counts are, not a power of two.
     out.append(dict(
-        label="open, over the sea", periodic=False, shape=shape, bmin=bmin,
+        label="open, over the sea, as bricks", periodic=False, bricks=True,
+        shape=shape, bmin=bmin,
         bmax=bmax, z_levels=None, sigma=clouds(shape, 1), ice=None,
         air=(4e-5, 0.7), sun=sun,
         bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
@@ -108,7 +109,8 @@ def cases():
     top = z[-1] + 0.5 * (z[-1] - z[-2])
     rng = np.random.default_rng(4)
     out.append(dict(
-        label="tiled, uneven levels, ice, humid haze, few lanes",
+        label="tiled, uneven levels, ice, humid haze, few lanes, as bricks",
+        bricks=True,
         periodic=True, shape=shape, bmin=[0.0, 0.0, bottom],
         bmax=[3200.0, 3200.0, top], z_levels=z.tolist(),
         sigma=clouds(shape, 4),
@@ -141,7 +143,7 @@ def browser_case(c, light_file=None) -> dict:
     return dict(
         label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
         bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z_levels"],
-        sigma=b64(c["sigma"].astype(np.float16)),
+        sigma=b64(c["sigma"].astype(np.float16)), bricks=c.get("bricks"),
         ice=None if c["ice"] is None else b64(
             np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
         bake=bake, lightFile=light_file, views=[
@@ -174,7 +176,7 @@ def js_view(v: ViewState) -> dict:
 def python_bake(c):
     field = lb.FieldOnDevice(c["sigma"], bmin=c["bmin"], bmax=c["bmax"],
                              periodic=c["periodic"], ice_fraction=c["ice"],
-                             z_levels=c["z_levels"])
+                             z_levels=c["z_levels"], bricks=c.get("bricks"))
     baker = lb.LightBaker(field)
     written = []
     write = baker._write_params
@@ -245,7 +247,8 @@ def test_the_hosts_hand_the_bake_the_same(both, label):
                      sun_elevation=c["sun"][1])
     np.testing.assert_array_equal(
         words(b["uniforms"], np.float32),
-        pack_uniforms(field.scene_state(), view).reshape(-1))
+        pack_uniforms(field.scene_state(), view,
+                      field=field.store.uniform_row).reshape(-1))
     np.testing.assert_array_equal(words(b["majorants"], np.float32),
                                   baker.majorants().reshape(-1))
     theirs = words(b["params"])
@@ -300,7 +303,8 @@ def test_the_hosts_hand_the_march_the_same(both, label):
         view = view_of(c, v)
         np.testing.assert_array_equal(
             words(theirs["uniforms"], np.float32),
-            pack_uniforms(field.scene_state(), view).reshape(-1))
+            pack_uniforms(field.scene_state(), view,
+                      field=field.store.uniform_row).reshape(-1))
         ours = march._params(view.output_size, fov=view.fov,
                              **{"sub": lm.SUB, "step_voxels": lm.STEP_VOXELS,
                                 "seed": 0, **v["march"]})

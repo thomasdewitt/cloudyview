@@ -251,9 +251,8 @@ export async function computeLighting(device, scene, recipe,
                     "wave tile");
   }
   const field = new FieldOnDevice(device, {
-    volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
-    bmax: scene.bmax, periodic, zLevels: scene.zLevels,
-    iceView: hasIce ? scene.iceView : null });
+    store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
+    zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null });
   if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
   let baker = null;
   try {
@@ -314,9 +313,8 @@ export class WitnessScreen {
     w.voxels = scene.shape.reduce((a, n) => a * n, 1);
     const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
     w.field = new FieldOnDevice(device, {
-      volumeView: scene.volumeView, shape: scene.shape, bmin: scene.bmin,
-      bmax: scene.bmax, periodic, zLevels: scene.zLevels,
-      iceView: light.hasIce ? scene.iceView : null });
+      store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
+      zLevels: scene.zLevels, iceView: light.hasIce ? scene.iceView : null });
     w.floor = floor;
     w.windSpeed = windSpeed;
     if (floor === "sea") w.field.setSea(scene.oceanView);

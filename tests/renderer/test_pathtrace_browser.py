@@ -70,7 +70,8 @@ def scenes():
                      render_size=(48, 32), sun_azimuth=160.0,
                      sun_elevation=30.0)
     out.append(dict(
-        label="boxed, the sea, hazy air", periodic=False, shape=shape,
+        label="boxed, the sea, hazy air, as bricks", periodic=False,
+        bricks=True, shape=shape,
         sigma=clouds(shape, 1), ice=None, state=state, view=view,
         peak_share=scattering.PEAK_SHARE, spp=32,
         air=Air(haze_dry=4e-5, relative_humidity=0.7),
@@ -121,7 +122,8 @@ def scenes():
                      render_size=(40, 32), sun_azimuth=110.0,
                      sun_elevation=35.0)
     out.append(dict(
-        label="uneven levels, tiled, ice, humid haze, the sea",
+        label="uneven levels, tiled, ice, humid haze, the sea, as bricks",
+        bricks=True,
         periodic=True, shape=shape, sigma=clouds(shape, 4),
         ice=rng.uniform(0.0, 1.0, shape).astype(np.float32), state=state,
         view=view, peak_share=scattering.PEAK_SHARE, spp=24,
@@ -171,7 +173,7 @@ def browser_case(c) -> dict:
                   if k != "checkpoints"})
     return dict(
         label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
-        sigma=b64(c["sigma"].astype(np.float16)),
+        sigma=b64(c["sigma"].astype(np.float16)), bricks=c.get("bricks"),
         ice=None if c["ice"] is None else b64(
             np.rint(c["ice"] * np.float32(255.0)).astype(np.uint8)),
         zLevels=list(z), unevenLevels=levels.uneven(z), brick=4,
@@ -184,7 +186,8 @@ def browser_case(c) -> dict:
 def python_render(c):
     tracer = pt.PathTracer(periodic=c["periodic"],
                            uneven_levels=levels.uneven(c["state"].z_levels))
-    tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4)
+    tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4,
+                         bricks=c.get("bricks"))
     tracer.set_phase(scattering.liquid(),
                      scattering.ice() if c["ice"] is not None else None,
                      peak_share=c["peak_share"])
@@ -239,7 +242,8 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
     c, tracer, r, b = both[label]
     np.testing.assert_array_equal(
         words(b["uniforms"], np.float32),
-        pack_uniforms(c["state"], c["view"]).reshape(-1))
+        pack_uniforms(c["state"], c["view"],
+                      field=tracer._store.uniform_row).reshape(-1))
     np.testing.assert_array_equal(words(b["majorants"], np.float32),
                                   tracer.majorants().reshape(-1))
     params, _ = pt.path_params(

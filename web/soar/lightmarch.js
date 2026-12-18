@@ -640,7 +640,7 @@ export class LightMarcher {
       majorantBuf = d.createBuffer({
         label: "witness-majorants", size: geom.cells * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-      bricks.build(f.volumeView, f.shape, geom.cellVoxels, majorantBuf);
+      bricks.build(f.store, geom.cellVoxels, majorantBuf);
       await closeAllocations(d, "witness's majorant grid", geom.cells * 4 * 3,
                              majorantBuf);
     }

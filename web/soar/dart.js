@@ -26,8 +26,6 @@
 import { Flyer, clamp, mod2pi, TWO_PI, DEG } from "./flyer.js";
 import { buildDartMesh, DEFAULT_WEAR } from "./dartmesh.js";
 
-const SHADER_URL = new URL("./dart.wgsl", import.meta.url);
-
 // --- Placement (metres, camera-relative) -----------------------------------
 //
 // A dart is 0.174 m across where the swift is 0.40, so at the bird's 4.6 m it
@@ -93,7 +91,6 @@ export class Dart extends Flyer {
   constructor(device, resources, { wear = DEFAULT_WEAR } = {}) {
     super(device, resources, {
       label: "dart",
-      shaderUrl: SHADER_URL,
       mesh: buildDartMesh({ scale: SCALE, wear }),
       distance: DISTANCE,
       drop: DROP,

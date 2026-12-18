@@ -589,6 +589,8 @@ export function witnessLayouts(device) {
       { binding: 8, visibility: vis, texture: tex3d },
       { binding: 9, visibility: vis, texture: table },
       { binding: 10, visibility: vis, texture: table },
+      { binding: 11, visibility: vis,
+        texture: { sampleType: "uint", viewDimension: "3d" } },
     ],
   });
   const empty = device.createBindGroupLayout({ label: "witness-empty", entries: [] });
@@ -600,17 +602,17 @@ export function witnessLayouts(device) {
 
 /**
  * A field as the bake and the march read it: the twin of lightbake.py's
- * FieldOnDevice, over textures the app already holds. `volumeView` is the
- * extinction (r16float, stored (nz, ny, nx)), `iceView` the ice fraction
- * (r8unorm) or null, `zLevels` the heights of the levels (each read at its
- * own where they are uneven; null for levels even over the box).
+ * FieldOnDevice, over textures the app already holds. `store` is the
+ * extinction as it is stored (fieldbricks.js FieldStore), `iceView` the ice
+ * fraction (r8unorm) or null, `zLevels` the heights of the levels (each read
+ * at its own where they are uneven; null for levels even over the box).
  */
 export class FieldOnDevice {
-  constructor(device, { volumeView, shape, bmin, bmax, periodic,
+  constructor(device, { store, bmin, bmax, periodic,
                         zLevels = null, iceView = null }) {
     this.device = device;
-    this.volumeView = volumeView;
-    this.shape = [...shape];
+    this.store = store;
+    const shape = this.shape = [...store.shape];
     this.bmin = [...bmin];
     this.bmax = [...bmax];
     this.periodic = Boolean(periodic);
@@ -672,7 +674,8 @@ export class FieldOnDevice {
              dtLight: 0.5 * small, periodic: this.periodic, oceanZ: 0.0,
              oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
              oceanTileExtent: 102.4, oceanEnabled: false, oceanMaxLod: 10,
-             nested: false, clockPeriodS: null };
+             nested: false, clockPeriodS: null,
+             fieldRow: this.store.uniformRow };
   }
 
   /** The uniform block's words for this sun and `view` (packUniforms'
@@ -712,7 +715,7 @@ export class FieldOnDevice {
       label: "witness-scene", layout: this.layouts.scene,
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
-        { binding: 1, resource: this.volumeView },
+        { binding: 1, resource: this.store.view },
         { binding: 2, resource: this.clampSampler },
         { binding: 3, resource: sea ? this.seaView : this.dummy2d.createView() },
         { binding: 4, resource: sea ? this.seaSampler : this.clampSampler },
@@ -722,6 +725,7 @@ export class FieldOnDevice {
         { binding: 8, resource: this.iceView ?? this.dummy3d.createView() },
         { binding: 9, resource: this.levelTable.createView() },
         { binding: 10, resource: this.dummyTable.createView() },
+        { binding: 11, resource: this.store.indexView },
       ],
     });
   }
@@ -842,7 +846,7 @@ export class LightBaker {
     openAllocations(d);
     b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
                                      size: b.cells * 4, usage: b.storageUsage });
-    bricks.build(field.volumeView, field.shape, b.cellVoxels, b.majorantBuf);
+    bricks.build(field.store, b.cellVoxels, b.majorantBuf);
     await closeAllocations(d, "the photon walk's majorant grid", b.cells * 4 * 3,
                            [b.paramsBuf, b.majorantBuf]);
     b._majorants = null;

@@ -20,8 +20,6 @@ import { Flyer, clamp, mod2pi, smoothstep,
          TWO_PI, DEG } from "./flyer.js";
 import { buildBirdMesh } from "./birdmesh.js";
 
-const SHADER_URL = new URL("./bird.wgsl", import.meta.url);
-
 // --- Placement (metres, camera-relative) -----------------------------------
 //
 // The bird is life-size. The old one was scaled to a 1.8 m wingspan and flown
@@ -82,7 +80,6 @@ export class Bird extends Flyer {
   constructor(device, resources) {
     super(device, resources, {
       label: "bird",
-      shaderUrl: SHADER_URL,
       mesh: buildBirdMesh({ scale: SCALE }),
       distance: DISTANCE,
       drop: DROP,

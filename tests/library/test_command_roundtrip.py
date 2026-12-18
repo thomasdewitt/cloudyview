@@ -290,7 +290,8 @@ class _FakeRenderer:
         pass
 
     def render(self, state, view, frames):
-        self.uniforms = self._pack(state, view)
+        self.uniforms = self._pack(state, view,
+                                   field=(_NX, _NX, _NZ, 0.0))
         w, h = view.output_size
         return np.zeros((h, w, 3))
 

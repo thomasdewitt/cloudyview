@@ -197,7 +197,7 @@ struct Uniforms {
     // Row 21. The outer field's size in voxels, (nx, ny, nz), as floats,
     // and field_bricks: 1.0 when the field is stored as its bricks that
     // hold cloud (binding 1 is then their atlas and binding 11 says where
-    // each is; volume.wgsl sample_field_bricks), 0.0 when binding 1 holds
+    // each is; fieldbricks.wgsl), 0.0 when binding 1 holds
     // every voxel. The host that holds the field's textures writes the row.
     // The shader reads the field's size here and never from binding 1.
     // field_bricks is read at every sample and is not a compile-time
@@ -210,9 +210,9 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // The outer level's extinction field (m^-1). r32float or filterable r16float;
 // either reads as texture_3d<f32>, and both levels share one format. With
-// u.field_bricks it is the atlas of the field's bricks (volume.wgsl
-// sample_field_bricks says how they lie in it), and its size is the atlas's:
-// the field's is u.field_dims.
+// u.field_bricks it is the atlas of the field's bricks (fieldbricks.wgsl
+// says how they lie in it), and its size is the atlas's: the field's is
+// u.field_dims.
 @group(0) @binding(1) var vol: texture_3d<f32>;
 // Trilinear, clamp-to-edge on all three axes.
 @group(0) @binding(2) var vol_samp: sampler;
@@ -246,16 +246,9 @@ struct Uniforms {
 @group(0) @binding(9) var level_z: texture_2d<f32>;
 @group(0) @binding(10) var nest_level_z: texture_2d<f32>;
 // With u.field_bricks, where each brick of the outer field is in the atlas
-// (binding 1): one r32uint texel a brick, in the field's transposition
-// (width = bricks along z, height = y, depth = x). FIELD_BRICK_EMPTY for a
-// brick with no extinction in it, which is not stored; else the brick's
-// place in the atlas counted in bricks, x | y << 10 | z << 20. Always
-// bound: a 1x1x1 texture, never read, without u.field_bricks.
+// (binding 1), as fieldbricks.wgsl reads it. Always bound: a 1x1x1 texture,
+// never read, without u.field_bricks.
 @group(0) @binding(11) var field_brick_index: texture_3d<u32>;
-// Voxels along a brick's side. A stored brick is one voxel more on each
-// axis: see sample_field_bricks.
-const FIELD_BRICK_VOXELS: i32 = 16;
-const FIELD_BRICK_EMPTY: u32 = 0xFFFFFFFFu;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
 // of group 0. Its three bindings mean different things to different passes;

@@ -113,8 +113,7 @@ export const beholding = {
     const tracer = await PathTracer.create(
       this.device, this._beholdSources, { periodic, unevenLevels });
     tracer.setField({
-      volumeView: scene.volumeView, shape: scene.shape,
-      zLevels: scene.zLevels, iceView: scene.iceView,
+      store: scene.store, zLevels: scene.zLevels, iceView: scene.iceView,
     });
     tracer.setOcean(scene.oceanView);
     tracer.setPhase(this._beholdPhase,

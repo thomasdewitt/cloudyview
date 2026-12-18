@@ -78,8 +78,8 @@ fn br_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
         v = vec3<i32>(br_wrap_index(x, n.x), br_wrap_index(y, n.y), v.z);
     }
     if (br.field_bricks == 1u) {
-        // volume.wgsl sample_field_bricks says how the field lies in the
-        // atlas; this is one voxel of it, exactly.
+        // fieldbricks.wgsl says how the field lies in the atlas; this is
+        // one voxel of it, exactly.
         let b = v / FIELD_BRICK_VOXELS;
         let e = textureLoad(field_brick_index, vec3<i32>(b.z, b.y, b.x), 0).r;
         if (e == FIELD_BRICK_EMPTY) {
