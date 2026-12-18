@@ -386,3 +386,145 @@ faint vertical band; the cloud's thin rims are 15 % or more dark. Both are
 there with the profile alone, so neither is the grid's. Utah's under view
 has no stripes at the grid's columns: the floor's column-to-column
 structure is 0.28 % rms at every size and 0.30 % with the profile alone.
+
+## Witness's tiers (2026-12-17)
+
+What witness's cost and error turn on, and five tiers from a still down to
+a laptop: `tier_study.py` (the depth toward the sun), `step_tiers.py`
+(the step), `divisor_errors.py` (the grid at a quarter), `tier_times.py`
+(the cost).
+
+**The depth toward the sun** (`tier_study.py --phase errors`). Each way of
+finding it against a reference, at the tracer's width (480, 4 rays, black
+floor). For DYCOMS the reference is the march all the way to the sun from
+each point (`direct_tau`). For stratified and Utah it is the march 128
+voxels from each point, then the grid at full resolution (`--ref-near
+128`): the march all the way lost the device twice on stratified (NVRM Xid
+109), whose tiled field under a 4.5 degree sun is 3,800 voxels toward the
+sun, marched by one thread from every point of its view ray. Near 128
+stands in for it because the error against all the way falls with the
+distance marched: on Utah, 4, 16 and 64 voxels before the half grid gave
+a 99th percentile of 4.4, 2.1 and 0.4 % (above). `render` now refuses a
+march toward the sun of more than 2,000 voxels (`SUN_MARCH_MAX_VOXELS`).
+
+Cloud pixels (optical depth over 1) off by more than 2 %, and the 99th
+percentile, in the opening views; in the under views no setting has a
+pixel off by 2 %, and the 99th percentile is at most 0.44 %:
+
+| | near 16, half | near 8 | near 4 | near 0, half | near 0, full |
+|---|---|---|---|---|---|
+| DYCOMS | 1.51 % (2.5 %) | 1.70 % | 1.76 % | 1.68 % (2.8 %) | 0.15 % (0.9 %) |
+| stratified | 0.04 % (1.1 %) | 0.06 % | 0.06 % | 0.06 % (1.1 %) | 0 (0.2 %) |
+| Utah | 0.60 % (1.7 %) | 1.33 % | 2.31 % | 3.10 % (4.0 %) | 0.31 % (1.3 %) |
+
+The full grid with no near march is nearer the reference than 16 voxels
+marched before the half grid on all three, and cheaper (opening, 1920
+wide, one ray, 60 degrees: Utah 161 ms against 501, DYCOMS 140 against
+591). A march toward the sun before the half grid matters on Utah only.
+Against the tracer the cloud's sum is the same for every way to 0.005.
+
+The full grid is the field's own voxels in r16float: DYCOMS 0.1 GiB,
+stratified 0.6, TWP-ICE 0.7 on its even levels, congestus 3.0, Utah 3.9.
+A browser cannot see the card's memory (Chrome's limits bound one buffer
+or texture, and a 3D texture only at 2048 a side), so the rule is a fixed
+budget: full resolution up to 1 GiB, half above.
+
+A quarter (`divisor_errors.py`, against the full grid, no near march, the
+sea's light, 480 wide, 4 rays, one seed for all): in the opening views,
+cloud pixels off by over 2 % are 4.8 % on DYCOMS (half: 0.96 %), 11.7 % on
+Utah (1.9 %) and 3.6 % on congestus (0.23 %), with a 99th percentile of
+6.6, 9.7 and 3.8 %; the under views at most 0.08 %. It saves no time on
+the small fields; on the large ones it takes a third off the lowest
+tier's (Utah 25 to 16 ms at 576 x 324) and 0.3 to 0.4 GiB off the grid.
+
+**The step** (`step_tiers.py`). Steps of 1, 1.5 and 2 voxels against 0.5,
+over the sea at 5 m/s with the ray on at four times the step and no near
+march, 960 wide, one ray, the mean of 16 seeds. Thin cloud (optical depth
+0.05 to 1) in the opening views, the 99th percentile and the share off by
+over 2 %:
+
+| | step 1 | 1.5 | 2 |
+|---|---|---|---|
+| DYCOMS | 0.00 % | 0.00 % | 0.00 % |
+| stratified | 0.07 % | 0.11 % | 0.30 % |
+| TWP-ICE (even levels) | 0.55 % | 1.34 % (0.26 %) | 2.30 % (1.61 %) |
+| congestus | 0.45 % | 1.25 % (0.14 %) | 2.64 % (2.37 %) |
+| Utah | 0.72 % (0.01 %) | 2.24 % (1.48 %) | 4.90 % (9.61 %) |
+
+Edges (cloud next to clear) are as thin cloud; the whole cloud at most
+1.26 % (congestus, step 2); the under views at most 0.62 %. A step of 1 is
+safe everywhere; 1.5 and 2 cost thin cloud and edges a few percent on
+Utah, congestus and TWP-ICE.
+
+**The cost** (`tier_times.py` as of f8fc237, which held the tiers
+proposed below). A window of 1920 x 1080 at the app's 100
+degrees, over the sea at 5 m/s; one tier a process, its views in turn,
+the median of 15 renders after 10 (stills 7 after 3), each with its
+read-back; the card alone, its clock 2.6 to 2.8 GHz. The dearest of three
+views a demo: the opening; under the cloud 2 degrees down; 300 m up, 30
+degrees down toward the sun (the last two hold the horizon). In ms:
+
+| | still | high | medium | low | minimal |
+|---|---|---|---|---|---|
+| DYCOMS | 1,220 | 145 | 38 | 16 | 11 |
+| stratified | 1,339 | 206 | 60 | 30 | 15 |
+| TWP-ICE (even) | 632 | 65 | 21 | 7 | 4 |
+| congestus | 1,425 | 116 | 45 | 20 | 10 |
+| Utah | 1,957 | 196 | 75 | 34 | 9 |
+
+The two lowest are near the host's own cost per frame (346 x 194 takes
+nearly what 576 x 324 does), so their times here are an upper bound; the
+app's are to be measured. By construction (pixels, then the step) each
+flying tier is about 4 times the next: high to medium 3.7 (measured 2.6
+to 3.9), medium to low 4, low to minimal 4.4. The still is 6.5 to 12 times
+high (4 rays, and the ray on at the step itself). On congestus and Utah,
+where the still takes the half grid, 16 voxels marched first cost 3.3 to
+11 times as much in the views with the horizon (to 8.0 s on congestus,
+6.8 s on Utah) for Utah's 3.1 % of cloud pixels off by 2 % brought to
+0.6 %; 4 voxels, 1.8 and 3.1 s for 2.3 %.
+
+**Five tiers, proposed** (this section's first version). A tier's own
+settings, and what the field's size
+decides apart from them:
+
+| tier | scale | rays | step | ray on | grid (own) | congestus, Utah |
+|---|---|---|---|---|---|---|
+| still | 1 | 4 | 0.5 | 0.5 | full up to 1 GiB, else half | half |
+| high | 1 | 1 | 0.5 | 2 | full up to 1 GiB, else half | half |
+| medium | 0.7 | 1 | 1 | 4 | full up to 1 GiB, else half | half |
+| low | 0.35 | 1 | 1 | 4 | half | half |
+| minimal | 0.18 | 1 | 1.5 | 6 | half up to 256 MiB, else a quarter | quarter |
+
+(Steps and the ray on are in voxels; the ray on is four times the step but
+in the still.) No near march in any: where a still takes the half grid it
+costs Utah's opening 3.1 % of its cloud pixels off by 2 to 5 %. The two
+lowest hold the grid at half or less whatever the field, for machines
+with little memory, and the grid is filled again when the tier changes.
+The lowest is aimed at a laptop without a fast GPU: 2 to 4 ms here by the
+scaling of medium, so 60 to 120 ms on a GPU 30 times slower.
+
+**Five tiers, taken** (Marigold, 2026-12-17; `tier_times.py` holds these
+now):
+
+| tier | scale | rays | step | ray on | grid (own) |
+|---|---|---|---|---|---|
+| max (the still) | 1 | 4 | 0.5 | 0.5 | full up to 1 GiB, else half |
+| high | 1 | 1 | 1 | 4 | full up to 1 GiB, else half |
+| medium | 0.6 | 1 | 1 | 4 | full up to 1 GiB, else half |
+| low | 0.35 | 1 | 1 | 4 | half |
+| minimal | 0.2 | 1 | 1.5 | 6 | half up to 256 MiB, else a quarter |
+
+What changed from the proposal: High steps 1 voxel, not 0.5, with the ray
+on at 4, and Medium and Minimal are 0.6 and 0.2. Marigold's reason: the
+step's own numbers say a step of 1 is safe everywhere (thin cloud's 99th
+percentile at most 0.72 %), and the ray on at 4 moves the sea by under
+1 %, so the top flying tier should not pay twice as much for an error
+nobody can measure; High at a step of 0.5 flew at 5 to 9 frames a second
+at 1080p here. By pixels times the step the flying tiers are 2.8, 2.9 and
+4.6 apart, and Max about 8 above High. The three choices put with the
+proposal, as decided: no near march for Max on the half grid (the capture
+panel may offer one under Advanced, off by default); a quarter for
+Minimal on the big fields; no step of 2. Not timed here: Python's host
+compresses the spacing at the small sizes (from medium at 0.7 to low at
+0.35, a fourth of the pixels, the views measured 1.6 to 3.2 times), so the
+app's measurement sets the ratios.
