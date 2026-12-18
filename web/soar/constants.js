@@ -32,9 +32,9 @@ export const LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG = 55.0;
 
 export const AERIAL_PERSPECTIVE_STRENGTH = 1.0;
 export const AERIAL_BETA_PER_KM = 0.035;
-export const AERIAL_SCALE_HEIGHT_M = 2500.0;
+export const AERIAL_SCALE_HEIGHT_M = 1500.0;
 // Whether the aerial haze thins with height at all. Off by default: at a
-// 2.5 km scale height an upward ray leaves the haze without ever reaching the
+// 1.5 km scale height an upward ray leaves the haze without ever reaching the
 // cutoff optical depth, so nothing bounds its march but the range ceiling.
 // Uniform haze is unphysical and caps every ray at one distance — the
 // cheapest range lever there is. Mirrors soar/uniforms.py ViewState.

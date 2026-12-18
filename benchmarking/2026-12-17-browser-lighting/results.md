@@ -738,3 +738,46 @@ Checks on 41d7221:
   - Pointer lock, twice: this Chrome doesn't grant it to a DevTools
     click.
   - K and I on the city: that mode has neither control.
+
+## 2026-12-17 (Opus 5.5) — glimpse on the sun screen, in a haze as thick as witness's air: what thinning with height costs
+
+The sun screen now draws glimpse in a haze about as thick as the air chosen
+there: the e-folding at the ground of witness's green extinction,
+molecules included. It also turns on the haze's thinning with height, on
+witness's 1.5 km (commits b1e48b7, 012b661). Thinning was off by default
+for range: an upward ray in thinning haze is bounded only by the range
+ceiling. `sunscreen_frames.mjs` times glimpse's frame there with thinning
+on (as the screen draws it) and off, at the same haze.
+
+Method:
+- headless Chromium on the RTX 5080, 1516 x 813;
+- the demo opened with auto quality on, witness chosen, then the sun
+  screen opened, at its opening air, 5e-5 dry haze at 80 % (glimpse haze
+  0.966, 9.4 km);
+- drawFrame into an offscreen target, fenced, the median of 15 after 4.
+
+Medians in ms, with thinning on / off:
+
+| | congestus (High, scale 1) | Utah (Medium) |
+|---|---|---|
+| the opening, parked | 3.3 / 3.3 | 11.8 / 5.4 (scale 1) |
+| the opening, moving 3 m a frame | 3.3 / 3.3 | 9.7 / 4.4 (scale 0.7) |
+| 3 km up, looking level, parked | 7.6 / 6.5 | 6.6 / 4.3 (scale 0.7) |
+| 3 km up, looking level, moving | 7.6 / 6.5 | 7.5 / 4.4 (scale 0.7) |
+
+Each on/off pair was drawn back to back at one render scale. Utah's scale
+fell from 1 to 0.7 between blocks; the scale is given for each.
+
+The opening views look up:
+- congestus at 46°: the rays leave the field's box before either cap
+  matters, and the cost is the same.
+- Utah at 26°: the rays run far through the box, and thinning costs 2.2
+  times as much.
+
+Looking level from 3 km, the uniform haze ends a ray at about 37 km
+(3.9 e-foldings). The thinning haze there is e^-2 as thick, so the ray
+runs to about 270 km, short of the 400 km range ceiling: 1.2 times on
+congestus, 1.5 to 1.7 on Utah.
+
+The flyer's own haze at these tiers (congestus High -0.038, Utah Medium
+0.40, both uniform) was not timed.

@@ -116,7 +116,7 @@ export const settings = {
    *
    * Off is uniform haze — the sea-level extinction at every altitude, which
    * is unphysical and is the cheapest range lever in the renderer: an
-   * exponential atmosphere at a 2.5 km scale height lets an upward ray leave
+   * exponential atmosphere at a 1.5 km scale height lets an upward ray leave
    * the haze without ever reaching the cutoff optical depth, so only the
    * range ceiling bounds it. Changes what the march computes, so the
    * accumulated frames are of a different sky and cannot be kept.
