@@ -26,7 +26,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from cloudyview import scene                               # noqa: E402
+from cloudyview import ice_share, scene                    # noqa: E402
 from cloudyview.soar import lightfile                      # noqa: E402
 from cloudyview.witness import DEFAULT_PHOTONS, bake_volume  # noqa: E402
 
@@ -50,10 +50,19 @@ def demo_field(demo_dir: Path) -> dict:
         if block["format"] != "r8unorm":
             raise SystemExit(f"{demo_dir}: the ice is {block['format']}, not "
                              "r8unorm")
+        if "shape_xyz" not in block or "voxels_per_value" not in block:
+            raise SystemExit(
+                f"{demo_dir}: the ice block does not say its shape and voxels "
+                "per value, so it predates the share per block; remake it "
+                "with tools/prebake_demos.py --ice-only")
+        wanted = list(ice_share.coarse_shape(shape, block["voxels_per_value"]))
+        if block["shape_xyz"] != wanted:
+            raise SystemExit(f"{demo_dir}: the ice is {block['shape_xyz']}, "
+                             f"not {wanted} for a {list(shape)} volume at "
+                             f"{block['voxels_per_value']} voxels per value")
         raw = gzip.decompress((demo_dir / block["file"]).read_bytes())
-        # FieldOnDevice rounds share * 255 back to these very bytes.
-        ice = np.frombuffer(raw, np.uint8).reshape(shape).astype(
-            np.float32) / np.float32(255.0)
+        # The bytes as the GPU takes them (ice_share.texels).
+        ice = np.frombuffer(raw, np.uint8).reshape(block["shape_xyz"])
     return {"sigma": sigma, "ice_fraction": ice, "bmin": vol["bmin"],
             "bmax": vol["bmax"], "z_levels": vol.get("z_levels"),
             "periodic": bool(meta["periodic"]), "meta": meta}

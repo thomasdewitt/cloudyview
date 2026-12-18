@@ -28,6 +28,21 @@ EC92_BAND1_A = np.float32(3.448e-3)       # m^2 / g
 EC92_BAND1_B = np.float32(2.431)          # m^2 um / g
 
 
+# The atmosphere every renderer assumes: isothermal, one scale height, not
+# the field's own (web/soar/constants.js holds the same numbers).
+AIR_R = 287.05              # J/kg/K
+AIR_T = 280.0               # K
+AIR_SCALE_HEIGHT_M = 7000.0
+AIR_P0 = 101300.0           # Pa
+
+
+def air_density(z) -> np.ndarray:
+    """Air density (kg m^-3) at heights z (m), in float64, by the same
+    arithmetic as web/soar/optical.js rhoAirAt."""
+    z = np.asarray(z, dtype=np.float64)
+    return AIR_P0 * np.exp(-z / AIR_SCALE_HEIGHT_M) / (AIR_R * AIR_T)
+
+
 def liquid_mass_extinction(re_um: float) -> np.float32:
     """Liquid mass-extinction coefficient (m^2/g): 1.5 / r_e, Q_ext = 2."""
     return TAU_PER_LWP_UM / np.float32(re_um)
@@ -75,9 +90,9 @@ def compute_extinction_field(lwc: np.ndarray, z: np.ndarray, re: float = 10.0,
         Total extinction coefficient (m^-1) from liquid + ice
     """
     # Atmospheric properties
-    R, T = 287.05, 280.0
-    scale_height = 7000.0
-    p0 = 101300.0
+    R, T = AIR_R, AIR_T
+    scale_height = AIR_SCALE_HEIGHT_M
+    p0 = AIR_P0
 
     # Pressure and density at each level
     pressures = p0 * np.exp(-z / scale_height)
@@ -184,9 +199,9 @@ def vertically_integrated_optical_depth(lwc: np.ndarray, z: np.ndarray,
         Optical depth (unitless, 2D field)
     """
     # Atmospheric properties
-    R, T = 287.05, 280.0
-    scale_height = 7000.0
-    p0 = 101300.0
+    R, T = AIR_R, AIR_T
+    scale_height = AIR_SCALE_HEIGHT_M
+    p0 = AIR_P0
 
     # Pressure and density at each level
     pressures = p0 * np.exp(-z / scale_height)

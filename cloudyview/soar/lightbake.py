@@ -42,7 +42,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .. import atmosphere, levels, scattering
+from .. import atmosphere, ice_share, levels, scattering
 from . import shader
 from .bricks import BrickBuilder
 from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
@@ -350,25 +350,21 @@ class FieldOnDevice:
         self.ice_tex = None
         digest.update(b"ice" if ice_fraction is not None else b"no ice")
         if ice_fraction is not None:
-            ice = np.asarray(ice_fraction)
-            if ice.shape != sigma.shape:
-                raise ValueError("the ice fraction has the field's shape")
+            # Per block or per voxel (ice_share.texels).
+            ice = ice_share.texels(ice_fraction, sigma.shape)
+            ix, iy, iz = ice.shape
             self.ice_tex = d.create_texture(
-                size=(nz, ny, nx), dimension="3d", format="r8unorm",
+                size=(iz, iy, ix), dimension="3d", format="r8unorm",
                 usage=(wgpu.TextureUsage.TEXTURE_BINDING
                        | wgpu.TextureUsage.COPY_DST))
-            for i0 in range(0, nx, step):
-                part = ice[i0:i0 + step].astype(np.float32)
-                if not (np.all(np.isfinite(part)) and part.min() >= 0
-                        and part.max() <= 1):
-                    raise ValueError("an ice fraction lies in [0, 1]")
-                slab = np.ascontiguousarray(
-                    np.rint(part * np.float32(255.0)).astype(np.uint8))
+            ice_step = max(1, (1 << 24) // max(1, iy * iz))
+            for i0 in range(0, ix, ice_step):
+                slab = np.ascontiguousarray(ice[i0:i0 + ice_step])
                 digest.update(slab.tobytes())
                 d.queue.write_texture(
                     {"texture": self.ice_tex, "origin": (0, 0, i0)}, slab,
-                    {"bytes_per_row": nz, "rows_per_image": ny},
-                    (nz, ny, slab.shape[0]))
+                    {"bytes_per_row": iz, "rows_per_image": iy},
+                    (iz, iy, slab.shape[0]))
         self.fingerprint = digest.hexdigest()
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))

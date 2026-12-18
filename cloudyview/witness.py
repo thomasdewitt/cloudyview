@@ -271,8 +271,9 @@ def bake_volume(
 ) -> BakedLight:
     """:func:`bake` of an extinction field as the GPU holds it rather than
     of a CloudField: `sigma` (nx, ny, nz) in m^-1, which goes to the GPU in
-    half precision; the ice's share of it in [0, 1] (eight bits on the GPU),
-    or None; the box; and the levels' heights where they are uneven. A soar
+    half precision; the ice's share of it, one value per block of 2 x 2 x 2
+    voxels or per voxel, uint8 or a float in [0, 1] (ice_share.texels), or
+    None; the box; and the levels' heights where they are uneven. A soar
     demo's volume.bin.gz and ice.bin.gz are such a field
     (tools/demo_light.py). The other arguments are bake's. The field is not
     kept on the GPU afterwards."""
