@@ -145,6 +145,52 @@ def test_over_the_sea_the_light_it_keeps_is_the_rest(device, periodic):
     assert np.all(light.profile[:4] @ lum > black.profile[:4] @ lum)
 
 
+@gpu
+def test_an_open_box_of_clear_air_is_the_tiled_column(device):
+    """An open field's box with no cloud in it is clear air like any other:
+    its light is the tiled clear column's, over the sea too, and nothing
+    is let go at the period's wall, since only light that has scattered
+    off the box's cloud is (the head of lightbake.wgsl, The air). Marked
+    on entering the box instead, as before 2026-12-17, TWP-ICE's box
+    emptied of its cloud held 0.58 to 0.91 of the column level by level
+    (benchmarking/2026-12-16-witness/clear_column.py). One voxel of ice
+    does mark the light it scatters, which then leaves by the wall."""
+    box = dict(bmin=(0.0, 0.0, 0.0), bmax=(20000.0, 20000.0, 8000.0))
+    kw = dict(sun_azimuth=SUN[0], sun_elevation=SUN[1], sun_irradiance=E,
+              liquid=scattering.liquid(), air=hazy(), photons=1 << 23,
+              rounds=8, seed=7, wind_speed=5.0)
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    clear = np.zeros((8, 8, 4), np.float32)
+    lights = {}
+    for periodic in (False, True):
+        field = lbk.FieldOnDevice(clear, periodic=periodic, device=device,
+                                  **box)
+        lights[periodic] = lbk.LightBaker(field).bake(
+            **kw, margin=None if periodic else 2000.0)
+    open_, tiled = lights[False], lights[True]
+    for light in (open_, tiled):
+        assert light.stats["sun"]["violations"] == 0
+        assert light.stats["sun"]["cut"] == 0
+    assert np.all(np.asarray(open_.stats["sun"]["leaving"]["wall"]) == 0)
+    # The profile in groups of levels (250 m) to the box's top, each within
+    # four of its standard errors of the column's.
+    for a, b in [(0, 4), (4, 12), (12, 32)]:
+        got = (open_.profile[a:b] @ lum).mean()
+        want = (tiled.profile[a:b] @ lum).mean()
+        se = math.sqrt(np.sum(open_.profile_se[a:b] ** 2)
+                       + np.sum(tiled.profile_se[a:b] ** 2)) / (b - a)
+        assert abs(got - want) < 4 * se, (a, b, got / want, se / want)
+    # One voxel of ice in the middle of the box.
+    sigma = clear.copy()
+    sigma[4, 4, 1] = 0.002
+    ice = (sigma > 0).astype(np.float32)
+    field = lbk.FieldOnDevice(sigma, periodic=False, ice_fraction=ice,
+                              device=device, **box)
+    light = lbk.LightBaker(field).bake(**kw, ice=scattering.ice(),
+                                       margin=2000.0)
+    assert np.all(np.asarray(light.stats["sun"]["leaving"]["wall"]) > 0)
+
+
 def test_the_sea_needs_the_air(device):
     sigma = np.zeros((8, 8, 4), np.float32)
     baker = lbk.LightBaker(field_on(device, sigma, True))

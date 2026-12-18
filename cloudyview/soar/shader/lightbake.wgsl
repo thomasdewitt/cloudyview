@@ -93,15 +93,20 @@
 // forms; the haze has one extinction
 // (one relative humidity, for now). There is no sky table then: the sky is
 // the sun's light scattered by the air, and it comes with the sun's photons.
-// The walk is no longer the box's but the column's: from the floor up
-// without end, over the box's footprint and a margin lb.margin of clear air
-// about it, wrapped in x and y with the period lb.period (from
-// lb.domain_lo). Light that has never been in the box is the clear sky's,
-// the same everywhere along x and y, so wrapping it is exact; light that has
-// been in the box is not, and in an open field a photon that has been in
-// the box and reaches the period's wall is let go there rather than wrapped
-// into the box's image. A tiled field has no margin, wraps everything, and
-// its column is exact.
+// The walk is no longer the box's but the column's: from the floor up without
+// end, over the box's footprint and a margin lb.margin of clear air about it,
+// wrapped in x and y with the period lb.period (from lb.domain_lo). Light that
+// has never scattered off the box's cloud (a droplet or an ice crystal,
+// lb_scatter; the air's scatterings and the sea's do not count) is the clear
+// sky's, the same everywhere along x and y, so wrapping it is exact, but for
+// the cloud it crossed without scattering: the box's shadow, carried round to
+// the opposite wall. Light that has scattered off cloud is not, and in an open
+// field a photon that has and reaches the period's wall is let go there rather
+// than wrapped into the box's image. Crossing the box's clear air does not
+// count: a box without cloud gives the tiled clear column's light
+// (clear_column.py; marked on entering the box, as before 2026-12-17,
+// TWP-ICE's box emptied of its cloud held 0.58 to 0.91 of it level by level).
+// A tiled field has no margin, wraps everything, and its column is exact.
 //
 // A sun photon starts at its first scattering, drawn in closed form along
 // the sun's ray from the top of the air at a point uniform over the period,
@@ -262,7 +267,8 @@ struct LbLane {
     events: u32,
     // With air (the head of the file): the weight its ray started with;
     // which scatterer its next scattering in air is by (LB_KIND_MASK: 1 the
-    // molecules, 2 the haze), and LB_BEEN_IN once it has been in the box;
+    // molecules, 2 the haze), and LB_OFF_CLOUD once it has scattered off
+    // the box's cloud;
     // the height its ray started at and how far along it it is; the
     // molecules' mass (at their scale height) it crossed before the ray;
     // and how far along the ray its next scattering in air is (MC_FAR:
@@ -278,7 +284,7 @@ struct LbLane {
 // The cell of a photon outside the box, in the air.
 const LB_NO_CELL: u32 = 0xffffffffu;
 const LB_KIND_MASK: u32 = 3u;
-const LB_BEEN_IN: u32 = 4u;
+const LB_OFF_CLOUD: u32 = 4u;
 
 struct LbStatus {
     // The round's next ticket. Lanes that found the tickets gone. Photons
@@ -858,7 +864,6 @@ fn lb_start_sun_air(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
     (*ln).cell = LB_NO_CELL;
     if (PERIODIC_DOMAIN || (all(xy >= u.bmin.xy) && all(xy <= u.bmax.xy))) {
         (*ln).cell = lb_cell_of((*ln).pos);
-        (*ln).air_kind = (*ln).air_kind | LB_BEEN_IN;
     }
     (*ln).mode = LB_FLY;
 }
@@ -932,6 +937,7 @@ fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
         is_ice = mc_rand(rng) < ice;
     }
     let table = select(0u, 1u, is_ice);
+    (*ln).air_kind = (*ln).air_kind | LB_OFF_CLOUD;
     if (lb.air_on != 0u) {
         (*ln).w = lb_weight_at(ln, (*ln).s, false);
     }
@@ -1183,10 +1189,9 @@ fn lb_fly_out(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) {
     } else if (what == 2u) {
         (*ln).pos = clamp(q, u.bmin, u.bmax);
         (*ln).cell = lb_cell_of((*ln).pos);
-        (*ln).air_kind = (*ln).air_kind | LB_BEEN_IN;
     } else {
         let axis = what - 3u;
-        if (!PERIODIC_DOMAIN && ((*ln).air_kind & LB_BEEN_IN) != 0u) {
+        if (!PERIODIC_DOMAIN && ((*ln).air_kind & LB_OFF_CLOUD) != 0u) {
             (*ln).pos = q;
             lb_leave(ln, rng, LB_SLOT_WALL, (*ln).w);
             return;
