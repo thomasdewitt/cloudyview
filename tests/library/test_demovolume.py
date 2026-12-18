@@ -99,3 +99,14 @@ def test_a_lighting_names_the_atlas_of_a_bricked_demo(tmp_path):
     assert files["volume"]["bytes_uncompressed"] == b["bytes_uncompressed"]
     assert files["volume"]["crc32"] == lightfile.gzip_trailer(
         tmp_path / dv.ATLAS_FILE)["crc32"]
+
+
+def test_a_linked_demo_directory_is_not_written_into(tmp_path):
+    published = tmp_path / "published"
+    published.mkdir()
+    (published / "meta.json").write_text("{}")
+    scratch = tmp_path / "scratch"
+    scratch.symlink_to(published, target_is_directory=True)
+    with pytest.raises(ValueError, match="writing here would write there"):
+        dv.write(scratch, lumps(), write_gz)
+    assert sorted(f.name for f in published.iterdir()) == ["meta.json"]

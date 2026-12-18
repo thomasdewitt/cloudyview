@@ -51,9 +51,19 @@ def download_bytes(volume: dict) -> int:
         volume["bricks"]["index"]["bytes"])
 
 
+def refuse_links(demo_dir: Path) -> None:
+    """Raise if the demo's directory is a link. A scratch demo set is often
+    links into the published one, and a file written into a linked directory
+    lands in the directory it points at."""
+    demo_dir = Path(demo_dir)
+    if demo_dir.is_symlink():
+        raise ValueError(f"{demo_dir} is a link to {demo_dir.resolve()}; "
+                         "writing here would write there. Make it a "
+                         "directory of its own first.")
+
+
 def _fresh(path: Path) -> Path:
-    # A scratch demo set is often links into the published one, and writing
-    # to a link writes the file it points at.
+    # The same for one file: writing to a link writes the file it points at.
     if path.is_symlink():
         raise ValueError(f"{path} is a link to {path.resolve()}; writing it "
                          "would overwrite that file. Remove the link first.")
@@ -68,6 +78,7 @@ def write(out: Path, sigma: np.ndarray, write_gz, bricks=None) -> dict:
     `write_gz(path, raw)` writes one gzip file and returns its size. A file
     of the other form already there is left, and no longer named."""
     out = Path(out)
+    refuse_links(out)
     sigma = np.ascontiguousarray(sigma, np.float16)
     used = fieldbricks.occupancy(sigma)
     share = float(used.mean())

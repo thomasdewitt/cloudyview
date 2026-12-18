@@ -1308,6 +1308,7 @@ def store_baked(only) -> None:
         if only and spec["id"] not in only:
             continue
         out = OUT / spec["id"]
+        demovolume.refuse_links(out)
         meta_path = out / "meta.json"
         print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
         if not meta_path.exists():
@@ -1352,6 +1353,7 @@ def bake_ice_only(only) -> None:
         if only and spec["id"] not in only:
             continue
         out = OUT / spec["id"]
+        demovolume.refuse_links(out)
         meta_path = out / "meta.json"
         print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
         if not has_ice(spec):
@@ -1501,6 +1503,10 @@ def main() -> None:
         if args.only and spec["id"] not in args.only:
             continue
         out = OUT / spec["id"]
+        # A demo's directory that is a link (a scratch set made of links
+        # into another set) would take every file written below into the
+        # set it points at.
+        demovolume.refuse_links(out)
         out.mkdir(parents=True, exist_ok=True)
         print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
         # Only when a product needs it. With both --skip-volume and
