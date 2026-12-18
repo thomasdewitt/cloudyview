@@ -732,8 +732,9 @@ export class UI {
     tierRow = buildTierRow();
     head.append(tierRow);
     m.append(head);
-    // Under witness, the grid of the depth toward the sun the tier's rule
-    // gives this field (K.witnessGridDivisor), and one being filled.
+    // Under witness, the grid of the depth toward the sun in use, one being
+    // filled, and one the auto tier's choice waits to fill until the camera
+    // is still.
     if (r.witnessActive) {
       const g = r.witness.grid;
       const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
@@ -741,7 +742,9 @@ export class UI {
         ? `Depth toward the sun: ${K.witnessGridName(g.divisor)}, being filled at ` +
           `${K.witnessGridName(g.wanted)}…`
         : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${gib(g.bytes)}` +
-          (g.divisor > 1 ? ` (full resolution: ${gib(g.fullBytes)})` : "") + "."));
+          (g.divisor > 1 ? ` (full resolution: ${gib(g.fullBytes)})` : "") +
+          (g.waiting !== null
+            ? `; ${K.witnessGridName(g.waiting)} once the camera is still` : "") + "."));
     }
     // Called from every Advanced control's first hand-change: flips the
     // custom state and re-renders the tier row IN PLACE — the panel must not

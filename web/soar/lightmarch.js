@@ -63,7 +63,40 @@ export const J_PHI_NODES = PHI_BINS + 1;
 export const TAU_FORMAT = "r16float";
 const TAU_TEXEL_BYTES = 2;
 export const TAU_SLAB_BYTES = 64 << 20;
+// A fill of the grid again (setTauDivisor: a tier, or a still, asks this
+// field for another divisor) shares the card with the viewer's frames. Its
+// slabs are sized to GRID_FILL_SLAB_S of the fill's own time on the card,
+// and never so few planes that the rest would outlast GRID_FILL_PLAN_S at
+// the pace the frames leave it (tauSlabPlanes): with the even term after
+// it, the whole fill ends within GRID_FILL_DEADLINE_S, unless the frames
+// queued ahead of each slab cost more than the slab's buffer of planes
+// (TAU_SLAB_BYTES) can make up for.
+export const GRID_FILL_SLAB_S = 0.012;
+export const GRID_FILL_PLAN_S = 8;
+export const GRID_FILL_DEADLINE_S = 10;
 const THROUGH = ["thinned", "scaled", "exact"];
+
+/**
+ * The planes the next slab of the grid's fill takes (LightMarcher._sunTau).
+ * The last slab's `n` planes took `ownS` of the card's own time, after a
+ * wait of `waitS` for the work queued ahead of it (the frames); `rest`
+ * planes are left, `elapsedS` gone. Sized to `slabS` of the fill's own
+ * time, growing at most fourfold a slab; where `planS` is given, never so
+ * few that the rest would outlast it at this wait and this cost a plane:
+ * the rest's own time is perPlane x rest whatever the slabs, and what is
+ * left over pays a wait of waitS for each slab, so the slabs may be as
+ * many as that leaves room for, and no more.
+ */
+export function tauSlabPlanes({ n, ownS, waitS, rest, elapsedS, slabS, planS = null }) {
+  const perPlane = Math.max(ownS, 1e-4) / n;
+  let planes = Math.min(slabS / perPlane, 4 * n);
+  if (planS !== null && rest > 0) {
+    const spareS = planS - elapsedS - perPlane * rest;
+    const rounds = waitS > 0 ? Math.floor(spareS / waitS) : Infinity;
+    planes = Math.max(planes, rounds >= 1 ? Math.ceil(rest / rounds) : rest);
+  }
+  return Math.floor(Math.min(Math.max(planes, 1), 1024));
+}
 
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
@@ -868,14 +901,19 @@ export class LightMarcher {
                       `must tile the cells (${this.geom.cellVoxels})`);
     }
     if (tauDivisor === this.tauDivisor) return false;
-    const tau = await this._sunTau(tauDivisor);
+    const t0 = performance.now();
+    const tau = await this._sunTau(tauDivisor, { slabS: GRID_FILL_SLAB_S,
+                                                 planS: GRID_FILL_PLAN_S });
     let even;
     try {
+      const t1 = performance.now();
       even = await this._evenLight(tau, tauDivisor);
+      this.evenSeconds = (performance.now() - t1) / 1000;
     } catch (err) {
       retireAfterSubmittedWork(this.device, tau);
       throw err;
     }
+    this.fillSeconds = (performance.now() - t0) / 1000;
     retireAfterSubmittedWork(this.device, this.tauTex, this.evenTex);
     this.tauTex = tau;
     this.evenTex = even;
@@ -888,8 +926,9 @@ export class LightMarcher {
    *  as light_tau. lm_tau writes a slab of field-x planes at a time into a
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
-   *  the budget. */
-  async _sunTau(tauDivisor = this.tauDivisor, budgetS = BUDGET_S) {
+   *  `slabS` of their own time on the card, and to `planS` for the whole
+   *  where it is given (tauSlabPlanes). */
+  async _sunTau(tauDivisor = this.tauDivisor, { slabS = BUDGET_S, planS = null } = {}) {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
@@ -917,12 +956,13 @@ export class LightMarcher {
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     let planes = 1;
     let x0 = 0;
+    let slabs = 0;
     const t0 = performance.now();
+    let roundStart = t0;
     while (x0 < cx) {
       const n = Math.min(planes, slab, cx - x0);
       ints[2] = x0;
       d.queue.writeBuffer(this.paramsBuf, 0, p);
-      const t1 = performance.now();
       const enc = d.createCommandEncoder({ label: "lm_tau" });
       const cp = enc.beginComputePass();
       cp.setPipeline(this.tauPipeline);
@@ -933,13 +973,22 @@ export class LightMarcher {
       cp.end();
       enc.copyBufferToTexture({ buffer: stage, bytesPerRow: pitch, rowsPerImage: cy },
                               { texture: tex, origin: [0, 0, x0] }, [cz, cy, n]);
+      // What is queued ahead of the slab (the viewer's frames) and the slab
+      // itself, timed apart: the slab is sized to its own time on the card,
+      // the frames' to the floor that keeps the whole fill to planS.
+      const ahead = d.queue.onSubmittedWorkDone().then(() => performance.now());
       d.queue.submit([enc.finish()]);
-      await d.queue.onSubmittedWorkDone();
-      const took = (performance.now() - t1) / 1000;
+      const done = d.queue.onSubmittedWorkDone().then(() => performance.now());
+      const [tAhead, tDone] = await Promise.all([ahead, done]);
       x0 += n;
-      planes = Math.floor(Math.min(Math.max(n * budgetS / Math.max(took, 1e-4), 1), 1024));
+      slabs += 1;
+      planes = tauSlabPlanes({ n, ownS: (tDone - tAhead) / 1000,
+                               waitS: (tAhead - roundStart) / 1000, rest: cx - x0,
+                               elapsedS: (tDone - t0) / 1000, slabS, planS });
+      roundStart = tDone;
     }
     this.tauSeconds = (performance.now() - t0) / 1000;
+    this.tauSlabs = slabs;
     retireAfterSubmittedWork(d, stage);
     await this._checkCapped("the grid of the optical depth toward the sun");
     return tex;

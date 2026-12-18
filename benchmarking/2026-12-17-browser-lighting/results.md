@@ -463,3 +463,186 @@ double edge at any tier; Minimal is softer, as its 0.2 scale makes it.
 Not looked at: turns faster than 90° a second, and a turn over the water
 at High's 18 frames a second in a window. The cruise's 3.8° a frame at
 High covers that rate offscreen.
+
+## 2026-12-17 (Opus 5.5) — Three more demos in a real window; witness's grid refilled in flight; what the card holds
+
+### Three ready-made lightings (scratch, not in git)
+
+These were made for flying the draft on more than one demo. They sit in
+the scratch demo set, `temp/witness-demos/{dycoms,stratified,utah-convection}`.
+Which suns ship is still Thomas's to choose. Each was made with
+`tools/demo_light.py` at 100 M photons over the sea at 5 m/s, with the
+wall rule (ca30807) in. Each is at the sun the app opens that demo with.
+Stratified's meta has 4.5°, which the app raises to its 30° floor. None
+refused: no floor check, no levels, no memory.
+
+The flights were in a real window: a headed Chromium (x11, Vulkan,
+1560 x 1000, canvas 1516 x 813, 60 Hz), served from localhost, so no
+download is in the wait. Storage was cleared, auto quality was on, and W
+was held from the opening view. The script is `window_demo.mjs`.
+
+- **The wait** runs from asking for witness to its first frame.
+- **The card** is nvidia-smi's total less the total before the page.
+- **Chrome** is the PSS summed over the browser's processes.
+
+The table is at the code as it was before the change below. "Hand" is
+each tier picked by hand from the opening, then flown for 4 s, in frames
+a second, Minimal / Low / Medium / High.
+
+| | dycoms | stratified | utah-convection | congestus |
+|---|---|---|---|---|
+| sun | 211 / 30.5 | 277 / 30 | 65 / 45.5 | 100 / 51.5 |
+| computing (100 M) | 49 s | 54 s | 94 s, 17.0 GiB host RAM | (Marigold's) |
+| gzipped / inflated | 3.3 / 6.2 MB | 12.3 / 34.6 MB | 47.9 / 196.9 MB | 27.2 / 153.4 MB |
+| wait in the app | 0.3–0.4 s | 1.1–3.3 s | 3.6 s | 2.3–2.4 s |
+| the probe lands at | Low (12 ms) | Minimal (13 ms) | Low (16.6 ms) | High (13.6 ms) |
+| the governor, in flight | Medium, High tried (51 ms), back to Medium | Low, then Medium, stuck (below) | Medium, High tried (46–48 ms), back to Medium | stays High |
+| 20 s flight | 44 fps | 19–21 fps | 40 fps | 60 fps |
+| hand | 60 / 60 / 44 / 19.5 | 60 / 27–29 / 15 / 7 | 60 / 60 / 46 / 23 | 60 / 60 / 60 / 60 |
+| card / Chrome, MiB | 622 / 1336 | 2247 / 1320 | 8667 / 1952 | 7251 / 1853 |
+
+Utah's lighting was computed with Cirrus's correctness trial (at most
+3 GB) on the card beside it. The card peaked at 10,639 MiB, so Utah's
+own share is not separable from that log.
+
+### The refill in flight, as it was
+
+What happened on stratified:
+
+1. Low holds at 32–37 ms, under the governor's 41.7 ms mark, so the
+   governor tried Medium.
+2. Medium asks for the full grid of the depth toward the sun (stratified's
+   is 0.59 GiB); Low has the half. The loop counts no frame while a grid
+   fills, so the trial waited on the fill.
+3. The fill sized each slab from the wall time of the last one, `n x 0.1 s
+   / took`. In a window that time includes the frames queued ahead, so
+   behind Medium's 66 ms frames a slab stayed at one plane. That made 113
+   slabs in 20 s of flight, against 331 frames.
+4. The fill had not finished after 146 s of flight. With the camera
+   stopped, it finished in 4.1 s.
+
+DYCOMS's same climb, 640 planes behind 22 ms frames, filled in under 2 s.
+Utah and congestus have the half grid at Low, Medium and High, so climbing
+from Low never refills there.
+
+### The change
+
+Two parts, as Marigold set them.
+
+**The app's own tier changes hold the grid.** A tier the app picks itself
+keeps the grid in hand: the probe's, the governor's, and Auto's first
+Minimal. This is `setQualityTier(tier, null, { holdGrid: true })`. The
+frames are judged on that grid. The viewer releases it
+(`releaseWitnessGrid`) on the first frame the camera has not moved with
+no probe running or re-confirming. The probe flies a still camera as if
+it moved, so a held grid is never filled under it. A tier picked by hand
+fills at once. The Quality panel names the grid in use. When the tier
+asks for another, it adds "…; full resolution once the camera is still".
+
+**The fill is sized to its own time.** Before each slab, the fill asks the
+queue for two promises: when the work ahead of the slab (the frames) is
+done, and when the slab is. The slab's own time is the difference. The
+slabs are sized to `GRID_FILL_SLAB_S` = 12 ms of that, growing at most
+fourfold a slab.
+
+`tauSlabPlanes` sets a floor on top of that:
+
+- The rest's own time is fixed, whatever the slabs.
+- What is left of `GRID_FILL_PLAN_S` = 8 s pays one wait (the last
+  slab's) per slab.
+- So no slab may be so small that the slabs left would outrun it.
+
+The even term follows as one dispatch, 0.04–0.18 s. The only limit is the
+slab's buffer (`TAU_SLAB_BYTES`, 85 planes on stratified's full grid, so
+13 slabs at the least). `test_witness_tiers.py` runs the plan against
+modelled frames, at 3 and 6 ms a plane:
+
+- With up to 133 ms of frames ahead of each slab, the fill ends within
+  10 s.
+- With 400 ms ahead, it takes 8.7 and 11.7 s, the buffer's bound.
+
+### After, in the same window (`check_fill.mjs`)
+
+**Stratified, auto on, 25 s from the opening.**
+
+- witness opened with the full grid in hand, made at glimpse's High at
+  load.
+- The probe landed at Minimal (13.7 ms). The governor raised Low (16.6
+  ms), then tried Medium (69.7 ms) and stepped back to Low 2.2 s later.
+- No fill in flight; the flight averaged 28 fps.
+- On stopping, Low's half grid filled in 1.1 s: 5 slabs, the depth 0.75 s,
+  the even term 0.12 s.
+
+**DYCOMS, auto on, 20 s.**
+
+- The probe landed at Minimal (7.3 ms). The governor went Low, Medium,
+  tried High (51 ms) and came back to Medium.
+- The full grid was in hand throughout: no fill in flight, and none on
+  stopping. The flight averaged 45 fps.
+
+**Medium picked by hand in flight, after Low.**
+
+| | the fill | slabs | fps during | fps after, at Medium |
+|---|---|---|---|---|
+| stratified | 3.1 s | 14 | 13.8 | 14.7 |
+| stratified | 3.0 s | 14 | 14.7 | 15.0 |
+| stratified | 3.2 s | 14 | 11.7 | 14.0 |
+| dycoms | 0.43 s | 6 | 41.7 | 44.7 |
+
+So a fill in flight costs 2–16 % of the frame rate on stratified (three
+runs) and 7 % on DYCOMS, for 0.4 to 3.2 s.
+
+Logging each slab on stratified showed:
+
+- 85 planes take 9–16 ms of the card's own time, about 0.13 ms a plane.
+  The whole full grid is about 130 ms of work.
+- Each slab waited 110–265 ms for 2–4 of Medium's frames queued ahead.
+- The fill's time is the buffer's 13 rounds of that wait. The old sizing
+  counted the wait as the slab's cost.
+
+Partway through, the display was switched to a TV, and the window then
+drew at device scale 2 (canvas 1472 x 628). Those runs are left out. The
+window was restarted with `--force-device-scale-factor=1`.
+
+Not looked at:
+
+- A governor trial cut short by stopping stays at the trial's tier until
+  the next flight. Utah's allocation count below was taken at High for
+  that reason.
+- Slower cards, where a plane costs more than 0.13 ms.
+
+### What the card holds under witness (`alloc_demo.mjs`)
+
+`createBuffer` and `createTexture` were wrapped in the page before the app
+started. Each object's label, size and caller were recorded, and an
+object counted as gone once destroyed or collected. Each demo was flown
+6 s with auto on, stopped, and its grid let fill. Sizes are in MiB.
+
+| | Utah, High | congestus, High |
+|---|---|---|
+| the field (r16float) | 3960 | 3080 |
+| its ice fraction (r8unorm) | 1980 | 1540 |
+| glimpse's cache of the depth toward the sun (rg16float, half grid) | 992 | 772 |
+| witness's grid of the depth toward the sun (r16float, half) | 496 | 386 |
+| the cells' light (witness-flux and witness-even, rgba16float, 4-voxel cells) | 496 | 388 |
+| witness's majorants (buffer) | 124 | 97 |
+| the air's grid and light | 2.4 | 1.1 |
+| targets (accumulation, history, sample, guide, the dart's depth) | 128 | 135 |
+| the rest (the minimap 16, the ocean tile 10.7, meshes) | 28 | 28 |
+| the app's, in all | 8207 | 6428 |
+| nvidia-smi, for the page | 8692 | 7217 |
+| not in any object the app made | 485 | 789 |
+
+Notes:
+
+- witness's march reads the ice fraction: lightmarch.wgsl's group 0
+  binds the field and the ice.
+- witness never binds glimpse's cache (`lightCache: false`), but the cache
+  is held while witness draws.
+- The targets include those of tiers flown earlier, at their scales
+  (910 x 488, 531 x 285), still held.
+- The field and its ice are most of it: 72 % of the app's on both.
+  witness's own share (the grid, the cells' light, the majorants, the
+  air) is 1.09 GiB on Utah and 0.85 on congestus.
+- What nvidia-smi counts beyond the app's objects (485 and 789 MiB) is
+  Chrome's and the driver's. It is not separable from here.

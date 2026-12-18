@@ -313,6 +313,10 @@ export class Renderer {
     // for a tier (_watchWitnessGrid): { state: "slow" | "done" | "failed",
     // divisor, error }.
     this.onWitnessGrid = null;
+    // Whether witness's grid stays as it is for the tier the app last picked
+    // itself (setQualityTier's holdGrid) until the viewer lets it be filled
+    // (releaseWitnessGrid).
+    this._witnessGridHeld = false;
     this.canvasFormat = canvasFormat;
     this.periodic = true;
     this.qualityTier = K.DEFAULT_QUALITY_TIER;
@@ -737,12 +741,20 @@ export class Renderer {
         !== K.QUALITY_PRESETS[this.qualityTier].holdRenderScale;
   }
 
-  setQualityTier(tier, cameraMoving = null) {
+  /**
+   * Fly at `tier`. `holdGrid` is for a tier the app picks itself (the auto
+   * tier's probe and governor): witness's grid of the depth toward the sun
+   * stays as it is, the frames judged on the grid in hand, until the viewer
+   * lets the tier's own be filled (releaseWitnessGrid, once the camera is
+   * still). A tier picked by hand has its grid filled at once.
+   */
+  setQualityTier(tier, cameraMoving = null, { holdGrid = false } = {}) {
     if (!(tier in K.QUALITY_PRESETS)) {
       throw new Error(`unknown quality tier '${tier}'.`);
     }
     if (cameraMoving !== null) this._cameraMoving = Boolean(cameraMoving);
     this.qualityTier = tier;
+    this._witnessGridHeld = Boolean(holdGrid);
     // Both scales come from the tier. A hand-set scale does not survive a
     // tier change, and never has — the tier is the coarser choice.
     this._flightRenderScale = this._tierFlightScale(tier);
@@ -877,7 +889,8 @@ export class Renderer {
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
-    const witnessMoved = this.witness?.setSettings(rung.witness) ?? false;
+    const witnessMoved = this.witness?.setSettings(
+      rung.witness, { fillGrid: !this._witnessGridHeld }) ?? false;
     this._watchWitnessGrid();
     // A new rung is the same view sampled differently: the count starts
     // again, and a reprojected history is kept to begin from.
@@ -1036,9 +1049,23 @@ export class Renderer {
     }
     this.witness?.destroy();
     this.witness = screen;
-    screen?.setSettings(this._holdLadder[this._holdRung].witness);
+    screen?.setSettings(this._holdLadder[this._holdRung].witness,
+                        { fillGrid: !this._witnessGridHeld });
     this._watchWitnessGrid();
     if (this.witnessActive) this._resetAccumulation();
+  }
+
+  /** Whether witness's grid is held for a tier the app picked
+   *  (setQualityTier's holdGrid). */
+  get witnessGridHeld() { return this._witnessGridHeld; }
+
+  /** Let witness's grid be filled for the tier flown, where it was held:
+   *  the viewer's, once the camera is still. */
+  releaseWitnessGrid() {
+    if (!this._witnessGridHeld) return;
+    this._witnessGridHeld = false;
+    this.witness?.setSettings(this._holdLadder[this._holdRung].witness);
+    this._watchWitnessGrid();
   }
 
   /** The grid rule of witness's march as the tier flies: what a witness

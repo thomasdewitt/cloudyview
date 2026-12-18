@@ -202,6 +202,15 @@ export const loop = {
       this._lastSignature !== null && signature !== this._lastSignature;
     this.renderer.setCameraMoving(cameraMoved);
     this._lastSignature = signature;
+    // A tier the auto tier picked keeps witness's grid of the depth toward
+    // the sun while the camera moves or the probe runs (the probe flies a
+    // still camera as if it moved, and may confirm its verdict a second
+    // later), its frames judged on the grid in hand; once the camera is
+    // still, the grid the tier asks for is filled.
+    if (!cameraMoved && !this._probe && this._confirmTimer === null
+        && this.renderer.witnessGridHeld) {
+      this.renderer.releaseWitnessGrid();
+    }
     // The clock runs on the simulation's dt (the camera's clock, so a stall
     // cannot jump the steam either). Where the steam is drawn live
     // (Renderer.liveSteamActive: the city at Medium and up) it runs paused

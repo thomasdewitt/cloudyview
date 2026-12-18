@@ -305,6 +305,7 @@ export class WitnessScreen {
     w.settings = null;
     w.frames = 0;
     w._gridWanted = tauDivisor;
+    w._gridAsked = tauDivisor;
     w._gridRun = null;
     w._gridFailed = null;
     w._destroyed = false;
@@ -329,15 +330,20 @@ export class WitnessScreen {
    *  with now: 1, 2 or 4. */
   get tauDivisor() { return this.marcher.tauDivisor; }
 
-  /** The grid, for the menu: { divisor, bytes, fullBytes, rule, wanted }:
-   *  the divisor and bytes drawn with now, the full grid's bytes, the rule
-   *  asked, and the divisor it is being filled at (null when it is not). */
+  /** The grid, for the menu: { divisor, bytes, fullBytes, rule, wanted,
+   *  waiting }: the divisor and bytes drawn with now, the full grid's
+   *  bytes, the rule asked, the divisor it is being filled at (null when it
+   *  is not), and the divisor the settings ask for that waits to be filled
+   *  (setSettings' fillGrid; null when none does). */
   get grid() {
     const bytes = (div) => K.WITNESS_GRID_TEXEL_BYTES * this.field.shape.reduce(
       (a, n) => a * Math.ceil(n / div), 1);
     return { divisor: this.tauDivisor, bytes: bytes(this.tauDivisor),
              fullBytes: bytes(1), rule: this.settings?.grid ?? null,
-             wanted: this._gridRun ? this._gridWanted : null };
+             wanted: this._gridRun ? this._gridWanted : null,
+             waiting: this._gridAsked !== this.tauDivisor && this._gridAsked !== this._gridFailed
+               && !(this._gridRun && this._gridAsked === this._gridWanted)
+               ? this._gridAsked : null };
   }
 
   /** Settled when the grid is the one the settings ask for (at once where
@@ -393,16 +399,20 @@ export class WitnessScreen {
    * the ray on from the sea's step, `grid` the grid's rule
    * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
    * grid, it is filled in the background (gridReady), and drawn with from
-   * the frame after. Returns whether the march's settings changed, which
-   * is a change of the picture (so is the grid's, the renderer's to see).
+   * the frame after; with `fillGrid` false it is only noted (grid.waiting),
+   * and the frames go on with the grid in hand until settings are given
+   * again with fillGrid. Returns whether the march's settings changed,
+   * which is a change of the picture (so is the grid's, the renderer's to
+   * see).
    */
-  setSettings(settings) {
+  setSettings(settings, { fillGrid = true } = {}) {
     for (const k of ["stepVoxels", "nearVoxels", "onStepVoxels"]) {
       if (!(settings[k] >= 0)) {
         throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
       }
     }
-    this._wantGrid(K.witnessGridDivisor(settings.grid, this.voxels));
+    this._gridAsked = K.witnessGridDivisor(settings.grid, this.voxels);
+    if (fillGrid) this._wantGrid(this._gridAsked);
     const key = `${settings.stepVoxels}|${settings.nearVoxels}|${settings.onStepVoxels}`;
     this.settings = { ...settings };
     if (this.settingsKey === key) return false;

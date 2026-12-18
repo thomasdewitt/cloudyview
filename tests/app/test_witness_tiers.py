@@ -190,6 +190,19 @@ _FILL_JS = textwrap.dedent("""
     b._wantGrid(4);
     await run;
     out.last = [b.tauDivisor, b.calls, b.gridFilling];
+    // Medium on stratified's field, its full grid asked for without the
+    // fill (the auto tier's choice in flight): noted, not filled; then
+    // asked again with it.
+    const c = screen(null);
+    Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
+                       _gridAsked: 2 });
+    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, grid: "fit" };
+    c.setSettings(medium, { fillGrid: false });
+    out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
+    c.setSettings(medium);
+    out.releasing = [c.gridFilling, c.grid.wanted, c.grid.waiting];
+    await c.gridReady;
+    out.released = [c.tauDivisor, c.grid.waiting, [...c.calls]];
     process.stdout.write(JSON.stringify(out));
 """)
 
@@ -207,3 +220,111 @@ def test_a_grid_that_fails_to_fill_is_kept_and_not_tried_again():
     assert got["other"] == "done" and got["after"] == [4, [1, 4], 1]
     assert got["during"] is True
     assert got["last"] == [4, [1, 4], False]
+    assert got["held"] == [False, 2, 1, []]
+    assert got["releasing"] == [True, 1, None]
+    assert got["released"] == [1, None, [1]]
+
+
+_HELD_JS = textwrap.dedent("""
+    import { Renderer } from "%s";
+
+    // The renderer's tier changes over a stand-in witness screen that
+    // records what each setSettings asked: the grid rule, and whether to
+    // fill it.
+    const r = Object.create(Renderer.prototype);
+    Object.assign(r, { _rendererKind: "witness", _witnessGridHeld: false,
+                       _cameraMoving: true, qualityTier: "low" });
+    r.prefetchPipelines = () => {};
+    r._resetAccumulation = () => {};
+    r._watchWitnessGrid = () => {};
+    const asked = [];
+    r.witness = { setSettings(s, o = {}) { asked.push([s.grid, o.fillGrid ?? true]); return false; } };
+    const step = () => [asked.at(-1), r.witnessGridHeld];
+    const out = {};
+    r.setQualityTier("medium", null, { holdGrid: true });   // the governor
+    out.app = step();
+    r.setRenderScale(0.5);                                   // a slider meanwhile
+    out.slider = step();
+    r.releaseWitnessGrid();                                  // the camera still
+    out.released = step();
+    r.setQualityTier("low", null, { holdGrid: true });
+    r.setQualityTier("high");                                // picked by hand
+    out.hand = step();
+    process.stdout.write(JSON.stringify(out));
+""")
+
+
+def test_a_tier_the_app_picks_keeps_the_grid_until_released():
+    """The auto tier's choice keeps witness's grid until the viewer lets
+    it be filled (the camera still); a tier picked by hand fills at once."""
+    src = _HELD_JS % (SOAR / "renderer.js").as_posix()
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["app"] == [["fit", False], True]
+    assert got["slider"] == [["fit", False], True]
+    assert got["released"] == [["fit", True], False]
+    assert got["hand"] == [["fit", True], False]
+
+
+_PLAN_JS = textwrap.dedent("""
+    import { tauSlabPlanes, GRID_FILL_SLAB_S, GRID_FILL_PLAN_S, TAU_SLAB_BYTES }
+      from "%s";
+
+    const INPUT = %s;
+    // A fill of `cx` planes of `cy` x `cz` texels at `perPlane` seconds of
+    // the card's own time each, the slabs sized by tauSlabPlanes, with
+    // `waitS` of frames queued ahead of every slab.
+    function fill({ cx, cy, cz, perPlane, waitS, planS }) {
+      const pitch = Math.ceil(cz * 2 / 256) * 256;
+      const cap = Math.max(1, Math.min(cx, Math.floor(TAU_SLAB_BYTES / (pitch * cy))));
+      let t = 0, x0 = 0, planes = 1, slabs = 0, biggest = 0;
+      while (x0 < cx) {
+        const n = Math.min(planes, cap, cx - x0);
+        t += waitS + perPlane * n;
+        x0 += n;
+        slabs += 1;
+        biggest = Math.max(biggest, n);
+        planes = tauSlabPlanes({ n, ownS: perPlane * n, waitS, rest: cx - x0,
+                                 elapsedS: t, slabS: GRID_FILL_SLAB_S, planS });
+      }
+      return { seconds: t, slabs, biggest, cap };
+    }
+    process.stdout.write(JSON.stringify({
+      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+      runs: INPUT.map((c) => ({ ...c, ...fill({ ...c, planS: c.planS ?? GRID_FILL_PLAN_S }) })),
+    }));
+""")
+
+
+def test_the_fill_ends_in_its_time_whatever_the_frames_cost():
+    """stratified's full grid (1024 planes of 1024 x 300) at 3 and 6 ms a
+    plane of the card's own time, behind frames of nothing to 400 ms a
+    slab: done within the plan's 8 s and one more wait, unless the slab's
+    buffer (85 planes, so 13 slabs at the least, and the first of one
+    plane) is the limit; within the 10 s deadline for frames of up to
+    133 ms a slab. With the time to spare, a slab is 12 ms of its own time
+    whatever the frames cost: the frames are not counted as its cost."""
+    runs = [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": c, "waitS": w}
+            for c in (0.003, 0.006) for w in (0.0, 0.0167, 0.066, 0.133, 0.4)]
+    runs += [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": 0.003, "waitS": w,
+              "planS": 1000.0} for w in (0.0, 0.066)]
+    src = _PLAN_JS % ((SOAR / "lightmarch.js").as_posix(), json.dumps(runs))
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["slabS"] == 0.012 and got["planS"] == 8
+    for run in got["runs"]:
+        assert run["cap"] == 85
+        if run.get("planS") == 1000.0:
+            assert run["biggest"] == 4, run       # 12 ms of 3 ms planes
+            continue
+        own, wait = run["perPlane"] * run["cx"], run["waitS"]
+        buffer_bound = own + (-(-run["cx"] // run["cap"]) + 1) * wait
+        assert run["seconds"] <= max(got["planS"] + wait, buffer_bound) + 1e-9, run
+        if wait <= 0.133:
+            assert run["seconds"] <= 10.0, run

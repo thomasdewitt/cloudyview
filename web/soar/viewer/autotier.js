@@ -39,7 +39,9 @@ export const autotier = {
     this._governor = null;
     if (!this._autoTier) { this._probe = null; return; }
     const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
-    if (this.renderer.qualityTier !== floor) this.renderer.setQualityTier(floor);
+    if (this.renderer.qualityTier !== floor) {
+      this.renderer.setQualityTier(floor, null, { holdGrid: true });
+    }
     this._armProbe(floor);
   },
 
@@ -174,7 +176,7 @@ export const autotier = {
       probe.tier = next;
       probe.frame = 0;
       probe.samples = [];
-      this.renderer.setQualityTier(next);
+      this.renderer.setQualityTier(next, null, { holdGrid: true });
     };
 
     if (probe.clock === "cadence") {
@@ -193,7 +195,7 @@ export const autotier = {
       let tier = probe.tier;
       if (!holds && probe.climbedFrom) {
         tier = probe.climbedFrom;
-        this.renderer.setQualityTier(tier);
+        this.renderer.setQualityTier(tier, null, { holdGrid: true });
       }
       this._probe = null;
       this._settleAutoTier(tier, probe.medians[tier] ?? measured, "cadence");
@@ -403,7 +405,7 @@ export const autotier = {
   /** One governor tier move: renderer, defaults, and a quiet announcement. */
   _governorSetTier(tier, from, medianMs, verb, toast) {
     this.qualityTier = tier;
-    this.renderer.setQualityTier(tier);
+    this.renderer.setQualityTier(tier, null, { holdGrid: true });
     this._applyTierDefaults(tier);
     console.info(
       `soar: auto quality ${verb} to ${tier} — ${from} measured ` +
