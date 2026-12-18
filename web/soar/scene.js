@@ -421,20 +421,36 @@ export class Scene {
   get iceView() { return this.iceTexture?.createView() ?? null; }
 
   /**
-   * Whether the ice fraction is here or could be fetched. False is a fact
-   * about the field — a demo bake carries no ice variable and neither do
-   * plenty of files — not a failure, and the menu says so in those words.
+   * Whether the field has ice, readable here or not. What traces the light
+   * (witness, behold) asks this: a field with ice whose fraction cannot be
+   * read must not be lit as if it were all liquid.
    */
-  get iceAvailable() { return Boolean(this.iceTexture || this.iceSource); }
+  get hasIce() { return Boolean(this.iceTexture || this.iceSource); }
 
   /**
-   * Why the ice fraction is not on offer, or null when it is. A fact about
-   * the data rather than a failure, and since the demos carry their own
-   * prebaked ice volumes it is the SAME fact in both cases: the source this
-   * field came from carried no ice.
+   * Whether the demo's ice file is from before the ice was stored one value
+   * per block of voxels: its block in meta.json then gives neither the shape
+   * nor the block, and loadDemoIceVolume refuses it.
    */
+  get iceFileOutdated() {
+    return !this.iceTexture && this.iceSource?.kind === "demo" &&
+      this.iceSource.iceShape === null && this.iceSource.voxelsPerValue === null;
+  }
+
+  /**
+   * Whether the ice fraction is here or could be fetched. False is a fact
+   * about the data — a field without ice, or a demo whose ice file is in
+   * the older format — and iceNote says which.
+   */
+  get iceAvailable() { return this.hasIce && !this.iceFileOutdated; }
+
+  /** Why the ice fraction is not on offer, or null when it is. */
   get iceNote() {
     if (this.iceAvailable) return null;
+    if (this.iceFileOutdated) {
+      return "This demo's ice file is in an older format, so ice detection " +
+             "is unavailable until it is updated.";
+    }
     if (this.prebaked) {
       return "This demo has no ice data — its source field is liquid only, " +
              "so there is no phase split to show. The other cases carry one.";

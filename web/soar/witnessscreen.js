@@ -56,6 +56,10 @@ export function witnessProblem(scene) {
   if (scene.nested) {
     return "witness draws one field, and this scene has a nest.";
   }
+  if (scene.iceFileOutdated) {
+    return "witness needs this demo's ice file, which is in an older format. " +
+           "witness is unavailable here until it is updated.";
+  }
   return null;
 }
 
@@ -242,7 +246,7 @@ export async function computeLighting(device, scene, recipe,
                                       { periodic, signal = null, onProgress = null }) {
   const problem = witnessProblem(scene);
   if (problem) throw new Error(problem);
-  const hasIce = scene.iceAvailable;
+  const hasIce = scene.hasIce;
   if (hasIce && !scene.iceTexture) {
     throw new Error("this case has an ice fraction, and it has not been read");
   }

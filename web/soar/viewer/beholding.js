@@ -55,6 +55,10 @@ export const beholding = {
         "the cloud would be traced at the wrong heights. A field you open " +
         "yourself (Open a NetCDF file…) has them, and behold traces it.";
     }
+    if (s.iceFileOutdated) {
+      return "behold needs this demo's ice file, which is in an older " +
+        "format. behold is unavailable here until it is updated.";
+    }
     const filmBytes = size[0] * size[1] * PIXEL_WORDS * 4;
     const most = this.device.limits.maxStorageBufferBindingSize;
     if (filmBytes > most) {
@@ -230,7 +234,7 @@ export const beholding = {
     };
     say("behold: getting ready…", 0);
     try {
-      if (this.scene.iceAvailable && !this.scene.iceTexture) {
+      if (this.scene.hasIce && !this.scene.iceTexture) {
         say("behold: reading the ice fraction…", 0);
         await this.readIceFraction(this.scene, () => {});
       }
