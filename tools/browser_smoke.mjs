@@ -504,7 +504,24 @@ async function runScene(name, server, dataBase) {
     s.ui.close();
     s.resume({ capture: false });
     if (!s.ui.allows("ice")) t.skip("mode '" + s.ui.mode + "' has no ice control, so I does nothing");
-    if (!s.scene.iceAvailable) t.skip("this field has no ice: " + s.scene.iceNote);
+    if (!s.scene.hasIce) t.skip("this field has no ice: " + s.scene.iceNote);
+    if (s.scene.iceFileOutdated) {
+      // Said in plain words for I and for G, and glimpse flies on.
+      for (const key of ["i", "g"]) {
+        t.press(key);
+        await t.until(() => t.toast().includes("older format"), 5000,
+                      key + " to say the ice file is old; the toast says: " + t.toast());
+        t.expect(!s.iceModeOn && s.renderer.rendererKind === "glimpse" && !s._sunScreen,
+                 "glimpse to fly on after " + key);
+        s.ui.say("", 0);
+      }
+      const p0 = [...s.camera.position];
+      t.key("keydown", "w");
+      await t.until(() => Math.hypot(...s.camera.position.map((v, i) => v - p0[i])) > 1.0,
+                    15000, "the camera to move 1 m after it was said");
+      t.key("keyup", "w");
+      return "this demo's ice file is in the older format: said for I and G, and glimpse flies on";
+    }
     t.press("i");
     await t.until(() => s.iceModeOn, 120000, "ice mode to come on; the toast says: " + t.toast());
     t.expect(s.renderer.iceMode === true, "the renderer in ice mode");

@@ -278,7 +278,7 @@ export const sunscreen = {
     const t0 = performance.now();
     let screen = null;
     try {
-      if (scene.iceAvailable && !scene.iceTexture) {
+      if (scene.hasIce && !scene.iceTexture) {
         await this.readIceFraction(scene, (message, share) => progress(message, share));
       }
       abort.signal.throwIfAborted();
