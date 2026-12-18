@@ -528,3 +528,59 @@ Minimal on the big fields; no step of 2. Not timed here: Python's host
 compresses the spacing at the small sizes (from medium at 0.7 to low at
 0.35, a fourth of the pixels, the views measured 1.6 to 3.2 times), so the
 app's measurement sets the ratios.
+
+## TWP-ICE's dark open sides (2026-12-17)
+
+TWP-ICE is the one demo that does not tile; against the tracer its clear
+sky was 15 % dark. Scored with `score_air.py` (480 wide, the sea at 5 m/s,
+2^27 photons, the tracer at 2048 spp), luminance, witness over the tracer
+of the same scene:
+
+| | opening: cloud / thin / clear sky / floor | under: clear sky / floor |
+|---|---|---|
+| open, margin 6.5 km (the box's top over tan of the sun's elevation) | 0.970 / 0.847 / 0.852 / 0.806 | 0.864 / 0.891 |
+| open, twice the margin | 0.984 / 0.878 / 0.874 / 0.839 | 0.900 / 0.903 |
+| open, the new wall rule (ca30807) | 0.972 / 0.851 / 0.856 / 0.810 | 0.870 / 0.893 |
+| tiled in both renderers (`--tile`) | 1.004 / 0.908 / — / 0.870 | 0.849 / 0.907 |
+
+**The wall rule** (`clear_column.py`): the same box emptied of its cloud,
+open, against a tiled clear column, which it must equal. A photon was
+marked on entering the box's volume and, marked, let go at the period's
+wall; the box is 79 % of the period up to 17.9 km, so most clear light
+was. The profile was 0.58 to 0.91 of the column's level by level (median
+0.68), the grid's columns in the box 0.92 at 250 m, 0.86 at 2 km and 0.72
+at 8 km, the views over the clear box 0.93 to 0.95; twice the margin, 0.66
+to 0.94. Marked at its first scattering off the box's cloud instead, the
+emptied box is the column to its noise (profile 0.9987 to 1.0005, grid
+0.999 to 1.002, views 0.9997 to 1.0005) and nothing leaves by the wall.
+With the cloud it moves TWP-ICE by 0.2 to 0.6 % only: what reaches its
+wall has nearly all scattered off cloud (the wall's share 0.115 before,
+0.111 after), and that light leaves the box in the tracer too.
+
+**The walls' share** (tiled against open): the opening view's cloud is
+1.00 of the tracer tiled and 0.97 open, so the open field's sides cost it
+about 3 %, half of which twice the margin recovers. What is missing is
+light coming in by the sides: the tracer's outside is a whole clear sky,
+the bake's inflow the clear light that crossed the box without meeting
+cloud, which the cloud has thinned.
+
+**The rest is TWP-ICE's own**, tiled as well: the under view (camera on
+the sea at the box's middle, near the horizon) at 0.85 to 0.91, the
+opening view's floor at 0.87 and thin cloud at 0.91. Marched with the
+profile alone instead of the grid, the under view is 1.00 to 1.05 open
+and 1.10 to 1.14 tiled.
+
+**Not the shape of J** (a trial, not kept): the profile and J tallied in
+clear air only, a cell with cloud adding nothing to them, each level over
+its clear volume (TWP-ICE's clear share of a level: 0.93 at the floor,
+0.76 at 2 km, 0.39 at 5 km, 0.07 at 10 km, the anvil's ice in nearly
+every cell above). Tiled TWP-ICE, before and after: under clear sky 0.849
+and 0.844, floor 0.907 and 0.909, opening thin 0.908 and 0.904, cloud
+1.004 and 1.009. The clear air's light has the period's shape over
+direction to within what moves these. DYCOMS (its levels above and below
+the deck all clear already): opening floor 0.859 and 0.858.
+
+**DYCOMS's opening sea is not the air's light**: its floor is 0.859 of the
+tracer marched with the grid and 0.859 with the profile alone, so neither
+J nor the grid's columns move it. Its cause is elsewhere; the sea's own
+reflection of the low sky under the deck is next to look at.
