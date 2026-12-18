@@ -288,7 +288,7 @@ fn ocean_sun_tau_cached(hit: vec3<f32>, sun: vec3<f32>) -> f32 {
     if (UNEVEN_LEVELS) {
         // The cache's texel is the layer at the entry, rescaled from the
         // field's levels to the cache's.
-        texel_dz = f32(textureDimensions(vol, 0).x)
+        texel_dz = u.field_dims.z
             / (level_coord_z(entry.z).y
                * f32(textureDimensions(light_tau, 0).x));
     }

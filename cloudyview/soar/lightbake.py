@@ -44,6 +44,7 @@ import numpy as np
 
 from .. import atmosphere, levels, scattering
 from . import shader
+from . import fieldbricks
 from .bricks import BrickBuilder
 from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
                          phase_buffer)
@@ -298,7 +299,8 @@ class FieldOnDevice:
     def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
                  bmax: Sequence[float], periodic: bool,
                  ice_fraction: Optional[np.ndarray] = None,
-                 z_levels: Optional[Sequence[float]] = None, device=None):
+                 z_levels: Optional[Sequence[float]] = None, device=None,
+                 bricks=None):
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -333,20 +335,17 @@ class FieldOnDevice:
         self.uneven = self.z_levels is not None
         digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
                                          self.periodic, self.z_levels)
-        self.vol_tex = d.create_texture(
-            size=(nz, ny, nx), dimension="3d", format="r16float",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-        step = max(1, (1 << 24) // max(1, ny * nz))
-        for i0 in range(0, nx, step):
-            slab = np.ascontiguousarray(sigma[i0:i0 + step], dtype=np.float16)
+        def check(slab):
             if not np.all(np.isfinite(slab)) or np.any(slab < 0):
                 raise ValueError("the extinction field must be finite and "
                                  "non-negative in half precision")
             digest.update(slab.tobytes())
-            d.queue.write_texture(
-                {"texture": self.vol_tex, "origin": (0, 0, i0)}, slab,
-                {"bytes_per_row": nz * 2, "rows_per_image": ny},
-                (nz, ny, slab.shape[0]))
+        # Every voxel in one texture, or the field's bricks that hold cloud
+        # (fieldbricks.py): bindings 1 and 11, and the block's row 21. The
+        # fingerprint is of the field, whichever way it is stored.
+        self.store = fieldbricks.FieldStore(d, sigma, on_slab=check,
+                                            bricks=bricks)
+        self.vol_tex = self.store.vol
         self.ice_tex = None
         digest.update(b"ice" if ice_fraction is not None else b"no ice")
         if ice_fraction is not None:
@@ -428,6 +427,8 @@ class FieldOnDevice:
             {"binding": 10, "visibility": vis,
              "texture": {"sample_type": "unfilterable-float",
                          "view_dimension": "2d"}},
+            {"binding": 11, "visibility": vis,
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
         ])
         self.empty_layout = d.create_bind_group_layout(entries=[])
         self.empty_group = d.create_bind_group(layout=self.empty_layout,
@@ -474,7 +475,8 @@ class FieldOnDevice:
                 sun_elevation=float(sun_elevation))
         self.device.queue.write_buffer(
             self.uniform_buf, 0,
-            pack_uniforms(self.scene_state(), view).tobytes())
+            pack_uniforms(self.scene_state(), view,
+                          field=self.store.uniform_row).tobytes())
 
     def scene_group(self, light_tau=None, sea: bool = False):
         """Group 0: the uniform block, the field, the ice, the optical
@@ -502,6 +504,7 @@ class FieldOnDevice:
                                             ).create_view()},
                 {"binding": 9, "resource": self.level_table.create_view()},
                 {"binding": 10, "resource": self.dummy_table.create_view()},
+                {"binding": 11, "resource": self.store.index.create_view()},
             ])
 
 
@@ -800,7 +803,7 @@ class LightBaker:
         # Each cell's majorant, or minus its empty reach (the head of
         # shader/lightbake.wgsl): bricks.wgsl's grid, the cells its bricks.
         BrickBuilder(d, periodic=f.periodic).build(
-            f.vol_tex, f.shape, self.cell_voxels,
+            f.store, self.cell_voxels,
             majorant_buf=self.majorant_buf)
         self._wait()
 

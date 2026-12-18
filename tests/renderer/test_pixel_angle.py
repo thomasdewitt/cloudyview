@@ -83,7 +83,7 @@ def test_the_hosts_floor_the_lod_at_the_shaders_pixel_angle(render_size):
     view = ViewState(camera_position=(500.0, 500.0, 500.0), azimuth=0.0,
                      elevation=0.0, fov=70.0, output_size=render_size,
                      render_size=render_size, view_step_lod_degrees=1e-6)
-    u = pack_uniforms(state, view).astype(np.float64)
+    u = pack_uniforms(state, view, field=(8, 8, 8, 0.0)).astype(np.float64)
     shader_pixel_angle = 2.0 * u[0, 3] / u[17, 0]    # true_pixel_angle()
     assert u[17, 0] == render_size[0]
     assert u[19, 1] == pytest.approx(0.25 * shader_pixel_angle, rel=1e-6)

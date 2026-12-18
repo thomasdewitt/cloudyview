@@ -1,8 +1,8 @@
 """The shader's uniform block: what a scene and a view are, and how they pack.
 
 SceneState is the field and the surface under it; ViewState is one frame's
-camera, sun and look. pack_uniforms turns the pair into the 26 rows of four
-float32 that shader/uniforms.wgsl declares. The browser packs the same block
+camera, sun and look. pack_uniforms turns the pair, and the row of the
+host that holds the field's textures, into the 22 rows of four float32 that shader/uniforms.wgsl declares. The browser packs the same block
 in web/soar/uniforms.js, and tests/app/test_uniform_parity.py compares the two
 byte for byte, so the arithmetic here is written to match the JavaScript:
 the order of operations, where float64 narrows to float32, and which
@@ -30,8 +30,8 @@ from .tiers import CITY_ROOF_DENSITY_RANGE
 
 
 # Rows of vec4<f32> in the block (shader/uniforms.wgsl lists what each holds).
-UNIFORM_ROWS = 21
-UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 336
+UNIFORM_ROWS = 22
+UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 352
 # Where two slots sit in the block, as (row, column), for the passes that
 # write them into a packed block themselves.
 SLOT_LENS_DT = (16, 3)
@@ -192,7 +192,7 @@ class SceneState:
     """Everything about the field, independent of where the camera is.
 
     `surface` is what the world stands on: "ocean" or "city". The city adds
-    no uniform rows. The block is the same 336 bytes over either surface; the
+    no uniform rows. The block is the same 352 bytes over either surface; the
     city REINTERPRETS a few rows, and the fields keep their ocean names
     because the slots are the ocean's. Under "city":
 
@@ -323,11 +323,16 @@ class ViewState:
     city_roof_density: float = 1.0
 
 
-def pack_uniforms(state: SceneState, view: ViewState) -> np.ndarray:
+def pack_uniforms(state: SceneState, view: ViewState, *,
+                  field) -> np.ndarray:
     """The uniform block, row for row with web/soar/uniforms.js and with the
     Uniforms struct in shader/uniforms.wgsl, which says what each slot is.
 
-    Returns (21, 4) float32. Every unwritten slot stays zero, which is what
+    `field` is row 21, the outer field's size in voxels (nx, ny, nz) and 1.0
+    or 0.0 for whether it is stored as bricks: fieldbricks.FieldStore's
+    uniform_row, from the host that holds the field's textures.
+
+    Returns (22, 4) float32. Every unwritten slot stays zero, which is what
     the absent nest rows require.
 
     Over the city the layout is the same and a handful of rows change
@@ -481,6 +486,12 @@ def pack_uniforms(state: SceneState, view: ViewState) -> np.ndarray:
     # this host: it accumulates on the grid it marches.
     u[20] = (1.0 if state.periodic else 0.0,
              1.0 if view.light_cache else 0.0, 1.0, 0.0)
+    field = tuple(float(v) for v in field)
+    if (len(field) != 4 or not all(v >= 1 and v == int(v) for v in field[:3])
+            or field[3] not in (0.0, 1.0)):
+        raise ValueError("`field` is the field's size in voxels (nx, ny, nz) "
+                         f"and 1.0 or 0.0 for bricks; got {field}")
+    u[21] = field
     return u
 
 
