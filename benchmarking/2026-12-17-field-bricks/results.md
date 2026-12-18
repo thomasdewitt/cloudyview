@@ -197,3 +197,19 @@ twpice is 5 to 19 % slower in every view, both runs alike; dycoms from 7 %
 faster to 18 % slower, the two runs differing by as much. A compile-time
 switch would take the test away, at twice the shader modules. Witness on a
 whole field has not been timed before and after.
+
+### After the switch (2026-12-18, afternoon)
+
+`FIELD_BRICKS` is a compile-time switch from fa7151e, so a field stored whole
+is compiled without the test. The same measurement, before the bricks
+(62e3f3a, which is 91869be's code) against 82bd634, card alone:
+
+| demo | before the bricks | with the switch |
+|---|---|---|
+| twpice | 4.3 6.1 6.3 4.1 4.9 | 4.3 6.1 6.2 4.1 4.8 |
+| dycoms | 8.7 8.7 4.7 6.8 4.4 | 8.5 8.9 4.8 6.7 4.4 |
+
+The cost is gone. A second pair of runs is not a comparison: the worktree
+that held the older code was moved to 82bd634 between them. Its four runs,
+all of 82bd634: twpice 4.4 6.1 6.2 4.1 4.9 and 4.3 6.1 6.2 4.1 4.9, dycoms
+8.6 9.0 4.6 6.6 4.3 and 8.1 8.2 3.7 5.8 3.5.
