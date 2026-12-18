@@ -286,6 +286,8 @@ def main():
                          "of the file, view_of)")
     ap.add_argument("--open", action="store_true",
                     help="take a demo that tiles as one open field")
+    ap.add_argument("--tile", action="store_true",
+                    help="take an open demo as tiled, in both renderers")
     ap.add_argument("--sun-elevation", type=float, default=None,
                     help="the sun's elevation (degrees) instead of the demo's")
     ap.add_argument("--rh", type=float, default=DEFAULT_RELATIVE_HUMIDITY)
@@ -315,7 +317,9 @@ def main():
 
     sigma, share, bmin, bmax, periodic, spec, step = load(
         args.demo, args.main / "data" / "demos", even=args.even)
-    periodic = periodic and not args.open
+    if args.open and args.tile:
+        raise SystemExit("--open or --tile, not both")
+    periodic = (periodic and not args.open) or args.tile
     if args.sun_elevation is not None:
         spec = dict(spec, sun=dict(spec["sun"],
                                    elevation=args.sun_elevation))
