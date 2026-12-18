@@ -173,7 +173,6 @@ def test_a_dropped_file_of_scattered_cloud_is_stored_as_its_bricks(
     atlas, index = fieldbricks.pack(want, used)
     assert field["bricks"] is True
     assert field["shape"] == field["sceneShape"] == list(want.shape)
-    assert field["row"] == [*want.shape, 1]
     np.testing.assert_array_equal(texels(field["index"], np.uint32), index)
     same_to_the_last_bit(texels(field["texture"], np.float16), atlas)
 
@@ -182,7 +181,7 @@ def test_a_dropped_file_full_of_cloud_is_stored_whole(loaded):
     (lwc, z, _), _, _, got = loaded
     field = got["files"][1]
     assert field["bricks"] is False and field["index"] is None
-    assert field["row"] == [*SHAPE, 0]
+    assert field["shape"] == list(SHAPE)
     same_to_the_last_bit(texels(field["texture"], np.float16),
                          extinction(lwc["full"], z))
 
@@ -203,7 +202,8 @@ def test_a_demo_is_stored_as_its_files_say(loaded):
     _, sigma, demos, got = loaded
     bricked, whole = got["demos"][:2]
     atlas, index = fieldbricks.pack(sigma, fieldbricks.occupancy(sigma))
-    assert bricked["row"] == [*SHAPE, 1] and whole["row"] == [*SHAPE, 0]
+    assert bricked["bricks"] is True and whole["bricks"] is False
+    assert bricked["shape"] == whole["shape"] == list(SHAPE)
     assert texels(bricked["texture"], np.uint16).tobytes() == atlas.tobytes()
     np.testing.assert_array_equal(texels(bricked["index"], np.uint32), index)
     assert texels(whole["texture"], np.uint16).tobytes() == sigma.tobytes()

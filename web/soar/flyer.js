@@ -570,7 +570,7 @@ export class Flyer {
     u[70] = light.ambient[2];
     u[71] = sheenGain ?? this.constructor.SHEEN_GAIN;
     u[76] = toneMapWhitePoint; u[77] = contrast; u[78] = 0.0; u[79] = 0.0;
-    u.set(this.store.uniformRow, 80);
+    u.set([...this.store.shape, this.store.bricks ? 1 : 0], 80);
     // u[59] (bmin.w) and u[72..75] (anim) are the subclass's.
     this._species(u);
     this.device.queue.writeBuffer(this._ubuf, 0, u);

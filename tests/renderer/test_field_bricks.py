@@ -119,6 +119,24 @@ def test_glimpse_through_bricks_is_glimpse(device, periodic):
                             for v in views(shape, 60.0, 40.0)]
     for k, (a, b) in enumerate(zip(pictures[False], pictures[True])):
         close(a[..., :3], b[..., :3], f"view {k}")
+    # The modules of both forms are kept: back to a field stored whole, the
+    # same renderer draws its own pictures again, to the bit.
+    r.upload_volume(sigma, bricks=False)
+    for v, a in zip(views(shape, 60.0, 40.0), pictures[False]):
+        assert np.array_equal(r.render(state, v, frames=4), a)
+
+
+@gpu
+def test_a_renderer_with_no_field_says_so(device):
+    """The form of the field is a switch of every module, so there is none
+    to draw with before a field is uploaded."""
+    from cloudyview.soar.renderer import SoarRenderer
+    shape = (64, 48, 32)
+    state = SceneState(bmin=list(BMIN), bmax=list(bmax(shape)), dt_view=12.5,
+                       dt_light=25.0, periodic=True)
+    r = SoarRenderer(periodic=True, device=device)
+    with pytest.raises(RuntimeError, match="upload_volume"):
+        r.render(state, views(shape, 60.0, 40.0)[0], frames=1)
 
 
 @gpu

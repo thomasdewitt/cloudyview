@@ -34,7 +34,10 @@ export class BrickBuilder {
     const module = device.createShaderModule({
       label: "bricks",
       code: specializeShader(source, { periodic: b.periodic, nested: false,
-                                       lightCache: false }),
+                                       lightCache: false,
+                                       // For either form of field: BrParams
+                                       // says which, build by build.
+                                       fieldBricks: false }),
     });
     const vis = GPUShaderStage.COMPUTE;
     b.fieldLayout = device.createBindGroupLayout({

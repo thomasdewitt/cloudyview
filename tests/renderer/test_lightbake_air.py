@@ -579,7 +579,8 @@ def test_the_air_tally_by_level_and_column(device, which):
     scene = field.scene_group()
     module = d.create_shader_module(code=shader.specialize(
         shader.assemble_transport("lightbake.wgsl"), periodic=True,
-        nested=False, uneven_levels=False) + PROFILE_KERNEL)
+        nested=False, uneven_levels=False,
+        field_bricks=field.store.bricks) + PROFILE_KERNEL)
     pipeline = d.create_compute_pipeline(
         layout=d.create_pipeline_layout(bind_group_layouts=[
             field.scene_layout, field.empty_layout,

@@ -24,8 +24,13 @@ struct BrParams {
     brick_dims: vec3<u32>,
     bricks: u32,
     // Voxels per brick side. The axis of a br_reach pass. 1 when the field
-    // is stored as its own bricks (uniforms.wgsl row 21 field_bricks; this
-    // program binds no uniform block), which are not this grid's. A spare.
+    // is stored as its own bricks, which are not this grid's. A spare.
+    //
+    // field_bricks is a number here and not the switch FIELD_BRICKS: the
+    // field is read through it only while the grid is built, once, by
+    // br_voxel's textureLoads, and one builder's pipelines serve fields
+    // stored either way. The module is compiled with FIELD_BRICKS false,
+    // and samples nothing that reads it.
     brick_voxels: u32,
     axis: u32,
     field_bricks: u32,

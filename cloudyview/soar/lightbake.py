@@ -341,7 +341,8 @@ class FieldOnDevice:
                                  "non-negative in half precision")
             digest.update(slab.tobytes())
         # Every voxel in one texture, or the field's bricks that hold cloud
-        # (fieldbricks.py): bindings 1 and 11, and the block's row 21. The
+        # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
+        # switch FIELD_BRICKS of the modules that sample it. The
         # fingerprint is of the field, whichever way it is stored.
         self.store = fieldbricks.FieldStore(d, sigma, on_slab=check,
                                             bricks=bricks)
@@ -472,7 +473,7 @@ class FieldOnDevice:
         self.device.queue.write_buffer(
             self.uniform_buf, 0,
             pack_uniforms(self.scene_state(), view,
-                          field=self.store.uniform_row).tobytes())
+                          field=self.store.shape).tobytes())
 
     def scene_group(self, light_tau=None, sea: bool = False):
         """Group 0: the uniform block, the field, the ice, the optical
@@ -746,7 +747,8 @@ class LightBaker:
         self.cell_size = tuple(v * c for v in f.voxel)
         self.module = d.create_shader_module(code=shader.specialize(
             shader.assemble_transport("lightbake.wgsl"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven))
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
+            field_bricks=f.store.bricks))
 
         vis = wgpu.ShaderStage.COMPUTE
         uni = {"type": "uniform"}

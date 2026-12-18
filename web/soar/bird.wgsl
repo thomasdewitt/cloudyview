@@ -57,8 +57,10 @@ struct BirdUniforms {
     // scene's tone map is per-frame state now, so the bird's copy takes the
     // same values or it reads as a sticker with its own camera.
     display: vec4<f32>,
-    // The cloud field as the renderer's uniform block has it (uniforms.wgsl
-    // row 21): xyz = its size in voxels, w = 1 when it is stored as bricks.
+    // The cloud field: xyz = its size in voxels (uniforms.wgsl row 21),
+    // w = 1 when it is stored as bricks. A number here, where the march has
+    // the compile-time switch FIELD_BRICKS: the flyer covers few pixels, and
+    // one module serves both forms.
     field: vec4<f32>,
 };
 

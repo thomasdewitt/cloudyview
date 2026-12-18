@@ -247,7 +247,7 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
     np.testing.assert_array_equal(
         words(b["uniforms"], np.float32),
         pack_uniforms(c["state"], c["view"],
-                      field=tracer._store.uniform_row).reshape(-1))
+                      field=tracer._store.shape).reshape(-1))
     np.testing.assert_array_equal(words(b["majorants"], np.float32),
                                   tracer.majorants().reshape(-1))
     params, _ = pt.path_params(

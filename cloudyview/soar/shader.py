@@ -64,16 +64,21 @@ def assemble_pathtrace() -> str:
     return assemble_transport(PATHTRACE_FILE)
 
 
-def switches(*, periodic: bool, nested: bool, tone_map: bool = True,
+def switches(*, periodic: bool, nested: bool, field_bricks: bool,
+             tone_map: bool = True,
              light_cache: bool = False, motion_guide: bool = False,
              ahead_march: bool = True, fine_gradient: bool = True,
              uneven_levels: bool = False) -> str:
-    """The compile-time switch header uniforms.wgsl describes."""
+    """The compile-time switch header uniforms.wgsl describes.
+
+    `field_bricks` has no default: it says what binding 1 holds, so it comes
+    from the field's store (fieldbricks.FieldStore.bricks)."""
     values = {"PERIODIC_DOMAIN": periodic, "NESTED": nested,
               "TONE_MAP": tone_map, "LIGHT_CACHE": light_cache,
               "MOTION_GUIDE": motion_guide, "AHEAD_MARCH": ahead_march,
               "FINE_GRADIENT": fine_gradient,
-              "UNEVEN_LEVELS": uneven_levels}
+              "UNEVEN_LEVELS": uneven_levels,
+              "FIELD_BRICKS": field_bricks}
     return "".join(f"const {name}: bool = {'true' if on else 'false'};\n"
                    for name, on in values.items())
 

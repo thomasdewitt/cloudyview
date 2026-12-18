@@ -27,8 +27,13 @@
 //                                   height table (bindings 9 and 10;
 //                                   volume.wgsl level_coord_z), not along
 //                                   a straight line through the box
+//     const FIELD_BRICKS: bool      the outer field is stored as its bricks
+//                                   that hold cloud: binding 1 is their
+//                                   atlas and binding 11 says where each is
+//                                   (fieldbricks.wgsl). Without it binding 1
+//                                   holds every voxel
 //
-// A ninth switch, CITY (the surface under the clouds is the night city, not
+// A tenth switch, CITY (the surface under the clouds is the night city, not
 // the sea), comes with the surface: city/layout.wgsl declares it true and
 // the stand-in city/absent.wgsl declares it false.
 //
@@ -195,22 +200,17 @@ struct Uniforms {
     filter_footprint: f32,
     bake_slice: f32,
     // Row 21. The outer field's size in voxels, (nx, ny, nz), as floats,
-    // and field_bricks: 1.0 when the field is stored as its bricks that
-    // hold cloud (binding 1 is then their atlas and binding 11 says where
-    // each is; fieldbricks.wgsl), 0.0 when binding 1 holds
-    // every voxel. The host that holds the field's textures writes the row.
-    // The shader reads the field's size here and never from binding 1.
-    // field_bricks is read at every sample and is not a compile-time
-    // switch: the choice is the field's, made when it is loaded, and a
-    // switch would double the modules a host compiles.
+    // from the host that holds the field's textures. The shader reads the
+    // field's size here and never from binding 1, whose size under
+    // FIELD_BRICKS is the atlas's. Then a spare, packed 0.
     field_dims: vec3<f32>,
-    field_bricks: f32,
+    field_spare: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 // The outer level's extinction field (m^-1). r32float or filterable r16float;
-// either reads as texture_3d<f32>, and both levels share one format. With
-// u.field_bricks it is the atlas of the field's bricks (fieldbricks.wgsl
+// either reads as texture_3d<f32>, and both levels share one format. Under
+// FIELD_BRICKS it is the atlas of the field's bricks (fieldbricks.wgsl
 // says how they lie in it), and its size is the atlas's: the field's is
 // u.field_dims.
 @group(0) @binding(1) var vol: texture_3d<f32>;
@@ -245,9 +245,9 @@ struct Uniforms {
 // UNEVEN_LEVELS.
 @group(0) @binding(9) var level_z: texture_2d<f32>;
 @group(0) @binding(10) var nest_level_z: texture_2d<f32>;
-// With u.field_bricks, where each brick of the outer field is in the atlas
+// Under FIELD_BRICKS, where each brick of the outer field is in the atlas
 // (binding 1), as fieldbricks.wgsl reads it. Always bound: a 1x1x1 texture,
-// never read, without u.field_bricks.
+// never read, without FIELD_BRICKS.
 @group(0) @binding(11) var field_brick_index: texture_3d<u32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources

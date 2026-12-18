@@ -328,9 +328,9 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     """The uniform block, row for row with web/soar/uniforms.js and with the
     Uniforms struct in shader/uniforms.wgsl, which says what each slot is.
 
-    `field` is row 21, the outer field's size in voxels (nx, ny, nz) and 1.0
-    or 0.0 for whether it is stored as bricks: fieldbricks.FieldStore's
-    uniform_row, from the host that holds the field's textures.
+    `field` is row 21, the outer field's size in voxels (nx, ny, nz):
+    fieldbricks.FieldStore's shape, from the host that holds the field's
+    textures.
 
     Returns (22, 4) float32. Every unwritten slot stays zero, which is what
     the absent nest rows require.
@@ -487,11 +487,10 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     u[20] = (1.0 if state.periodic else 0.0,
              1.0 if view.light_cache else 0.0, 1.0, 0.0)
     field = tuple(float(v) for v in field)
-    if (len(field) != 4 or not all(v >= 1 and v == int(v) for v in field[:3])
-            or field[3] not in (0.0, 1.0)):
-        raise ValueError("`field` is the field's size in voxels (nx, ny, nz) "
-                         f"and 1.0 or 0.0 for bricks; got {field}")
-    u[21] = field
+    if len(field) != 3 or not all(v >= 1 and v == int(v) for v in field):
+        raise ValueError("`field` is the field's size in voxels (nx, ny, "
+                         f"nz); got {field}")
+    u[21, :3] = field
     return u
 
 

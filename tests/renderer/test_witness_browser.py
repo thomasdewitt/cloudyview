@@ -253,7 +253,7 @@ def test_the_hosts_hand_the_bake_the_same(both, label):
     np.testing.assert_array_equal(
         words(b["uniforms"], np.float32),
         pack_uniforms(field.scene_state(), view,
-                      field=field.store.uniform_row).reshape(-1))
+                      field=field.store.shape).reshape(-1))
     np.testing.assert_array_equal(words(b["majorants"], np.float32),
                                   baker.majorants().reshape(-1))
     theirs = words(b["params"])
@@ -309,7 +309,7 @@ def test_the_hosts_hand_the_march_the_same(both, label):
         np.testing.assert_array_equal(
             words(theirs["uniforms"], np.float32),
             pack_uniforms(field.scene_state(), view,
-                      field=field.store.uniform_row).reshape(-1))
+                      field=field.store.shape).reshape(-1))
         ours = march._params(view.output_size, fov=view.fov,
                              **{"sub": lm.SUB, "step_voxels": lm.STEP_VOXELS,
                                 "seed": 0, **v["march"]})

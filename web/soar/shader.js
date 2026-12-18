@@ -89,23 +89,29 @@ export async function loadShaders(baseUrl) {
  * The lighting method has no default on purpose: it is the same flag
  * packUniforms writes into the uniform block, and a caller that forgot to
  * say which method it compiled would render one method under the other's
- * scene key.
+ * scene key. Nor has `fieldBricks`: it says what binding 1 holds, so it
+ * comes from the field's store (fieldstore.js FieldStore's `bricks`).
  */
 export function specializeShader(source,
                                  { periodic, nested, toneMap = true,
                                    lightCache, motionGuide = false,
                                    aheadMarch = true, fineGradient = true,
-                                   unevenLevels = false }) {
+                                   unevenLevels = false, fieldBricks }) {
   if (typeof lightCache !== "boolean") {
     throw new Error(
       "specializeShader needs the lighting method: lightCache as a boolean; " +
       `got ${lightCache}.`);
   }
+  if (typeof fieldBricks !== "boolean") {
+    throw new Error(
+      "specializeShader needs how the field is stored: fieldBricks as a " +
+      `boolean; got ${fieldBricks}.`);
+  }
   const switches = {
     PERIODIC_DOMAIN: periodic, NESTED: nested, TONE_MAP: toneMap,
     LIGHT_CACHE: lightCache, MOTION_GUIDE: motionGuide,
     AHEAD_MARCH: aheadMarch, FINE_GRADIENT: fineGradient,
-    UNEVEN_LEVELS: unevenLevels,
+    UNEVEN_LEVELS: unevenLevels, FIELD_BRICKS: fieldBricks,
   };
   const header = Object.entries(switches)
     .map(([name, on]) => `const ${name}: bool = ${on ? "true" : "false"};\n`)
@@ -122,5 +128,5 @@ export function shaderVariantKey(spec) {
   return [spec.periodic, spec.nested, spec.toneMap, spec.surface,
           spec.lightCache, Boolean(spec.motionGuide),
           spec.aheadMarch !== false, spec.fineGradient !== false,
-          Boolean(spec.unevenLevels)].join("|");
+          Boolean(spec.unevenLevels), spec.fieldBricks].join("|");
 }
