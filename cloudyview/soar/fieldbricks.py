@@ -25,8 +25,11 @@ ATLAS_BRICKS_MAX = 1023
 # bricks hold any extinction. A stored brick is (17 / 16)^3 = 1.2 of its own
 # voxels, and a read through the index costs more than a read of the one
 # texture wherever the brick is stored, so bricks pay only where enough of
-# them are empty. benchmarking/2026-12-17-field-bricks has the measurements
-# the number comes from.
+# them are empty. At a half, bricks take at most 60 % of the whole field's
+# memory. Measured (benchmarking/2026-12-17-field-bricks/results.md): under
+# about 30 % stored a frame is mostly the faster through bricks; from 35 to
+# 50 % it is from a quarter faster to 40 % slower by the view; over 60 %
+# slower nearly everywhere. No real field between 36 and 85 % has tried it.
 BRICKS_USED_MAX = 0.5
 
 
