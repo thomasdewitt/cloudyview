@@ -485,7 +485,9 @@ def test_a_2048_cell_field_fits_a_2048_texel_limit():
     renderer = SoarRenderer(device=device, periodic=True, nested=False)
     # Thin in z on purpose: this is about the lateral axes, and 2048x2048x4
     # fp16 is 33 MB rather than the gigabytes a realistic depth would cost.
-    renderer.upload_volume(np.zeros((2048, 2048, 4), np.float16))
+    # Stored whole: as bricks (fieldbricks.py) an empty field is one brick.
+    renderer.upload_volume(np.zeros((2048, 2048, 4), np.float16),
+                           bricks=False)
     assert renderer._vol_tex.size == (4, 2048, 2048)
 
     with pytest.raises(ValueError, match="2049"):

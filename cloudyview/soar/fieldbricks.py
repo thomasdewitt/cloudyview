@@ -112,9 +112,9 @@ def pack(sigma: np.ndarray, used: np.ndarray, texture_limit: int = 2048):
     """
     side = BRICK_VOXELS + 1
     count = int(used.sum())
-    if count == 0:
-        raise ValueError("the field has no extinction anywhere: no bricks")
-    ax, ay, az = atlas_counts(count)
+    # A field with no extinction anywhere stores no brick; the atlas is one
+    # brick of zeros that no index entry names, since a texture has a size.
+    ax, ay, az = atlas_counts(max(count, 1))
     if max(ax, ay, az) * side > texture_limit or max(ax, ay, az) > ATLAS_BRICKS_MAX:
         raise ValueError(
             f"{count} bricks need an atlas of {ax * side} x {ay * side} x "

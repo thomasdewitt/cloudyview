@@ -261,17 +261,18 @@ class VariantRenderer(SoarRenderer):
             self._zero_tex = None
         super().upload_volume(sigma)
         self._real_tex = self._vol_tex
-        self._zero_shape = sigma.shape
 
     def use_zero_field(self, on: bool) -> None:
-        """Swap the bound field for one of the same shape holding zero
-        everywhere (WebGPU zero-initializes a texture that was never
-        written), or back. The light cache is left as the real field's: with
-        no cloud sample anywhere nothing reads it."""
+        """Swap the bound field's texture for one of the same size holding
+        zero everywhere (WebGPU zero-initializes a texture that was never
+        written), or back. The size is the bound texture's, which for a
+        field stored as bricks (fieldbricks.py) is its atlas: the index
+        stays, so the reads cost what they cost and return nothing. The
+        light cache is left as the real field's: with no cloud sample
+        anywhere nothing reads it."""
         if on and self._zero_tex is None:
-            nx, ny, nz = self._zero_shape
             self._zero_tex = self.device.create_texture(
-                size=(nz, ny, nx), dimension="3d", format="r16float",
+                size=self._real_tex.size, dimension="3d", format="r16float",
                 usage=(self.wgpu.TextureUsage.TEXTURE_BINDING
                        | self.wgpu.TextureUsage.COPY_DST))
         target = self._zero_tex if on else self._real_tex
