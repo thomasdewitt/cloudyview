@@ -366,6 +366,50 @@ async function runScene(name, server, dataBase) {
     s.resume({ capture: false });
     return out.join("; ");`);
 
+  // The pause menu's other way to press G: the same refusal, the same sun
+  // screen where there is no lighting, the same switch where there is.
+  await step(name, "the menu's Lighting model row", `
+    s.pause();
+    const row = () => document.querySelector('#menu [data-menu-key="lightingModel"]');
+    if (!s.ui.allows("lightingModel")) {
+      t.expect(!row(), "no such row in mode '" + s.ui.mode + "'");
+      s.resume({ capture: false });
+      t.skip("mode '" + s.ui.mode + "' has no such row, and none is drawn");
+    }
+    const on = () => [...row().querySelectorAll("button.on")].map((b) => b.textContent).join();
+    const pick = (kind) => [...row().querySelectorAll("button")]
+      .find((b) => b.textContent === kind).click();
+    t.expect(on() === s.renderer.rendererKind, "the row to show " + s.renderer.rendererKind + ", not " + on());
+    t.expect(s.renderer.rendererKind === "glimpse", "glimpse drawing");
+    if (s.witnessUnavailable) {
+      const why = s.witnessUnavailable;
+      pick("witness");
+      t.expect(t.toast() === "Not switched to witness: " + why, "G's refusal, not: " + t.toast());
+      t.expect(on() === "glimpse" && s.ui.panel === "main" && !s.sunScreen, "the menu to stay as it was");
+      s.resume({ capture: false });
+      return "refused as G is: " + why;
+    }
+    if (s.witnessNeedsLighting) {
+      pick("witness");
+      t.expect(s.ui.panel === "witnessSun" && s.renderer.rendererKind === "glimpse", "the sun screen over glimpse");
+      const m = document.getElementById("menu").getBoundingClientRect();
+      t.expect(Math.abs(m.left + m.right - innerWidth) < 2, "the sun screen centred");
+      t.expect(m.top > innerHeight / 2 && m.bottom < innerHeight, "it in the window's lower half");
+      t.button("Cancel").click();
+      t.expect(s.ui.panel === "main" && !s.sunScreen && on() === "glimpse", "Cancel to bring the menu back on glimpse");
+      s.resume({ capture: false });
+      return "no lighting: the sun screen, bottom centre, and Cancel back";
+    }
+    pick("witness");
+    await t.until(() => s.renderer.rendererKind === "witness", 180000, "witness to draw; the toast says: " + t.toast());
+    t.expect(on() === "witness" && s.ui.panel === "main", "the row to show witness");
+    pick("glimpse");
+    await t.until(() => s.renderer.rendererKind === "glimpse", 180000, "glimpse to draw; the toast says: " + t.toast());
+    t.expect(on() === "glimpse" && s.ui.panel === "main", "the row to show glimpse again");
+    s.resume({ capture: false });
+    await t.until(t.settled, 180000, "the pipelines, the bake and the tier");
+    return "glimpse -> witness -> glimpse, the row following";`);
+
   // A fixed view for what gets printed: the scene's own start pose, a hand
   // exposure, and the scene clock at zero.
   await step(name, "terminal commands", `

@@ -11,7 +11,7 @@ import * as K from "../constants.js";
 // it has its own rule (Tutorial.interceptEscape), because one flight step
 // asks for it.
 const TUTORIAL_REFUSED = new Set(
-  ["Tab", "f", "F3", "`", "b", "i", "m", "r", "k", "p", "F12", "z"]);
+  ["Tab", "f", "F3", "`", "b", "g", "i", "m", "r", "k", "p", "F12", "z"]);
 
 /** True when a key pressed on `target` is text being typed into a field. */
 function typingInto(target) {

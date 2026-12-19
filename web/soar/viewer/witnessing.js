@@ -126,6 +126,8 @@ export const witnessing = {
     // The two cost differently: the tier is measured again.
     this._beginAutoTier();
     this._wake("renderer");
+    // The pause menu says which of the two is drawing, in more than one row.
+    if (this.ui.panel === "main") this.ui.open("main");
   },
 
   /** glimpse, from witness or not: its stored sun shadows made first
@@ -238,8 +240,9 @@ export const witnessing = {
     return !this.sceneLightings.length || !this.readyMadeFitsTiling;
   },
 
-  /** G: glimpse <-> witness, said on screen either way. Where there is no
-   *  lighting for the field as it tiles, G opens the sun screen, which
+  /** G, and the pause menu's "Lighting model" (ui.js _lightingModelRow):
+   *  glimpse <-> witness, said on screen either way. Where there is no
+   *  lighting for the field as it tiles, it opens the sun screen, which
    *  computes one. */
   toggleRenderer() {
     const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
