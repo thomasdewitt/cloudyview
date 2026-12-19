@@ -169,3 +169,18 @@ My recommendation is not to build it now: the brightness was nearly all of
   and draws contact sheets. The shader before is that of 62cf8fb.
 - `thin_tables.py` prints the tables: `--own before` or `--own after`, with
   `--scale 4`.
+
+## Cost (Marigold, 5080, card alone, 2026-12-18)
+
+`tools/soar_bench.py`, 1560 x 888, five day views, ms a frame, before
+(ab40d97) and after (82d19db), two alternated runs:
+
+| | before, run 1 | after, run 1 | before, run 2 | after, run 2 |
+|---|---|---|---|---|
+| twpice, High | 5.0 6.7 6.9 4.6 5.3 | 4.7 6.8 6.3 4.5 5.0 | 3.5 5.3 5.4 3.3 4.0 | 4.3 6.1 6.2 4.1 4.9 |
+| dycoms, High | 9.0 9.1 4.6 6.9 4.6 | 8.6 8.9 4.7 6.9 4.4 | 8.5 8.7 4.4 6.8 4.4 | 9.1 9.6 5.1 7.4 4.7 |
+
+The runs differ from each other by more than before differs from after, in
+both directions, so no cost is resolved here. Minimal is 0.3 to 0.5 ms on
+this card either way, too short to say anything; its cost on a weak card is
+not measured.
