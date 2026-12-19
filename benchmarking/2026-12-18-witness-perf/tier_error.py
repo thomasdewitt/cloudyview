@@ -253,7 +253,9 @@ def main():
             rays = int(s.pop("rays", 1))
             kw = dict(sub=rays, step_voxels=step, on_step_voxels=on,
                       near_voxels=w["nearVoxels"],
-                      wind_speed=scene.DEFAULT_WIND_SPEED, **s)
+                      wind_speed=scene.DEFAULT_WIND_SPEED,
+                      **{"lod_degrees": w["lodDegrees"],
+                         "close_at": w["closeAt"], **s})
             plans.append((name, divisor, kw))
         # Arms on the same grid together, so each grid is filled once.
         plans.sort(key=lambda p: p[1])

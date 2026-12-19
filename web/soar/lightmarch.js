@@ -45,11 +45,12 @@ export const CLOSE_AT = 3e-3;
 // QUALITY_PRESETS[tier].witness, beside its renderScale, rays and grid), by
 // the names params() takes them under: the camera ray's step, the march
 // toward the sun before the grid, the ray on from the sea's step (voxels),
-// and the angle a far step is at least as long as (degrees; 0: none).
+// the angle a far step is at least as long as (degrees; 0: none), and the
+// share of its leg's light under which a ray in cloud is closed.
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
-  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees"]);
+  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt"]);
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 250.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;

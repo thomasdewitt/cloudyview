@@ -150,6 +150,7 @@ export const commands = {
       near_voxels: this.witnessStillSettings().nearVoxels,
       on_step_voxels: K.WITNESS_STILL.onStepVoxels,
       lod_degrees: K.WITNESS_STILL.lodDegrees,
+      close_at: K.WITNESS_STILL.closeAt,
       // Voxels a texel side of the grid of the depth toward the sun, as
       // the still's rule gives this field.
       tau_divisor: K.witnessGridDivisor(K.WITNESS_STILL.grid, w.voxels),
