@@ -6,8 +6,8 @@
 //
 // A lighting is for the field as it tiles, so the other tiling is another
 // lighting too: the tiling switch under witness opens this screen with the
-// field tiled the other way (settings.js togglePeriodic), and G does where
-// the lighting there is is for the other tiling.
+// field tiled the other way (settings.js togglePeriodic), and the menu's
+// "Lighting model" does where the lighting there is is for the other tiling.
 //
 // The screen is two menu panels (ui.js): witnessSun, where the sun and the
 // air's dry haze are chosen, and witnessComputing, the progress with its
@@ -32,6 +32,10 @@ import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
 export const SUN_SCREEN_PANELS = Object.freeze(["witnessSun", "witnessComputing"]);
+
+/** A wait in words. */
+const spell = (s) => (s < 90 ? `${Math.max(1, Math.round(s))} s`
+                             : `${Math.round(s / 60)} min`);
 
 export const sunscreen = {
   /** The open sun screen, or null: { before: { kind, azimuth, elevation,
@@ -152,22 +156,33 @@ export const sunscreen = {
     return null;
   },
 
+  /** The computations of this case here that say how long one takes for
+   *  the sun as it is now: { runs, elevation }, those for the sun nearest it
+   *  in height, as a low sun's light is longer in the preparing (on
+   *  congestus, 8 s in all at 51 degrees and 59 s at the sunset's 4). null
+   *  before the first. */
+  get sunScreenTimed() {
+    const all = this.scene?.lightingRuns ?? [];
+    if (!all.length) return null;
+    const off = (r) => Math.abs(r.sunElevation - this.sunElevation);
+    const { sunElevation: elevation } = all.reduce((a, b) => (off(b) < off(a) ? b : a));
+    return { runs: all.filter((r) => r.sunElevation === elevation), elevation };
+  },
+
   /** How long a lighting of `photons` takes on this machine for this case,
-   *  in words ("about 12 s"), or null before a computation for this case
-   *  has said how long one takes here (lightingWait). */
+   *  Compute to witness drawing, in words ("about 12 s"), or null before a
+   *  computation for this case has said how long one takes here
+   *  (sunScreenTimed, lightingWait). */
   sunScreenWait(photons) {
     let wait;
     try {
-      wait = lightingWait(this.scene?.lightingRuns ?? [], photons);
+      wait = lightingWait(this.sunScreenTimed?.runs ?? [], photons);
     } catch (err) {
       // A label, not worth the sun screen: said in the console, not shown.
       console.error(`soar: the lighting's wait: ${err.message}`);
       return null;
     }
-    if (!wait) return null;
-    const s = wait.seconds;
-    return `${wait.kind} ` + (s < 90 ? `${Math.max(1, Math.round(s))} s`
-                                     : `${Math.round(s / 60)} min`);
+    return wait && `${wait.kind} ${spell(wait.seconds)}`;
   },
 
   /** Choose the photons the sun screen computes with (PHOTON_CHOICES). */
@@ -210,8 +225,7 @@ export const sunscreen = {
     if (!s || s.computing) return;
     const scene = this.scene;
     s.error = null;
-    const say = (message, share) => this.ui.say(
-      `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    const say = (message, share) => this._sayShare(message, share);
     let screen = null;
     try {
       if (this.renderer.witness?.lightingIndex === index) {
@@ -289,7 +303,7 @@ export const sunscreen = {
       const made = await computeLighting(this.device, scene, recipe, {
         periodic: this.renderer.periodic, signal: abort.signal,
         // From the last batch on, what is left is the lighting's
-        // preparation, a few seconds' worth: said rather than a bar at 100 %.
+        // preparation, seconds to a minute of it: a bar of its own.
         // A page that has stopped on a failure of the GPU (main.js) stops
         // the walk too.
         onProgress: (share) => {
@@ -300,7 +314,11 @@ export const sunscreen = {
                            : progress("Preparing the lighting…", null);
         } });
       abort.signal.throwIfAborted();
-      screen = await this._screenFor(scene, made.light, progress);
+      // A Cancel ends the preparing too, at its next step.
+      screen = await this._screenFor(scene, made.light, (stage, share) => {
+        abort.signal.throwIfAborted();
+        progress(stage, share);
+      });
       if (this._sunScreen !== s || this.scene !== scene) {
         screen.destroy();
         return;
@@ -310,18 +328,19 @@ export const sunscreen = {
         sun: { azimuth: recipe.sunAzimuth, elevation: recipe.sunElevation },
         photons: recipe.photons, walkSeconds: made.seconds,
         seconds: (performance.now() - t0) / 1000, stats: made.stats };
-      // What the next lighting's wait will be (sunScreenWait). Kept on the
-      // case, not the viewer: a photon's walk costs what the case's cloud
-      // makes it, and the fixed part is the case's size.
-      (scene.lightingRuns ??= []).push({
-        photons: recipe.photons, seconds: (performance.now() - t1) / 1000,
-        walkSeconds: made.stats.seconds });
       const held = screen;
       screen = null;
       await this._leaveSunScreenWith(held);
+      // What the next lighting's wait will be (sunScreenWait). Kept on the
+      // case, not the viewer: a photon's walk costs what the case's cloud
+      // makes it, and the fixed part is the case's size.
+      const now = performance.now();
+      (scene.lightingRuns ??= []).push({
+        photons: recipe.photons, sunElevation: recipe.sunElevation,
+        seconds: (now - t1) / 1000, walkSeconds: made.stats.seconds });
       this.ui.say(`witness, lit by the sun at azimuth ${recipe.sunAzimuth}°, ` +
-                  `elevation ${recipe.sunElevation}°: photon density computed ` +
-                  `in ${made.seconds.toFixed(0)} s.`, 6);
+                  `elevation ${recipe.sunElevation}°. Its lighting took ` +
+                  `${spell((now - t0) / 1000)}.`, 6);
     } catch (err) {
       screen?.destroy();
       // Cancelled: the screen was left, and put everything back, already.

@@ -11,7 +11,7 @@ import * as K from "../constants.js";
 // it has its own rule (Tutorial.interceptEscape), because one flight step
 // asks for it.
 const TUTORIAL_REFUSED = new Set(
-  ["Tab", "f", "F3", "`", "b", "g", "i", "m", "r", "k", "p", "F12", "z"]);
+  ["Tab", "f", "F3", "`", "b", "i", "m", "r", "k", "p", "F12", "z"]);
 
 /** True when a key pressed on `target` is text being typed into a field. */
 function typingInto(target) {
@@ -264,8 +264,6 @@ export const input = {
       case "F3":
       case "`": e.preventDefault(); this.ui.cycleStats(); return;
       case "b": this.cycleFlyer(); return;
-      // glimpse <-> witness (viewer/witnessing.js).
-      case "g": this.toggleRenderer(); return;
       // Ice detection is a research control too, and it is the only one whose
       // key can start a load — so the gate is here, before anything is asked
       // of the file.

@@ -47,8 +47,9 @@
 // written there.
 //
 // --ice presses I under witness, as a hand does: glimpse must draw the
-// false colour with the readout, and I again must give witness back. Then
-// I and G: G to witness must turn ice detection off. The demo must have ice.
+// false colour with the readout, and I again must give witness back. Then I
+// and witness picked in the menu's Lighting model row, which must turn ice
+// detection off. The demo must have ice.
 //
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
@@ -364,10 +365,13 @@ try {
       out.off = state();
       key("i");
       await until(() => s.iceModeOn, "ice detection on again");
-      key("g");
+      s.pause("main");
+      [...document.querySelectorAll('#menu [data-menu-key="lightingModel"] button')]
+        .find((b) => b.textContent === "witness").click();
       await until(() => s.renderer.rendererKind === "witness" && /^witness,/.test(toast()),
-                  "witness after G");
-      out.g = state();
+                  "witness after the menu's row");
+      out.row = state();
+      s.resume({ capture: false });
       return out;
     })()`, 300000);
     const line = (name, st) => console.log(`ice ${name}: drawing ${st.kind}, ice ${st.ice}, ` +
@@ -375,7 +379,7 @@ try {
     line("at start", got.start);
     line("after I", got.on);
     line("after I again", got.off);
-    line("after I then G", got.g);
+    line("after I then the menu's row", got.row);
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
       writeFileSync(join(outDir, "ice.png"),
@@ -384,7 +388,8 @@ try {
     const ok = got.start.kind === "witness" && !got.start.ice &&
       got.on.kind === "glimpse" && got.on.ice && got.on.drawn &&
       got.off.kind === "witness" && !got.off.ice && !got.off.drawn &&
-      got.g.kind === "witness" && !got.g.ice && /Ice detection is off/.test(got.g.said);
+      got.row.kind === "witness" && !got.row.ice &&
+      /Ice detection is off/.test(got.row.said);
     if (!ok) {
       console.log("ice: wrong");
       await done(1);

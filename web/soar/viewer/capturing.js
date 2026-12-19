@@ -32,9 +32,13 @@ export const capturing = {
    */
   witnessStillWhyNot() {
     const why = this.witnessUnavailable;
-    if (why) return why;
+    if (why) return why.replace(/\.$/, "");   // as the rest: a clause
     const w = this.renderer.witness;
-    if (!w) return "witness holds no lighting for this case yet: G loads or computes one";
+    if (!w) {
+      return "witness holds no lighting for this case yet" +
+             (this.ui.allows("lightingModel")
+               ? ": Lighting model in the menu loads or computes one" : "");
+    }
     const tiled = (on) => (on ? "tiled" : "untiled");
     if (w.periodic !== this.renderer.periodic) {
       return `witness's lighting is for the field ${tiled(w.periodic)}, and it ` +
@@ -197,6 +201,11 @@ export const capturing = {
    */
   toggleTrackRecording() {
     if (this.recorder.recording) { this._finishTrackRecording(); return; }
+    // A still or a video has the renderer, and the flight waits for it.
+    if (this._capturing) return;
+    // After a still the flight stands paused with no panel up, and a paused
+    // flight has nothing to record: R flies on, and records that.
+    if (this.paused) this.resume();
     this.recorder.start();
     // The track's lens: the switch as it stands now, recorded in the header
     // and flown by the video; and a dry start, as every replay starts dry.

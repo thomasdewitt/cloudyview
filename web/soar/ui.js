@@ -8,7 +8,9 @@
 "use strict";
 
 import * as K from "./constants.js";
-import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
+import {
+  compassOf, hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN,
+} from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
@@ -119,7 +121,8 @@ function sliderRow(label, { min, max, step, value, format, onInput }) {
 // while the panel is up. Navigation and questions stay
 // centred. The sun screen is aimed by the picture too, in both its states.
 const DOCKED_PANELS = new Set(
-  ["quality", "sun", "terminal", "capture", "track", ...SUN_SCREEN_PANELS]);
+  ["quality", "sun", "readySuns", "terminal", "capture", "track",
+   ...SUN_SCREEN_PANELS]);
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,
@@ -158,6 +161,16 @@ function distance(metres) {
   return Math.abs(metres) < 1000.0
     ? `${metres.toFixed(0)} m`
     : `${(metres / 1000.0).toFixed(2)} km`;
+}
+
+/** A sun in words: its preset's name where it sits on one (the test the sun
+ *  panel lights its segment by), else its zenith angle and its direction. */
+function sunWords(azimuth, elevation) {
+  const preset = K.SUN_PRESETS.find(
+    (p) => Math.abs(elevation - p.elevation) < 0.05
+           && Math.abs((azimuth - p.azimuth) % 360.0) < 0.05);
+  return preset ? preset.name
+    : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
 }
 
 /** A labelled flip switch. The whole control — label included — greys out
@@ -232,6 +245,8 @@ export class UI {
       const back = this.app.disableIceMode?.();
       if (back) this.say(`Ice detection off. ${back}`, 6);
     }
+    // Nor leave the renderer the visitor chose, with no row to choose again.
+    this.app.flyRendererPicked?.();
     this.app.tutorial?.onModeChange(mode);
   }
 
@@ -281,6 +296,8 @@ export class UI {
 
     this.toast = el("div", "panel");
     this.toast.id = "toast";
+    this._toastUp = null;         // { kind } of the line up, kind null for say's
+    this._notices = new Map();    // the notices waiting, by kind
 
     this.progress = el("div", "panel");
     this.progress.id = "viewer-progress";
@@ -296,12 +313,43 @@ export class UI {
 
   // --- transient messages --------------------------------------------------
 
-  say(message, seconds = 2.5) {
+  /** Say what was asked for, or what stopped it: shown at once, in place of
+   *  whatever is up. What goes on by itself is a notice, below. */
+  say(message, seconds = 2.5) { this._showToast(null, message, seconds); }
+
+  /**
+   * Say what goes on by itself: the quality measured, a grid being filled.
+   * It waits for the line that is up to have had its time, so that
+   * "Saved a … still." is read. A newer notice of the same `kind` takes the
+   * older one's place, shown or waiting. When its turn comes, `still`
+   * (a function, or null for always) says whether there is still anything
+   * to say.
+   */
+  notice(kind, message, seconds = 2.5, still = null) {
+    if (this._toastUp && this._toastUp.kind !== kind) {
+      this._notices.delete(kind);
+      this._notices.set(kind, { message, seconds, still });
+      return;
+    }
+    this._notices.delete(kind);
+    this._showToast(kind, message, seconds);
+  }
+
+  _showToast(kind, message, seconds) {
     this.toast.textContent = message;
     this.toast.classList.add("show");
+    this._toastUp = { kind };
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(
-      () => this.toast.classList.remove("show"), seconds * 1000);
+    this._toastTimer = setTimeout(() => {
+      this._toastUp = null;
+      for (const [next, n] of this._notices) {
+        this._notices.delete(next);
+        if (n.still && !n.still()) continue;
+        this._showToast(next, n.message, n.seconds);
+        return;
+      }
+      this.toast.classList.remove("show");
+    }, seconds * 1000);
   }
 
   showProgress(stage, fraction) {
@@ -572,21 +620,7 @@ export class UI {
     };
 
     add(appearance, "lightingModel", this._lightingModelRow());
-    // "Current: …", like the file row, and named where it has a name: the
-    // panel's own presets are the vocabulary, so a sun sitting on one is
-    // reported as that rather than as the angle it happens to be (the same
-    // test the panel's segmented control uses to light a segment).
-    const sunPreset = K.SUN_PRESETS.find(
-      (p) => Math.abs(app.sunElevation - p.elevation) < 0.05
-             && Math.abs((app.sunAzimuth - p.azimuth) % 360.0) < 0.05);
-    // Under witness the sun is its lighting's, and another sun is the sun
-    // screen's (viewer/sunscreen.js).
-    add(appearance, "sun", item(
-      "Time of day…",
-      `Current: ${sunPreset
-        ? sunPreset.name
-        : `${app.sunZenith.toFixed(0)}° zenith, sun to the ${app.sunCompass}`}`,
-      () => (app.renderer.witnessActive ? app.openSunScreen() : this.open("sun"))));
+    add(appearance, "sun", this._sunRow());
     // The tier's name and nothing else. The render scale, and whether the
     // machine chose the tier, are the quality panel's business.
     add(appearance, "quality", item(
@@ -692,10 +726,10 @@ export class UI {
   }
 
   /**
-   * glimpse or witness, as a choice of two. Picking the one that is not
-   * drawing is a press of G and nothing besides (viewer/witnessing.js
-   * toggleRenderer): the same refusals, the same words, the same sun screen
-   * where the case has no lighting. The row shows what is drawing, so a
+   * glimpse or witness, as a choice of two, and the one switch there is:
+   * picking the one that is not drawing is viewer/witnessing.js
+   * toggleRenderer, with its refusals, its words, and its sun screen where
+   * the case has no lighting. The row shows what is drawing, so a
    * press that is still loading has not moved it; the menu is built again
    * when the picture changes hands (_showRenderer).
    */
@@ -717,6 +751,29 @@ export class UI {
           "sun screen, to compute one"
         : "glimpse approximates the light; witness computes it first");
     row.append(el("span", "note", note));
+    return row;
+  }
+
+  /**
+   * The sun, and the way to another one. "Current: …", like the file row, in
+   * the panel's own vocabulary (sunWords).
+   *
+   * Under witness the sun is its lighting's. Another sun is the sun screen's
+   * (viewer/sunscreen.js), which can compute one; where the menu has no
+   * Lighting model row, it is another of the case's ready-made lightings, and
+   * without another the row says which sun it is and is nothing to press.
+   */
+  _sunRow() {
+    const app = this.app;
+    const sun = `Current: ${sunWords(app.sunAzimuth, app.sunElevation)}`;
+    const pick = (onClick) => item("Time of day…", sun, onClick);
+    if (!app.renderer.witnessActive) return pick(() => this.open("sun"));
+    if (this.allows("lightingModel")) return pick(() => app.openSunScreen());
+    if (this._readySuns().some(({ held }) => !held)) {
+      return pick(() => this.open("readySuns"));
+    }
+    const row = el("div", "choice");
+    row.append(el("span", null, "Time of day"), el("span", "note", sun));
     return row;
   }
 
@@ -957,9 +1014,34 @@ export class UI {
     m.append(this._backButton());
   }
 
+  /** The case's ready-made lightings for the field as it tiles:
+   *  { index, sun, held }. */
+  _readySuns() {
+    const app = this.app;
+    if (!app.readyMadeFitsTiling) return [];
+    return app.sceneLightings.map(({ sun }, index) => (
+      { index, sun, held: app.renderer.witness?.lightingIndex === index }));
+  }
+
+  /** Time of day under witness in a mode that computes no lighting: the
+   *  ready-made ones, to pick from. */
+  _panel_readySuns() {
+    const m = this.menu;
+    m.append(this._header("time of day", "Sun"));
+    for (const { index, sun, held } of this._readySuns()) {
+      const words = sunWords(sun.azimuth, sun.elevation);
+      m.append(item(words[0].toUpperCase() + words.slice(1),
+                    held ? "The sun now" : "Loads its light",
+                    () => this.app.takeReadyMade(index), { disabled: held }));
+    }
+    m.append(el("div", "divider"));
+    m.append(this._backButton());
+  }
+
   /** The sun's presets, its two sliders and the readout, put in `m` and
-   *  moving the sun (glimpse's) as they go; a preset re-opens `panel`. */
-  _sunControls(panel, m) {
+   *  moving the sun (glimpse's) as they go; a preset re-opens `panel`, and
+   *  `onMove` is called as a slider moves it. */
+  _sunControls(panel, m, onMove = null) {
     const app = this.app;
     m.append(segmented(
       K.SUN_PRESETS.map((p) => [
@@ -986,12 +1068,12 @@ export class UI {
     m.append(sliderRow("Solar zenith", {
       min: 0, max: 90 - K.MIN_SUN_ELEVATION_DEG, step: 0.5,
       value: app.sunZenith, format: (v) => `${v.toFixed(1)}°`,
-      onInput: (v) => { app.setSun({ zenith: v }); refresh(); },
+      onInput: (v) => { app.setSun({ zenith: v }); refresh(); onMove?.(); },
     }));
     m.append(sliderRow("Solar azimuth", {
       min: 0, max: 360, step: 1, value: app.sunAzimuth,
       format: (v) => `${v.toFixed(0)}°`,
-      onInput: (v) => { app.setSun({ azimuth: v }); refresh(); },
+      onInput: (v) => { app.setSun({ azimuth: v }); refresh(); onMove?.(); },
     }));
     refresh();
     m.append(readout);
@@ -1040,7 +1122,8 @@ export class UI {
       cols.append(col);
       return col;
     };
-    this._sunControls("witnessSun", column(lightings.length ? "Another sun" : "Sun"));
+    this._sunControls("witnessSun", column(lightings.length ? "Another sun" : "Sun"),
+                      () => sayWaits());
     if (s) this._sunScreenAir(s, column("Air"));
     let recipe = null;
     let why = null;
@@ -1060,19 +1143,32 @@ export class UI {
       PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
       (v) => Number(v) === app.lightingPhotons,
       (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
-    const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
-    photons.append(el("div", "row note", waits.every(([, w]) => w)
-      ? `On this machine: ${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.`
-      : "More photons, less noise in the light, and a longer wait: a " +
-        "million suits a laptop, a hundred million a fast graphics card."));
+    const waitsNote = el("div", "row note");
+    photons.append(waitsNote);
     m.append(cols);
-    const wait = recipe ? app.sunScreenWait(recipe.photons) : null;
-    const compute = item("Compute photon density for this sun",
-                         recipe ? `${recipe.photons.toLocaleString("en-US")} photons` +
-                                  (wait ? `, ${wait}` : "")
-                                : why,
+    const compute = item("Compute photon density for this sun", recipe ? " " : why,
                          () => app.computeSunLighting());
     compute.classList.add("go");
+    // The waits are of the timed sun nearest this one in height, and named
+    // as that sun's where it is another: they follow the sun as it moves.
+    const sayWaits = () => {
+      const timed = app.sunScreenTimed?.elevation ?? app.sunElevation;
+      const at = Math.round(timed) === Math.round(app.sunElevation)
+        ? "" : ` with the sun at ${Math.round(timed)}°`;
+      const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
+      waitsNote.textContent = waits.every(([, w]) => w)
+        ? `On this machine${at}: ` +
+          `${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.` +
+          (at && timed > app.sunElevation ? " A lower sun can take longer." : "")
+        : "More photons, less noise in the light, and a longer wait: a " +
+          "million suits a laptop, a hundred million a fast graphics card.";
+      if (!recipe) return;
+      const wait = app.sunScreenWait(recipe.photons);
+      compute.children[1].textContent =       // its note
+        `${recipe.photons.toLocaleString("en-US")} photons` +
+        (wait ? `, ${wait}${at}` : "");
+    };
+    sayWaits();
     m.append(this._sunScreenFoot(compute));
   }
 
@@ -1153,18 +1249,18 @@ export class UI {
   }
 
   /** Bring the computing panel's stage and bar up to the sun screen's. A
-   *  stage with no share (null: the photons are done, and what is left is
-   *  not counted) is its line alone over a full bar. */
+   *  stage with no share yet (null) is its line alone over an empty bar. */
   refreshSunScreen() {
     const c = this.app.sunScreen?.computing;
     if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
     if (c.share === null) {
       this._sunProgress.stage.textContent = c.stage;
-      this._sunProgress.bar.firstChild.style.width = "100%";
+      this._sunProgress.bar.firstChild.style.width = "0%";
       return;
     }
     const share = Math.max(0, Math.min(1, c.share ?? 0));
-    this._sunProgress.stage.textContent = `${c.stage} — ${(share * 100).toFixed(0)}%`;
+    this._sunProgress.stage.textContent =
+      `${c.stage.replace(/…$/, "")} — ${(share * 100).toFixed(0)}%`;
     this._sunProgress.bar.firstChild.style.width = `${share * 100}%`;
   }
 
@@ -1210,9 +1306,6 @@ export class UI {
         : `minimap — ${app._minimapProblem ?? "not available for this field"}`],
       ["R", "record a flight track — R again to stop"],
       ["P", "capture a still"],
-      ["G", app.witnessUnavailable
-        ? `glimpse; witness — ${app.witnessUnavailable}`
-        : `glimpse or witness (now: ${app.renderer.rendererKind})`],
       ...(this.allows("quality") && !app.renderer.witnessActive
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),
@@ -1245,6 +1338,11 @@ export class UI {
        ["behold — path traced", "behold"]],
       (v) => v === app.terminalRenderer,
       (v) => { app.terminalRenderer = v; this.open("terminal"); }));
+    if (app.renderer.witnessActive) {
+      m.append(el("div", "row note",
+        "There is no command for this view as witness draws it: the witness " +
+        "command cannot read the lighting it is drawn from."));
+    }
 
     m.append(el("div", "row",
       "Run this command in the folder where the file is saved."));
@@ -1420,6 +1518,11 @@ export class UI {
        ["behold", "behold"]],
       (v) => v === app.captureKind,
       (v) => { app.captureRenderer = v; this.open("capture"); })];
+    // Why witness is greyed, in the panel: a tip needs a mouse over it.
+    // With witness chosen already, Save says it.
+    if (whyNotWitness && !busy && app.captureKind !== "witness") {
+      head.push(el("div", "row note", `No witness still: ${whyNotWitness}.`));
+    }
 
     // The size is the running render's until it ends.
     const sizeOpts = running ? { disabled: true, tip: "behold is rendering" }

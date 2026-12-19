@@ -35,10 +35,12 @@ export const zen = {
     if (madePeriodic && this.renderer.witnessActive) {
       // Tiling it here would leave witness with a lighting for the field
       // untiled, and computing one is the viewer's to ask for.
+      const inMenu = this.ui.allows("periodic") && this.ui.allows("lightingModel")
+        ? " In the menu, Periodic domain computes one for it tiled, and " +
+          "Lighting model switches to glimpse, which zen can fly as it is."
+        : "";
       this.ui.say("Zen mode tiles the field, and witness's lighting here is " +
-                  "for it untiled. Periodic domain in the menu computes one " +
-                  "for it tiled; G switches to glimpse, which zen can fly as " +
-                  "it is.", 8);
+                  `for it untiled.${inMenu}`, 8);
       return;
     }
     if (madePeriodic) this._setPeriodic(true);

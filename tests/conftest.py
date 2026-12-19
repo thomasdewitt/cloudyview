@@ -238,3 +238,28 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
     )
+
+
+# The browser suite (tests/ui) drives a Chrome on the graphics card for many
+# minutes, and needs both. It runs when it is named, and is said to have been
+# left out when it is not: a test that skips in silence is worse than none.
+
+UI_SUITE = Path(__file__).parent / "ui"
+_LEFT_OUT = pytest.StashKey[bool]()
+
+
+def pytest_ignore_collect(collection_path, config):
+    if collection_path != UI_SUITE:
+        return None
+    named = (Path(arg.split("::")[0]).resolve() for arg in config.args)
+    if any(path.is_relative_to(UI_SUITE) for path in named):
+        return None
+    config.stash[_LEFT_OUT] = True
+    return True
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if config.stash.get(_LEFT_OUT, False):
+        terminalreporter.write_line(
+            "tests/ui, the browser suite, was not run. By itself: uv run --extra dev "
+            "--with playwright==1.61.0 python -m pytest tests/ui")

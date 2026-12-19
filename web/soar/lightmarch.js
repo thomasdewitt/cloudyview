@@ -584,6 +584,8 @@ export class LightMarcher {
    * voxels per texel side of the grid of the optical depth toward the sun;
    * `majorantBuf`, the field's majorants at the light's cells when they are
    * on the GPU already (a LightBaker's), else they are built here.
+   * onProgress(share) after every slab of that grid, the one long wait
+   * here, and longer the lower the sun; what it throws ends the making.
    */
   static async create(field, light, sources, phase, opts = {}) {
     const m = new LightMarcher();
@@ -599,7 +601,8 @@ export class LightMarcher {
 
   /** create's work, on a marcher of its own. */
   async _make(field, light, sources, phase,
-              { tauDivisor = TAU_DIVISOR, majorantBuf = null } = {}) {
+              { tauDivisor = TAU_DIVISOR, majorantBuf = null,
+                onProgress = null } = {}) {
     const m = this;
     const f = field;
     const d = f.device;
@@ -744,7 +747,7 @@ export class LightMarcher {
     await closeAllocations(d, "witness's lighting", light.flux.byteLength * 4 / 3, [
       m.paramsBuf, m.cappedBuf, m.fluxTex, m.profileBuf, m.airTex, m.gridTex,
       m.phaseBuf]);
-    m.tauTex = await m._sunTau();
+    m.tauTex = await m._sunTau(tauDivisor, { onProgress });
     m.evenTex = await m._evenLight(m.tauTex);
     m.upTex = light.air ? await m._upTable() : null;
     m.group = null;
@@ -928,8 +931,10 @@ export class LightMarcher {
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
    *  `slabS` of their own time on the card, and to `planS` for the whole
-   *  where it is given (tauSlabPlanes). */
-  async _sunTau(tauDivisor = this.tauDivisor, { slabS = BUDGET_S, planS = null } = {}) {
+   *  where it is given (tauSlabPlanes). onProgress(share) after each; what
+   *  it throws ends the fill, and its memory is given back. */
+  async _sunTau(tauDivisor = this.tauDivisor,
+                { slabS = BUDGET_S, planS = null, onProgress = null } = {}) {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
@@ -987,6 +992,12 @@ export class LightMarcher {
                                waitS: (tAhead - roundStart) / 1000, rest: cx - x0,
                                elapsedS: (tDone - t0) / 1000, slabS, planS });
       roundStart = tDone;
+      try {
+        onProgress?.(x0 / cx);
+      } catch (err) {
+        retireAfterSubmittedWork(d, stage, tex);
+        throw err;
+      }
     }
     this.tauSeconds = (performance.now() - t0) / 1000;
     this.tauSlabs = slabs;

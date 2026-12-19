@@ -267,18 +267,7 @@ export const load = {
         `${scene.skipped.length} group(s) in this file could not be read, ` +
         `and were not offered:\n${scene.skipped.join("\n")}`);
     }
-    // Kept as well as said, because the auto-quality result lands a second or
-    // so later and say() replaces rather than queues; _announceAutoTier
-    // repeats these alongside it rather than wiping them.
-    if (notes.length) {
-      const seconds = 6 + 3 * notes.length;
-      this._loadNotes = notes.join("\n\n");
-      this._loadNotesUntil = performance.now() + seconds * 1000;
-      this.ui.say(this._loadNotes, seconds);
-    } else {
-      this._loadNotes = null;
-      this._loadNotesUntil = 0;
-    }
+    if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
     // The light cache is a standing resource — every tier reads its sky
     // channel, every tier but Max its sun channel — so it is allocated
@@ -291,16 +280,18 @@ export const load = {
 
     this._beginAutoTier();
 
-    // witness where the page asks for it (?renderer, DEFAULT_RENDERER) and
-    // the case has a lighting for it. Where it cannot, glimpse flies and the
-    // reason is said; nothing of witness is loaded unasked.
-    const asked = wantedRenderer() === "witness";
+    // witness where the mode picks it, or the page asks for it (?renderer,
+    // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
+    // glimpse flies and the reason is said; nothing of witness is loaded
+    // unasked.
+    const asked = (this.rendererPicked ?? wantedRenderer() ??
+                   K.DEFAULT_RENDERER) === "witness";
     if (asked && this.witnessUnavailable) {
       this.ui.say("Flying glimpse: witness cannot draw this case. " +
                   this.witnessUnavailable, 10);
     } else if (asked && !this.sceneLightings.length) {
-      // Nothing is computed unasked: G opens the sun screen.
-      this.ui.say(`Flying glimpse: ${NO_LIGHTING}`, 10);
+      // Nothing is computed unasked.
+      this.ui.say(`Flying glimpse: ${NO_LIGHTING}${this.whereLightingIsComputed}`, 10);
     } else if (asked) {
       try {
         await this.setRenderer("witness", progress);

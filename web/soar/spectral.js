@@ -16,7 +16,7 @@ import {
   LIGHT_TRANSFER_FULL_ELEVATION_DEG, LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG,
   HAZE_ANCHOR, AERIAL_BETA_PER_KM, AERIAL_BETA_FLOOR_PER_KM,
   HAZE_MAX_E_FOLDING_KM,
-  OCEAN_HAZE_EXTINCTION_PER_KM,
+  OCEAN_HAZE_EXTINCTION_PER_KM, COMPASS_EDGES,
 } from "./constants.js";
 
 const DEG = Math.PI / 180.0;
@@ -25,6 +25,10 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 /** Python's floor-mod. JS `%` truncates, which breaks negative azimuths. */
 export const mod360 = (a) => ((a % 360.0) + 360.0) % 360.0;
+
+/** The compass point an azimuth looks to: "N", "NE", … */
+export const compassOf = (azimuth) =>
+  COMPASS_EDGES.find(([edge]) => mod360(azimuth) < edge)?.[1] ?? "N";
 
 /**
  * Meteorological azimuth/elevation to a unit world vector.

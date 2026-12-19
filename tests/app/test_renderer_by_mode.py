@@ -1,0 +1,209 @@
+"""Which renderer a visitor flies who is not offered the choice, and the suns
+they may pick (viewer/witnessing.js rendererFor, rendererPicked,
+takeReadyMade; ui.js's Time of day row and _panel_readySuns).
+
+Thomas, 2026-12-18: "Basic mode gets witness if it is performant enough,
+otherwise glimpse." and "Only ready made suns for basic."
+"""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from tests.app.test_lighting_model_row import _DOM
+from tests.conftest import REPO
+
+SOAR = REPO / "web" / "soar"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None,
+                                reason="needs node")
+
+_JS = _DOM + """
+    globalThis.location = { search: "" };
+    const { UI, MODES } = await import("SOAR/ui.js");
+    const { witnessing, rendererFor } = await import("SOAR/viewer/witnessing.js");
+    const { sunscreen } = await import("SOAR/viewer/sunscreen.js");
+    const { ice } = await import("SOAR/viewer/ice.js");
+    const K = await import("SOAR/constants.js");
+    console.error = () => {};
+
+    const EAST = { azimuth: 100, elevation: 51.5 }, GOLDEN = { azimuth: 255, elevation: 12 };
+    // A viewer in `mode`: `suns` its case's ready-made lightings, `held` the
+    // one witness holds (null: one computed here), `kind` drawing.
+    const viewer = (mode, { suns = [EAST], kind = "glimpse", held = 0, rate = null,
+                            scene = {}, periodic = true } = {}) => {
+      const log = [];
+      const v = Object.create(Object.defineProperties({}, {
+        ...Object.getOwnPropertyDescriptors(witnessing),
+        ...Object.getOwnPropertyDescriptors(sunscreen),
+        ...Object.getOwnPropertyDescriptors(ice) }));
+      const ui = Object.assign(Object.create(UI.prototype), {
+        mode, app: v, menu: new Node("div"), panel: "main",
+        say: (m) => log.push(`say ${m}`), open: (p) => log.push(`open ${p}`) });
+      Object.defineProperty(v, "sceneLightings", { value: suns.map((sun) => ({ sun })) });
+      Object.defineProperty(v, "witnessHoldsRate", { value: rate });
+      Object.assign(v, { ui, scene: { periodicDefault: true, ...scene }, iceModeOn: false,
+        sunAzimuth: suns[0]?.azimuth ?? 0, sunElevation: suns[0]?.elevation ?? 45,
+        _iceRequest: 0, _syncIceReadout() {}, _wake() {},
+        renderer: { rendererKind: kind, witnessActive: kind === "witness", periodic,
+                    witness: kind === "witness"
+                      ? { periodic, lightingIndex: held } : null },
+        async setRenderer(to) {
+          log.push(`draw ${to}`);
+          this.renderer.rendererKind = to;
+          this.renderer.witnessActive = to === "witness";
+        } });
+      return { v, ui, log };
+    };
+    const out = { rule: {}, picked: {}, rows: {} };
+    for (const lighting of [true, false]) {
+      for (const holdsRate of [true, false, null]) {
+        out.rule[`${lighting} ${holdsRate}`] = rendererFor({ lighting, holdsRate });
+      }
+    }
+    // As the code stands: nothing measures the rate.
+    out.measured = Object.getOwnPropertyDescriptor(witnessing, "witnessHoldsRate")
+      .get.call({});
+    const picked = (mode, over, search = "") => {
+      globalThis.location = { search };
+      const got = viewer(mode, over).v.rendererPicked;
+      globalThis.location = { search: "" };
+      return got;
+    };
+    for (const mode of Object.keys(MODES)) {
+      out.picked[mode] = {
+        fast: picked(mode, { rate: true }), slow: picked(mode, { rate: false }),
+        unmeasured: picked(mode, {}), unlit: picked(mode, { rate: true, suns: [] }),
+        retiled: picked(mode, { rate: true, periodic: false }),
+        nest: picked(mode, { rate: true, scene: { nested: true } }),
+        address: picked(mode, {}, "?renderer=witness"),
+      };
+    }
+
+    // Coming to basic in flight, from a research flight of either kind.
+    const come = async (over, withIce = false) => {
+      const { v, ui, log } = viewer("research", { ...over });
+      globalThis.localStorage = { setItem() {} };
+      if (withIce) {
+        Object.assign(v, { iceModeOn: true, _iceLentByWitness: true });
+        v.renderer.witness = { periodic: true, lightingIndex: 0 };
+      }
+      ui.setMode("basic");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return { kind: v.renderer.rendererKind, log };
+    };
+    out.come = { witnessSlow: await come({ kind: "witness" }),
+                 glimpseSlow: await come({}),
+                 glimpseFast: await come({ rate: true }),
+                 iceLent: await come({}, true),
+                 iceLentFast: await come({ rate: true }, true) };
+
+    // The Time of day row.
+    const row = (mode, over) => {
+      const { v, ui, log } = viewer(mode, over);
+      Object.assign(v, { openSunScreen: () => log.push("sun screen") });
+      const at = UI.prototype._sunRow.call(ui);
+      at.on.click?.();
+      return { words: at.children.map((c) => c.textContent), log };
+    };
+    out.rows = { glimpse: row("basic", {}),
+                 one: row("basic", { kind: "witness" }),
+                 two: row("basic", { kind: "witness", suns: [EAST, GOLDEN] }),
+                 computed: row("basic", { kind: "witness", held: null }),
+                 research: row("research", { kind: "witness" }) };
+
+    // Picking another ready-made sun.
+    {
+      const { v, ui, log } = viewer("basic", { kind: "witness", suns: [EAST, GOLDEN] });
+      ui.panel = "readySuns";
+      UI.prototype._panel_readySuns.call(Object.assign(ui, {
+        _header: () => new Node("h2"), _backButton: () => new Node("button") }));
+      const items = ui.menu.all("button").filter((b) => b.children.length);
+      out.suns = items.map((b) => [...b.children.map((c) => c.textContent),
+                                   Boolean(b.disabled)]);
+      out.controls = ui.menu.all("input").length;
+      v._readyMadeScreen = async (scene, index) => ({ lightingIndex: index, periodic: true,
+        sunAzimuth: 255, sunElevation: 12, destroy: () => log.push("destroyed") });
+      v._holdScreen = async (screen) => {
+        log.push(`hold ${screen.lightingIndex} at ${v.sunAzimuth} ${v.sunElevation}`);
+        v.renderer.witness = screen;
+      };
+      items[1].click();
+      items[1].click();               // once is enough
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      out.took = [...log];
+      // Glimpse took over while it loaded: let go.
+      log.length = 0;
+      const loading = v.takeReadyMade(0);
+      v.renderer.witnessActive = false;
+      await loading;
+      out.late = [...log];
+    }
+    console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def out():
+    run = subprocess.run(
+        ["node", "--input-type=module", "-e", _JS.replace("SOAR", SOAR.as_uri())],
+        capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_the_rule(out):
+    """witness for a ready-made lighting on a machine known to hold the rate,
+    and for nothing less."""
+    assert {k for k, kind in out["rule"].items() if kind == "witness"} == {"true true"}
+    assert set(out["rule"].values()) == {"glimpse", "witness"}
+
+
+def test_the_rate_is_not_measured_yet(out):
+    """The rule waits for what witness's tiers cost: when something answers
+    witnessHoldsRate, this test goes with the line that says it is null."""
+    assert out["measured"] is None
+
+
+def test_a_mode_without_the_row_is_picked_for(out):
+    assert set(out["picked"].pop("research").values()) == {None}
+    for mode, got in out["picked"].items():
+        assert got.pop("fast") == "witness", mode
+        assert got.pop("address") == "witness", f"{mode}: ?renderer= holds"
+        assert set(got.values()) == {"glimpse"}, (mode, got)
+
+
+def test_coming_to_basic_in_flight(out):
+    come = out["come"]
+    assert come["witnessSlow"]["kind"] == "glimpse"
+    assert come["witnessSlow"]["log"] == ["draw glimpse",
+                                          "say This mode is drawn by glimpse."]
+    assert come["glimpseSlow"] == {"kind": "glimpse", "log": []}
+    assert come["glimpseFast"]["kind"] == "witness"
+    # Ice detection goes off with the mode, and gives back only what is flown.
+    assert come["iceLent"] == {"kind": "glimpse", "log": []}
+    assert come["iceLentFast"]["kind"] == "witness"
+
+
+def test_time_of_day_in_basic(out):
+    """Under witness, the ready-made suns alone; with no other to pick, the
+    row says the sun and is nothing to press."""
+    rows = out["rows"]
+    assert rows["glimpse"]["log"] == ["open sun"]
+    assert rows["one"] == {"words": ["Time of day", "Current: 39° zenith, sun to the E"],
+                           "log": []}
+    assert rows["two"]["log"] == ["open readySuns"]
+    assert rows["computed"]["log"] == ["open readySuns"], "the ready-made one is another"
+    assert rows["research"]["log"] == ["sun screen"]
+
+
+def test_picking_a_ready_made_sun(out):
+    assert out["controls"] == 0, "no slider, no haze, no photons"
+    assert out["suns"] == [["39° zenith, sun to the E", "The sun now", True],
+                           ["Golden hour", "Loads its light", False]]
+    assert out["took"] == ["hold 1 at 255 12",
+                           "say The sun is at azimuth 255°, elevation 12°.",
+                           "open readySuns"]
+    assert out["late"] == ["destroyed"]
