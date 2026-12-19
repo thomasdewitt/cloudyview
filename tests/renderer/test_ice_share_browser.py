@@ -9,37 +9,24 @@ The file's cloud starts at an odd level, so the blocks, which are counted
 from the floor of the z crop, do not fall on the file's own pairs of levels;
 its axes are odd; and its rows are narrower than a texture copy's alignment.
 
-Skips without node, a Chrome with a DevTools port (CLOUDYVIEW_CDP_PORT,
-default 9333) or a hardware WebGPU adapter.
+Needs node and a Chrome with a DevTools port (CLOUDYVIEW_CDP_PORT, default
+9333) and a hardware WebGPU adapter. Without them it does not run, and the run
+says so (tests/chrome.py).
 """
 
 import base64
 import gzip
 import json
-import os
-import shutil
-import subprocess
-import urllib.request
 
 import numpy as np
 import pytest
 import xarray as xr
 
 from cloudyview import ice_share, optical_depth
-from tests.conftest import REPO
+from tests import chrome
 
-CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
 SHAPE = (35, 29, 23)
 CLOUD = (5, 18)                 # the first and last cloudy level of the file
-
-
-def _cdp_reachable() -> bool:
-    try:
-        urllib.request.urlopen(
-            f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
-        return True
-    except OSError:
-        return False
 
 
 def water():
@@ -76,11 +63,7 @@ def texels(got):
 
 @pytest.fixture(scope="module")
 def loaded(tmp_path_factory):
-    if shutil.which("node") is None:
-        pytest.skip("needs node")
-    if not _cdp_reachable():
-        pytest.skip(f"no Chrome DevTools endpoint on port {CDP_PORT} "
-                    "(see tools/tint_check.mjs for the Chrome command)")
+    chrome.needed()
     work = tmp_path_factory.mktemp("ice")
     lwc, iwc, z = water()
     metres = {"units": "m"}
@@ -101,15 +84,8 @@ def loaded(tmp_path_factory):
         "refused": [{**source, "iceShape": None},
                     {**source, "voxelsPerValue": None},
                     {**source, "iceShape": list(SHAPE)}]}))
-    proc = subprocess.run(
-        ["node", str(REPO / "tools" / "ice_share_parity.mjs"),
-         "--web", str(REPO / "web"), "--cdp", CDP_PORT,
-         "--input", str(work / "in.json"), "--output", str(work / "out.json")],
-        capture_output=True, text=True, timeout=300)
-    if proc.returncode == 2:
-        pytest.skip("the browser could not run: "
-                    + (proc.stderr or proc.stdout).strip()[-400:])
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    chrome.run_tool("ice_share_parity.mjs", "--input", work / "in.json",
+                    "--output", work / "out.json", timeout=300)
     return (lwc, iwc, z), demo, json.loads((work / "out.json").read_text())
 
 

@@ -228,9 +228,13 @@ commands it prints.
 
 ## Checking a change
 
-- `uv run --extra dev python -m pytest tests/` runs everything. GPU tests
-  skip without a real adapter; node-driven tests run the browser's own
-  modules under node.
+- `uv run --extra dev python -m pytest tests/` runs everything but the
+  browser suite in `tests/ui`. GPU tests skip without a real adapter;
+  node-driven tests run the browser's own modules under node. The tests that
+  hold the browser's renderers to Python's need a Chrome started with
+  `--remote-debugging-port=9333` (the command is at the head of
+  `tools/tint_check.mjs`); without one they skip, and the run's last lines say
+  how many did. `CLOUDYVIEW_REQUIRE_BROWSER=1` makes that a failure.
 - `tools/soar_shader_ab.py` renders a fixed set of views to raw float and
   holds them against a saved set or a second shader directory. It is how a
   change that should not move pixels shows that it did not.

@@ -7,17 +7,14 @@ Chrome (tools/field_loaders_parity.mjs): the ingest worker on a dropped
 netCDF file, whose form the rule decides, and the demo loader on a bricked
 demo's files, whose form the file says.
 
-Skips without node, a Chrome with a DevTools port (CLOUDYVIEW_CDP_PORT,
-default 9333) or a hardware WebGPU adapter.
+Needs node and a Chrome with a DevTools port (CLOUDYVIEW_CDP_PORT, default
+9333) and a hardware WebGPU adapter. Without them it does not run, and the run
+says so (tests/chrome.py).
 """
 
 import base64
 import gzip
 import json
-import os
-import shutil
-import subprocess
-import urllib.request
 import zlib
 
 import numpy as np
@@ -26,20 +23,10 @@ import xarray as xr
 
 from cloudyview import optical_depth
 from cloudyview.soar import demovolume, fieldbricks
-from tests.conftest import REPO
+from tests import chrome
 
-CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
 SHAPE = (70, 50, 60)
 BAND = (5, 50)                  # the file's first and last cloudy levels
-
-
-def _cdp_reachable() -> bool:
-    try:
-        urllib.request.urlopen(
-            f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
-        return True
-    except OSError:
-        return False
 
 
 def lumps(shape, seed, count, low, high):
@@ -109,11 +96,7 @@ def demo_files(out, sigma, bricked, **changed):
 
 @pytest.fixture(scope="module")
 def loaded(tmp_path_factory):
-    if shutil.which("node") is None:
-        pytest.skip("needs node")
-    if not _cdp_reachable():
-        pytest.skip(f"no Chrome DevTools endpoint on port {CDP_PORT} "
-                    "(see tools/tint_check.mjs for the Chrome command)")
+    chrome.needed()
     work = tmp_path_factory.mktemp("fields")
     z = 300.0 + 100.0 * np.arange(SHAPE[2])
     lwc = {"sparse": lumps(SHAPE, 1, 6, *BAND), "full": noise(SHAPE, 2),
@@ -140,15 +123,8 @@ def loaded(tmp_path_factory):
                  (True, {"atlas_shape_xyz": [17, 17, 17]})])]
     (work / "in.json").write_text(json.dumps(
         {"files": files, "demos": demos}))
-    proc = subprocess.run(
-        ["node", str(REPO / "tools" / "field_loaders_parity.mjs"),
-         "--web", str(REPO / "web"), "--cdp", CDP_PORT,
-         "--input", str(work / "in.json"), "--output", str(work / "out.json")],
-        capture_output=True, text=True, timeout=300)
-    if proc.returncode == 2:
-        pytest.skip("the browser could not run: "
-                    + (proc.stderr or proc.stdout).strip()[-400:])
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    chrome.run_tool("field_loaders_parity.mjs", "--input", work / "in.json",
+                    "--output", work / "out.json", timeout=300)
     got = json.loads((work / "out.json").read_text())
     return (lwc, z, inner_z), sigma, demos, got
 

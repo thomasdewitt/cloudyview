@@ -13,15 +13,12 @@ a percent.
 
 Needs a GPU for wgpu, node, and a Chrome with --remote-debugging-port
 (CLOUDYVIEW_CDP_PORT, default 9333) and a hardware WebGPU adapter;
-tools/tint_check.mjs gives the command. Skips without them, and says why.
+tools/tint_check.mjs gives the command. Without them it does not run, and the
+run says so (tests/chrome.py).
 """
 
 import base64
 import json
-import os
-import shutil
-import subprocess
-import urllib.request
 
 import numpy as np
 import pytest
@@ -30,18 +27,7 @@ from cloudyview import ice_share, levels, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import SceneState, ViewState, pack_uniforms
-from tests.conftest import REPO, soar_gpu_adapter
-
-CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
-
-
-def _cdp_reachable() -> bool:
-    try:
-        urllib.request.urlopen(
-            f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
-        return True
-    except OSError:
-        return False
+from tests import chrome
 
 
 def clouds(shape, seed):
@@ -201,13 +187,7 @@ def python_render(c):
 
 @pytest.fixture(scope="module")
 def both(tmp_path_factory):
-    if soar_gpu_adapter() is None:
-        pytest.skip("needs a real GPU adapter")
-    if shutil.which("node") is None:
-        pytest.skip("needs node")
-    if not _cdp_reachable():
-        pytest.skip(f"no Chrome DevTools endpoint on port {CDP_PORT} "
-                    "(see tools/tint_check.mjs for the Chrome command)")
+    chrome.needed(gpu=True)
     cases = scenes()
     data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
                                   scattering.PEAK_SHARE)
@@ -215,15 +195,8 @@ def both(tmp_path_factory):
     (work / "in.json").write_text(json.dumps({
         "phase": {"meta": meta, "data": b64(data)},
         "cases": [browser_case(c) for c in cases]}))
-    proc = subprocess.run(
-        ["node", str(REPO / "tools" / "pathtrace_parity.mjs"),
-         "--web", str(REPO / "web"), "--cdp", CDP_PORT,
-         "--input", str(work / "in.json"), "--output", str(work / "out.json")],
-        capture_output=True, text=True, timeout=900)
-    if proc.returncode == 2:
-        pytest.skip("the browser could not run: "
-                    + (proc.stderr or proc.stdout).strip()[-400:])
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    chrome.run_tool("pathtrace_parity.mjs", "--input", work / "in.json",
+                    "--output", work / "out.json", timeout=900)
     browser = json.loads((work / "out.json").read_text())["results"]
     out = {}
     for c in cases:
