@@ -1043,6 +1043,10 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // measured, puts it under this at the most it can cost (witnessCostAtMost).
 // The ratios above cannot say that: they are a fast card's, for what is
 // worth flying, and the cadence clock and the governor climb without them.
+// Half the 2 s is left because they are the card's, not the page's: another
+// program's work on it counts too. And a job cut off need not be noticed: in
+// Chrome on that Radeon the page flew on, told nothing, with the frame not
+// drawn (Pika, 2026-12-18).
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
 // been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low
@@ -1142,6 +1146,15 @@ export const AUTO_TIER_CADENCE_HOLD_MS = AUTO_TIER_TARGET_MS * 1.25;
 // one for the switch frame itself, one for the first new-tier frame and its
 // render-target reallocation.
 export const AUTO_TIER_WARMUP_FRAMES_CADENCE = 2;
+// The same under witness, where a slow card taken for a fast one can lose
+// the page (WITNESS_TRY_MAX_MS). A browser starts frames on the beat until as
+// many wait for the card as it allows, and up to then this clock reads the
+// beat whatever the card does. With w frames of warm-up and the median of
+// three, the reading is the card's where no more than w + 1 may wait: 2 to 3
+// did in a real window of a Chromium (2026-12-17). Firefox, whose clock this
+// mostly is, has not been measured. Nothing here helps where any number may
+// wait, as in a headless Chrome.
+export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // --- the in-flight tier governor ------------------------------------------
 //
 // The startup probe has two blind spots it cannot measure its way out of.

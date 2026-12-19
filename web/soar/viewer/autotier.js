@@ -165,9 +165,9 @@ export const autotier = {
     const probe = this._probe;
     if (!probe) return;
     probe.frame += 1;
-    const warmup = probe.clock === "cadence"
-      ? K.AUTO_TIER_WARMUP_FRAMES_CADENCE
-      : K.AUTO_TIER_WARMUP_FRAMES;
+    const warmup = probe.clock !== "cadence" ? K.AUTO_TIER_WARMUP_FRAMES
+      : this.renderer.witnessActive ? K.WITNESS_WARMUP_FRAMES_CADENCE
+      : K.AUTO_TIER_WARMUP_FRAMES_CADENCE;
     if (probe.frame <= warmup) return;
     probe.samples.push(ms);
     if (probe.samples.length < K.AUTO_TIER_SAMPLE_FRAMES) return;

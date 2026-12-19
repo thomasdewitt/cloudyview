@@ -54,6 +54,25 @@ _JS = """
       for (let i = 0; i < 100 && v._probe; i++) v.frame(v._probeFrame);
       return { drawn: v.drawn, settled: v.qualityTier, ended: v._probe === null };
     };
+    // The cadence clock as a browser gives it that lets `ahead` frames wait
+    // for the card: a frame starts on the screen's beat, or when the one
+    // `ahead` before it is done; what is read is the time since the last.
+    const queued = (ahead, cost) => {
+      const v = viewer("witness", cost);
+      v._beginAutoTier();
+      v._probe.clock = "cadence";
+      const done = [];
+      let at = 0;
+      for (let i = 0; i < 200 && v._probe; i++) {
+        const tier = v.renderer.qualityTier;
+        if (v.drawn.at(-1) !== tier) v.drawn.push(tier);
+        const start = Math.max(at + 1000 / 60, done[i - ahead] ?? 0);
+        done.push(Math.max(start, done[i - 1] ?? 0) + cost[tier]);
+        v._probeFrame(start - at);
+        at = start;
+      }
+      return { drawn: v.drawn, settled: v.qualityTier, ended: v._probe === null };
+    };
     const governor = (kind, cost) => {
       const v = viewer(kind, cost);
       v.beat = 1000 / 60;
@@ -87,6 +106,8 @@ _JS = """
     const fast = { minimal: 1, low: 2, medium: 3, high: 6 };
     out.radeon = all("witness", radeon);
     out.fast = all("witness", fast);
+    out.queued = Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map(
+      (ahead) => [ahead, { radeon: queued(ahead, radeon), fast: queued(ahead, fast) }]));
     // Minimal alone with the distance step: 35 ms, on the beat, below a Low
     // that is still 1351.
     setLod({ minimal: 1.2 });
@@ -137,6 +158,15 @@ def test_a_tier_that_is_only_too_slow_is_tried_and_left(js, climb):
 def test_a_fast_card_climbs_to_the_top(js, climb):
     assert js["fast"][climb]["drawn"] == js["order"]
     assert js["fast"][climb]["settled"] == "high"
+
+
+@pytest.mark.parametrize("ahead", range(1, 8))
+def test_frames_waiting_for_the_card_do_not_make_it_look_fast(js, ahead):
+    """Until the queue is full the frames start on the beat, whatever the
+    card takes over them."""
+    queued = js["queued"][str(ahead)]
+    assert queued["radeon"] == {"drawn": ["minimal"], "settled": "minimal", "ended": True}
+    assert queued["fast"]["settled"] == "high"
 
 
 def test_glimpse_climbs_as_before(js):
