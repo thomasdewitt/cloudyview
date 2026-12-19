@@ -117,7 +117,6 @@ export const loop = {
     this._stopLoop();
     const generation = this._loopGeneration;
     this._lastTime = performance.now();
-    this._sleeping = false;
     this._marchPending = true;
     // Whatever the last marched frame cost, it was measured before a sleep of
     // unknown length at a tier that may since have changed. The hold ladder
@@ -126,9 +125,13 @@ export const loop = {
     this._raf = requestAnimationFrame(() => this._frame(generation));
   },
 
-  /** Retire the running loop, including a frame currently mid-await. */
+  /** Retire the running loop, including a frame currently mid-await, or a
+   *  sleeping one: stopped is not asleep, and only _startLoop starts it. (A
+   *  field being replaced has no renderer, and the loader's questions, which
+   *  go up meanwhile, call _wake.) */
   _stopLoop() {
     this._loopGeneration += 1;
+    this._sleeping = false;
     if (this._raf !== null) {
       cancelAnimationFrame(this._raf);
       this._raf = null;
