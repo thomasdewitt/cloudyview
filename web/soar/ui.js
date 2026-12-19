@@ -281,6 +281,8 @@ export class UI {
 
     this.toast = el("div", "panel");
     this.toast.id = "toast";
+    this._toastUp = null;         // { kind } of the line up, kind null for say's
+    this._notices = new Map();    // the notices waiting, by kind
 
     this.progress = el("div", "panel");
     this.progress.id = "viewer-progress";
@@ -296,12 +298,43 @@ export class UI {
 
   // --- transient messages --------------------------------------------------
 
-  say(message, seconds = 2.5) {
+  /** Say what was asked for, or what stopped it: shown at once, in place of
+   *  whatever is up. What goes on by itself is a notice, below. */
+  say(message, seconds = 2.5) { this._showToast(null, message, seconds); }
+
+  /**
+   * Say what goes on by itself: the quality measured, a grid being filled.
+   * It waits for the line that is up to have had its time, so that
+   * "Saved a … still." is read. A newer notice of the same `kind` takes the
+   * older one's place, shown or waiting. When its turn comes, `still`
+   * (a function, or null for always) says whether there is still anything
+   * to say.
+   */
+  notice(kind, message, seconds = 2.5, still = null) {
+    if (this._toastUp && this._toastUp.kind !== kind) {
+      this._notices.delete(kind);
+      this._notices.set(kind, { message, seconds, still });
+      return;
+    }
+    this._notices.delete(kind);
+    this._showToast(kind, message, seconds);
+  }
+
+  _showToast(kind, message, seconds) {
     this.toast.textContent = message;
     this.toast.classList.add("show");
+    this._toastUp = { kind };
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(
-      () => this.toast.classList.remove("show"), seconds * 1000);
+    this._toastTimer = setTimeout(() => {
+      this._toastUp = null;
+      for (const [next, n] of this._notices) {
+        this._notices.delete(next);
+        if (n.still && !n.still()) continue;
+        this._showToast(next, n.message, n.seconds);
+        return;
+      }
+      this.toast.classList.remove("show");
+    }, seconds * 1000);
   }
 
   showProgress(stage, fraction) {

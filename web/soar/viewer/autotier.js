@@ -391,8 +391,8 @@ export const autotier = {
         console.info(
           `soar: auto quality settled at ${this.qualityTier} — measured ` +
           `${median.toFixed(2)} ms/frame in flight`);
-        this.ui.say(`Auto quality: set to ${this._tierLabel(this.qualityTier)}` +
-                    ` — change any time in the menu.`, 4);
+        this._announceAutoTier(
+          `set to ${this._tierLabel(this.qualityTier)} — change any time in the menu`);
       }
     }
     this._governorReset();
@@ -414,21 +414,12 @@ export const autotier = {
   },
 
   /**
-   * Every auto-quality toast, in one place.
-   *
-   * say() replaces what is on screen rather than queueing, and the load's own
-   * notes — assumed units, a skipped group, flying without the minimap — land
-   * a second or two before the probe's verdict does. Wiping those with a
-   * sentence about quality loses the messages that exist to break exactly
-   * that silence, so while they are still on screen this repeats them above
-   * the tier line rather than replacing them.
+   * Every auto-quality toast, in one place: a notice, which waits for the
+   * line that is up. The load's own notes — assumed units, a skipped group,
+   * flying without the minimap — land a second or two before the probe's
+   * verdict does, and have to be read.
    */
   _announceAutoTier(line) {
-    const message = `Auto quality: ${line}.`;
-    if (this._loadNotes && performance.now() < this._loadNotesUntil) {
-      this.ui.say(`${this._loadNotes}\n\n${message}`, 8);
-      return;
-    }
-    this.ui.say(message, 4);
+    this.ui.notice("quality", `Auto quality: ${line}.`, 4);
   },
 };

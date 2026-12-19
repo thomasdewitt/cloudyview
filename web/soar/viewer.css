@@ -243,9 +243,6 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   background: rgb(6, 9, 13);
 }
 .sun-foot .item { width: auto; }
-/* Under the window's top edge while the sun screen holds the bottom: a line
-   said then ("Loading the lighting…") would land on its controls. */
-#menu.sun-screen:not([hidden]) ~ #toast { top: 24px; bottom: auto; }
 /* What the screen is for: the one press on it that starts something long. */
 .item.go { border-color: var(--hot); background: rgba(232, 131, 74, 0.14); }
 .item.go:hover { border-color: var(--hot); background: rgba(232, 131, 74, 0.24); }
@@ -762,6 +759,9 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
   text-align: center;
 }
 #toast.show { opacity: 1; }
+/* Under the window's top edge while a docked panel holds the bottom, where a
+   line said would land on its controls. */
+#menu.dock-bottom:not([hidden]) ~ #toast { top: 24px; bottom: auto; }
 
 /* --- minimap / bird view --- */
 

@@ -99,8 +99,10 @@ export const witnessing = {
    *  the picture drawn again when it is in place. */
   _witnessGridEvent({ state, divisor, error }) {
     if (state === "slow" && this.renderer.witnessActive) {
-      this.ui.say(`Preparing witness's grid of the depth toward the sun at ` +
-                  `${K.witnessGridName(divisor)}…`, 4);
+      this.ui.notice("grid", "Preparing witness's grid of the depth toward the sun at " +
+                             `${K.witnessGridName(divisor)}…`, 4,
+                     () => this.renderer.witnessActive
+                           && this.renderer.witness?.grid.wanted === divisor);
     } else if (state === "failed") {
       this.ui.say(`witness kept its grid of the depth toward the sun: filling it at ` +
                   `${K.witnessGridName(divisor)} failed (${error?.message || error}).`, 10);

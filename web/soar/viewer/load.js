@@ -267,18 +267,7 @@ export const load = {
         `${scene.skipped.length} group(s) in this file could not be read, ` +
         `and were not offered:\n${scene.skipped.join("\n")}`);
     }
-    // Kept as well as said, because the auto-quality result lands a second or
-    // so later and say() replaces rather than queues; _announceAutoTier
-    // repeats these alongside it rather than wiping them.
-    if (notes.length) {
-      const seconds = 6 + 3 * notes.length;
-      this._loadNotes = notes.join("\n\n");
-      this._loadNotesUntil = performance.now() + seconds * 1000;
-      this.ui.say(this._loadNotes, seconds);
-    } else {
-      this._loadNotes = null;
-      this._loadNotesUntil = 0;
-    }
+    if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
     // The light cache is a standing resource — every tier reads its sky
     // channel, every tier but Max its sun channel — so it is allocated

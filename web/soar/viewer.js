@@ -218,8 +218,6 @@ export class Viewer {
     this._prevFrameMarched = false;
     this._wakeReason = null;
     this._resizeObserver = null;
-    this._loadNotes = null;
-    this._loadNotesUntil = 0;
 
     // The frame loop is identified by a generation, not by a boolean.
     //
