@@ -22,9 +22,9 @@ thing at a time (--parts, GREY): the same picture with that light made grey at
 its own luminance. The module is edited in memory; nothing in the package is.
 
 --try draws glimpse with constants made neutral at their own luminance
-(NEUTRAL), one picture a combination. Both were for the shader of a3c9c93,
-before the change made here; on a later one they stop, as what they edit is
-gone.
+(NEUTRAL; "half" is a horizon half way there), one picture a combination.
+--parts and the tint of --try were for the shader of a3c9c93, before the
+change made here; on a later one they stop, as what they edit is gone.
 
 One npz a demo and elevation: per view the pictures, and per pixel the
 cloud's optical depth along the ray (as the march has it, which stops near
@@ -90,12 +90,13 @@ def luminance(c):
 # The constants a trial makes neutral: in the shader, (text, its replacement);
 # in look.py's _spectral_lighting_colors, the same.
 TINT = "vec3<f32>(0.85, 0.97, 1.08)"
-HORIZON = (0.10, 0.18, 0.38)
+SKY = "SKY_BASE_HORIZON: vec3<f32> = vec3<f32>{}"
+BLUE, WHITE, HALF = ("(0.10, 0.18, 0.38)", "(0.177, 0.177, 0.177)",
+                     "(0.139, 0.179, 0.279)")
 NEUTRAL = {
     "tint": ((TINT, f"vec3<f32>({luminance((0.85, 0.97, 1.08)):.4f})"), None),
-    "horizon": (("SKY_BASE_HORIZON: vec3<f32> = vec3<f32>(0.10, 0.18, 0.38)",
-                 "SKY_BASE_HORIZON: vec3<f32> = vec3<f32>(0.177)"),
-                ("(0.10, 0.18, 0.38)", "(0.177, 0.177, 0.177)")),
+    "horizon": ((SKY.format(BLUE), SKY.format(WHITE)), (BLUE, WHITE)),
+    "half": ((SKY.format(BLUE), SKY.format(HALF)), (BLUE, HALF)),
     "sun": (None, ("    legacy_ambient =",
                    f"    sun_color = ({luminance(look.SUN_COLOR)!r},) * 3\n"
                    "    legacy_ambient =")),
