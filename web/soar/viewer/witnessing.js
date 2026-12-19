@@ -143,8 +143,11 @@ export const witnessing = {
     // The two cost differently: the tier is measured again.
     this._beginAutoTier();
     this._wake("renderer");
-    // The pause menu says which of the two is drawing, in more than one row.
-    if (this.ui.panel === "main") this.ui.open("main");
+    // The pause menu says which of the two is drawing, in more than one row;
+    // and the sun panel moves glimpse's sun, which witness's is not.
+    if (this.ui.panel === "main" || (kind === "witness" && this.ui.panel === "sun")) {
+      this.ui.open("main");
+    }
   },
 
   /** glimpse, from witness or not: its stored sun shadows made first
@@ -253,7 +256,10 @@ export const witnessing = {
    *  while nothing measures it. NOT MEASURED YET: it waits for what witness's
    *  tiers cost (the timing under way on branch mc-perf), so it is null and
    *  every basic flight is glimpse's. Answer it here, and nothing else has
-   *  to change. */
+   *  to change: it is asked when a field loads, on coming to basic, and each
+   *  time the tier probe settles, when tierMeasured has what it found. Once
+   *  tierMeasured.witness is there the answer has to rest on it, whatever
+   *  glimpse was measured at, or the two renderers would take turns. */
   get witnessHoldsRate() { return null; },
 
   /** The renderer flown where the choice is not the visitor's: the
@@ -267,8 +273,9 @@ export const witnessing = {
       holdsRate: this.witnessHoldsRate });
   },
 
-  /** On coming to a mode without the choice, in flight: draw with the
-   *  renderer picked for it, and say so where that is another. */
+  /** On coming to a mode without the choice, in flight, and when the tier
+   *  probe has settled in one: draw with the renderer picked for it, and say
+   *  so where that is another. */
   async flyRendererPicked() {
     const kind = this.rendererPicked;
     if (!this.scene || kind === null || kind === this.renderer.rendererKind) return;

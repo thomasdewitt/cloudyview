@@ -1,6 +1,8 @@
 """Basic mode: the page picks the renderer, and under witness the suns are the
 case's ready-made ones (viewer/witnessing.js rendererFor, ui.js _sunRow)."""
 
+import time
+
 import pytest
 
 from tests.ui.soar import WORK_S
@@ -50,6 +52,44 @@ def test_witness_with_two_offers_them_and_nothing_else(two_lightings, demos):
              f"elevation {sun['elevation']:g}°.", WORK_S)
     assert tab.js("soar.renderer.witness.lightingIndex") == 1
     assert rows.nth(1).is_disabled() and rows.nth(0).is_enabled()
+
+
+# The page's own answer, given here from what the probe measured: yes once
+# glimpse has been probed, and after witness has been, SAYS.
+ANSWER = """
+let viewer;
+Object.defineProperty(window, "soar", { configurable: true, get: () => viewer, set(v) {
+  viewer = v;
+  Object.defineProperty(v, "witnessHoldsRate", { get() {
+    const { glimpse, witness } = this.tierMeasured;
+    return witness ? SAYS : glimpse ? true : null;
+  } });
+} });
+"""
+
+
+@pytest.mark.parametrize("says, flown", [("true", "witness"), ("false", "glimpse")])
+def test_the_page_picks_again_when_the_probe_has_settled(tab, demos, says, flown):
+    tab.page.add_init_script(ANSWER.replace("SAYS", says))
+    tab.fly(demos.lit, "basic")
+    tab.hear("This mode is drawn by witness.", WORK_S)
+    tab.until("soar.tierMeasured.witness && !soar._probe && soar._confirmTimer === null",
+              "witness to be probed in its turn", WORK_S)
+    if flown == "glimpse":
+        tab.hear("This mode is drawn by glimpse.", WORK_S)
+    tab.settled()
+    time.sleep(3.0)                              # and that is the end of it
+    assert tab.drawn_by == flown
+    assert sum("This mode is drawn by" in line for line in tab.said()) == \
+        (1 if flown == "witness" else 2)
+
+
+def test_the_sun_panel_gives_way_when_witness_comes(tab, demos):
+    """Its sliders are for glimpse's sun."""
+    tab.fly(demos.lit, "basic").open("sun", "sun")
+    tab.js("""() => { Object.defineProperty(soar, "witnessHoldsRate", { value: true });
+                      return soar.flyRendererPicked(); }""")
+    assert tab.drawn_by == "witness" and tab.panel == "main"
 
 
 def test_coming_from_witness_in_research_the_page_picks_again(shared, demos):

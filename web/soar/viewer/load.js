@@ -278,6 +278,7 @@ export const load = {
     await this.renderer.allocateLightCache();
     this.renderer.startLightBake(this._viewKwargs());
 
+    this.tierMeasured = {};
     this._beginAutoTier();
 
     // witness where the mode picks it, or the page asks for it (?renderer,
