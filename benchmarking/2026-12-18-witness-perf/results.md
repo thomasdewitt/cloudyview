@@ -552,12 +552,58 @@ picture's mean depth over its own at 0 degrees, at 0.3 / 0.6 / 1.2 / 1.8:
 The picture's mean light in the same cases moved by 0.0002 to 1.5 % with
 the angle, before and now alike: that is the long step's lighting, not
 this. `test_a_closed_ray_has_crossed_the_same_cloud_at_every_angle` holds
-the four. Not done: down30 of DYCOMS and stratified measured again with
-this in.
+the four.
 
-Checked for both: test_lightmarch.py, test_lightmarch_air.py,
-test_witness_js.py, test_uniform_parity.py and lint on this card. Not
-run: the browser's parity test, tint_check, anything on the 5080.
+The real demos with this in (Minimal, 64 seeds, against the same march at
+steps of half a voxel): the picture's optical depth over the reference's,
+each pixel's capped at 1, at 0.3 / 0.6 / 1.2 / 1.8 degrees.
+
+| | before | now |
+|---|---|---|
+| DYCOMS, opening | 1.0005 / 1.0008 / 1.0012 / 1.0014 | 1.0000 / 1.0000 / 0.9999 / 0.9999 |
+| DYCOMS, under | 1.0000 at all four | 1.0000 at all four |
+| DYCOMS, down30 | 1.0035 / 1.0080 / 1.0152 / 1.0201 | 0.9997 / 0.9993 / 0.9985 / 0.9978 |
+| stratified, opening | 1.0013 / 1.0021 / 1.0028 / 1.0028 | 1.0000 / 0.9999 / 0.9996 / 0.9990 |
+| stratified, under | 1.0003 / 1.0003 / 1.0002 / 1.0002 | 1.0000 / 1.0000 / 0.9999 / 0.9999 |
+| stratified, down30 | 1.0206 / 1.0352 / 1.0492 / 1.0546 | 0.9997 / 0.9998 / 0.9975 / 0.9961 |
+
+The rise is gone. In its place the depth falls with the angle, by 0.03 to
+0.4 % in down30 and a tenth of that elsewhere. down30's cover (the share of
+pixels whose mean depth is over 0.05), at 0 / 0.3 / 0.6 / 1.2 / 1.8 degrees:
+DYCOMS 6.715 / 6.708 / 6.705 / 6.692 / 6.691 % (before: 6.717 / 6.729 /
+6.746 / 6.737 / 6.742), stratified 4.180 / 4.180 / 4.178 / 4.179 / 4.168 %
+(before: 4.181 / 4.215 / 4.232 / 4.240 / 4.239). Pixels on the other side of
+0.05 from the reference: 0.03 % of the picture or fewer in both, where
+stratified had 0.07 %.
+
+Where the fall comes from is not measured. My reading of it: a ray that is
+closed has the depth at which it was closed, one that leaves the cloud
+first has its estimate of what it crossed, so a ray's depth is the smaller
+of an estimate and a fixed number, and the mean of that is under the
+smaller of the two means, by more the noisier the estimate; a longer step
+is a noisier one. If that is it, the fall sits in the pixels whose depth is
+near the depth at which their rays are closed. Not checked.
+
+The closure moves brightness only: a closed ray was opaque before and is
+opaque now. So it is on the tuned side of Thomas's line. The depth is on
+the exact side, and has the test above.
+
+Checked for both by me: test_lightmarch.py, test_lightmarch_air.py,
+test_witness_js.py, test_uniform_parity.py and lint on this card. By
+Marigold on the 5080, on the trial merge of e6fd68f and 7196fb3 over core
+319a72c: the renderer, app, lint and library suites 1197 passed, 25
+skipped, the 8 soar goldens that were failing before still failing
+(test_witness_browser among the passes); tint_check 633 modules, none
+failed; tests/ui 121 passed. Merged as core 68bb3d3.
+
+## 7196fb3: the share at which a ray is closed is a tier's setting
+
+`closeAt` in each tier's `witness` block, 3e-3 in all five for now, read by
+the march's settings (`MARCH_SETTINGS`) and written into a still's
+metadata as `close_at`. `tier_profile.py` and `tier_error.py` take a tier's
+`lodDegrees` and `closeAt` from the tier unless an arm sets them. No
+picture moves: the number is the one the hosts had. tests/app and
+tests/lint: 556 passed, 1 skipped (no card needed).
 
 ## The sea's dark pixels in a single frame
 
