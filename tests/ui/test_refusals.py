@@ -92,7 +92,10 @@ def test_witness_asked_for_on_a_case_with_no_light(tab, demos):
 
 
 def test_witness_asked_for_on_a_case_it_cannot_draw(tab, demos):
-    tab.fly(demos.old_ice, "research", "&renderer=witness")
+    meta = demos.meta[demos.icy]
+    older = {k: v for k, v in meta["ice"].items() if k != "voxels_per_value"}
+    tab.described(demos.icy, {**meta, "ice": older})
+    tab.fly(demos.icy, "research", "&renderer=witness")
     why = "witness needs this demo's ice file, which is in an older format."
     assert why in tab.hear("Flying glimpse: witness cannot draw this case.", 30)
     assert why in tab.menu().row("lightingModel").inner_text()
