@@ -38,13 +38,16 @@ RDNA2**, not about a Mac's Metal or Windows' D3D12.
 - Lightings are baked here at 10,000,000 photons (the demos ship 100
   million; the march's cost does not depend on the count). Congestus loses
   the device on this card with the bake's default 2^20 lanes (one dispatch
-  runs past the driver's 10 s); `--lanes 65536` bakes it. TWP-ICE in the
-  draft's demo set does not load (its ice block is the old format), so it is
-  not here.
-- A device lost on this card (a dispatch over about 10 s: a full 1920 x 1080
-  witness frame in one draw is one) resets its ring and takes every other
+  runs past the driver's limit, below); `--lanes 65536` bakes it. TWP-ICE in
+  the draft's demo set does not load (its ice block is the old format), so
+  it is not here.
+- A job that runs longer than the driver allows (a full 1920 x 1080 witness
+  frame in one draw is one) resets the card's ring and takes every other
   context on it down too, the Chromes included. Time at a tier's render
-  size.
+  size. The limit is 2 s, not the 10 s this file first said: see "A job
+  over two seconds loses the device".
+- A Python that loses the device aborts and leaves a core dump of some
+  630 MB with systemd; `ulimit -c 0` before it keeps none.
 
 ## Where Minimal's frame goes (DYCOMS, before any change)
 
@@ -155,3 +158,151 @@ Minimal, 384 x 216, the shader after 1f83e76:
 Not chased further. What it means for the tiers: **a tier's numbers cannot
 be set from Python's times; they are set from Chrome's on this card**, with
 the 5080 as a check that nothing which helps here hurts there.
+
+## A job over two seconds loses the device
+
+This kernel's amdgpu (7.3.8) resets a ring whose job has run for 2 s. Six
+runs of six: the kernel's "ring gfx_0.0.0 timeout" stamp is 2.006 to 2.03 s
+after the clock at the submit, the context is lost, and the next submit
+raises "Parent device is lost". Windows's default for the same thing (TDR)
+is also 2 s. So on a weak machine no single submit may approach 2 s, whoever
+makes it.
+
+What crosses it today on this card:
+
+- Congestus's majorant grid (`BrickBuilder.build`: five compute passes over
+  25.4 million bricks in one submit, in `bricks.py` and `bricks.js` alike)
+  takes 2.0 s. Earlier in the day it ended just under and congestus loaded;
+  later it ended just over, every time, and congestus could not be set up
+  on this card at all. The fence after it returns as if nothing happened and
+  the loss shows at the next submit, which is the lighting's upload. DYCOMS
+  and stratified are far under.
+- A witness frame at Low at lodDegrees 0 in Chrome is 1.3 to 1.55 s (below):
+  one frame is most of the way there. A tier probe that climbs has to start
+  at the bottom and stop well short of it.
+- The bake's default 2^20 lanes on congestus, and a 1920 x 1080 witness
+  frame in one draw (above).
+
+Not fixed here: the majorant build is not this branch's file. It wants its
+passes dispatched in row ranges, each submit sized to SUBMIT_BUDGET_S as the
+bake's and the grid fill's are.
+
+## 7ef1d3f: a step at least as long as an angle seen from the camera
+
+`lm.lod_tan` (word 72 of the block, now 304 bytes): a step through the box
+is `max(step, far * lod_tan)`, `far` the distance from the camera along the
+light's way (the camera's leg, and for the ray on from the sea the leg's
+length plus its own). It is glimpse's law (0.6 degrees times the tier's
+lodStrength there). The samples stay jittered points of the field itself and
+a hop over empty cells stays whole steps from the hop's start, so the
+optical depth along a ray is still unbiased and a ray still sees only cloud
+it crosses; what changes is the noise of one ray, and, because the light a
+ray returns is not linear in its optical depth, a small bias that does not
+average away (measured below). `lod_degrees` / `lodDegrees` in the hosts; 0
+in every tier (d95fd51 puts the word in every tier's block through
+`MARCH_SETTINGS`), and at 0 the float32 pictures are the bits of 1f83e76's
+(DYCOMS, Minimal, three views: means, single frames, depth).
+
+Milliseconds a frame, DYCOMS, opening / under / down30.
+
+Chrome, `screen` pass (what a flying frame costs):
+
+| lodDegrees | Minimal 384 x 216 | Low 672 x 378 |
+|---|---|---|
+| 0 | 343 / 335 / 268 | 1351 / 1290 / 1008 |
+| 0.3 | 98 / 110 / 79 | 263 / 296 / 281 |
+| 0.6 | 57 / 66 / 54 | 167 / 191 / 173 |
+| 1.2 | 35 / 42 / 33 | 83 / 93 / 109 |
+| 1.8 | 29 / 31 / 29 | 63 / 71 / 74 |
+| 0 again | 358 / 345 / 228 | 1451 / 1553 / 1046 |
+
+Python host:
+
+| lod_degrees | Minimal | Low |
+|---|---|---|
+| 0 | 180 / 182 / 149 | 703 / 693 / 633 |
+| 0.3 | 51 / 56 / 51 | 145 / 160 / 176 |
+| 0.6 | 31 / 36 / 35 | 86 / 93 / 108 |
+| 1.2 | 18.7 / 20.5 / 21.7 | 52 / 57 / 65 |
+| 1.8 | 14.7 / 16.1 / 17.0 | 41 / 45 / 51 |
+| 3.0 | 11.4 / 12.6 / 13.4 | 33 / 35 / 40 |
+
+The picture, Minimal, 10,000,000-photon lighting, against steps of 0.5
+voxel on both legs; rms and largest pixel in 8-bit levels, "bias" the part
+of the rms that more frames would not remove (the product of the errors of
+two halves of the seeds, averaged over the picture).
+
+DYCOMS, 16 seeds, opening / under (bias not separated in this run):
+
+| | rms | largest | cloud's summed light |
+|---|---|---|---|
+| the tier (1.5 voxels) | 0.030 / 0.025 | | |
+| 0.3 | 0.048 / 0.046 | 1.3 | |
+| 0.6 | 0.105 / 0.096 | 2.3 | 1.0011 |
+| 1.2 | 0.27 / 0.20 | 6.8 | 1.0036 |
+| 1.8 | 0.45 / 0.30 | 13 | 1.0076 |
+| 3.0 | 0.91 / 0.53 | 21 | 1.022 |
+
+against a parked picture's grain of 5.0 / 3.7 and a flying frame's 16 / 10.
+
+Congestus, opening view, 128 seeds:
+
+| | rms | bias | largest | cover | changed sides of depth 0.05 | summed depth | thin sides' light |
+|---|---|---|---|---|---|---|---|
+| the tier | 0.024 | 0.013 | 0.55 | 51.44 % | 0.03 % | 1.0000 | 1.0000 |
+| 0.3 | 0.055 | 0.032 | 1.6 | 51.44 % | 0.10 % | 1.0000 | 0.9998 |
+| 0.6 | 0.19 | 0.14 | 5.2 | 51.45 % | 0.22 % | 0.9999 | 0.9985 |
+| 1.2 | 0.65 | 0.58 | 15 | 51.37 % | 0.46 % | 0.9992 | 0.9930 |
+| 1.8 | 1.30 | 1.23 | 28 | 51.28 % | 0.62 % | 0.9987 | 0.9874 |
+
+against a parked picture's grain of 0.86 and a flying frame's 2.5 (cover is
+the share of the picture whose mean depth is over 0.05; the reference's is
+51.44 %).
+
+- On the deck the error stays under a tenth of what the tier already shows
+  through 1.8 degrees. On congestus it is nearly all bias, and by 1.2
+  degrees it is the size of the parked grain: it would show in a parked
+  picture.
+- Where the cloud is: nothing appears where there is none; thin edges get
+  more transparent with the angle (cover down 0.07 points at 1.2 degrees,
+  0.16 at 1.8), and thin sides darker by 0.7 and 1.3 %. An edge does not
+  move outward or thicken.
+- Congestus at Low, 32 seeds, 1.2 degrees against the tier, seven views of
+  which four look along and down at the cloud's sides (s1 to s4, at
+  10235, 10235 and 1500 to 3500 m): rms 0.5 to 1.8 with noise and bias
+  together, largest pixel 8 to 40; the difference pictures show speckle
+  inside the cloud and no displaced edge.
+- Not measured yet: the side views at Minimal with the bias separated, and
+  a field stored as bricks (stratified, utah). Congestus on this card waits
+  on the majorant build above.
+
+## The sea's dark pixels in a single frame
+
+In one frame at Minimal (DYCOMS, opening view) 1443 pixels of the sea are
+under a fifth of their own mean, 1262 under a twentieth. A copy of the
+shader that marks the rays `mc_sea_onward` gives no way on (the reflection
+off the drawn facet goes below the mean plane or the horizon, so the ray
+ends at the sea) marks 1415 pixels, and 1412 of the 1443 are among them:
+those pixels keep the water's body and the glint and lose the reflected sky,
+a median of 4 % of their mean. They are 5 % of the sea's pixels in a frame
+(2 to 8 % by row), other pixels each frame. Under the deck the same rays are
+2.7 % of the sea but are not dark there (median 27 % of the mean). No pixel
+anywhere is zero, negative or not finite.
+
+So the dots are the estimator's, and show in the frames after the hold is
+reset. Removing them without moving the mean is lighting, not geometry: draw
+the facet again on a rejection and weight the ray by the chance of
+acceptance, which depends on the view's angle and the roughness only. Not
+done; the sea's draw is `transport.wgsl`'s.
+
+## Notes for the automatic tier and the visitor's flight
+
+- witness's automatic tier only climbs and re-tests on every switch. On this
+  card a probe frame at Low is 1.3 s or more, near the limit above.
+- Minimal has `autoExposure` false, and witness's automatic tier mostly
+  settles there on a busy card, so under witness the exposure is whatever
+  glimpse last metered. What metering costs under witness is not measured
+  yet.
+- "Soft and grey at low tiers": Minimal and Low draw 0.2 and 0.35 of the
+  window. The distance step is what could pay for more pixels: at 0.6
+  degrees Minimal's frame in Chrome is a sixth of today's.

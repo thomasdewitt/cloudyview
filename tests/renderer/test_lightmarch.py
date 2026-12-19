@@ -230,6 +230,31 @@ def test_a_tiled_slab_seen_from_far_off(device):
 
 
 @gpu
+def test_a_long_step_counts_a_thin_far_cloud_at_its_depth(device):
+    """A sheet of cloud 40 m thick, 3 km from the camera past empty cells,
+    without air. With lod_degrees 1.8 a step there is some 100 m, so a ray
+    meets the sheet with one sample or with none; over the rays and the
+    seeds the optical depth they count is the sheet's all the same (the
+    steps fall where they would without the hops over the empty cells:
+    lm_hop_end). A hop of whole steps of its first step's length counted
+    2 to 3 % too much here."""
+    sigma = np.zeros((400, 32, 32), np.float32)
+    sigma[300:304] = 0.01
+    m, _ = marcher(device, sigma, (10.0, 40.0, 40.0), False, 30.0, 60.0)
+    size = (128, 128)
+    v = view((-200.0, 640.0, 640.0), 90.0, 0.0, 4.0, size, 30.0, 60.0)
+    ys, xs = np.mgrid[0:size[1], 0:size[0]] + 0.5
+    d = ray_directions(v, np.stack([xs, ys], axis=-1))
+    assert d[..., 0].min() > 0.99
+    exact = 0.01 * 40.0 / d[..., 0]
+    seeds = 16
+    for lod, tolerance in ((0.0, 0.002), (1.8, 0.01)):
+        depth = sum(m.render(v, seed=s, lod_degrees=lod).depth.astype(
+            np.float64) for s in range(seeds)) / seeds
+        assert abs(depth.mean() / exact.mean() - 1.0) < tolerance, lod
+
+
+@gpu
 def test_no_march_toward_the_sun_past_its_bound(device):
     """A thread marches toward the sun from every point of its view ray, so
     a march all the way over thousands of voxels runs for seconds and can
