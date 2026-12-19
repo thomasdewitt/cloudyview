@@ -154,6 +154,15 @@ class Soar:
 
     # --- doing ---------------------------------------------------------------
 
+    def ice_on(self):
+        """Ice detection, by its key: what the app says when it is on."""
+        self.press("i")
+        self.until("""soar.iceModeOn || window.__said.some((line) =>
+                        line.includes("could not be read"))""",
+                   "the ice fraction to be read", WORK_S)
+        assert self.js("soar.iceModeOn && soar.renderer.iceMode"), self.said()[-3:]
+        return self.hear("Ice detection on — liquid burns red, ice glows cyan.")
+
     def press(self, key):
         self.page.keyboard.press(key)
 
