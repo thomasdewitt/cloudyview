@@ -754,9 +754,10 @@ def test_a_demo_names_its_lightings(tmp_path):
     assert "cloudyview.witness.light.2" in got[2] and "gzip" in got[3]
 
 
-def test_the_page_says_which_renderer():
-    """?renderer=glimpse|witness, else DEFAULT_RENDERER; anything else is
-    refused, not flown as one of them."""
+def test_the_address_says_which_renderer():
+    """?renderer=glimpse|witness, or null where it does not say, which is the
+    mode's to answer (test_renderer_by_mode.py); anything else is refused,
+    not flown as one of them."""
     got = run_node("""
         const W = await import(INPUT.witnessing);
         const K = await import(INPUT.constants);
@@ -769,7 +770,7 @@ def test_the_page_says_which_renderer():
           "constants": (WEB / "constants.js").as_uri()})
     default, *asked = got
     assert default in ("glimpse", "witness")
-    assert asked[:3] == [default, "witness", "glimpse"]
+    assert asked[:3] == [None, "witness", "glimpse"]
     assert asked[3].startswith("refused") and "behold" in asked[3]
 
 

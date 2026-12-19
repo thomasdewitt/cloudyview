@@ -24,7 +24,7 @@ import { loadShaders } from "./shader.js";
 import { DEFAULT_PHOTONS } from "./lightbake.js";
 import { TrackRecorder } from "./track.js";
 import { UI } from "./ui.js";
-import { mod360 } from "./spectral.js";
+import { compassOf } from "./spectral.js";
 import { load } from "./viewer/load.js";
 import { autotier } from "./viewer/autotier.js";
 import { loop } from "./viewer/loop.js";
@@ -284,11 +284,7 @@ export class Viewer {
 
   get sunZenith() { return 90.0 - this.sunElevation; }
 
-  get sunCompass() {
-    const a = mod360(this.sunAzimuth);
-    for (const [edge, label] of K.COMPASS_EDGES) if (a < edge) return label;
-    return "N";
-  }
+  get sunCompass() { return compassOf(this.sunAzimuth); }
 
   get isFullscreen() { return Boolean(document.fullscreenElement); }
 

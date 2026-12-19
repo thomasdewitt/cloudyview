@@ -225,8 +225,7 @@ export const sunscreen = {
     if (!s || s.computing) return;
     const scene = this.scene;
     s.error = null;
-    const say = (message, share) => this.ui.say(
-      `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    const say = (message, share) => this._sayShare(message, share);
     let screen = null;
     try {
       if (this.renderer.witness?.lightingIndex === index) {

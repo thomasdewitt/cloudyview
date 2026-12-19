@@ -8,7 +8,9 @@
 "use strict";
 
 import * as K from "./constants.js";
-import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "./spectral.js";
+import {
+  compassOf, hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN,
+} from "./spectral.js";
 import { T } from "./ingest/strings.js";
 import { WIND_RANGE_M_S } from "./pathtracer.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
@@ -119,7 +121,8 @@ function sliderRow(label, { min, max, step, value, format, onInput }) {
 // while the panel is up. Navigation and questions stay
 // centred. The sun screen is aimed by the picture too, in both its states.
 const DOCKED_PANELS = new Set(
-  ["quality", "sun", "terminal", "capture", "track", ...SUN_SCREEN_PANELS]);
+  ["quality", "sun", "readySuns", "terminal", "capture", "track",
+   ...SUN_SCREEN_PANELS]);
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,
@@ -158,6 +161,16 @@ function distance(metres) {
   return Math.abs(metres) < 1000.0
     ? `${metres.toFixed(0)} m`
     : `${(metres / 1000.0).toFixed(2)} km`;
+}
+
+/** A sun in words: its preset's name where it sits on one (the test the sun
+ *  panel lights its segment by), else its zenith angle and its direction. */
+function sunWords(azimuth, elevation) {
+  const preset = K.SUN_PRESETS.find(
+    (p) => Math.abs(elevation - p.elevation) < 0.05
+           && Math.abs((azimuth - p.azimuth) % 360.0) < 0.05);
+  return preset ? preset.name
+    : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
 }
 
 /** A labelled flip switch. The whole control — label included — greys out
@@ -232,6 +245,8 @@ export class UI {
       const back = this.app.disableIceMode?.();
       if (back) this.say(`Ice detection off. ${back}`, 6);
     }
+    // Nor leave the renderer the visitor chose, with no row to choose again.
+    this.app.flyRendererPicked?.();
     this.app.tutorial?.onModeChange(mode);
   }
 
@@ -605,21 +620,7 @@ export class UI {
     };
 
     add(appearance, "lightingModel", this._lightingModelRow());
-    // "Current: …", like the file row, and named where it has a name: the
-    // panel's own presets are the vocabulary, so a sun sitting on one is
-    // reported as that rather than as the angle it happens to be (the same
-    // test the panel's segmented control uses to light a segment).
-    const sunPreset = K.SUN_PRESETS.find(
-      (p) => Math.abs(app.sunElevation - p.elevation) < 0.05
-             && Math.abs((app.sunAzimuth - p.azimuth) % 360.0) < 0.05);
-    // Under witness the sun is its lighting's, and another sun is the sun
-    // screen's (viewer/sunscreen.js).
-    add(appearance, "sun", item(
-      "Time of day…",
-      `Current: ${sunPreset
-        ? sunPreset.name
-        : `${app.sunZenith.toFixed(0)}° zenith, sun to the ${app.sunCompass}`}`,
-      () => (app.renderer.witnessActive ? app.openSunScreen() : this.open("sun"))));
+    add(appearance, "sun", this._sunRow());
     // The tier's name and nothing else. The render scale, and whether the
     // machine chose the tier, are the quality panel's business.
     add(appearance, "quality", item(
@@ -750,6 +751,29 @@ export class UI {
           "sun screen, to compute one"
         : "glimpse approximates the light; witness computes it first");
     row.append(el("span", "note", note));
+    return row;
+  }
+
+  /**
+   * The sun, and the way to another one. "Current: …", like the file row, in
+   * the panel's own vocabulary (sunWords).
+   *
+   * Under witness the sun is its lighting's. Another sun is the sun screen's
+   * (viewer/sunscreen.js), which can compute one; where the menu has no
+   * Lighting model row, it is another of the case's ready-made lightings, and
+   * without another the row says which sun it is and is nothing to press.
+   */
+  _sunRow() {
+    const app = this.app;
+    const sun = `Current: ${sunWords(app.sunAzimuth, app.sunElevation)}`;
+    const pick = (onClick) => item("Time of day…", sun, onClick);
+    if (!app.renderer.witnessActive) return pick(() => this.open("sun"));
+    if (this.allows("lightingModel")) return pick(() => app.openSunScreen());
+    if (this._readySuns().some(({ held }) => !held)) {
+      return pick(() => this.open("readySuns"));
+    }
+    const row = el("div", "choice");
+    row.append(el("span", null, "Time of day"), el("span", "note", sun));
     return row;
   }
 
@@ -986,6 +1010,30 @@ export class UI {
     const m = this.menu;
     m.append(this._header("time of day", "Sun"));
     this._sunControls("sun", m);
+    m.append(el("div", "divider"));
+    m.append(this._backButton());
+  }
+
+  /** The case's ready-made lightings for the field as it tiles:
+   *  { index, sun, held }. */
+  _readySuns() {
+    const app = this.app;
+    if (!app.readyMadeFitsTiling) return [];
+    return app.sceneLightings.map(({ sun }, index) => (
+      { index, sun, held: app.renderer.witness?.lightingIndex === index }));
+  }
+
+  /** Time of day under witness in a mode that computes no lighting: the
+   *  ready-made ones, to pick from. */
+  _panel_readySuns() {
+    const m = this.menu;
+    m.append(this._header("time of day", "Sun"));
+    for (const { index, sun, held } of this._readySuns()) {
+      const words = sunWords(sun.azimuth, sun.elevation);
+      m.append(item(words[0].toUpperCase() + words.slice(1),
+                    held ? "The sun now" : "Loads its light",
+                    () => this.app.takeReadyMade(index), { disabled: held }));
+    }
     m.append(el("div", "divider"));
     m.append(this._backButton());
   }

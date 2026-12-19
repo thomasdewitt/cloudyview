@@ -14,15 +14,31 @@ import { mod360 } from "../spectral.js";
 import { demoLights, fetchLight, requireDemo } from "../lightfile.js";
 import { WITNESS_FLOORS, WitnessScreen, witnessProblem } from "../witnessscreen.js";
 
-/** The renderer the page asks for: ?renderer=glimpse|witness, else
- *  DEFAULT_RENDERER. */
+/** The renderer the page's address asks for, ?renderer=glimpse|witness, or
+ *  null where it does not say. For tools and tests, and it holds in every
+ *  mode. */
 export function wantedRenderer(search = location.search) {
   const asked = new URLSearchParams(search).get("renderer");
-  if (asked === null) return K.DEFAULT_RENDERER;
+  if (asked === null) return null;
   if (!K.RENDERERS.includes(asked)) {
     throw new Error(`?renderer=${asked}: expected ${K.RENDERERS.join(" or ")}.`);
   }
   return asked;
+}
+
+/**
+ * "witness" or "glimpse" for a visitor who is not offered the choice (a mode
+ * whose menu has no Lighting model row), on one case: the whole rule, here.
+ * `lighting`: whether the case has a ready-made lighting for the field as it
+ * tiles, and witness can draw it; nothing is computed unasked. `holdsRate`:
+ * whether this machine flies witness at the frame rate the automatic tier
+ * asks for, or null where that has not been measured, which is not a yes.
+ *
+ * Thomas, 2026-12-18: "Basic mode gets witness if it is performant enough,
+ * otherwise glimpse."
+ */
+export function rendererFor({ lighting, holdsRate }) {
+  return lighting && holdsRate === true ? "witness" : "glimpse";
 }
 
 /** What witness draws below the field: ?witnessFloor=sea|black, else the
@@ -233,6 +249,78 @@ export const witnessing = {
     else this._showRenderer(kind);
   },
 
+  /** Whether this machine flies witness fast enough for rendererFor, or null
+   *  while nothing measures it. NOT MEASURED YET: it waits for what witness's
+   *  tiers cost (the timing under way on branch mc-perf), so it is null and
+   *  every basic flight is glimpse's. Answer it here, and nothing else has
+   *  to change. */
+  get witnessHoldsRate() { return null; },
+
+  /** The renderer flown where the choice is not the visitor's: the
+   *  address's, else rendererFor's. null in a mode whose menu has the
+   *  Lighting model row. */
+  get rendererPicked() {
+    if (this.ui.allows("lightingModel")) return null;
+    return wantedRenderer() ?? rendererFor({
+      lighting: !this.witnessUnavailable && this.readyMadeFitsTiling &&
+                this.sceneLightings.length > 0,
+      holdsRate: this.witnessHoldsRate });
+  },
+
+  /** On coming to a mode without the choice, in flight: draw with the
+   *  renderer picked for it, and say so where that is another. */
+  async flyRendererPicked() {
+    const kind = this.rendererPicked;
+    if (!this.scene || kind === null || kind === this.renderer.rendererKind) return;
+    try {
+      await this.setRenderer(kind, (message, share) => this._sayShare(message, share));
+      this.ui.say(`This mode is drawn by ${kind}.`, 4);
+    } catch (err) {
+      console.error(err);
+      this.ui.say(`Not switched to ${kind}: ${err.message}`, 8);
+    }
+  },
+
+  /** Say a wait's line, with how far it is where that is known. */
+  _sayShare(message, share) {
+    this.ui.say(`${message}${share > 0 && share < 1
+      ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+  },
+
+  /**
+   * Under witness, draw with another of the case's ready-made lightings,
+   * `index` of sceneLightings, and move the sun to its: the whole of Time of
+   * day in a mode that computes none (ui.js _panel_readySuns). The one held
+   * draws until the new one is ready.
+   */
+  async takeReadyMade(index) {
+    if (this._takingReadyMade || this.renderer.witness?.lightingIndex === index) return;
+    const scene = this.scene;
+    this._takingReadyMade = true;
+    try {
+      const screen = await this._readyMadeScreen(
+        scene, index, (message, share) => this._sayShare(message, share));
+      if (this.scene !== scene || !this.renderer.witnessActive ||
+          screen.periodic !== this.renderer.periodic) {
+        screen.destroy();
+        return;
+      }
+      // The sun is the lighting's, in the same step as the lighting itself.
+      this.sunAzimuth = mod360(screen.sunAzimuth);
+      this.sunElevation = screen.sunElevation;
+      await this._holdScreen(screen);
+      this._wake("another lighting");
+      this.ui.say(`The sun is at azimuth ${screen.sunAzimuth}°, elevation ` +
+                  `${screen.sunElevation}°.`, 5);
+      if (this.ui.panel === "readySuns") this.ui.open("readySuns");
+    } catch (err) {
+      console.error(err);
+      this.ui.say(`That sun could not be lit: ${err.message}`, 8);
+    } finally {
+      this._takingReadyMade = false;
+    }
+  },
+
   /** Where a lighting is computed, as a sentence to follow one that says
    *  there is none; "" in a mode whose menu has no such row. */
   get whereLightingIsComputed() {
@@ -263,8 +351,7 @@ export const witnessing = {
       this.openSunScreen();
       return;
     }
-    const say = (message, share) => this.ui.say(
-      `${message}${share > 0 && share < 1 ? ` (${(share * 100).toFixed(0)}%)` : ""}`, 6);
+    const say = (message, share) => this._sayShare(message, share);
     const ice = to === "witness" && this.iceModeOn;
     this.setRenderer(to, say).then(() => {
       const w = this.renderer.witness;

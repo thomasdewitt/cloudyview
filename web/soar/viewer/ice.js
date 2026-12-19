@@ -104,9 +104,8 @@ export const ice = {
     const scene = this.scene;
     if (!this.scene.iceTexture) {
       try {
-        await this.readIceFraction(scene, (message, done) => this.ui.say(
-          `${message}${done > 0 && done < 1
-            ? ` (${(done * 100).toFixed(0)}%)` : ""}`, 6));
+        await this.readIceFraction(
+          scene, (message, done) => this._sayShare(message, done));
       } catch (err) {
         this.ui.say(
           `The ice fraction could not be read: ${err.message}`, 8);
@@ -168,6 +167,8 @@ export const ice = {
    * about it.
    */
   _witnessBack() {
+    // Left for a mode that flies glimpse: there is nothing to give back.
+    if (this.rendererPicked === "glimpse") return null;
     if (!this.renderer.witness || this.witnessNeedsLighting) {
       return "glimpse stays: witness has no lighting for the field as it " +
              `tiles now.${this.whereLightingIsComputed}`;

@@ -280,10 +280,12 @@ export const load = {
 
     this._beginAutoTier();
 
-    // witness where the page asks for it (?renderer, DEFAULT_RENDERER) and
-    // the case has a lighting for it. Where it cannot, glimpse flies and the
-    // reason is said; nothing of witness is loaded unasked.
-    const asked = wantedRenderer() === "witness";
+    // witness where the mode picks it, or the page asks for it (?renderer,
+    // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
+    // glimpse flies and the reason is said; nothing of witness is loaded
+    // unasked.
+    const asked = (this.rendererPicked ?? wantedRenderer() ??
+                   K.DEFAULT_RENDERER) === "witness";
     if (asked && this.witnessUnavailable) {
       this.ui.say("Flying glimpse: witness cannot draw this case. " +
                   this.witnessUnavailable, 10);
