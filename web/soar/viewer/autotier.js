@@ -52,6 +52,18 @@ export const autotier = {
                                        : K.AUTO_TIER_COST_RATIO_TO_NEXT;
   },
 
+  /**
+   * Whether a frame of `next` may be drawn at all, after one of `tier` took
+   * `measuredMs`. glimpse's always may: its adjacent tiers' costs keep it
+   * far from the limit. witness's may where the most it can cost is under
+   * WITNESS_TRY_MAX_MS. Asked of every climb the app makes by itself; what
+   * is worth flying is another question (escalateQualityTier, the beat).
+   */
+  _mayTry(next, tier, measuredMs) {
+    if (!this.renderer.witnessActive) return true;
+    return measuredMs * K.witnessTierCostAtMost(tier, next) <= K.WITNESS_TRY_MAX_MS;
+  },
+
   _armProbe(tier) {
     this._probe = {
       tier, frame: 0, samples: [],
@@ -188,7 +200,8 @@ export const autotier = {
       const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
       const at = order.indexOf(probe.tier);
       const holds = measured <= K.AUTO_TIER_CADENCE_HOLD_MS;
-      if (holds && at < order.length - 1) {
+      if (holds && at < order.length - 1
+          && this._mayTry(order[at + 1], probe.tier, measured)) {
         climb(order[at + 1]);
         return;
       }
@@ -203,7 +216,7 @@ export const autotier = {
     }
 
     const next = escalateQualityTier(probe.tier, measured, this._costRatios());
-    if (next) {
+    if (next && this._mayTry(next, probe.tier, measured)) {
       climb(next);
       return;
     }
@@ -383,7 +396,8 @@ export const autotier = {
       const wasTrial = g.trialFrom !== null;
       g.trialFrom = null;   // this tier is proven now, trial or not
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
-      if (next && (g.refusedUntil[next] ?? 0) <= performance.now()) {
+      if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
+          && this._mayTry(next, this.qualityTier, median)) {
         const from = this.qualityTier;
         this._governorSetTier(next, from, median, "raised",
           `testing ${this._tierLabel(next)}`);

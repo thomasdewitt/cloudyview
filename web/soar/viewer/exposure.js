@@ -81,8 +81,8 @@ export const exposure = {
     // sets its exposure either: a meter that saw it move would move the
     // exposure, and the exposure is in the scene key. Where the steam is
     // marched (Low, Minimal) the meter marches it too.
-    renderer.meterLuminance(outputSize, { ...this._viewKwargs(),
-                                          liveSteam: renderer.liveSteamActive })
+    renderer.meterLuminance(outputSize, () => ({ ...this._viewKwargs(),
+                                                liveSteam: renderer.liveSteamActive }))
       .catch((err) => {
         // A readback abandoned because its renderer was torn down (a field
         // change, leaving the viewer) is not a failure of anything live.
