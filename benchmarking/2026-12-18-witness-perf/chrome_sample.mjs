@@ -7,6 +7,7 @@
 //       [--tiers minimal,low] [--views opening,under,down30] \
 //       [--window 1920x1080] [--passes screen,plain,compute] [--out FILE.jsonl]
 //       [--set lodDegrees=1.2,stepVoxels=2] [--scale 0.125] [--view NAME:x,y,z,az,el]
+//       [--sweep "lodDegrees=0;lodDegrees=0.6;lodDegrees=0.6,closeAt=0.01"]
 //       [--band-pixels 2048,16384]
 //
 // DIR is a demo set whose meta.json names a lighting (the draft's scratch
@@ -69,8 +70,12 @@ const passes = option("--passes", "screen,plain,compute").split(",");
 const out = option("--out", null);
 const scale = option("--scale", null);
 const bandPixels = option("--band-pixels", "2048,16384").split(",").map(Number);
-const settings = Object.fromEntries(option("--set", "").split(",").filter(Boolean)
+const parseSet = (text) => Object.fromEntries(text.split(",").filter(Boolean)
   .map((item) => { const [k, v] = item.split("="); return [k, Number(v)]; }));
+// --sweep "a=1;a=2,b=3;": several sets of settings in one load of the page,
+// each view timed with each in turn (an empty one is the tier's own).
+const sweeps = option("--sweep", null) === null ? [parseSet(option("--set", ""))]
+  : option("--sweep", null).split(";").map(parseSet);
 const WARMUP = 2;
 const SAMPLES = 9;
 if (!demosDir || !demo) {
@@ -129,7 +134,7 @@ try {
   for (const tier of tiers) {
     await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
     await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
-    for (const name of viewNames) {
+    for (const name of viewNames) for (const settings of sweeps) {
       const v = spec.views[name];
       const rows = await tab.eval(`(async () => {
         const s = window.soar;

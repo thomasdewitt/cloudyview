@@ -653,6 +653,24 @@ budget or the picture is drawn. A live frame is not drawn meanwhile
 offline render waits. On the 5080 that search is five or six bands and
 tens of milliseconds.
 
+**The margin.** A band is sized to take 0.25 s at the cost that is kept,
+and a driver allows 2 s, so a band's pixels may turn out 8 times dearer
+than that cost before a job is ended. Two things take from the 8:
+
+- The bands of one picture are not equal. The dearest over the mean was
+  1.03 to 1.85 (the Radeon and the 5080, the tables here), which leaves 4.3
+  at the worst seen.
+- The cost that is kept falls by 2 % a march while the view is cheaper
+  than it: to a half after 34 marches of such a view, to an eighth after
+  103.
+
+A view reached by turning is measured on the way, a frame at a time, and
+each frame's cost is kept at once where it is the dearer. What is not
+covered is a view more than 4 to 8 times dearer than the cost kept, reached
+in one frame: a cut to a dear view from a cheap one that has been on the
+screen for a hundred frames or more, or from one that much cheaper than
+anything drawn with the same settings.
+
 **What a band costs a fast card.** A band has a time of its own, whatever
 its size. The sample in one pass and all its bands submitted at once (ms,
 headless Chrome, the 5080, DYCOMS opening):
@@ -689,9 +707,8 @@ Not done, not checked:
   tier's march: some 14 ms on the Radeon at High's march, by the 6
   microseconds a pixel above, not timed by itself. Glimpse's frame is not
   in bands.
-- A view many times dearer than any drawn with the same settings, reached
-  in one step (not by turning), on a card whose whole frame is over 2 s: the
-  bands are sized from the frames before.
+- A view many times dearer than the cost kept, reached in one frame, on a
+  card whose whole frame is over 2 s ("The margin", above).
 - One pair of rows is the least a band holds. At 3840 wide that is 7680
   pixels.
 - With my headless Chromium (149, on the 5080)

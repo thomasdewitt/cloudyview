@@ -52,7 +52,11 @@ the share of the picture where the mean optical depth along the camera's leg
 is over 0.05, the arm's and the reference's; `moved`, the share of pixels
 on one side of 0.05 in the arm and on the other in the reference; and
 `depth_sum`, the arm's optical depth over the reference's, each pixel's
-capped at 1; `opacity`, the picture's mean of one less the share of a ray
+capped at 1; `depth_thin`, the same sum with no cap over the pixels where
+the reference's depth is at most 0.5 (`thin_share` of the picture): a cap on
+a mean of noisy frames is under the mean's own, and where the reference is
+thin no cap and no closed ray is in it; `opacity`, the picture's mean of one
+less the share of a ray
 that comes through the cloud on the camera's leg (the mean over the frames
 of exp(-depth): a long step keeps the mean depth and lets more through a
 cloud thinner than itself), the arm's and the reference's, `opacity_rms`
@@ -147,10 +151,13 @@ def where_cloud_is(a, b, through_a, through_b):
     which is what a frame shows of what lies behind)."""
     seen_a, seen_b = a > THIN, b > THIN
     off = (1.0 - through_a) - (1.0 - through_b)
+    thin = b <= 0.5
     return {"cover": [float(seen_a.mean()), float(seen_b.mean())],
             "moved": float(np.mean(seen_a != seen_b)),
             "depth_sum": float(np.minimum(a, 1.0).sum()
                                / max(np.minimum(b, 1.0).sum(), 1e-30)),
+            "depth_thin": float(a[thin].sum() / max(b[thin].sum(), 1e-30)),
+            "thin_share": float(thin.mean()),
             "opacity": [float(1.0 - through_a.mean()),
                         float(1.0 - through_b.mean())],
             "opacity_rms": float(np.sqrt(np.mean(off ** 2))),
