@@ -46,6 +46,35 @@ the box. The same blocks made from the old per-voxel files would be within 1 of
 255, but for 1767 blocks of twpice and 4813 of rce. That comparison shares none
 of the new files' code but the block sums.
 
+## In the browser
+
+- **The suite** (`tests/ui`), run by Kestrel on d260a06 with this set: 121
+  passed. Its closing list names the six without a lighting and nothing else.
+- **Ice detection on every demo.** The suite asks each demo whether the ice row
+  can be pressed, and presses it on one. `ice_flights.py` presses I on each:
+  it came on in all nine that have ice, and the page logged no error. (Chrome
+  with d260a06's `web/`.)
+- The stills are red below and cyan aloft. TWP-ICE's is nearly all red. That is
+  the run: along six sightlines through its source fields the cloud seen is at
+  3.6 to 4.5 km and holds no ice, and the ice's share of the extinction passes
+  half only at 10 km.
+
+## What the heights change
+
+`level_stills.py`, the demos' own stills, without the heights and with them:
+
+| demo | mean change, of 255 | pixels changed by more than 10 |
+|---|---|---|
+| twpice | 24.8 | 67 % |
+| rce | 25.2 | 55 % |
+| rce-sam | 17.2 | 48 % |
+| rce-dales | 11.4 | 25 % |
+
+Low cloud comes down, so the opening views change. Most in rce, where the cloud
+that stood beside the sun no longer does and a large one fills the left, and in
+twpice, where the dark deck reaches lower. Those views were chosen by eye on
+even levels.
+
 ## What it still lacks
 
 - **Lightings on six.** They are to be made on this set: a lighting records its
@@ -56,5 +85,3 @@ of the new files' code but the block sums.
   right without. Writing them would have their lightings refused.
 - **The start page's pictures** of the four uneven demos were made on even
   levels, so a flight does not open on quite the picture that was clicked.
-
-The browser suite has not yet been run on this set.
