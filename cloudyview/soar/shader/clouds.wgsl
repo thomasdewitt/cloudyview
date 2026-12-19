@@ -67,6 +67,39 @@ const DIFFRACTION_WINDOW_COS_FULL: f32 = 0.9659258262890683;  // cos 15 deg
 const POWDER_COEFF: f32 = 1.5;
 const POWDER_FWD_FADE: f32 = 0.85;       // fraction of powder removed at mu = 1
 
+// Thin cloud.
+//
+// The octaves and the powder are tuned on cloud the sightline does not get
+// through. On a ray that does get through they are several times too bright
+// against that same thick cloud: the octaves carry the light of many
+// scatterings, and thin cloud has had about one. Held against the path
+// tracer (benchmarking/2026-12-18-glimpse-thin-cloud), the beam's light on
+// sunlit thin cloud is about THIN_BEAM of the octaves' sum, without powder.
+// From 5 deg off the sun to behind the viewer that is within a factor of 2
+// for droplets and for ice, except droplets at 105 to 135 deg, which come
+// out 2.5 times too bright. Thin ice over a bright anvil comes out a third
+// too dim: no term here carries the light of the cloud below.
+//
+// So the beam's light on a ray is
+//   w THIN_BEAM B + (1 - w) B_powder,   w = 1 - (tau / THIN_TAU_END)^3,
+// B and B_powder the beam terms summed along the ray without and with the
+// powder, tau the optical depth of the whole ray. tau is known only when the
+// march is over, so the march carries THIN_BEAM B - B_powder beside the
+// colour and adds w of it at the end. THIN_TAU_END is just short of where
+// the march stops (-ln TRANSMITTANCE_CUTOFF = 6.21): w is exactly 0 on every
+// ray that stops there, so opaque cloud, and a wisp in front of it, are lit
+// by the octaves and the powder alone.
+//
+// Close to the sun thin cloud shows the diffraction peak itself, which is
+// narrower and higher than the spike above: for thin cloud the spike is
+// HG(THIN_DIFFRACTION_G) with weight THIN_DIFFRACTION_WEIGHT, in the same
+// window. Over 0.5 to 5 deg that is within a factor of 3 of a droplet's
+// phase function, on the brightness scale of the rest.
+const THIN_BEAM: f32 = 0.12;
+const THIN_TAU_END: f32 = 6.2;
+const THIN_DIFFRACTION_G: f32 = 0.985;
+const THIN_DIFFRACTION_WEIGHT: f32 = 0.11;
+
 // The ambient fill ramps linearly with height in the box, from this fraction
 // at the bottom to 1 at the top.
 const AMBIENT_HEIGHT_FLOOR: f32 = 0.3;

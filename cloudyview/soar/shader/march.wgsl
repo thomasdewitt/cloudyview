@@ -12,6 +12,7 @@
 //   transmittance  exp(-optical depth crossed so far)
 //   tau_depth      optical depth since the ray last entered cloud
 //   tau_view       optical depth crossed in total
+//   thin_col       the correction for a ray that crosses thin cloud only
 // Measured at each cloud sample:
 //   tau_sun        optical depth toward the sun
 //   t_sky          two-stream sky visibility overhead (the sky probe)
@@ -162,10 +163,14 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // The diffraction spike's phase function (see DIFFRACTION_G). Like
     // `phase` it is constant along the ray, and it is exactly zero beyond
     // 30 deg from the sun.
+    let diffraction_window = smoothstep(DIFFRACTION_WINDOW_COS_START,
+                                        DIFFRACTION_WINDOW_COS_FULL,
+                                        cos_scatter);
     let phase_diffraction = DIFFRACTION_WEIGHT
-        * hg_phase(cos_scatter, DIFFRACTION_G)
-        * smoothstep(DIFFRACTION_WINDOW_COS_START,
-                     DIFFRACTION_WINDOW_COS_FULL, cos_scatter);
+        * hg_phase(cos_scatter, DIFFRACTION_G) * diffraction_window;
+    // The same for thin cloud (see THIN_BEAM).
+    let phase_diffraction_thin = THIN_DIFFRACTION_WEIGHT
+        * hg_phase(cos_scatter, THIN_DIFFRACTION_G) * diffraction_window;
 
     // The powder term's dependence on scattering angle (see POWDER_COEFF).
     // One value per pixel: 1 keeps the whole darkening, and
@@ -272,6 +277,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
 
     var transmittance = 1.0;
     var col = vec3<f32>(0.0);
+    // What the beam's light on this ray changes by if the ray turns out to
+    // cross thin cloud only (see THIN_BEAM). Added after the march.
+    var thin_col = vec3<f32>(0.0);
     // The motion guide's two moments (MarchOut).
     var guide_m1 = 0.0;
     var guide_m2 = 0.0;
@@ -290,8 +298,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // Transmittance is not touched between the break and that call.
     var ocean_in_march = false;
     // Optical depth this ray has crossed in total, which turns the
-    // pre-march's total into what is still ahead of a sample. Unlike
-    // tau_depth it never resets.
+    // pre-march's total into what is still ahead of a sample and says in
+    // the end whether the ray's cloud was thin. Unlike tau_depth it never
+    // resets.
     var tau_view = 0.0;
     // Whether the previous view sample was inside the nest, to detect the
     // fine -> coarse crossing.
@@ -597,8 +606,12 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
             // suppression factors, and the direct boost and gradient factor
             // below, as octave 0 has them. The guard is constant along the
             // ray, so pixels far from the sun skip the exp.
+            // ms_thin is the beam's light should the whole ray prove thin.
+            var ms_thin = THIN_BEAM * ms;
             if (phase_diffraction > 0.0) {
-                ms = ms + phase_diffraction * exp(-tau_sun) * u.cloud_sun;
+                let beam = exp(-tau_sun) * u.cloud_sun;
+                ms = ms + phase_diffraction * beam;
+                ms_thin = ms_thin + phase_diffraction_thin * beam;
             }
 
             // Light-transfer split, direct side: a modest boost of the
@@ -608,6 +621,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                     * LIGHT_TRANSFER_DIRECT_BOOST
                     * exp(-tau_sun);
                 ms = ms * direct_factor;
+                ms_thin = ms_thin * direct_factor;
             }
 
             // Gradient shading of the beam terms, and fill_shape: the same
@@ -627,6 +641,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                           * n_dot_sun
                 );
                 ms = ms * gradient_factor;
+                ms_thin = ms_thin * gradient_factor;
                 fill_shape = mix(1.0, gradient_factor,
                                  FILL_GRADIENT_WEIGHT);
             }
@@ -638,6 +653,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
             let powder = 1.0 - powder_weight * exp(-POWDER_COEFF * tau_depth);
             let scatter_weight = d_tau * powder * transmittance * air_t;
             col = col + ice_recolor(scatter_weight * ms, phase_tint, ice_on);
+            thin_col = thin_col + ice_recolor(
+                d_tau * transmittance * air_t * (ms_thin - powder * ms),
+                phase_tint, ice_on);
 
             // The pre-march's factor on the diffuse fills (see
             // AHEAD_STEP_SCALE): how buried the sample is along the
@@ -831,6 +849,11 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
             t = t + dt;
         }
     }
+
+    // The thin-cloud correction, now that the ray's whole depth is known. It
+    // is exactly zero from THIN_TAU_END up.
+    let thin_x = min(tau_view / THIN_TAU_END, 1.0);
+    col = col + (1.0 - thin_x * thin_x * thin_x) * thin_col;
 
     // The water, for rays that leave or miss the box without becoming
     // opaque: it was hit, the ray still carries light, and the march did not
