@@ -82,6 +82,33 @@ _JS = _DOM + """
       };
     }
 
+    out.address = {
+      lit: picked("basic", {}, "?renderer=witness"),
+      unlit: picked("basic", { suns: [] }, "?renderer=witness"),
+      computed: picked("basic", { suns: [], kind: "witness", held: null },
+                       "?renderer=witness"),
+      glimpse: picked("basic", { rate: true }, "?renderer=glimpse"),
+    };
+
+    // The tier probe's last word: the pick is asked again, where it is the
+    // page's own.
+    const { autotier } = await import("SOAR/viewer/autotier.js");
+    console.info = () => {};
+    const settled = (search, tier) => {
+      const { v, ui } = viewer("basic", {});
+      let asked = 0;
+      ui.notice = () => {};
+      Object.assign(v, autotier, { tierMeasured: {}, canvas: {}, _confirmed: false,
+        _autoTier: true, _applyTierDefaults() {}, flyRendererPicked() { asked += 1; } });
+      globalThis.location = { search };
+      v._settleAutoTier(tier, 10, "queue");
+      globalThis.location = { search: "" };
+      clearTimeout(v._confirmTimer);
+      return asked;
+    };
+    out.settled = { own: settled("", "high"), low: settled("", "minimal"),
+                    address: settled("?renderer=witness", "high") };
+
     // Coming to basic in flight, from a research flight of either kind.
     const come = async (over, withIce = false) => {
       const { v, ui, log } = viewer("research", { ...over });
@@ -207,3 +234,13 @@ def test_picking_a_ready_made_sun(out):
                            "say The sun is at azimuth 255°, elevation 12°.",
                            "open readySuns"]
     assert out["late"] == ["destroyed"]
+
+
+def test_the_address_gets_witness_only_where_it_can_fly(out):
+    """Why not was said when the field loaded: not tried again after."""
+    assert out["address"] == {"lit": "witness", "unlit": "glimpse",
+                              "computed": "witness", "glimpse": "glimpse"}
+
+
+def test_the_probe_s_last_word_asks_the_page_s_own_pick_again(out):
+    assert out["settled"] == {"own": 1, "low": 0, "address": 0}
