@@ -769,7 +769,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
             if (diffuse_beam > 0.0) {
                 col = col + ice_recolor(
                     transmittance * d_tau * diffuse_beam * air_t
-                    * ISO_PHASE * DIFFUSE_BEAM_TINT * u.cloud_sun,
+                    * ISO_PHASE * u.cloud_sun,
                     phase_tint, ice_on);
             }
 

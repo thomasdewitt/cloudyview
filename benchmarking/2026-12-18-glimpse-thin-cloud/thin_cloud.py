@@ -268,18 +268,20 @@ def air_between(air, z, view, dist):
 
 def view_named(name, spec, sigma, bmin, bmax, width, sun_elevation, fov):
     """score_air's views (upDEGaREL, dnDEGaREL, opening), and atZ_DEGaREL:
-    from Z metres over the box's middle, DEG degrees up, REL degrees of
-    azimuth from the sun's."""
+    from Z metres over the box's middle (or atX,Y,Z_), DEG degrees up, REL
+    degrees of azimuth from the sun's."""
     spec = dict(spec, sun=dict(spec["sun"]))
     if sun_elevation is not None:
         spec["sun"]["elevation"] = sun_elevation
     if name.startswith("at"):
-        z, rest = name[2:].split("_")
+        place, rest = name[2:].split("_")
+        middle = [0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1])]
+        place = [float(q) for q in place.split(",")]
+        place = place if len(place) == 3 else middle + place
         deg, rel = rest.split("a")
         size = (width, width * 9 // 16)
         return ViewState(
-            camera_position=[0.5 * (bmin[0] + bmax[0]),
-                             0.5 * (bmin[1] + bmax[1]), float(z)],
+            camera_position=place,
             azimuth=(spec["sun"]["azimuth"] + float(rel)) % 360.0,
             elevation=float(deg), fov=fov, output_size=size, render_size=size,
             sun_azimuth=spec["sun"]["azimuth"],
