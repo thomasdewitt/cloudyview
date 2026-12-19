@@ -180,11 +180,12 @@ const SHADOW_SKYLIGHT_TAU_ONSET: f32 = 9.0;
 // a thick fair-weather base is translucent and often brighter than the sky
 // behind it. The term is
 //   STRENGTH * T_d(tau_sun) * (1 - exp(-tau_sun / TAU_ONSET))
-//       * ISO_PHASE * DIFFUSE_BEAM_TINT * u.cloud_sun.
+//       * ISO_PHASE * u.cloud_sun.
 // The onset keeps it out of the range the octaves already cover. The "out"
 // path is the tau_sun the sun march has measured anyway; the return is this
-// closed form.
-const DIFFUSE_BEAM_STRENGTH: f32 = 0.75;
+// closed form. It has the sun's own colour: a droplet absorbs a few parts in
+// a million of the red light it scatters, too little to tint any cloud.
+const DIFFUSE_BEAM_STRENGTH: f32 = 0.714;
 const DIFFUSE_BEAM_TAU_ONSET: f32 = 7.0;
 
 // The fraction of the diffused beam a buried storm interior keeps (deep gate
@@ -197,12 +198,6 @@ const DIFFUSE_BEAM_STORM_KEEP: f32 = 0.80;
 // cloud is flat; at 1 they shade as hard as the beam does. Diffuse light is
 // directional enough to shade billows, only more softly.
 const FILL_GRADIENT_WEIGHT: f32 = 0.6;
-
-// Colour of the diffused beam. Many scatterings put a long absorption path
-// in liquid water on this light, and water absorbs red more than blue
-// (single-scattering albedo ~0.998 at 680 nm, ~0.9999 at 460 nm), so deeply
-// diffused daylight is bluish.
-const DIFFUSE_BEAM_TINT: vec3<f32> = vec3<f32>(0.85, 0.97, 1.08);
 
 // The ambient height ramp's floor for open shallow cloud, in place of
 // AMBIENT_HEIGHT_FLOOR: an open base sees the sky sideways and the bright

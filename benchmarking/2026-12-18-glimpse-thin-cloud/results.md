@@ -3,7 +3,8 @@
 Thin clouds looked too opaque in glimpse. Two things could do that: too
 little of what is behind comes through, or the cloud itself is too bright.
 Both are off. The brightness was off by far more and is fixed here. The
-see-through may be geometry, so it is only measured, and tried in scratch at the end.
+see-through may be geometry, so it is only measured, and tried in scratch at
+the end.
 
 | | before | after |
 |---|---|---|
@@ -175,9 +176,10 @@ TWP-ICE views look down through thin anvil ice at lower cloud and sea:
 | stratified -50a180, 0.35-1 | 0.89 | 1.02 | 1.06 | 0.86 |
 
 **The gain is larger than this page first said.** It said at most about a
-tenth of a pixel's light, reckoned for ice over sea and sky. With bright
-lower cloud behind thin ice it is up to a quarter of the pixel, and most of
-the darkness glimpse has left there goes away with it.
+tenth of a pixel's light, from the figures in "How much comes through". In
+the two TWP-ICE views, with bright lower cloud behind the thin ice, it is up
+to a quarter of the pixel, and at depth 0.35 to 1 nearly all the darkness
+glimpse has left there goes with it.
 
 **Each form costs something in the picture:**
 
