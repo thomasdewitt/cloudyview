@@ -1,12 +1,14 @@
 """The shaders' wrap of a whole number into a period (br_wrap_index in
-bricks.wgsl, lb_wrap_index in lightbake.wgsl) against numpy's, on the GPU.
+bricks.wgsl, lb_wrap_index in lightbake.wgsl, pt_wrap_index in
+pathtrace.wgsl) against numpy's, on the GPU.
 
 Written x - n floor(x / n) in float32 it gave n and not 0 at whole multiples
 of some n: a float's quotient is not exact (WGSL allows it 2.5 ulp), and
 which n depends on the card (an RTX 5080: 33, 37, 41, ...; an integrated
 Radeon under RADV: 3, 6, 7, 12, ...;
 benchmarking/2026-12-18-witness-perf/wrap_probe.py). A tiled field of such
-a width then had its bake and its majorant grid wrong at the period's wall.
+a width then had its bake and its majorant grid wrong at the period's wall,
+and the path tracer read a brick past the grid there.
 """
 import re
 from pathlib import Path
@@ -31,7 +33,8 @@ def wrap_function(file: str, name: str) -> str:
 @pytest.mark.skipif(soar_gpu_adapter() is None,
                     reason="needs a real GPU adapter")
 @pytest.mark.parametrize("file,name", [("bricks.wgsl", "br_wrap_index"),
-                                       ("lightbake.wgsl", "lb_wrap_index")])
+                                       ("lightbake.wgsl", "lb_wrap_index"),
+                                       ("pathtrace.wgsl", "pt_wrap_index")])
 def test_a_whole_number_wraps_as_numpy_wraps_it(file, name):
     import wgpu
     device = wgpu.gpu.request_adapter_sync(
