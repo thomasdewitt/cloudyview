@@ -258,6 +258,11 @@ def test_the_hosts_hand_the_bake_the_same(both, label):
                       field=field.store.shape).reshape(-1))
     np.testing.assert_array_equal(words(b["majorants"], np.float32),
                                   baker.majorants().reshape(-1))
+    # The page's grid with each pass cut into submits of 64 cells
+    # (bricks.js SUBMIT_READS): the same words.
+    assert baker.cells > 2 * 64
+    np.testing.assert_array_equal(words(b["majorantsCut"]),
+                                  words(b["majorants"]))
     theirs = words(b["params"])
     ours = written[-1].view(np.uint32)
     keep = np.ones(ours.size, bool)

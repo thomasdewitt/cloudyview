@@ -14,8 +14,18 @@ from . import shader
 PROGRAM = "bricks.wgsl"
 PARAMS_NBYTES = 48
 WORKGROUP = 64
-ROW = 1 << 21              # bricks.wgsl's BR_ROW
+# The most bricks one dispatch covers: 32768 workgroups of 64, under the
+# 65535 a dimension may have.
+ROW = 1 << 21
 REACH_CAP = 32             # bricks.wgsl's BR_REACH_CAP
+# The most reads of the field, or of the grid, in one submit. A driver gives
+# a job some 2 s and then resets the device, every context on it lost
+# (amdgpu's default lockup timeout; Windows's TdrDelay), and the whole grid
+# of a 2048 x 2048 x 385 field in one submit was 2 s on an integrated Radeon
+# 610M, which makes some 5e9 of these reads a second: a submit of this many
+# is a tenth of a second there
+# (benchmarking/2026-12-18-witness-perf/results.md).
+SUBMIT_READS = 1 << 29
 
 
 def assemble() -> str:
@@ -24,6 +34,13 @@ def assemble() -> str:
     the same two."""
     return "\n".join((shader.assemble("ocean"),
                       (shader.SHADER_DIR / PROGRAM).read_text()))
+
+
+def submit_bricks(reads_per_brick: int, submit_reads: int = SUBMIT_READS) -> int:
+    """How many bricks one submit of a pass covers, the pass reading
+    `reads_per_brick` values a brick: whole workgroups, at most ROW."""
+    most = int(submit_reads) // int(reads_per_brick) // WORKGROUP * WORKGROUP
+    return max(WORKGROUP, min(ROW, most))
 
 
 def brick_dims(shape, brick_voxels: int) -> tuple:
@@ -71,13 +88,15 @@ class BrickBuilder:
                 compute={"module": self.module, "entry_point": name})
             for name, lay in self.layouts.items()}
 
-    def build(self, store, brick_voxels: int, majorant_buf=None):
+    def build(self, store, brick_voxels: int, majorant_buf=None, *,
+              submit_reads: int = SUBMIT_READS):
         """The grid of the field in `store` (a fieldbricks.FieldStore: every
         voxel in one texture, or the field's own bricks, which are not this
         grid's), in a storage buffer of float32 per brick;
         `majorant_buf` is written if given, else made (STORAGE, COPY_SRC,
         COPY_DST). Submitted, not waited for: the queue orders what reads it
-        after."""
+        after. Each pass goes in submits of at most `submit_reads` reads
+        (SUBMIT_READS says why); the grid is the same however it is cut."""
         wgpu, d = self.wgpu, self.device
         c = int(brick_voxels)
         if c < 1:
@@ -96,19 +115,17 @@ class BrickBuilder:
         elif majorant_buf.size < count * 4:
             raise ValueError("the majorant buffer is smaller than the grid")
         dist = [d.create_buffer(size=count * 4, usage=usage) for _ in range(2)]
-        params = [d.create_buffer(size=PARAMS_NBYTES,
-                                  usage=(wgpu.BufferUsage.UNIFORM
-                                         | wgpu.BufferUsage.COPY_DST))
-                  for _ in range(3)]
-        for axis, buf in enumerate(params):
-            words = np.zeros(PARAMS_NBYTES // 4, np.uint32)
-            words[0:3] = dims
-            words[3] = count
-            words[4] = c
-            words[5] = axis
-            words[6] = 1 if store.bricks else 0
-            words[8:11] = shape
-            d.queue.write_buffer(buf, 0, words.tobytes())
+        # One block, written again before each submit (its axis and its
+        # first brick): the queue keeps a write and a submit in order.
+        params = d.create_buffer(size=PARAMS_NBYTES,
+                                 usage=(wgpu.BufferUsage.UNIFORM
+                                        | wgpu.BufferUsage.COPY_DST))
+        words = np.zeros(PARAMS_NBYTES // 4, np.uint32)
+        words[0:3] = dims
+        words[3] = count
+        words[4] = c
+        words[6] = 1 if store.bricks else 0
+        words[8:11] = shape
         field_group = d.create_bind_group(layout=self.field_layout, entries=[
             {"binding": 1, "resource": store.vol.create_view()},
             {"binding": 11, "resource": store.index.create_view()}])
@@ -121,27 +138,33 @@ class BrickBuilder:
                 {"binding": b, "resource": whole(buf)}
                 for b, buf in resources.items()])
 
-        enc = d.create_command_encoder()
-
-        def per_brick(name, grp):
-            cp = enc.begin_compute_pass()
-            cp.set_pipeline(self.pipelines[name])
-            cp.set_bind_group(0, field_group)
-            cp.set_bind_group(1, self.empty_group)
-            cp.set_bind_group(2, grp)
-            cp.dispatch_workgroups(math.ceil(min(count, ROW) / WORKGROUP),
-                                   math.ceil(count / ROW), 1)
-            cp.end()
+        def per_brick(name, grp, reads, axis=0):
+            per = submit_bricks(reads, submit_reads)
+            for first in range(0, count, per):
+                words[5], words[7] = axis, first
+                d.queue.write_buffer(params, 0, words.tobytes())
+                enc = d.create_command_encoder()
+                cp = enc.begin_compute_pass()
+                cp.set_pipeline(self.pipelines[name])
+                cp.set_bind_group(0, field_group)
+                cp.set_bind_group(1, self.empty_group)
+                cp.set_bind_group(2, grp)
+                cp.dispatch_workgroups(
+                    math.ceil(min(per, count - first) / WORKGROUP), 1, 1)
+                cp.end()
+                d.queue.submit([enc.finish()])
+        # What a thread reads: a brick's voxels and one beyond each face;
+        # the bricks along an axis out to the cap and one more, both ways;
+        # its own distance.
         per_brick("br_brick_max", group("br_brick_max", {
-            0: params[0], 1: majorant_buf, 3: dist[0]}))
+            0: params, 1: majorant_buf, 3: dist[0]}), (c + 2) ** 3)
         src, dst = dist
         for axis in range(3):
             per_brick("br_reach", group("br_reach", {
-                0: params[axis], 2: src, 3: dst}))
+                0: params, 2: src, 3: dst}), 2 * (REACH_CAP + 1) + 1, axis)
             src, dst = dst, src
         per_brick("br_reach_finish", group("br_reach_finish", {
-            0: params[0], 1: majorant_buf, 2: src}))
-        d.queue.submit([enc.finish()])
-        for buf in (*dist, *params):
+            0: params, 1: majorant_buf, 2: src}), 1)
+        for buf in (*dist, params):
             buf.destroy()
         return majorant_buf

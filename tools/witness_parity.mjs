@@ -48,6 +48,7 @@ async (input) => {
   const LB = await import("/soar/lightbake.js");
   const LM = await import("/soar/lightmarch.js");
   const LF = await import("/soar/lightfile.js");
+  const BR = await import("/soar/bricks.js");
   const FS = await import("/soar/fieldstore.js");
   const sameBytes = (a, b) => {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
@@ -100,6 +101,15 @@ async (input) => {
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
     if (ocean) field.setSea(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
+    // The majorant grid again, each pass cut into submits of one workgroup
+    // of 64 cells: the same grid however it is cut.
+    const cut = await BR.BrickBuilder.create(device, sources.bricks,
+                                             { periodic: field.periodic });
+    const cutBuf = cut.build(field.store, baker.cellVoxels, null,
+                             { submitReads: 1 });
+    const majorantsCut = new Float32Array(
+      await baker._read(cutBuf, baker.cells * 4));
+    cutBuf.destroy();
     const { hazeDry, relativeHumidity, ...bakeOpts } = c.bake;
     const progress = [];
     const light = await baker.bake({
@@ -108,6 +118,7 @@ async (input) => {
     const r = {
       params: toB64(light.params), uniforms: toB64(light.uniforms),
       majorants: toB64(await baker.majorants()),
+      majorantsCut: toB64(majorantsCut),
       sun: toB64(light.sun), sunSe: toB64(light.sunSe),
       complete: toB64(light.complete),
       profile: toB64(light.profile), profileSe: toB64(light.profileSe),
