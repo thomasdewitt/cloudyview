@@ -197,6 +197,11 @@ export const capturing = {
    */
   toggleTrackRecording() {
     if (this.recorder.recording) { this._finishTrackRecording(); return; }
+    // A still or a video has the renderer, and the flight waits for it.
+    if (this._capturing) return;
+    // After a still the flight stands paused with no panel up, and a paused
+    // flight has nothing to record: R flies on, and records that.
+    if (this.paused) this.resume();
     this.recorder.start();
     // The track's lens: the switch as it stands now, recorded in the header
     // and flown by the video; and a dry start, as every replay starts dry.
