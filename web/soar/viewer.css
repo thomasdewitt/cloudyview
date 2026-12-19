@@ -177,6 +177,7 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   width: min(30rem, calc(100vw - 3rem));
   max-height: calc(100vh - 4rem);
   overflow-y: auto;
+  scrollbar-color: var(--panel-line-lit) transparent;
   padding: 20px 22px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
 }
@@ -191,20 +192,63 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   width: min(62rem, calc(100vw - 3rem));
   max-height: min(60vh, calc(100vh - 4rem));
 }
-/* The sun screen (ui.js SIDE_PANELS): narrow, at the right edge, the
-   picture's height, so that most of the picture stays in view while the sun
-   is aimed by it and while its photon density is computed. */
-#menu.dock-side {
-  left: auto;
-  right: 18px;
-  top: 18px;
-  transform: none;
-  width: min(19rem, calc(100vw - 3rem));
-  max-height: calc(100vh - 36px);
-  padding: 16px 16px;
+/* The sun screen, in the same dock. The sun is aimed by the picture above
+   it, so it spends width rather than height, and never reaches the middle of
+   the window, where a level view has its horizon: past that it scrolls, with
+   its foot in sight. Its head is one line, and the sun, the air and the
+   photons stand side by side as far as the width allows. */
+#menu.sun-screen {
+  padding: 14px 22px 0;
+  max-height: calc(50vh - 32px);
 }
-#menu.dock-side .row > label { flex-basis: 6.5rem; }
-#menu.dock-side .row { gap: 8px; }
+.sun-screen .panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 14px;
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+}
+.sun-screen .panel-head h3 { margin: 0; }
+.sun-screen .panel-head .row { padding: 0; }
+.sun-ready {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+.sun-ready h3, .sun-cols h3 { margin: 0; }
+.sun-ready .item { width: auto; padding: 4px 10px; }
+.sun-ready .item .note { display: inline; margin-left: 8px; }
+.sun-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: 10px 26px;
+  align-items: start;
+  margin-top: 6px;
+}
+.sun-cols h3 { margin-bottom: 6px; }
+.sun-cols .row { gap: 8px; }
+.sun-cols .row > label { flex-basis: 6.5rem; }
+.sun-cols .divider { margin: 8px 0 2px; }
+.sun-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 12px -22px 0;
+  padding: 10px 22px 14px;
+  border-top: 1px solid var(--panel-line);
+  background: rgb(6, 9, 13);
+}
+.sun-foot .item { width: auto; }
+/* Under the window's top edge while the sun screen holds the bottom: a line
+   said then ("Loading the lighting…") would land on its controls. */
+#menu.sun-screen:not([hidden]) ~ #toast { top: 24px; bottom: auto; }
+/* What the screen is for: the one press on it that starts something long. */
+.item.go { border-color: var(--hot); background: rgba(232, 131, 74, 0.14); }
+.item.go:hover { border-color: var(--hot); background: rgba(232, 131, 74, 0.24); }
 /* The pause menu needs the width its two columns ask for; the one-column
    panels (controls, open-file questions, messages) stay narrow. */
 #menu.wide { width: min(46rem, calc(100vw - 3rem)); }
@@ -360,6 +404,23 @@ button.resume kbd {
 .item .note { display: block; color: var(--ink-dim); font-size: 11.5px; margin-top: 2px; }
 .item[disabled] { opacity: 0.42; cursor: var(--cursor-dart); }
 .item[disabled]:hover { background: none; border-color: transparent; }
+
+/* A row of the pause menu that is a choice rather than a click: an item's
+   name, its note and its left margin, with the choice at the line's end. */
+.choice { padding: 5px 11px 9px; font-size: 13.5px; }
+.choice-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.choice .note {
+  display: block;
+  color: var(--ink-dim);
+  font-size: 11.5px;
+  line-height: normal;
+  margin-top: 3px;
+}
 
 /* Two groups of buttons on one line — the quality tiers and the preview.
    A docked panel is meant to be looked past, so a row saved is sky. */
@@ -550,9 +611,8 @@ button.flip:not(.on) .flip-knob {
    measured height of the prompt plus its gaps, set by Tutorial._dockBox, since
    how tall a prompt is, is the step's business and not a number to guess at.
    :not(.dock-bottom) — the sun, quality and terminal panels dock to the bottom
-   edge, and a menu step can leave one of them open; the sun screen docks to
-   the side. */
-#viewer.tutorial #menu:not(.dock-bottom):not(.dock-side) {
+   edge, and a menu step can leave one of them open. */
+#viewer.tutorial #menu:not(.dock-bottom) {
   max-height: calc(100vh - 4rem - 2 * var(--tutorial-dock, 0px));
 }
 .tutorial-text {
