@@ -12,7 +12,10 @@ It needs Playwright, its Chromium (once: uv run --with playwright==1.61.0
 playwright install chromium) and a graphics card that Chromium can use. Where
 one of them is missing the run stops and says which: nothing here is skipped
 for it. The demo set needs a case with a ready-made lighting, one with that and
-ice, one without ice and one with an older ice file. It is left out of a plain
+ice, and one without ice; tests that want one a set lacks fail and say so. The
+run ends with what each demo of the set lacks, also where every test passed:
+the app copes with an outdated file, and its visitors go without. It is left
+out of a plain
 `pytest tests/`, which says so (tests/conftest.py).
 """
 
@@ -69,17 +72,30 @@ class Demos:
         one, or the test has nothing to run on."""
         found = [i for i in self.ids if wanted(self.meta[i])]
         if not found:
-            pytest.fail(f"no demo in {self.root} has {what}: name another set "
-                        "in SOAR_DEMOS")
+            pytest.fail(f"the demo set lacks a case with {what}, which this test "
+                        f"flies: {self.root}")
         return min(found, key=self.bytes.get)
 
     small = property(lambda s: s.smallest("a field", lambda m: True))
     lit = property(lambda s: s.smallest("a ready-made lighting", lambda m: m.get("lights")))
     lit_icy = property(lambda s: s.smallest(
         "ice and a ready-made lighting", lambda m: ice_is_read(m) and m.get("lights")))
-    old_ice = property(lambda s: s.smallest(
-        "an ice file in the older format", lambda m: m.get("ice") and not ice_is_read(m)))
+    icy = property(lambda s: s.smallest("ice", lambda m: m.get("ice")))
     iceless = property(lambda s: s.smallest("no ice", lambda m: not m.get("ice")))
+
+    def lacks(self):
+        """What visitors of each demo go without, by its meta.json."""
+        found = {}
+        for i, meta in self.meta.items():
+            lines = []
+            if meta.get("ice") and not ice_is_read(meta):
+                lines.append("its ice file is in the older format: no ice detection, and "
+                             "no witness")
+            if not meta.get("lights"):
+                lines.append("no ready-made lighting")
+            if lines:
+                found[i] = "; ".join(lines)
+        return found
 
 
 def ice_is_read(meta):
@@ -91,6 +107,15 @@ def ice_is_read(meta):
 @functools.lru_cache
 def _demos():
     return Demos(DEMOS)
+
+
+def pytest_terminal_summary(terminalreporter):
+    lacks = _demos().lacks()
+    if lacks:
+        terminalreporter.section("what the demo set lacks")
+        terminalreporter.write_line(str(DEMOS))
+        for demo, what in lacks.items():
+            terminalreporter.write_line(f"  {demo}: {what}")
 
 
 def pytest_generate_tests(metafunc):

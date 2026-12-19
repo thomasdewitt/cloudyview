@@ -53,7 +53,10 @@ class Soar:
     def relit(self, demo, meta, lights):
         """Have `demo` answer with its ready-made lighting listed `lights`
         times: none, or more than the one a case has."""
-        meta = {**meta, "lights": meta["lights"][:1] * lights}
+        self.described(demo, {**meta, "lights": meta["lights"][:1] * lights})
+
+    def described(self, demo, meta):
+        """Have `demo` answer with `meta` for its meta.json."""
         self.page.route(f"**/{demo}/meta.json", lambda route: route.fulfill(json=meta))
 
     def visit(self, mode, query="", tutorial=False):
