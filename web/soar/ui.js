@@ -1278,6 +1278,11 @@ export class UI {
        ["behold — path traced", "behold"]],
       (v) => v === app.terminalRenderer,
       (v) => { app.terminalRenderer = v; this.open("terminal"); }));
+    if (app.renderer.witnessActive) {
+      m.append(el("div", "row note",
+        "There is no command for this view as witness draws it: the witness " +
+        "command cannot read the lighting it is drawn from."));
+    }
 
     m.append(el("div", "row",
       "Run this command in the folder where the file is saved."));
@@ -1453,6 +1458,11 @@ export class UI {
        ["behold", "behold"]],
       (v) => v === app.captureKind,
       (v) => { app.captureRenderer = v; this.open("capture"); })];
+    // Why witness is greyed, in the panel: a tip needs a mouse over it.
+    // With witness chosen already, Save says it.
+    if (whyNotWitness && !busy && app.captureKind !== "witness") {
+      head.push(el("div", "row note", `No witness still: ${whyNotWitness}.`));
+    }
 
     // The size is the running render's until it ends.
     const sizeOpts = running ? { disabled: true, tip: "behold is rendering" }

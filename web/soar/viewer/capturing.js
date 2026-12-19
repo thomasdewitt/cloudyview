@@ -32,7 +32,7 @@ export const capturing = {
    */
   witnessStillWhyNot() {
     const why = this.witnessUnavailable;
-    if (why) return why;
+    if (why) return why.replace(/\.$/, "");   // as the rest: a clause
     const w = this.renderer.witness;
     if (!w) return "witness holds no lighting for this case yet: G loads or computes one";
     const tiled = (on) => (on ? "tiled" : "untiled");

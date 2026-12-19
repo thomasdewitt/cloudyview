@@ -432,6 +432,7 @@ button.resume kbd {
 .seg-group h3 { margin: 0; }
 
 .segmented { display: flex; gap: 6px; flex-wrap: wrap; }
+.segmented + .seg-row { margin-top: 12px; }
 .segmented button {
   font-family: var(--ui-font);
   font-size: 12px;
