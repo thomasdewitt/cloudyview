@@ -32,7 +32,8 @@
 // (a scattering through the peak counts as none); the even part, and the sky
 // behind the cloud, through the similarity-scaled cloud, sigma (1 - omega g)
 // per channel (Joseph, Wiscombe and Weinman's delta scaling, as in
-// November's march). The sun's disc is seen through the exact transmittance.
+// November's march). The sun's disc is seen through the exact transmittance,
+// all the way to the sun also where the ray is given up before (lm_ray).
 // lm.through and lm.beam_thinned choose otherwise, for measuring.
 //
 // Each step's emission is integrated over the step with the step's own
@@ -1197,7 +1198,16 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     }
     if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
-        carry.radiance = carry.radiance + carry.exact * lm.sun_irradiance
+        // The disc is some 46000 times as bright as a sunlit white wall, so
+        // what a ray given up below lm.cutoff has left is not little here.
+        // The air before it is taken whole, in closed form, and for such a
+        // ray the cloud too, from lm_tau's grid.
+        var before_sun = vec3<f32>(select(
+            max(depth, lm_tau_from_outside(origin)), depth, going));
+        if (air) {
+            before_sun = before_sun + lm_air_tau(origin.z, dir.z, MC_FAR);
+        }
+        carry.radiance = carry.radiance + exp(-before_sun) * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
     }
     if (MOTION_GUIDE && camera && going && t_end < MC_FAR) {
