@@ -258,7 +258,28 @@ def pytest_ignore_collect(collection_path, config):
     return True
 
 
+# How the reason begins where a test of the browser's own code did not run
+# (tests/chrome.py).
+BROWSER_NOT_RUN = "the browser was not run: "
+
+
+def browser_tests_left_out(reports):
+    """{why: how many} of the skipped tests that needed the browser."""
+    count = {}
+    for report in reports:
+        _, found, why = str(report.longrepr[2]).partition(BROWSER_NOT_RUN)
+        if found:
+            count[why] = count.get(why, 0) + 1
+    return count
+
+
 def pytest_terminal_summary(terminalreporter, config):
+    left_out = browser_tests_left_out(terminalreporter.stats.get("skipped", []))
+    for why, n in left_out.items():
+        terminalreporter.write_line(
+            f"{n} test{'s' if n > 1 else ''} of the browser's renderers and "
+            f"shaders did not run: {why}. CLOUDYVIEW_REQUIRE_BROWSER=1 makes "
+            "that a failure.")
     if config.stash.get(_LEFT_OUT, False):
         terminalreporter.write_line(
             "tests/ui, the browser suite, was not run. By itself: uv run --extra dev "

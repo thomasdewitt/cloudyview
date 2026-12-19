@@ -8,43 +8,14 @@ tools/tint_check.mjs, which compiles every module with Chrome's own compiler
 
 It needs a Chrome with --remote-debugging-port (CLOUDYVIEW_CDP_PORT, default
 9333) and a hardware WebGPU adapter; tools/tint_check.mjs gives the command.
-Without one it skips, and says why.
+Without one it does not run, and the run says so (tests/chrome.py).
 """
 
-import os
-import shutil
-import subprocess
-import urllib.request
-
-import pytest
-
-from tests.conftest import REPO
-
-CDP_PORT = os.environ.get("CLOUDYVIEW_CDP_PORT", "9333")
-
-
-def _cdp_reachable() -> bool:
-    try:
-        urllib.request.urlopen(
-            f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1).read()
-        return True
-    except OSError:
-        return False
+from tests import chrome
 
 
 def test_every_specialization_compiles_under_tint():
     """The tool serves this checkout's web/ itself, on a fresh port."""
-    if shutil.which("node") is None:
-        pytest.skip("needs node")
-    if not _cdp_reachable():
-        pytest.skip(f"no Chrome DevTools endpoint on port {CDP_PORT} "
-                    "(see this module's docstring for the Chrome command)")
-    proc = subprocess.run(
-        ["node", str(REPO / "tools" / "tint_check.mjs"),
-         "--web", str(REPO / "web"), "--cdp", CDP_PORT],
-        capture_output=True, text=True, timeout=600)
-    if proc.returncode == 2:
-        pytest.skip("tint_check could not run: "
-                    + (proc.stderr or proc.stdout).strip()[-400:])
-    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
+    chrome.needed()
+    proc = chrome.run_tool("tint_check.mjs", timeout=600)
     assert " 0 failed" in proc.stdout
