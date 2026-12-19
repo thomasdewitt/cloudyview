@@ -34,6 +34,7 @@ _DOM = """
       setAttribute() {}
       addEventListener(type, f) { this.on[type] = f; }
       click() { this.on.click(); }
+      get firstChild() { return this.children[0]; }
       all(tag) {
         return this.children.flatMap((c) => c instanceof Node
           ? [...(c.tag === tag ? [c] : []), ...c.all(tag)] : []);
@@ -112,6 +113,38 @@ _JS = _DOM + """
       return opened;
     });
 
+    // The sun screen picking witness opens, with no lighting held and with one.
+    const { sunscreen } = await import("SOAR/viewer/sunscreen.js");
+    out.sunScreen = {};
+    for (const [name, witness, tiled] of [["first", null, true],
+                                          ["held", { periodic: true }, true],
+                                          ["retiled", { periodic: true }, false]]) {
+      const app = Object.create(Object.defineProperties({}, {
+        ...Object.getOwnPropertyDescriptors(witnessing),
+        ...Object.getOwnPropertyDescriptors(sunscreen) }));
+      Object.assign(app, { scene: { bmax: [1e4, 1e4, 1e4], periodicDefault: true },
+        renderer: { periodic: tiled, witness: witness && { ...witness, light: null } },
+        sunAzimuth: 180, sunElevation: 45, sunZenith: 45, sunCompass: "S",
+        lightingPhotons: 10_000_000 });
+      const before = { kind: witness ? "witness" : "glimpse", azimuth: 180,
+                       elevation: 45, periodic: true };
+      const words = (computing, panel) => {
+        app._sunScreen = { before, hazeDry: 5e-5, error: null, computing };
+        const ui = Object.create(UI.prototype);
+        Object.assign(ui, { app, menu: new Node("div"), panel });
+        ui[`_panel_${panel}`]();
+        const cancel = ui.menu.all("button").find(
+          (b) => b.children[0]?.textContent === "Cancel");
+        return { title: ui.menu.all("p")[0].textContent,
+                 cancel: cancel.children[1].textContent };
+      };
+      out.sunScreen[name] = {
+        choosing: words(null, "witnessSun"),
+        computing: words({ stage: "Computing photon density", share: null,
+          recipe: { sunElevation: 45, sunAzimuth: 180, photons: 1e7,
+                    air: { haze_dry: 5e-5 } } }, "witnessComputing") };
+    }
+
     // Every key the flight answers is refused while the tutorial runs.
     const answered = [...input._onKeyDown.toString().matchAll(/case "([^"]+)"/g)]
       .map((m) => m[1]);
@@ -170,6 +203,20 @@ def test_research_mode_alone_has_it(got):
 
 def test_the_pause_menu_is_drawn_again_when_the_picture_changes_hands(got):
     assert got["reopened"] == [["main"], [], [], []]
+
+
+def test_the_sun_screen_names_only_a_lighting_there_is(got):
+    """Opened for witness's first lighting, it has no sun to change and no
+    lighting to put back."""
+    first, held, retiled = (got["sunScreen"][k] for k in ("first", "held", "retiled"))
+    assert first["choosing"] == {"title": "Choose a sun", "cancel": "Back to glimpse"}
+    assert first["computing"]["cancel"] == "Back to glimpse"
+    assert held["choosing"] == {"title": "Change the sun",
+                                "cancel": "Back to the sun and the lighting you had"}
+    assert held["computing"]["cancel"] == held["choosing"]["cancel"]
+    assert retiled["choosing"] == {
+        "title": "Change the sun",
+        "cancel": "Back to the sun, the tiling and the lighting you had"}
 
 
 def test_the_tutorial_refuses_every_key_the_flight_answers(got):
