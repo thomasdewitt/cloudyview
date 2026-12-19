@@ -342,11 +342,12 @@ export const loop = {
       }
       if (march) {
         this._marchPending = false;
-        // Deliberately a thunk: see Renderer.drawFrame. The swapchain texture
-        // must not be acquired until every await inside the draw has resolved.
+        // Deliberately thunks: see Renderer.drawFrame. The swapchain texture
+        // must not be acquired until every await inside the draw has resolved,
+        // nor the view read, whose sun may move with the renderer meanwhile.
         const marched = await this.renderer.drawFrame(
           () => this.context.getCurrentTexture().createView(), this.canvasFormat,
-          [outW, outH], this._viewKwargs(),
+          [outW, outH], () => this._viewKwargs(),
           { deltaSeconds: dt, overlays, waitForPipeline: false,
             lens: this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
             liveSteam: true });

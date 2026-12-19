@@ -63,6 +63,35 @@ def test_time_of_day_under_witness_and_cancel(lit):
     assert lit.sun == sun
 
 
+@pytest.mark.parametrize("which", ["frame", "meter"])
+def test_cancel_while_a_frame_waits_for_the_card(lit, which):
+    """A frame, or the exposure meter, held where it waits for its targets
+    while Cancel gives witness back with its own sun."""
+    sun = lit.draw_with("witness").sun
+    lit.open("sun", "witnessSun").settled()
+    # On whatever tier the card settled at: Minimal, a busy card's, has no meter.
+    lit.js("soar.setAutoExposure(true)")
+    lit.js("""(which) => {
+      const r = soar.renderer, real = r._ensureSurfaceTarget;
+      window.__held = false;
+      r._ensureSurfaceTarget = async function (targets) {
+        await real.call(this, targets);
+        if (__held || (targets === this._meterTargets) !== (which === "meter")) return;
+        window.__held = true;
+        await new Promise((go) => { window.__go = () => {
+          r._ensureSurfaceTarget = real; go(); }; });
+      };
+    }""", which)
+    lit.slide("Solar zenith", 70)
+    # Each slide marches again, and the meter reads what is marched.
+    lit.until("window.__held", f"the {which} to wait", 30)
+    lit.button("Cancel").click()
+    assert lit.drawn_by == "witness" and lit.sun == sun
+    frame = lit.js("window.__go(); soar.frameIndex")
+    lit.until(f"soar.frameIndex > {frame} + 2 || soar.stop", "frames to go on")
+    assert not lit.js("soar.stop"), lit.page.locator("#loading").inner_text()
+
+
 def test_another_tiling_needs_its_own_light(lit):
     tiled = lit.draw_with("witness").js("soar.renderer.periodic")
     lit.row("periodic").click()

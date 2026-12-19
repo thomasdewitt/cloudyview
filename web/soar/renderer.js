@@ -1790,6 +1790,11 @@ export class Renderer {
    * before that await meant drawing into a texture the compositor had
    * already reclaimed, which is not an exception, it is a crashed browser.
    *
+   * `view` may be a function too, and for a live view it must be: what it
+   * says is read after that same await, with the renderer it is drawn by. A
+   * sun taken before it can be another renderer's: witness is given back in
+   * one step, with its sun, and refuses any other (requireSun).
+   *
    * Resolves true when it marched. With `waitForPipeline: false` (the live
    * loop) it resolves false instead of waiting when the shader variant this
    * frame needs is still compiling — nothing marched, nothing presented, no
@@ -1882,6 +1887,7 @@ export class Renderer {
       }
     }
     const targetView = typeof target === "function" ? target() : target;
+    if (typeof view === "function") view = view();
 
     // Pack ONCE, learn the scene key from it, then write the sampling flags
     // the plan chose straight into their two slots. Those slots are
@@ -3001,6 +3007,8 @@ export class Renderer {
    * uniform buffer and target: the main frame's buffer is rewritten inside
    * drawFrame's multi-sample loop, and sharing it would race the meter's
    * submit against those rewrites.
+   *
+   * `view` may be a function, read after the last await, as drawFrame's.
    */
   async meterLuminance(outputSize, view) {
     if (this._meterBusy) return null;
@@ -3040,6 +3048,7 @@ export class Renderer {
       // specialization, pipelines and uniforms below all describe one moment.
       this._meterTargets ??= { w: mw, h: mh, sample: this._meterTex };
       await this._ensureSurfaceTarget(this._meterTargets);
+      if (typeof view === "function") view = view();
       const witness = this.witnessActive ? this.witness : null;
       if (witness) {
         // witness's linear radiance, one unjittered ray a meter pixel.
