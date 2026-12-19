@@ -9,8 +9,8 @@ and stratified, over the sea, in behold's default air. Utah was not rendered.
 
 **1. The renderer is right about its air, and the air is flat.** The path
 tracer, in the same air, is as dark as witness: leaving out the brightest half
-percent of pixels, witness is 1.01 to 1.12 times the tracer at 0.5 deg. In flat layers
-the sun's beam crosses 1 / sin(elevation) of the air. At 0.5 deg that is 115
+percent of pixels, witness is 1.01 to 1.12 times the tracer at 0.5 deg. In flat
+layers the sun's beam crosses 1 / sin(elevation) of the air. At 0.5 deg that is 115
 air masses. Over a round Earth it is 29 for the molecules and 55 for the haze,
 which lies lower.
 
@@ -28,18 +28,21 @@ channels, `beam.py`):
 **2. The exposure stops at 4.** This is the larger part of what is seen. By
 day witness's pictures want exposures of 10 to 110 to put their highlights in
 place, and get 4. At 0.5 deg they want 1500 to 3400 in flat air and 380 to 1040
-in round air (the tracer's, which have no false sun), and still get 4. A real dusk is that dark too; an eye or a camera
-opens up.
+in round air (the tracer's, which have no false sun), and still get 4. A real
+dusk is that dark too; an eye or a camera opens up.
 
 **3. A false sun.** At 0.5 deg in dycoms and stratified, whose views hold the
-sun, witness draws its disc 70 to 140 times as bright as a sunlit white wall
-in its brightest channel. The tracer has nothing there. A ray that has spent its light on the air is given up below a cutoff
-(`lm.cutoff`), and the disc is then shown through what the ray had left at that
-moment, not through the rest of the air. This is a bug, small in the picture,
-but the automatic exposure reads it. The disc alone mended, in flat air on
-dycoms at 0.5 deg: 5 pixels move, the brightest goes from 69 to 0.006, and the
-exposure wanted from 87 to 3700. From 1 deg up the cloud hides the sun in that
-view and the mending changes nothing to speak of.
+sun, witness drew its disc 70 and 140 times as bright as a sunlit white wall
+in its brightest channel. The tracer's brightest pixel is 0.01 and 0.8. A ray
+that has spent its light on the air is given up below a cutoff (`lm.cutoff`),
+and the disc was then shown through what the ray had left at that moment, not
+through the rest of the air. It is small in the picture, but the automatic
+exposure reads it. The disc alone mended, in flat air on dycoms at 0.5 deg:
+5 pixels move, the brightest goes from 69 to 0.006, and the exposure wanted
+from 87 to 3700.
+
+Mended since, in `lightmarch.wgsl` (the last section). The numbers and pictures
+before that section are of the march as it was.
 
 ## What each fix does
 
@@ -65,17 +68,15 @@ witness draws it today.** glimpse's preview hardly changes between 0.5 and
 
 1. **The Sunset button at 3 deg.** One number in the app, no change to the
    renderer, and it gives what the button promises. I would do this first.
-2. **The false sun.** Dim the disc by the air that is left when a ray is given
-   up. A few lines in `lightmarch.wgsl`. In the trial a ray given up also takes
-   the cloud before the sun from the grid of depth toward the sun.
+2. **The false sun.** A bug and not a look: mended (the last section).
 3. **An exposure that goes on past 4 in a dark scene.** For anyone who drags
    the sun below 3 deg. It is a rule on the light in the picture, the same for
    every field, and it leaves daylight alone. 100 and the slope are first
    guesses. It makes 3 deg brighter too in congestus and dycoms.
 4. **Round air for the sun's beam.** The physically right one, and simple: the
    round air mass is the flat one with another cosine for each scatterer, which
-   hardly depends on height, so every closed form the bake uses stays. It touches the bake, the march and the
-   tracer, and every lighting already baked with a low sun would be a little
+   hardly depends on height, so every closed form the bake uses stays. It
+   touches the bake, the march and the tracer, and every lighting already baked with a low sun would be a little
    off. Without 3 it only goes from nearly black to very dark.
 
 A floor on the sun's elevation in the renderer would do what 1 does by taking
@@ -98,3 +99,30 @@ That is not looked into here.
 
 - `beam.py`: the beam, flat against round.
 - `low_sun.py`: the renders. `tables.py`: the numbers and the sheet.
+
+## The false sun, mended
+
+The disc is now seen through all the air between the camera and the sun, in
+closed form. For a ray given up on the way it is also seen through the cloud
+toward the sun in `lm_tau`'s grid, which is what the shadows use.
+
+That second part is needed. Without it a ray given up in the air knows nothing
+of the cloud beyond. Views aimed at the sun, 1 deg across, 64 x 64; the disc's
+brightest pixel, in sunlit white walls; the reference gives a ray up at 1e-9
+and not 0.003:
+
+| | before | air only | air and cloud | reference |
+|---|---|---|---|---|
+| stratified, 1 deg | 138 | 7.0 | 0 | 0.7 |
+| 1.5 deg | 139 | 65 | 0 | 3.3 |
+| 2 deg | 58 | 29 | 19 | 19 |
+| 3 deg | 0.14 | 0.10 | 0 | 0 |
+| congestus, 1 deg | 0.3 | 0 | 0 | 0 |
+
+With the cutoff at 0.03, which a lower tier may want, the old disc is 1400 at
+1 to 3 deg, air only up to 890, and the two together never above the reference.
+
+What is left: the grid is coarser than the march, so for a given-up ray it
+hides the sun where the reference still sees a little of it through a gap
+(stratified at 1.5 deg: 3.3 in a few pixels, 0.02 in the mean). At the cutoff
+of today that is a sun below about 2 deg; at 0.03, below about 3.
