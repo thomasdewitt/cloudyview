@@ -184,7 +184,8 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
     """marchParams against lightmarch.march_params, word for word, on the
     same plain numbers (odd ones, so that no word is right by accident).
     Over the sea, the light into the water comes with air and only then, in
-    both; the ray on from the sea has a step of its own there."""
+    both; the ray on from the sea has a step of its own there, and the
+    steps grow with distance."""
     down = None if air is None else [0.0123, 0.04567, 0.0789]
     args = dict(
         size=[333, 177], sub=3, seed=12345, cell_dims=[17, 13, 9],
@@ -199,6 +200,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         even_gain=0.93, first_gain=1.07,
         sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
         on_step_voxels=2.9 if sea else None,
+        lod_degrees=1.3 if sea else 0.0,
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
@@ -222,6 +224,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0,
                                      "down": down},
         "onStepVoxels": 2.9 if sea else None,
+        "lodDegrees": 1.3 if sea else 0.0,
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,

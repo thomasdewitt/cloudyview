@@ -94,11 +94,12 @@ def cases():
         bake=dict(margin=bmax[2] / math.tan(math.radians(sun[1])),
                   photons=1_000_000, rounds=4, seed=3, wind_speed=5.0),
         browser={},
-        # The first as flight marches it: the ray on from the sea at four
-        # times the view's step.
+        # The first as the lower tiers fly it: the ray on from the sea at
+        # four times the view's step, and the steps growing with distance.
         views=[dict(camera=([1600.0, 4500.0, 1800.0], 160.0, -25.0, 70.0),
                     size=(48, 32), march=dict(seed=7, wind_speed=5.0,
-                                              on_step_voxels=2.0)),
+                                              on_step_voxels=2.0,
+                                              lod_degrees=1.2)),
                dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2, wind_speed=5.0))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
@@ -158,7 +159,8 @@ def browser_case(c, light_file=None) -> dict:
 
 
 CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
-         "wind_speed": "windSpeed", "on_step_voxels": "onStepVoxels"}
+         "wind_speed": "windSpeed", "on_step_voxels": "onStepVoxels",
+         "lod_degrees": "lodDegrees"}
 
 
 def view_of(c, v) -> ViewState:

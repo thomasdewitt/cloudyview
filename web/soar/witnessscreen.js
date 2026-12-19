@@ -25,7 +25,7 @@ import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, floorWind, marchLightOf } from "./lightmarch.js";
+import { CAPPED, LightMarcher, MARCH_SETTINGS, floorWind, marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
@@ -441,8 +441,9 @@ export class WitnessScreen {
 
   /**
    * The march's settings, a tier's QUALITY_PRESETS[tier].witness or a
-   * still's: { stepVoxels, nearVoxels, onStepVoxels, grid }, onStepVoxels
-   * the ray on from the sea's step, `grid` the grid's rule
+   * still's: the march's own (lightmarch.js MARCH_SETTINGS: stepVoxels,
+   * nearVoxels, onStepVoxels the ray on from the sea's step, lodDegrees the
+   * angle a far step is as long as) and `grid`, the grid's rule
    * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
    * grid, it is filled in the background (gridReady), and drawn with from
    * the frame after; with `fillGrid` false it is only noted (grid.waiting),
@@ -452,14 +453,14 @@ export class WitnessScreen {
    * see).
    */
   setSettings(settings, { fillGrid = true } = {}) {
-    for (const k of ["stepVoxels", "nearVoxels", "onStepVoxels"]) {
+    for (const k of MARCH_SETTINGS) {
       if (!(settings[k] >= 0)) {
         throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
       }
     }
     this._gridAsked = K.witnessGridDivisor(settings.grid, this.voxels);
     if (fillGrid) this._wantGrid(this._gridAsked);
-    const key = `${settings.stepVoxels}|${settings.nearVoxels}|${settings.onStepVoxels}`;
+    const key = MARCH_SETTINGS.map((k) => settings[k]).join("|");
     this.settings = { ...settings };
     if (this.settingsKey === key) return false;
     this.settingsKey = key;
@@ -481,8 +482,7 @@ export class WitnessScreen {
     this.device.queue.writeBuffer(
       meter ? this.meterParamsBuf : this.paramsBuf, 0,
       this.marcher.screenParams(width, {
-        stepVoxels: this.settings.stepVoxels, nearVoxels: this.settings.nearVoxels,
-        onStepVoxels: this.settings.onStepVoxels,
+        ...Object.fromEntries(MARCH_SETTINGS.map((k) => [k, this.settings[k]])),
         windSpeed: this.windSpeed, fov: sea ? fov : null }));
     this._written[which] = key;
   }

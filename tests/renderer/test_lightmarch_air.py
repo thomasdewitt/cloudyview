@@ -252,12 +252,17 @@ def _march_words(**over):
 
 
 def test_the_ray_on_and_the_waters_body_have_their_words():
-    """LmParams' last four words: the light into the water (with air and
-    the sea), and the ray on from the sea's step, the camera ray's unless
+    """LmParams' last words: the light into the water (with air and the
+    sea), the ray on from the sea's step, the camera ray's unless given,
+    and the tangent of the angle a far step is as long as, 0 unless
     given."""
     sea = {"wind_speed": 5.0, "fov": 60.0, "down": [0.25, 0.5, 0.75]}
     p = _march_words(sea=sea)
-    assert p.size * 4 == lmh.PARAMS_NBYTES == 288
+    assert p.size * 4 == lmh.PARAMS_NBYTES == 304
+    assert np.all(p[72:] == 0.0)
+    far = _march_words(sea=sea, lod_degrees=1.8)
+    assert far[72] == np.float32(math.tan(math.radians(1.8)))
+    np.testing.assert_array_equal(far[:72], p[:72])
     np.testing.assert_array_equal(p[68:71], np.float32([0.25, 0.5, 0.75]))
     assert p[71] == np.float32(0.7 * 23.3) == p[11]
     assert _march_words(sea=sea, on_step_voxels=2.8)[71] \
