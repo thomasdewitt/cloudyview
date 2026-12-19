@@ -295,9 +295,11 @@ export class WitnessScreen {
    * or lightmarch.js marchLightOf's), tiled as `periodic`, over `floor`
    * (WITNESS_FLOORS), its grid of the depth toward the sun made as `grid`
    * (K.WITNESS_GRID_RULES: the tier's) asks of this field. The ice fraction
-   * must be on the scene already where the light has ice.
+   * must be on the scene already where the light has ice. onProgress(share)
+   * as that grid is filled; what it throws ends the making.
    */
-  static async create(device, scene, light, { periodic, floor = "sea", grid }) {
+  static async create(device, scene, light,
+                      { periodic, floor = "sea", grid, onProgress = null }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
     const windSpeed = witnessWind(floor);
@@ -326,7 +328,7 @@ export class WitnessScreen {
       const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
                                                   loadPhasePackage(PHASE)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
-                                            { tauDivisor });
+                                            { tauDivisor, onProgress });
     } catch (err) {
       w.field.destroy();
       throw err;

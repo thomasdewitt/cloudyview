@@ -991,8 +991,9 @@ export class UI {
   }
 
   /** The sun's presets, its two sliders and the readout, put in `m` and
-   *  moving the sun (glimpse's) as they go; a preset re-opens `panel`. */
-  _sunControls(panel, m) {
+   *  moving the sun (glimpse's) as they go; a preset re-opens `panel`, and
+   *  `onMove` is called as a slider moves it. */
+  _sunControls(panel, m, onMove = null) {
     const app = this.app;
     m.append(segmented(
       K.SUN_PRESETS.map((p) => [
@@ -1019,12 +1020,12 @@ export class UI {
     m.append(sliderRow("Solar zenith", {
       min: 0, max: 90 - K.MIN_SUN_ELEVATION_DEG, step: 0.5,
       value: app.sunZenith, format: (v) => `${v.toFixed(1)}°`,
-      onInput: (v) => { app.setSun({ zenith: v }); refresh(); },
+      onInput: (v) => { app.setSun({ zenith: v }); refresh(); onMove?.(); },
     }));
     m.append(sliderRow("Solar azimuth", {
       min: 0, max: 360, step: 1, value: app.sunAzimuth,
       format: (v) => `${v.toFixed(0)}°`,
-      onInput: (v) => { app.setSun({ azimuth: v }); refresh(); },
+      onInput: (v) => { app.setSun({ azimuth: v }); refresh(); onMove?.(); },
     }));
     refresh();
     m.append(readout);
@@ -1073,7 +1074,8 @@ export class UI {
       cols.append(col);
       return col;
     };
-    this._sunControls("witnessSun", column(lightings.length ? "Another sun" : "Sun"));
+    this._sunControls("witnessSun", column(lightings.length ? "Another sun" : "Sun"),
+                      () => sayWaits());
     if (s) this._sunScreenAir(s, column("Air"));
     let recipe = null;
     let why = null;
@@ -1093,19 +1095,32 @@ export class UI {
       PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
       (v) => Number(v) === app.lightingPhotons,
       (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
-    const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
-    photons.append(el("div", "row note", waits.every(([, w]) => w)
-      ? `On this machine: ${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.`
-      : "More photons, less noise in the light, and a longer wait: a " +
-        "million suits a laptop, a hundred million a fast graphics card."));
+    const waitsNote = el("div", "row note");
+    photons.append(waitsNote);
     m.append(cols);
-    const wait = recipe ? app.sunScreenWait(recipe.photons) : null;
-    const compute = item("Compute photon density for this sun",
-                         recipe ? `${recipe.photons.toLocaleString("en-US")} photons` +
-                                  (wait ? `, ${wait}` : "")
-                                : why,
+    const compute = item("Compute photon density for this sun", recipe ? " " : why,
                          () => app.computeSunLighting());
     compute.classList.add("go");
+    // The waits are of the timed sun nearest this one in height, and named
+    // as that sun's where it is another: they follow the sun as it moves.
+    const sayWaits = () => {
+      const timed = app.sunScreenTimed?.elevation ?? app.sunElevation;
+      const at = Math.round(timed) === Math.round(app.sunElevation)
+        ? "" : ` with the sun at ${Math.round(timed)}°`;
+      const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
+      waitsNote.textContent = waits.every(([, w]) => w)
+        ? `On this machine${at}: ` +
+          `${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.` +
+          (at && timed > app.sunElevation ? " A lower sun can take longer." : "")
+        : "More photons, less noise in the light, and a longer wait: a " +
+          "million suits a laptop, a hundred million a fast graphics card.";
+      if (!recipe) return;
+      const wait = app.sunScreenWait(recipe.photons);
+      compute.children[1].textContent =       // its note
+        `${recipe.photons.toLocaleString("en-US")} photons` +
+        (wait ? `, ${wait}${at}` : "");
+    };
+    sayWaits();
     m.append(this._sunScreenFoot(compute));
   }
 
@@ -1186,18 +1201,18 @@ export class UI {
   }
 
   /** Bring the computing panel's stage and bar up to the sun screen's. A
-   *  stage with no share (null: the photons are done, and what is left is
-   *  not counted) is its line alone over a full bar. */
+   *  stage with no share yet (null) is its line alone over an empty bar. */
   refreshSunScreen() {
     const c = this.app.sunScreen?.computing;
     if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
     if (c.share === null) {
       this._sunProgress.stage.textContent = c.stage;
-      this._sunProgress.bar.firstChild.style.width = "100%";
+      this._sunProgress.bar.firstChild.style.width = "0%";
       return;
     }
     const share = Math.max(0, Math.min(1, c.share ?? 0));
-    this._sunProgress.stage.textContent = `${c.stage} — ${(share * 100).toFixed(0)}%`;
+    this._sunProgress.stage.textContent =
+      `${c.stage.replace(/…$/, "")} — ${(share * 100).toFixed(0)}%`;
     this._sunProgress.bar.firstChild.style.width = `${share * 100}%`;
   }
 

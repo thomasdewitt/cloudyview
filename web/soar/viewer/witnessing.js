@@ -66,10 +66,10 @@ export const witnessing = {
       await this.readIceFraction(scene, (message, share) => progress?.(message, share));
     }
     progress?.("Preparing the lighting…", null);
-    return WitnessScreen.create(this.device, scene, light,
-                                { periodic: light.periodic,
-                                  floor: wantedWitnessFloor(),
-                                  grid: this.renderer.witnessGridRule });
+    return WitnessScreen.create(this.device, scene, light, {
+      periodic: light.periodic, floor: wantedWitnessFloor(),
+      grid: this.renderer.witnessGridRule,
+      onProgress: (share) => progress?.("Preparing the lighting…", share) });
   },
 
   /** The demo's ready-made lighting `index`, fetched, checked against the
