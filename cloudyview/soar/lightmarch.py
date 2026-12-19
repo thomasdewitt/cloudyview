@@ -767,6 +767,36 @@ class LightMarcher:
                        "down": self.sea_down}),
             air=air, on_step_voxels=on_step_voxels)
 
+    def march_group(self, out, *, beam_thinned: bool = True):
+        """lm_pixel's group 2, writing into `out` (a storage buffer of a
+        vec4 a pixel): the even term's flux, or with `beam_thinned` False
+        the flux as baked."""
+        return self.device.create_bind_group(layout=self.layout, entries=[
+            {"binding": 0, "resource": {"buffer": self.params_buf,
+                                        "offset": 0, "size": PARAMS_NBYTES}},
+            {"binding": 1, "resource": (self.even_tex if beam_thinned
+                                        else self.flux_tex).create_view()},
+            {"binding": 2, "resource": self.flux_sampler},
+            {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
+                                        "size": self.phase_buf.size}},
+            {"binding": 4, "resource": {
+                "buffer": self.baker.majorant_buf, "offset": 0,
+                "size": self.baker.majorant_buf.size}},
+            {"binding": 5, "resource": self.sky_tex.create_view()},
+            {"binding": 6, "resource": self.sky_sampler},
+            {"binding": 7, "resource": {"buffer": out, "offset": 0,
+                                        "size": out.size}},
+            {"binding": 10, "resource": {"buffer": self.profile_buf,
+                                         "offset": 0,
+                                         "size": self.profile_buf.size}},
+            {"binding": 11, "resource": self.air_tex.create_view()},
+            {"binding": 12, "resource": self.air_sampler},
+            {"binding": 13, "resource": self.grid_tex.create_view()},
+            {"binding": 14, "resource": self.grid_sampler},
+            {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                         "offset": 0, "size": 16}},
+        ])
+
     def render(self, view: ViewState, *, sub: int = SUB,
                step_voxels: float = STEP_VOXELS, seed: int = 0,
                through: str = "thinned", beam_thinned: bool = True,
@@ -833,31 +863,7 @@ class LightMarcher:
         out = d.create_buffer(size=w * h * 16,
                               usage=(wgpu.BufferUsage.STORAGE
                                      | wgpu.BufferUsage.COPY_SRC))
-        group = d.create_bind_group(layout=self.layout, entries=[
-            {"binding": 0, "resource": {"buffer": self.params_buf,
-                                        "offset": 0, "size": PARAMS_NBYTES}},
-            {"binding": 1, "resource": (self.even_tex if beam_thinned
-                                        else self.flux_tex).create_view()},
-            {"binding": 2, "resource": self.flux_sampler},
-            {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
-                                        "size": self.phase_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
-            {"binding": 5, "resource": self.sky_tex.create_view()},
-            {"binding": 6, "resource": self.sky_sampler},
-            {"binding": 7, "resource": {"buffer": out, "offset": 0,
-                                        "size": out.size}},
-            {"binding": 10, "resource": {"buffer": self.profile_buf,
-                                         "offset": 0,
-                                         "size": self.profile_buf.size}},
-            {"binding": 11, "resource": self.air_tex.create_view()},
-            {"binding": 12, "resource": self.air_sampler},
-            {"binding": 13, "resource": self.grid_tex.create_view()},
-            {"binding": 14, "resource": self.grid_sampler},
-            {"binding": 15, "resource": {"buffer": self.capped_buf,
-                                         "offset": 0, "size": 16}},
-        ])
+        group = self.march_group(out, beam_thinned=beam_thinned)
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
