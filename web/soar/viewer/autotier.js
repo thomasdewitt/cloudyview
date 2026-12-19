@@ -301,8 +301,7 @@ export const autotier = {
     // The floor's old "expect a slideshow" stays retired: that was a
     // judgement about the machine, and the fps readout is the honest form of
     // it.
-    this._announceAutoTier(
-      `set to ${this._tierLabel(tier)} — change any time in the menu`);
+    this._announceAutoTier(this._settledOn(tier));
     this._armGovernor();
   },
 
@@ -374,7 +373,7 @@ export const autotier = {
         ? Infinity
         : performance.now() + K.GOVERNOR_RETRY_COOLDOWN_MS;
       this._governorSetTier(g.trialFrom, refused, median, "stepped back",
-        `set to ${this._tierLabel(g.trialFrom)} — change any time in the menu`);
+                            this._settledOn(g.trialFrom));
       g.trialFrom = null;
     } else if (holds) {
       const wasTrial = g.trialFrom !== null;
@@ -391,8 +390,7 @@ export const autotier = {
         console.info(
           `soar: auto quality settled at ${this.qualityTier} — measured ` +
           `${median.toFixed(2)} ms/frame in flight`);
-        this._announceAutoTier(
-          `set to ${this._tierLabel(this.qualityTier)} — change any time in the menu`);
+        this._announceAutoTier(this._settledOn(this.qualityTier));
       }
     }
     this._governorReset();
@@ -400,6 +398,13 @@ export const autotier = {
 
   _tierLabel(tier) {
     return K.QUALITY_PRESETS[tier].label.split(" —")[0];
+  },
+
+  /** What is said of a tier settled on: that the menu changes it too, in a
+   *  mode whose menu has the row. */
+  _settledOn(tier) {
+    return `set to ${this._tierLabel(tier)}` +
+           (this.ui.allows("quality") ? " — change any time in the menu" : "");
   },
 
   /** One governor tier move: renderer, defaults, and a quiet announcement. */

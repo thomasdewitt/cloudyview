@@ -38,7 +38,7 @@ _JS = """
       now = end;
     };
 
-    const { UI } = await import("SOAR/ui.js");
+    const { UI, MODES } = await import("SOAR/ui.js");
     const { witnessing } = await import("SOAR/viewer/witnessing.js");
     const { autotier } = await import("SOAR/viewer/autotier.js");
     const fresh = () => {
@@ -95,19 +95,40 @@ _JS = """
       pass(8);
       out.notes.push(up());
     }
+    // The quality settled on, said in each mode.
+    out.settled = {};
+    for (const mode of Object.keys(MODES)) {
+      const { ui, up } = fresh();
+      ui.mode = mode;
+      const viewer = Object.assign(Object.create(autotier), { ui });
+      viewer._announceAutoTier(viewer._settledOn("high"));
+      out.settled[mode] = up();
+    }
     console.log(JSON.stringify(out));
 """
 
 
-def test_a_notice_waits_for_the_line_that_is_up():
+@pytest.fixture(scope="module")
+def out():
     run = subprocess.run(
         ["node", "--input-type=module", "-e", _JS.replace("SOAR", SOAR.as_uri())],
         capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
-    out = json.loads(run.stdout)
+    return json.loads(run.stdout)
+
+
+def test_a_notice_waits_for_the_line_that_is_up(out):
     full, saved, still_saved, half, gone = out["still"]
     assert "full resolution" in full and "half resolution" in half
     assert saved == still_saved == "Saved a still."
     assert gone is None and out["done"] is None
     assert out["notes"] == ["Flying without a flyer.", "Auto quality: set to High.",
                             "Auto quality: set to Low.", "Screenshot failed.", None]
+
+
+def test_the_menu_is_pointed_at_where_it_has_the_row(out):
+    """Only research's menu has Quality."""
+    said = out["settled"]
+    assert said.pop("research") == (
+        "Auto quality: set to High — change any time in the menu.")
+    assert said and set(said.values()) == {"Auto quality: set to High."}
