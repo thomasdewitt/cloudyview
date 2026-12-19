@@ -87,6 +87,12 @@ export const TAU_SLAB_BYTES = 64 << 20;
 export const GRID_FILL_SLAB_S = 0.012;
 export const GRID_FILL_PLAN_S = 8;
 export const GRID_FILL_DEADLINE_S = 10;
+// The most of the card's own time a slab is sized to, whatever the plan
+// (s): a driver ends a job that has run two seconds, and the fence after
+// it returns as if the slab had been written. A card that cannot fill the
+// grid in GRID_FILL_PLAN_S at this takes longer than the deadline. The
+// Python host's SUBMIT_BUDGET_S.
+export const GRID_FILL_JOB_S = 0.25;
 const THROUGH = ["thinned", "scaled", "exact"];
 
 /**
@@ -94,20 +100,28 @@ const THROUGH = ["thinned", "scaled", "exact"];
  * The last slab's `n` planes took `ownS` of the card's own time, after a
  * wait of `waitS` for the work queued ahead of it (the frames); `rest`
  * planes are left, `elapsedS` gone. Sized to `slabS` of the fill's own
- * time, growing at most fourfold a slab; where `planS` is given, never so
- * few that the rest would outlast it at this wait and this cost a plane:
- * the rest's own time is perPlane x rest whatever the slabs, and what is
- * left over pays a wait of waitS for each slab, so the slabs may be as
- * many as that leaves room for, and no more.
+ * time; where `planS` is given, never so few that the rest would outlast
+ * it at this wait and this cost a plane: the rest's own time is perPlane x
+ * rest whatever the slabs, and what is left over pays a wait of waitS for
+ * each slab, so the slabs may be as many as that leaves room for, and no
+ * more. Whichever asks for more, a slab is at most four times the last
+ * (one slab's time is a rough sample of the next's) and at most `jobS` of
+ * its own time: a plan the card cannot keep is given up, not met with one
+ * slab of all the rest. Until 2026-12-19 it was: DYCOMS's full grid on an
+ * integrated Radeon, 23 ms a plane and 640 planes, went in slabs of 204
+ * planes, each ended by the driver at 2 s, and the page drew with a grid of
+ * which 612 planes were never written.
  */
-export function tauSlabPlanes({ n, ownS, waitS, rest, elapsedS, slabS, planS = null }) {
+export function tauSlabPlanes({ n, ownS, waitS, rest, elapsedS, slabS, planS = null,
+                                jobS = GRID_FILL_JOB_S }) {
   const perPlane = Math.max(ownS, 1e-4) / n;
-  let planes = Math.min(slabS / perPlane, 4 * n);
+  let planes = slabS / perPlane;
   if (planS !== null && rest > 0) {
     const spareS = planS - elapsedS - perPlane * rest;
     const rounds = waitS > 0 ? Math.floor(spareS / waitS) : Infinity;
     planes = Math.max(planes, rounds >= 1 ? Math.ceil(rest / rounds) : rest);
   }
+  planes = Math.min(planes, 4 * n, jobS / perPlane);
   return Math.floor(Math.min(Math.max(planes, 1), 1024));
 }
 
