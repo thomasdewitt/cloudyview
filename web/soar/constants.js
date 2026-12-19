@@ -1038,15 +1038,20 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
 // is the same), and the page ends with it; a witness frame at Low is 1.3 to
 // 1.55 s on an integrated Radeon 610M, where one at Minimal is 0.34
-// (benchmarking/2026-12-18-witness-perf/results.md, "A job over two seconds
-// loses the device"). So a tier is drawn only if the one below it, as just
+// (benchmarking/2026-12-18-witness-perf/results.md, "No job may run two
+// seconds"). So a tier is drawn only if the one below it, as just
 // measured, puts it under this at the most it can cost (witnessCostAtMost).
 // The ratios above cannot say that: they are a fast card's, for what is
 // worth flying, and the cadence clock and the governor climb without them.
-// Half the 2 s is left because they are the card's, not the page's: another
-// program's work on it counts too. And a job cut off need not be noticed: in
-// Chrome on that Radeon the page flew on, told nothing, with the frame not
-// drawn (Pika, 2026-12-18).
+// Half the 2 s is left for what that cannot see: the view flown into next may
+// cost more than the one measured. The 2 s are each job's own run; another
+// program's jobs only make it wait. A job cut off at the limit reads as one
+// that finished: in Chrome on that Radeon onSubmittedWorkDone resolves at
+// 2.06 s, and the device is usually lost at the next submit (the same
+// record, "What a page is told when its job is ended"). So a time near
+// 2000 ms is a failure and not a cost; every climb asks for far less (about
+// 40 ms a frame in flight, HOLD_MAX_FRAME_MS for a held view's next one), so
+// none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
 // been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low
