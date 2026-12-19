@@ -38,6 +38,9 @@ export const TAU_DIVISOR = 2;
 export const NEAR_VOXELS = 16.0;
 export const SUB = 2;
 export const CUTOFF = 3e-3;
+// A ray in cloud is closed when what it carries is under this share of what
+// its leg began with (lm.close_at; lightmarch.wgsl, lm_ray).
+export const CLOSE_AT = 3e-3;
 // The march's settings a tier of soar chooses (constants.js
 // QUALITY_PRESETS[tier].witness, beside its renderScale, rays and grid), by
 // the names params() takes them under: the camera ray's step, the march
@@ -313,7 +316,8 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
  * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
  * `onStepVoxels` the ray on from the sea's step (null: stepVoxels's);
  * `lodDegrees` the angle a step is at least as long as, seen from the
- * camera (0: the same step at every distance).
+ * camera (0: the same step at every distance); `closeAt` the share of its
+ * leg's light below which a ray in cloud is closed.
  * `sea` is null for the black floor, or { windSpeed, fov, down } (m/s;
  * degrees; in air, seaDown's light into the water, else null);
  * `air` null, or { desc, levelDz, levels, airDtau, airDz, gridTop, grid }:
@@ -327,7 +331,7 @@ export function marchParams({
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
-  air = null, onStepVoxels = null, lodDegrees = 0,
+  air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
 }) {
   const p = new Float32Array(PARAMS_NBYTES / 4);
   const ints = new Uint32Array(p.buffer);
@@ -339,6 +343,10 @@ export function marchParams({
   p[11] = stepVoxels * stepVoxel;
   p[71] = (onStepVoxels === null ? stepVoxels : onStepVoxels) * stepVoxel;
   p[72] = Math.tan(radians(lodDegrees));
+  if (!(closeAt > 0 && closeAt < 1)) {
+    throw new Error(`closeAt is a share between 0 and 1; got ${closeAt}`);
+  }
+  p[73] = closeAt;
   p.set(sunIrradiance, 12);
   p[15] = dot3(sunIrradiance, LUM);
   p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
@@ -818,7 +826,7 @@ export class LightMarcher {
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
-                 onStepVoxels = null, lodDegrees = 0,
+                 onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
                  tauDivisor = this.tauDivisor } = {}) {
     const f = this.field;
     const light = this.light;
@@ -870,6 +878,7 @@ export class LightMarcher {
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
+      closeAt,
     });
   }
 

@@ -326,15 +326,23 @@ def _march_words(**over):
 def test_the_ray_on_and_the_waters_body_have_their_words():
     """LmParams' last words: the light into the water (with air and the
     sea), the ray on from the sea's step, the camera ray's unless given,
-    and the tangent of the angle a far step is as long as, 0 unless
-    given."""
+    the tangent of the angle a far step is as long as, 0 unless given,
+    and the share of its leg's light at which a ray in cloud is closed."""
     sea = {"wind_speed": 5.0, "fov": 60.0, "down": [0.25, 0.5, 0.75]}
     p = _march_words(sea=sea)
     assert p.size * 4 == lmh.PARAMS_NBYTES == 304
-    assert np.all(p[72:] == 0.0)
+    assert p[72] == 0.0 and np.all(p[74:] == 0.0)
+    assert p[73] == np.float32(lmh.CLOSE_AT)
     far = _march_words(sea=sea, lod_degrees=1.8)
     assert far[72] == np.float32(math.tan(math.radians(1.8)))
     np.testing.assert_array_equal(far[:72], p[:72])
+    np.testing.assert_array_equal(far[73:], p[73:])
+    sooner = _march_words(sea=sea, close_at=0.03)
+    assert sooner[73] == np.float32(0.03)
+    np.testing.assert_array_equal(sooner[:73], p[:73])
+    for share in (0.0, 1.0, -0.1):
+        with pytest.raises(ValueError, match="close_at is a share"):
+            _march_words(close_at=share)
     np.testing.assert_array_equal(p[68:71], np.float32([0.25, 0.5, 0.75]))
     assert p[71] == np.float32(0.7 * 23.3) == p[11]
     assert _march_words(sea=sea, on_step_voxels=2.8)[71] \

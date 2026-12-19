@@ -109,9 +109,11 @@
 // first scattering by the phase function's rest without the peak, (1 - f)
 // times the tables at 2 and 3, as the tracer's paths past the camera's first
 // scattering take it: the peak's light came in the beam. It carries the
-// facet's weight, so it stops when that times its transmittance is below
-// lm.cutoff (a higher cutoff for it alone darkened the sea by 0.3 to 6 % at
-// 3 times, 2026-12-17, and was left out).
+// facet's weight: in cloud it is closed when its transmittance is under
+// lm.close_at, as the camera's ray is (the facet's weight does not count
+// toward that: lm_ray), and in the air it stops when the weight times its
+// transmittance is below lm.cutoff (a higher cutoff for it alone darkened
+// the sea by 0.3 to 6 % at 3 times, 2026-12-17, and was left out).
 // Each of a pixel's rays draws its own facet: the march's rays per pixel
 // are the jitter over the slopes. The sea is seen as the sky behind a cloud
 // is, through the similarity-scaled cloud.
@@ -223,6 +225,9 @@ struct LmParams {
     // glimpse's is (march.wgsl, u.view_lod_tan). 0: lm.step and lm.on_step
     // at every distance.
     lod_tan: f32,
+    // A ray in cloud is closed (lm_ray) when what it carries is under this
+    // share of what its leg began with.
+    close_at: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -1002,15 +1007,35 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(lm_even_out, gid, vec4<f32>(even, 0.0));
 }
 
+// How far back along a step that ended with `left`, under extinction `k`,
+// the largest channel was still `share`: each channel was there
+// log(share / left) / k before the step's end, and the largest is the last
+// to fall. 0 where a channel is still at `share` or over; MC_FAR where the
+// ray never carried anything (`share` 0), or has nothing left in any
+// channel: the caller's step is shorter.
+fn lm_past(left: vec3<f32>, k: vec3<f32>, share: f32) -> f32 {
+    let most = max(max(left.x, left.y), left.z);
+    if (share <= 0.0 || most <= 0.0) {
+        return MC_FAR;
+    }
+    // @domain: share > 0 (returned above) over a channel held at 1e-37 or more
+    let back = log(vec3<f32>(share) / max(left, vec3<f32>(1e-37))) / k;
+    return max(min(min(back.x, back.y), back.z), 0.0);
+}
+
 // One ray, carrying `held_carry` in and out: what it gathers is added to
 // the carry's radiance and its transmittances are dimmed by what it crosses.
-// Returns the cloud's optical depth along it, and how far along it met the
-// sea (-1 if it did not). The sun's disc is seen only by a `camera` ray.
+// Returns the cloud's optical depth along it (up to where it was closed, if
+// it was: lm.close_at), and how far along it met the sea (-1 if it did not). The sun's disc is seen only by a `camera` ray.
 // `before` is how far the light has still to go from `origin` to the camera
 // (0 for the camera's ray; the camera's way to the sea for the ray on).
 fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
           before: f32, held_carry: ptr<function, LmCarry>) -> vec2<f32> {
     var carry = *held_carry;
+    // What the leg begins with: 1 for the camera's ray, the facet's weight
+    // for the ray on from the sea.
+    let begun_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
+    let begun_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
     var depth = 0.0;
     let air = lm.air_on != 0u;
     let sea = lm.sea_on != 0u;
@@ -1167,8 +1192,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 carry.radiance = carry.radiance + lm.first_gain * carry.exact
                          * lm_held(vec3<f32>(sigma) + k_air, dt) * first;
             }
+            let k_thinned = sigma * c + k_air;
             carry.scaled = carry.scaled * exp(-k * dt);
-            carry.thinned = carry.thinned * exp(-(sigma * c + k_air) * dt);
+            carry.thinned = carry.thinned * exp(-k_thinned * dt);
             carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
             if (MOTION_GUIDE && camera) {
                 // The step's opacity, the cloud's alone, at its sample's
@@ -1180,7 +1206,39 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             depth = depth + sigma * dt;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
-            if (left_s < lm.cutoff && left_t < lm.cutoff) {
+            if (left_s <= lm.close_at * begun_s
+                && left_t <= lm.close_at * begun_t) {
+                // Deep in cloud, with lm.close_at of the leg's light left:
+                // the ray is closed. The rest of it is taken as going on
+                // through cloud and light like this point's, where each
+                // term's integral is what the ray carries times the term
+                // over its extinction (lm_held's limit for a long step):
+                // the march's own limit in a uniform medium, in place of
+                // steps that would each add under lm.close_at of a term.
+                // The share is of what the leg began with, because a ray
+                // on from the sea begins with a facet's few per cent and
+                // would otherwise be closed just under the cloud's skin,
+                // where the cloud beyond is nothing like this point
+                // (benchmarking/2026-12-18-witness-perf/results.md).
+                carry.radiance = carry.radiance
+                    + carry.scaled / k * (lm.even_gain * even + air_light);
+                if (lm.through == 0u) {
+                    carry.radiance = carry.radiance + lm.first_gain
+                        * carry.thinned / (sigma * c + k_air) * first;
+                } else if (lm.through == 1u) {
+                    carry.radiance = carry.radiance + lm.first_gain
+                        * carry.scaled / k * first;
+                } else {
+                    carry.radiance = carry.radiance + lm.first_gain
+                        * carry.exact / (vec3<f32>(sigma) + k_air) * first;
+                }
+                // The depth is the cloud's up to where the ray fell
+                // under its share, not to the end of the step that took it
+                // there: a step by lm.lod_tan is long, and a ray the air
+                // has all but spent is closed by its first step in cloud.
+                depth = depth - sigma * min(dt, min(
+                    lm_past(carry.scaled, k, lm.close_at * begun_s),
+                    lm_past(carry.thinned, k_thinned, lm.close_at * begun_t)));
                 going = false;
                 carry.scaled = vec3<f32>(0.0);
             }
@@ -1199,7 +1257,8 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         // The disc is some 46000 times as bright as a sunlit white wall, so
-        // what a ray given up below lm.cutoff has left is not little here.
+        // what a ray closed in cloud (lm.close_at) or given up in the air
+        // (lm.cutoff) has left is not little here.
         // The air before it is taken whole, in closed form, and for such a
         // ray the cloud too, from lm_tau's grid.
         var before_sun = vec3<f32>(select(
