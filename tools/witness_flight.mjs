@@ -160,6 +160,15 @@ try {
   console.log(`auto quality gave witness ${auto.tier}` +
               `${auto.probing ? ", and is probing it" : ""}: "${auto.said}"`);
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
+  // From witness the sun screen opens once glimpse's stored sun shadows are
+  // made again, so what opens it is followed by this wait.
+  await tab.eval(`window.__sunScreenOpen = async () => {
+    const s = window.soar, t = performance.now();
+    while (s.ui.panel !== "witnessSun") {
+      if (performance.now() - t > 120000) throw new Error("the sun screen did not open");
+      await new Promise((ok) => setTimeout(ok, 20));
+    }
+  }; true`);
   if (sunTo) {
     const [az, el] = sunTo;
     // The Compute line's note and where the panel sits, as drawn.
@@ -178,6 +187,7 @@ try {
                        elevation: s.sunElevation, screen: s.renderer.witness };
       s.pause("main");
       s.openSunScreen();
+      await window.__sunScreenOpen();
       if (s.renderer.rendererKind !== "glimpse" || s.ui.panel !== "witnessSun") {
         throw new Error("the sun screen did not open with glimpse drawing");
       }
@@ -223,6 +233,7 @@ try {
     const made = await tab.eval(`(async () => {
       const s = window.soar;
       s.openSunScreen();
+      await window.__sunScreenOpen();
       s.setSun({ azimuth: ${az}, elevation: ${el} });
       const t = performance.now();
       await s.computeSunLighting();
@@ -234,6 +245,7 @@ try {
       }
       // The next sun's Compute line, now that this machine's time is known.
       s.openSunScreen();
+      await window.__sunScreenOpen();
       const next = ${SCREEN_NOW}.note;
       s.ui.open("main");
       s.resume({ capture: false });
@@ -262,6 +274,7 @@ try {
                        kind: s.renderer.rendererKind };
       s.pause("main");
       ${ROW}.click();
+      await window.__sunScreenOpen();
       const opened = { panel: s.ui.panel, kind: s.renderer.rendererKind,
                        periodic: s.renderer.periodic,
                        note: s.sunScreenTilingNote(),
@@ -294,6 +307,7 @@ try {
       const s = window.soar;
       const was = s.renderer.periodic;
       ${ROW}.click();
+      await window.__sunScreenOpen();
       const t = performance.now();
       await s.computeSunLighting();
       const seconds = (performance.now() - t) / 1000;
