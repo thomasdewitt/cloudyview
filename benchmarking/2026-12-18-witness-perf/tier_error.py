@@ -52,7 +52,16 @@ the share of the picture where the mean optical depth along the camera's leg
 is over 0.05, the arm's and the reference's; `moved`, the share of pixels
 on one side of 0.05 in the arm and on the other in the reference; and
 `depth_sum`, the arm's optical depth over the reference's, each pixel's
-capped at 1.
+capped at 1; `depth_thin`, the same sum with no cap over the pixels where
+the reference's depth is at most 0.5 (`thin_share` of the picture): a cap on
+a mean of noisy frames is under the mean's own, and where the reference is
+thin no cap and no closed ray is in it; `opacity`, the picture's mean of one
+less the share of a ray
+that comes through the cloud on the camera's leg (the mean over the frames
+of exp(-depth): a long step keeps the mean depth and lets more through a
+cloud thinner than itself), the arm's and the reference's, `opacity_rms`
+their difference over the pixels, and `opacity_off` the shares of pixels
+where the arm's is under and over the reference's by more than 0.02.
 
 --save DIR keeps every arm's means (npz); --png DIR writes, for each arm,
 reference | arm | their difference times DIFF_GAIN.
@@ -135,20 +144,34 @@ def rms(a, b):
     return float(np.sqrt(np.mean((a - b) ** 2)))
 
 
-def where_cloud_is(a, b):
-    """The arm's mean optical depth `a` against the reference's `b`."""
+def where_cloud_is(a, b, through_a, through_b):
+    """The arm's mean optical depth `a` against the reference's `b`, and the
+    share of a ray that comes through the cloud on the camera's leg, the
+    arm's and the reference's (each the mean over the frames of exp(-depth),
+    which is what a frame shows of what lies behind)."""
     seen_a, seen_b = a > THIN, b > THIN
+    off = (1.0 - through_a) - (1.0 - through_b)
+    thin = b <= 0.5
     return {"cover": [float(seen_a.mean()), float(seen_b.mean())],
             "moved": float(np.mean(seen_a != seen_b)),
             "depth_sum": float(np.minimum(a, 1.0).sum()
-                               / max(np.minimum(b, 1.0).sum(), 1e-30))}
+                               / max(np.minimum(b, 1.0).sum(), 1e-30)),
+            "depth_thin": float(a[thin].sum() / max(b[thin].sum(), 1e-30)),
+            "thin_share": float(thin.mean()),
+            "opacity": [float(1.0 - through_a.mean()),
+                        float(1.0 - through_b.mean())],
+            "opacity_rms": float(np.sqrt(np.mean(off ** 2))),
+            "opacity_off": [float(np.mean(off < -0.02)),
+                            float(np.mean(off > 0.02))]}
 
 
 def render_arm(m, view, kw, seeds, held):
     """The arm's frames' means: all the seeds, the two halves, two sets of
-    `held` frames, and two single frames; and the mean depth."""
+    `held` frames, and two single frames; the mean depth; and the mean of
+    exp(-depth), the share that comes through the cloud."""
     acc = {k: 0.0 for k in ("all", "half_a", "half_b", "held_a", "held_b")}
     depth = 0.0
+    through = 0.0
     one = []
     for s in range(seeds):
         r = m.render(view, seed=s, **kw)
@@ -163,8 +186,10 @@ def render_arm(m, view, kw, seeds, held):
         if s < 2:
             one.append(x)
         depth = depth + r.depth.astype(np.float64) / seeds
+        through = through + np.exp(-r.depth.astype(np.float64)) / seeds
     acc["one_a"], acc["one_b"] = one
     acc["depth"] = depth
+    acc["through"] = through
     return acc
 
 
@@ -310,7 +335,8 @@ def main():
                     p999=float(np.quantile(diff, 0.999)),
                     max=float(diff.max()), floor=float(floor),
                     bias=float(np.sqrt(max(shared, 0.0))),
-                    where=where_cloud_is(a["depth"], ref["depth"]),
+                    where=where_cloud_is(a["depth"], ref["depth"],
+                                         a["through"], ref["through"]),
                     grain=rms(shown(a["held_a"]), shown(a["held_b"])),
                     frame=rms(shown(a["one_a"]), shown(a["one_b"])),
                     classes=by_class(a["all"] @ LUM, ref_lum, masks),

@@ -287,8 +287,8 @@ def test_a_tier_the_app_picks_keeps_the_grid_until_released():
 
 
 _PLAN_JS = textwrap.dedent("""
-    import { tauSlabPlanes, GRID_FILL_SLAB_S, GRID_FILL_PLAN_S, TAU_SLAB_BYTES }
-      from "%s";
+    import { tauSlabPlanes, GRID_FILL_SLAB_S, GRID_FILL_PLAN_S, GRID_FILL_JOB_S,
+             TAU_SLAB_BYTES } from "%s";
 
     const INPUT = %s;
     // A fill of `cx` planes of `cy` x `cz` texels at `perPlane` seconds of
@@ -297,7 +297,7 @@ _PLAN_JS = textwrap.dedent("""
     function fill({ cx, cy, cz, perPlane, waitS, planS }) {
       const pitch = Math.ceil(cz * 2 / 256) * 256;
       const cap = Math.max(1, Math.min(cx, Math.floor(TAU_SLAB_BYTES / (pitch * cy))));
-      let t = 0, x0 = 0, planes = 1, slabs = 0, biggest = 0;
+      let t = 0, x0 = 0, planes = 1, slabs = 0, biggest = 0, grew = 0;
       while (x0 < cx) {
         const n = Math.min(planes, cap, cx - x0);
         t += waitS + perPlane * n;
@@ -306,11 +306,12 @@ _PLAN_JS = textwrap.dedent("""
         biggest = Math.max(biggest, n);
         planes = tauSlabPlanes({ n, ownS: perPlane * n, waitS, rest: cx - x0,
                                  elapsedS: t, slabS: GRID_FILL_SLAB_S, planS });
+        grew = Math.max(grew, planes / n);
       }
-      return { seconds: t, slabs, biggest, cap };
+      return { seconds: t, slabs, biggest, cap, grew };
     }
     process.stdout.write(JSON.stringify({
-      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S, jobS: GRID_FILL_JOB_S,
       runs: INPUT.map((c) => ({ ...c, ...fill({ ...c, planS: c.planS ?? GRID_FILL_PLAN_S }) })),
     }));
 """)
@@ -319,11 +320,13 @@ _PLAN_JS = textwrap.dedent("""
 def test_the_fill_ends_in_its_time_whatever_the_frames_cost():
     """stratified's full grid (1024 planes of 1024 x 300) at 3 and 6 ms a
     plane of the card's own time, behind frames of nothing to 400 ms a
-    slab: done within the plan's 8 s and one more wait, unless the slab's
-    buffer (85 planes, so 13 slabs at the least, and the first of one
-    plane) is the limit; within the 10 s deadline for frames of up to
-    133 ms a slab. With the time to spare, a slab is 12 ms of its own time
-    whatever the frames cost: the frames are not counted as its cost."""
+    slab: done within the plan's 8 s and one more wait, unless what a slab
+    may hold is the limit: its buffer (85 planes) or a quarter second of
+    its own time (83 and 41 planes), so 13 and 25 slabs at the least, and
+    three more for its growth from one plane (1, 4, 16, 64). Within the
+    10 s deadline for frames of up to 133 ms a slab. With the time to
+    spare, a slab is 12 ms of its own time whatever the frames cost: the
+    frames are not counted as its cost."""
     runs = [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": c, "waitS": w}
             for c in (0.003, 0.006) for w in (0.0, 0.0167, 0.066, 0.133, 0.4)]
     runs += [{"cx": 1024, "cy": 1024, "cz": 300, "perPlane": 0.003, "waitS": w,
@@ -341,7 +344,37 @@ def test_the_fill_ends_in_its_time_whatever_the_frames_cost():
             assert run["biggest"] == 4, run       # 12 ms of 3 ms planes
             continue
         own, wait = run["perPlane"] * run["cx"], run["waitS"]
-        buffer_bound = own + (-(-run["cx"] // run["cap"]) + 1) * wait
+        holds = min(run["cap"], int(got["jobS"] / run["perPlane"]))
+        assert run["biggest"] <= holds, run
+        buffer_bound = own + (-(-run["cx"] // holds) + 4) * wait
         assert run["seconds"] <= max(got["planS"] + wait, buffer_bound) + 1e-9, run
         if wait <= 0.133:
             assert run["seconds"] <= 10.0, run
+
+
+@pytest.mark.parametrize("wait", [0.0, 0.0005, 0.0167, 0.4])
+def test_a_card_that_cannot_keep_the_plan_gets_no_slab_longer_than_a_job(wait):
+    """DYCOMS's full grid in Chrome on an integrated Radeon, as measured:
+    640 planes of 640 x 140 at 23 ms a plane, 14.7 s of the card's own
+    time, which no slabs fit into 8 s. No slab is then over a quarter
+    second of its own time (the rule before asked for all the rest in one,
+    204 planes with the buffer's cap, 4.7 s, and the driver ended it at 2),
+    and none is over four times the one before. The same at 60 ms a plane,
+    and where one plane alone is over the quarter second. With frames
+    ahead of each slab the slabs are as big as that allows; with none
+    there is nothing to gain and a slab stays at its 12 ms, here one
+    plane."""
+    runs = [{"cx": 640, "cy": 640, "cz": 140, "perPlane": c, "waitS": wait}
+            for c in (0.023, 0.060, 0.4)]
+    src = _PLAN_JS % ((SOAR / "lightmarch.js").as_posix(), json.dumps(runs))
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    assert got["jobS"] == 0.25
+    for run in got["runs"]:
+        assert run["cap"] == 204
+        most = max(1, int(got["jobS"] / run["perPlane"]))
+        assert run["biggest"] == (most if wait > 0 else 1), run
+        assert run["grew"] <= 4.0, run

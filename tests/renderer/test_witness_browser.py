@@ -339,6 +339,26 @@ def test_the_pictures_agree(both, label):
 
 
 @pytest.mark.parametrize("label", LABELS)
+def test_the_bands_of_a_picture_are_the_picture(both, label):
+    """The march on screen as a frame draws it (lm_screen, tone mapped, with
+    the motion guide), in bands of 1, 3 and 5 pairs of rows spread over the
+    picture, each band a submit of its own (web/soar/bands.js): the sample
+    and the guide are the ones drawn in one pass, to the byte. A pixel's ray
+    does not depend on the scissor it is drawn under."""
+    c, _, b = both[label]
+    assert len(b["bands"]) == len(c["views"])
+    for v, r in zip(c["views"], b["bands"]):
+        assert tuple(r["size"]) == tuple(v["size"])
+        # The comparison says something: a picture of many values, and the
+        # same when drawn whole a second time.
+        assert r["values"] > 100, (label, v["camera"], r)
+        assert r["again"], (label, v["camera"])
+        assert r["bands"] == {"1": True, "3": True, "5": True}, (
+            label, v["camera"], r)
+        assert r["pairs"] > 5
+
+
+@pytest.mark.parametrize("label", LABELS)
 def test_a_light_from_a_file_is_drawn_the_same(both, label):
     """Python's light written to a file (lightfile.py) and read in the
     browser (lightfile.js) holds what the browser's own light holds, to the
