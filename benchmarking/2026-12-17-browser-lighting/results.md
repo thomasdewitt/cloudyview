@@ -781,3 +781,44 @@ congestus, 1.5 to 1.7 on Utah.
 
 The flyer's own haze at these tiers (congestus High -0.038, Utah Medium
 0.40, both uniform) was not timed.
+
+## 2026-12-19 (Opus 5.5) — The first batch of a lighting no longer runs near the driver's two seconds
+
+The photon walk began with one dispatch of every lane, 2^20 of them at 32
+events each, timed by nothing before it; so did the path tracer, at 64 steps.
+A driver ends a job that has run about 2 s
+(`benchmarking/2026-12-18-witness-perf/results.md`). The rule is now one, for
+both and in both hosts: `web/soar/batches.js` and `cloudyview/soar/batches.py`,
+whose head gives it.
+
+`bake_batches.py` (this folder) computes a lighting in the app and times each
+batch. At 10 million photons, the app's own choice, in headless Chrome, old at
+319a72c:
+
+| card, demo | longest batch, old | new | the walk, old | new |
+|---|---|---|---|---|
+| Radeon 610M, DYCOMS | 1.57 s | 0.13 s | 94.9 s | 84.4 s |
+| Radeon 610M, stratified | 0.86 s | 0.40 s | 99.8 s | 97.7 s |
+| RTX 5080, DYCOMS | 0.11 s | 0.11 s | 3.1, 3.1, 3.1 s | 3.2, 3.1, 3.1 s |
+| RTX 5080, congestus | 0.10–0.14 s | 0.09–0.14 s | 6.5, 6.5, 6.5 s | 6.5, 6.5, 6.4 s |
+
+One run each on the Radeon, three in turn on the 5080. Stratified's 0.40 s is
+the bake's very first batch, 4096 lanes; the next longest is 0.25 s. The
+Radeon carries 66 thousand lanes on DYCOMS and 141 thousand on stratified.
+
+**The old code did not lose the device in Chrome on this card.** It did in
+Python, in clear air: `test_an_open_box_of_clear_air_is_the_tiled_column`
+(kernel: "ring gfx_0.0.0 timeout", 01:04:09). The new one passes there, in
+81 s.
+
+**Tried first and dropped: one event of every lane, then more.** It passed on
+simulated cards and lost the device in that same clear air. For 2^20 lanes on
+the Radeon the first event took 0.010 s, the second and third 0.14 s together,
+and those after about 0.3 s each: a lane's first event only draws its photon.
+A full dispatch of few lanes has the whole run of events in it, and says what
+more lanes will cost. Lanes alone, without fewer events a dispatch where they
+grow dearer within a round, left stratified's batches at 0.40 s through every
+round.
+
+Not measured: a card weaker than the Radeon (simulated down to a tenth of
+it, no batch over 1 s), and the path tracer on the Radeon.

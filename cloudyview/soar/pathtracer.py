@@ -20,6 +20,7 @@ import numpy as np
 from .. import atmosphere, ice_share, levels, radiance, scattering
 from . import shader
 from . import fieldbricks
+from .batches import BatchSize
 from .bricks import BrickBuilder, brick_dims
 from .renderer import write_r16_volume
 from .surfaces import ocean_tile_texture
@@ -999,7 +1000,7 @@ class PathTracer:
         if pixels > MAX_ROUND_TICKETS:
             raise ValueError(f"an image of {pixels} pixels is more than one "
                              f"round's {MAX_ROUND_TICKETS} tickets")
-        lanes = int(min(max(lanes, WORKGROUP), 65535 * WORKGROUP))
+        lanes = min(max(math.ceil(lanes / WORKGROUP), 1), 65535) * WORKGROUP
         # The film's sums are fixed point, with room for radiances of order
         # one (PT_RADIANCE_UNITS): the sun and what leaves the scene go to
         # the shader divided by the largest of them, and the sums come back
@@ -1082,7 +1083,9 @@ class PathTracer:
         ]) for k in range(2)]
 
         zero = np.zeros(1, np.uint32).tobytes()
-        per_submit, dispatches, finished, total_steps = 1, 0, 0, 0
+        batch = BatchSize(budget_s=SUBMIT_BUDGET_S, lanes_most=lanes,
+                          workgroup=WORKGROUP, steps_most=steps)
+        lanes_used, dispatches, finished, total_steps = 0, 0, 0, 0
         stopped = False
         violation = None        # the first one's words, if any
         cur = 0                 # the lane buffer being stepped
@@ -1095,6 +1098,8 @@ class PathTracer:
             tickets = pixels * round_spp
             ints[7] = tickets
             ints[24] = base
+            batch.begin_round()
+            ints[3] = batch.steps
             d.queue.write_buffer(self._params_buf, 0, params.tobytes())
             if base:
                 # Every lane is at rest (PT_DONE) and the counter is past
@@ -1103,7 +1108,8 @@ class PathTracer:
                 enc.clear_buffer(lane_bufs[cur])
                 enc.clear_buffer(status)
                 d.queue.submit([enc.finish()])
-            stepped = lanes         # the lanes being dispatched
+            begun = batch.lanes     # the lanes that have had a dispatch
+            stepped = begun         # and those that get the next
             spare_lanes = 0         # see the packing below
             got = 0
             while got < tickets:
@@ -1114,7 +1120,7 @@ class PathTracer:
                 cp.set_bind_group(0, scene_group)
                 cp.set_bind_group(1, self._empty_group)
                 cp.set_bind_group(2, path_groups[cur])
-                for _ in range(per_submit):
+                for _ in range(batch.dispatches):
                     cp.dispatch_workgroups(math.ceil(stepped / WORKGROUP),
                                            1, 1)
                 cp.end()
@@ -1129,7 +1135,8 @@ class PathTracer:
                             np.float32))))
                 got = int(got)
                 round_steps = int(steps_low) + (int(steps_high) << 32)
-                dispatches += per_submit
+                dispatches += batch.dispatches
+                lanes_used = max(lanes_used, begun)
                 took = time.perf_counter() - t0
                 elapsed = time.perf_counter() - t_start
                 if progress is not None:
@@ -1137,11 +1144,16 @@ class PathTracer:
                 if time_limit_s is not None and elapsed >= time_limit_s:
                     stopped = got < tickets
                     break
-                per_submit = int(min(max(per_submit * SUBMIT_BUDGET_S
-                                         / max(took, 1e-4), 1), 4096))
+                batch.took(took, all_flying=resting == 0)
+                if resting == 0:
+                    begun = stepped = batch.lanes
+                if batch.steps != ints[3]:
+                    ints[3] = batch.steps
+                    d.queue.write_buffer(self._params_buf, 0,
+                                         params.tobytes())
                 # The tail: pack the lanes in flight into the other buffer
                 # and step only those.
-                flying = lanes + spare_lanes - int(resting)
+                flying = begun + spare_lanes - int(resting)
                 if (got < tickets and stepped > PACK_FLOOR
                         and flying <= PACK_SHARE * stepped):
                     d.queue.write_buffer(status, 12, zero)
@@ -1188,6 +1200,6 @@ class PathTracer:
         return PathTraceResult(
             **resolve_film(film_words, scale), seconds=seconds,
             dispatches=dispatches, steps=total_steps,
-            lanes=lanes,
+            lanes=lanes_used,
             complete=bool(not stopped and finished == pixels * spp),
             violation=violation, film=film_words)

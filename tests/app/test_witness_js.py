@@ -269,7 +269,8 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         air=air, wind_speed=wind_speed)
     rounds = {k: lb.round_params(base, source=k, per_round=1 << 20,
                                  first=3 << 20, unit=3.5e-6,
-                                 level_unit=1.25e-7, grid_unit=6.0e-8)
+                                 level_unit=1.25e-7, grid_unit=6.0e-8,
+                                 steps=7)
               for k in lb.SOURCES}
     got = run_node("""
         const p = LB.bakeParams(INPUT.bake);
@@ -290,7 +291,7 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         "windSpeed": wind_speed},
         "sources": list(range(len(lb.SOURCES))),
         "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
-                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8}})
+                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8, "steps": 7}})
     for k, words in zip(lb.SOURCES, got["rounds"]):
         np.testing.assert_array_equal(unb64(words, np.uint32),
                                       rounds[k].view(np.uint32), err_msg=k)
