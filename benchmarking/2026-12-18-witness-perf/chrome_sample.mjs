@@ -6,6 +6,7 @@
 //       --web web --demos DIR --demo dycoms --cdp 9334 \
 //       [--tiers minimal,low] [--views opening,under,down30] \
 //       [--window 1920x1080] [--passes screen,plain,compute] [--out FILE.jsonl]
+//       [--set lodDegrees=1.2,stepVoxels=2] [--scale 0.125] [--view NAME:x,y,z,az,el]
 //
 // DIR is a demo set whose meta.json names a lighting (the draft's scratch
 // set); it is served, not written. --web is a checkout's web/ (another
@@ -31,8 +32,10 @@
 //             (LightMarcher.render's seconds: its first band of 8 rows and
 //             a fence a band are in it).
 //
-// The picture is the tier's render scale of --window, the march the tier's
-// own (QUALITY_PRESETS[tier].witness), the views tier_views.json's.
+// The picture is the tier's render scale of --window (--scale: another),
+// the march the tier's own (QUALITY_PRESETS[tier].witness) with --set's
+// settings in place of the tier's (given to the screen through setSettings,
+// as a tier's are), the views tier_views.json's and --view's.
 
 import { readFileSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -57,6 +60,9 @@ const viewNames = option("--views", "opening,under,down30").split(",");
 const [W, H] = option("--window", "1920x1080").split("x").map(Number);
 const passes = option("--passes", "screen,plain,compute").split(",");
 const out = option("--out", null);
+const scale = option("--scale", null);
+const settings = Object.fromEntries(option("--set", "").split(",").filter(Boolean)
+  .map((item) => { const [k, v] = item.split("="); return [k, Number(v)]; }));
 const WARMUP = 2;
 const SAMPLES = 9;
 if (!demosDir || !demo) {
@@ -71,6 +77,12 @@ if (!spec) {
   console.error(`tier_views.json has no ${demo}`);
   process.exit(2);
 }
+argv.forEach((a, i) => {
+  if (a !== "--view") return;
+  const [name, numbers] = argv[i + 1].split(":");
+  const [x, y, z, azimuth, elevation] = numbers.split(",").map(Number);
+  spec.views[name] = { position: [x, y, z], azimuth, elevation };
+});
 
 const server = await serveTree(webDir, { mounts: { "/soar/demos": demosDir } });
 let tab = null;
@@ -117,6 +129,7 @@ try {
         const d = s.device;
         const U = await import("${server.base}/soar/uniforms.js");
         const K = await import("${server.base}/soar/constants.js");
+        const LM = await import("${server.base}/soar/lightmarch.js");
         const c = s.camera;
         c.position[0] = ${v.position[0]}; c.position[1] = ${v.position[1]};
         c.position[2] = ${v.position[2]};
@@ -126,9 +139,14 @@ try {
           await w.gridReady;
           await d.queue.onSubmittedWorkDone();
           const tier = ${JSON.stringify(tier)};
-          const preset = K.QUALITY_PRESETS[tier].witness;
-          const size = [Math.max(1, Math.round(${W} * preset.renderScale)),
-                        Math.max(1, Math.round(${H} * preset.renderScale))];
+          const preset = { ...K.QUALITY_PRESETS[tier].witness, ...${JSON.stringify(settings)} };
+          const scale = ${JSON.stringify(scale)} === null ? preset.renderScale
+            : Number(${JSON.stringify(scale)});
+          const size = [Math.max(1, Math.round(${W} * scale)),
+                        Math.max(1, Math.round(${H} * scale))];
+          const march = Object.fromEntries(LM.MARCH_SETTINGS.map((k) => [k, preset[k]]));
+          w.setSettings(preset);
+          await w.gridReady;
           const look = s._captureLook(tier);
           const base = { ...s._captureViewKwargs(look), outputSize: size,
                          renderSize: size, filterFootprint: 1.0 };
@@ -140,18 +158,15 @@ try {
           const row = (pass, t) => rows.push({
             renderer: "witness-chrome", pass, demo: ${JSON.stringify(demo)}, tier,
             view: ${JSON.stringify(name)}, size, window: [${W}, ${H}],
-            divisor: w.tauDivisor, step: preset.stepVoxels,
-            on_step: preset.onStepVoxels, bricks: Boolean(w.field?.store?.bricks
-              ?? w.marcher.field.store.bricks), ...t });
+            divisor: w.tauDivisor, march, set: ${JSON.stringify(settings)},
+            bricks: Boolean(w.marcher.field.store.bricks), ...t });
           for (const pass of ${JSON.stringify(passes)}) {
             if (pass === "compute") {
               const ms = [];
               for (let i = 0; i < ${WARMUP + SAMPLES}; i++) {
                 const got = await w.marcher.render(
                   { ...base, frameIndex: i },
-                  { sub: 1, seed: i, stepVoxels: preset.stepVoxels,
-                    nearVoxels: preset.nearVoxels,
-                    onStepVoxels: preset.onStepVoxels, windSpeed: w.windSpeed,
+                  { sub: 1, seed: i, ...march, windSpeed: w.windSpeed,
                     budgetS: 30 });
                 if (i >= ${WARMUP}) ms.push(got.seconds * 1000);
               }

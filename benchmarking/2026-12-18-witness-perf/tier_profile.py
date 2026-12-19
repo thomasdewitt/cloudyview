@@ -226,6 +226,17 @@ VARIANTS = {
 }
 
 
+def views_of(args) -> dict:
+    """The demo's sun and views (VIEWS_FILE), with --view's added."""
+    spec = json.loads(VIEWS_FILE.read_text())[args.demo]
+    for item in args.view:
+        name, numbers = item.split(":")
+        x, y, z, azimuth, elevation = (float(v) for v in numbers.split(","))
+        spec["views"][name] = {"position": [x, y, z], "azimuth": azimuth,
+                               "elevation": elevation}
+    return spec
+
+
 def keywords(text: str) -> dict:
     """key=value,... as numbers."""
     out = {}
@@ -520,6 +531,9 @@ def main():
     ap.add_argument("--renderer", choices=("witness", "glimpse"), required=True)
     ap.add_argument("--tiers", default="minimal,low,medium,high")
     ap.add_argument("--views", default="opening,under,down30")
+    ap.add_argument("--view", action="append", default=[],
+                    help="one more view, NAME:x,y,z,azimuth,elevation "
+                         "(metres and degrees); name it in --views")
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--fov", type=float, default=100.0)
     ap.add_argument("--lights", type=Path, default=None)
@@ -560,7 +574,7 @@ def main():
     shaders_from(args.shader_dir)
     import soar_bench
     presets = soar_bench.flight_presets()
-    spec = json.loads(VIEWS_FILE.read_text())[args.demo]
+    spec = views_of(args)
     if args.renderer == "witness":
         if args.lights is None:
             raise SystemExit("witness needs --lights")

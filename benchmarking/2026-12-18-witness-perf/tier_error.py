@@ -31,6 +31,12 @@ for the reference's mean):
   floor             what that rms would be for two arms that differ only in
                     their seeds: the reference's first half of the seeds
                     against its second, over the root of 2;
+  bias              the part of rms that more frames would not take away:
+                    the root of the mean, over pixels and channels, of the
+                    difference in the first half of the seeds times the
+                    difference in the second (the halves' noise is
+                    independent, so only what they share is left; 0 where
+                    that mean is negative);
   grain             the arm's own sampling grain where it is held: the mean
                     of the tier's parkedFrames frames against the mean of as
                     many others (the app's parked view);
@@ -41,7 +47,12 @@ And by class of pixel, as benchmarking/2026-12-16-witness/step_tiers.py
 over 0.05 beside a pixel of 0.05 or less; all), the luminance of the arm's
 mean against the reference's: the share off by more than 2 and 5 %, the
 99th percentile of the difference, the ratio of the sums; and beside it the
-same between the reference's two halves.
+same between the reference's two halves. And where the cloud is: `cover`,
+the share of the picture where the mean optical depth along the camera's leg
+is over 0.05, the arm's and the reference's; `moved`, the share of pixels
+on one side of 0.05 in the arm and on the other in the reference; and
+`depth_sum`, the arm's optical depth over the reference's, each pixel's
+capped at 1.
 
 --save DIR keeps every arm's means (npz); --png DIR writes, for each arm,
 reference | arm | their difference times DIFF_GAIN.
@@ -124,6 +135,15 @@ def rms(a, b):
     return float(np.sqrt(np.mean((a - b) ** 2)))
 
 
+def where_cloud_is(a, b):
+    """The arm's mean optical depth `a` against the reference's `b`."""
+    seen_a, seen_b = a > THIN, b > THIN
+    return {"cover": [float(seen_a.mean()), float(seen_b.mean())],
+            "moved": float(np.mean(seen_a != seen_b)),
+            "depth_sum": float(np.minimum(a, 1.0).sum()
+                               / max(np.minimum(b, 1.0).sum(), 1e-30))}
+
+
 def render_arm(m, view, kw, seeds, held):
     """The arm's frames' means: all the seeds, the two halves, two sets of
     `held` frames, and two single frames; and the mean depth."""
@@ -159,6 +179,9 @@ def main():
                     help="the bake's lanes, where a lighting is made here")
     ap.add_argument("--tiers", default="minimal,low")
     ap.add_argument("--views", default="opening,under,down30")
+    ap.add_argument("--view", action="append", default=[],
+                    help="one more view, NAME:x,y,z,azimuth,elevation "
+                         "(metres and degrees); name it in --views")
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--fov", type=float, default=100.0)
     ap.add_argument("--scale", type=float, default=None,
@@ -197,7 +220,7 @@ def main():
     from cloudyview.soar.lightmarch import LightMarcher
     from cloudyview.soar.uniforms import ViewState
     presets = soar_bench.flight_presets()
-    spec = json.loads(tp.VIEWS_FILE.read_text())[args.demo]
+    spec = tp.views_of(args)
     if args.variant:
         tp.patch_shader(args.variant)
     field, baker, light, liquid, ice, voxels, _ = tp.witness_setup(args, spec)
@@ -271,6 +294,9 @@ def main():
             for name, divisor, kw in plans:
                 a = got[name]
                 diff = np.abs(shown(a["all"]) - shown(ref["all"]))
+                shared = np.mean(
+                    (shown(a["half_a"]) - shown(ref["half_a"]))
+                    * (shown(a["half_b"]) - shown(ref["half_b"])))
                 row = dict(
                     demo=args.demo, tier=tier, view=vname, arm=name,
                     ref=ref_name if args.against is None else args.against,
@@ -281,6 +307,8 @@ def main():
                     rms=float(np.sqrt(np.mean(diff ** 2))),
                     p999=float(np.quantile(diff, 0.999)),
                     max=float(diff.max()), floor=float(floor),
+                    bias=float(np.sqrt(max(shared, 0.0))),
+                    where=where_cloud_is(a["depth"], ref["depth"]),
                     grain=rms(shown(a["held_a"]), shown(a["held_b"])),
                     frame=rms(shown(a["one_a"]), shown(a["one_b"])),
                     classes=by_class(a["all"] @ LUM, ref_lum, masks),
