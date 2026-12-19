@@ -175,7 +175,7 @@ const RESEARCH_STEPS = [
   },
   {
     menuKey: "ice",
-    text: "Activate false colors indicating cloud ice fraction (magenta for " +
+    text: "Activate false colors indicating cloud ice fraction (red for " +
           "liquid, cyan for ice).",
   },
   { menuKey: "periodic", text: "Wrap the domain horizontally." },
