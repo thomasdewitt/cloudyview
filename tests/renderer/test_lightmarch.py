@@ -14,7 +14,7 @@ import math
 import numpy as np
 import pytest
 
-from cloudyview import scattering
+from cloudyview import levels, scattering
 from cloudyview.soar import lightbake as lbk
 from cloudyview.soar import lightmarch as lmh
 from cloudyview.soar.uniforms import ViewState
@@ -35,12 +35,20 @@ def device():
 
 
 def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
-            photons=1 << 16, bmin=(0.0, 0.0, 0.0)):
+            photons=1 << 16, bmin=(0.0, 0.0, 0.0), z_levels=None,
+            bricks=None):
+    """`z_levels`: the heights of uneven levels, whose box the levels set
+    (voxel's z is then not used). `bricks`: the stored form, by the rule
+    if None."""
     shape = np.array(sigma.shape)
+    bmin = np.asarray(bmin, np.float64)
+    bmax = bmin + shape * np.asarray(voxel)
+    if z_levels is not None:
+        bmin[2], bmax[2] = levels.box_z(np.asarray(z_levels, np.float64))
     field = lbk.FieldOnDevice(
-        sigma, bmin=tuple(bmin),
-        bmax=tuple(np.asarray(bmin) + shape * np.asarray(voxel)),
-        periodic=periodic, ice_fraction=None, device=device)
+        sigma, bmin=tuple(bmin), bmax=tuple(bmax),
+        periodic=periodic, ice_fraction=None, device=device,
+        z_levels=z_levels, bricks=bricks)
     baker = lbk.LightBaker(field)
     liquid = scattering.liquid()
     light = baker.bake(sun_azimuth=sun_az, sun_elevation=sun_el,
@@ -252,6 +260,104 @@ def test_a_long_step_counts_a_thin_far_cloud_at_its_depth(device):
         depth = sum(m.render(v, seed=s, lod_degrees=lod).depth.astype(
             np.float64) for s in range(seeds)) / seeds
         assert abs(depth.mean() / exact.mean() - 1.0) < tolerance, lod
+
+
+def thin_cloud(name):
+    """A field with a little thin cloud far from a camera, by name: what
+    marcher() and view() take. Two shapes of box: a long one, 4 km of 10 m
+    voxels along x, looked along from its end; and a tiled one 2.56 km
+    across with levels 10 m apart (or uneven, 6 to 14 m), looked through at
+    15 degrees from inside it or from above."""
+    long_box = "sheet" in name or "column, open" in name
+    if long_box:
+        sigma = np.zeros((400, 32, 32), np.float32)
+        if "sheet" in name:
+            sigma[300:304] = 0.01
+        else:
+            sigma[300:304, 14:18, :] = 0.01
+        x = 205.0 if "inside" in name else -200.0
+        return dict(sigma=sigma, voxel=(10.0, 40.0, 40.0), periodic=False,
+                    z_levels=None, position=(x, 640.0, 640.0),
+                    azimuth=90.0, elevation=0.0, fov=4.0)
+    sigma = np.zeros((64, 64, 128), np.float32)
+    if "layer" in name:
+        sigma[:, :, 100:104] = 0.01
+    else:
+        sigma[30:32, 30:32, :] = 0.01
+    z_levels = None
+    top = 1280.0
+    if "uneven" in name:
+        dz = 6.0 + 8.0 * np.arange(128) / 127.0
+        z_levels = np.cumsum(dz) - 0.5 * dz
+        top = float(dz.sum())
+    above = "above" in name
+    return dict(sigma=sigma, voxel=(40.0, 40.0, 10.0), periodic=True,
+                z_levels=z_levels,
+                position=(1285.0, 1285.0, top + 900.0 if above else 105.0),
+                azimuth=30.0, elevation=-15.0 if above else 15.0, fov=8.0)
+
+
+@gpu
+@pytest.mark.parametrize("name", [
+    "a sheet, open, from outside",
+    "a sheet, open, from inside",
+    "a sheet, open, from outside, as bricks",
+    "a column, open, from outside",
+    "a column, open, from inside, as bricks",
+    "a layer, tiled, from inside",
+    "a layer, tiled, from above",
+    "a layer, tiled, from above, as bricks",
+    "a layer, tiled, uneven, from inside",
+    "columns, tiled, from inside",
+    "columns, tiled, uneven, from above, as bricks",
+])
+@pytest.mark.parametrize("lod", [0.3, 0.6, 1.2, 1.8])
+def test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does(
+        device, name, lod, thin_marchers):
+    """Where cloud is does not move with lod_degrees: thin cloud kilometres
+    from the camera past empty cells, where a step by the angle is longer
+    than the cloud is thick, has over the picture and 16 seeds the mean
+    optical depth it has with lod_degrees 0, within the scatter of the
+    seeds' own means (4 standard errors of the difference, and the test
+    refuses a case whose standard error is over 0.4 %: it would prove
+    nothing). The cloud is a sheet, a column, a layer or a lattice of
+    columns; the field open or tiled, on even or uneven levels, stored
+    whole or as bricks; the camera inside the box or outside it. No air,
+    and cloud too thin for a ray to be given up, so every ray counts all it
+    crosses. A hop over empty cells that did not end where the unhopped
+    march would have put its steps counted the first case a third too deep
+    at 1.8 degrees."""
+    m, v, at_0 = thin_marchers(name)
+    seeds = len(at_0)
+    means = np.array([m.render(v, seed=s, lod_degrees=lod).depth.mean(
+        dtype=np.float64) for s in range(seeds)])
+    se = math.sqrt((means.var(ddof=1) + at_0.var(ddof=1)) / seeds)
+    assert at_0.mean() > 1e-3, "the view misses the cloud"
+    assert se < 0.004 * at_0.mean(), "too noisy a case to hold anything"
+    assert abs(means.mean() - at_0.mean()) < 4.0 * se, (
+        means.mean() / at_0.mean(), se / at_0.mean())
+
+
+@pytest.fixture(scope="module")
+def thin_marchers(device):
+    """thin_cloud(name)'s marcher and view, and each of 16 seeds' mean
+    optical depth over the picture with lod_degrees 0, made once a case."""
+    made = {}
+
+    def get(name):
+        if name not in made:
+            c = thin_cloud(name)
+            m, _ = marcher(device, c["sigma"], c["voxel"], c["periodic"],
+                           30.0, 60.0, photons=1 << 12,
+                           z_levels=c["z_levels"],
+                           bricks=True if "as bricks" in name else False)
+            v = view(c["position"], c["azimuth"], c["elevation"], c["fov"],
+                     (128, 128), 30.0, 60.0)
+            at_0 = np.array([m.render(v, seed=s).depth.mean(dtype=np.float64)
+                             for s in range(16)])
+            made[name] = (m, v, at_0)
+        return made[name]
+    return get
 
 
 @gpu
