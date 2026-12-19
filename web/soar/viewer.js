@@ -198,6 +198,10 @@ export class Viewer {
     // One-shot second opinion on a low auto-tier verdict — see
     // _settleAutoTier and AUTO_TIER_CONFIRM_FROM.
     this._confirmTimer = null;
+    // What the probe settled on for this field, by the renderer it drew
+    // with: { glimpse: { tier, ms, clock }, witness: … }, each missing until
+    // it has been probed (_settleAutoTier).
+    this.tierMeasured = {};
     // Set while glimpse's stored sun shadows are made again at once
     // (viewer/witnessing.js _prepareGlimpseCache): the live loop waits.
     this._preparingGlimpse = false;

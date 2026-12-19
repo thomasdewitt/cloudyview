@@ -284,6 +284,7 @@ export const autotier = {
     // come with it — not during the probe's walk, which passes through tiers
     // it has no intention of settling on.
     this._applyTierDefaults(tier);
+    this.tierMeasured[this.renderer.rendererKind] = { tier, ms: measuredMs, clock };
     console.info(
       `soar: auto quality ${tier} — ${measuredMs.toFixed(2)} ms/frame probed ` +
       `at ${this.canvas.width}x${this.canvas.height} (${clock} clock)`);
@@ -303,6 +304,9 @@ export const autotier = {
     // it.
     this._announceAutoTier(this._settledOn(tier));
     this._armGovernor();
+    // Where the page picks the renderer, it can now say whether this machine
+    // holds the rate. Another one picked is probed in its turn.
+    this.flyRendererPicked();
   },
 
   //
