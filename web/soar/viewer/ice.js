@@ -164,12 +164,13 @@ export const ice = {
   /**
    * witness again after ice detection, where its lighting still fits the
    * field as it tiles (the tiling may have changed under glimpse); the sun
-   * goes back to the lighting's, as G does. What to say about it.
+   * goes back to the lighting's, as the menu's switch does. What to say
+   * about it.
    */
   _witnessBack() {
     if (!this.renderer.witness || this.witnessNeedsLighting) {
       return "glimpse stays: witness has no lighting for the field as it " +
-             "tiles now. G computes one.";
+             `tiles now.${this.whereLightingIsComputed}`;
     }
     this.setRenderer("witness").catch((err) => {
       console.error(err);

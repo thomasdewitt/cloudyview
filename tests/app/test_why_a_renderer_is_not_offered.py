@@ -37,7 +37,7 @@ _JS = _DOM + """
         ...Object.getOwnPropertyDescriptors(witnessing),
         ...Object.getOwnPropertyDescriptors(capturing) })), {
         scene: {}, captureRenderer: null, captureStillTier: "high",
-        sunAzimuth: 65, sunElevation: 45.5,
+        sunAzimuth: 65, sunElevation: 45.5, ui: { allows: () => true },
         renderer: { rendererKind: "glimpse", periodic: true, witness } }, over);
     const lit = { periodic: true, sunAzimuth: 65, sunElevation: 45.5 };
     const still = (over, witness) => panel("_panel_capture", viewer(over, witness));
@@ -49,6 +49,7 @@ _JS = _DOM + """
       unlit: still({}, null),
       nest: still({ scene: { nested: true } }, null),
       movedSun: still({ sunElevation: 10 }, lit),
+      unlitBasic: still({ ui: { allows: () => false } }, null),
       chosen: still({ captureRenderer: "witness" }, null),
       rendering: still({ beholdRun: { status: "running" } }, null),
       terminal: { glimpse: terminal(false).said, witness: terminal(true).said },
@@ -73,6 +74,9 @@ def test_the_still_panel_says_why_witness_is_greyed(out):
         (said,) = out[name]["said"]
         assert said.startswith("No witness still: "), name
         assert said.endswith(".") and not said.endswith(".."), said
+    # The menu's row is named in a mode that has it.
+    assert "Lighting model in the menu" in out["unlit"]["said"][0]
+    assert "menu" not in out["unlitBasic"]["said"][0]
     assert "nest" in out["nest"]["said"][0]
     assert "elevation 10.0°" in out["movedSun"]["said"][0]
     # Save says it where witness is the choice, and behold's run greys all.

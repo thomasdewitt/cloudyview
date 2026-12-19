@@ -34,7 +34,11 @@ export const capturing = {
     const why = this.witnessUnavailable;
     if (why) return why.replace(/\.$/, "");   // as the rest: a clause
     const w = this.renderer.witness;
-    if (!w) return "witness holds no lighting for this case yet: G loads or computes one";
+    if (!w) {
+      return "witness holds no lighting for this case yet" +
+             (this.ui.allows("lightingModel")
+               ? ": Lighting model in the menu loads or computes one" : "");
+    }
     const tiled = (on) => (on ? "tiled" : "untiled");
     if (w.periodic !== this.renderer.periodic) {
       return `witness's lighting is for the field ${tiled(w.periodic)}, and it ` +

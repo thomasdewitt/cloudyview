@@ -1,13 +1,14 @@
 """The pause menu's "Lighting model" row: glimpse or witness, in research
-mode only, and G's switch under another name (viewer/witnessing.js
-toggleRenderer), so a refusal, a missing lighting and a switch all go as they
-do for the key. And G itself, which the first-flight tutorial refuses like
-every other key that would take the reader somewhere else.
+mode only, and the one switch between them (viewer/witnessing.js
+toggleRenderer). And the keys, none of which switches, and all of which the
+first-flight tutorial refuses, since they would take the reader elsewhere.
 
 Asked for by Thomas on 2026-12-18: 'a clear "lighting model" toggle directly
-in the main esc menu (research mode only)'."""
+in the main esc menu (research mode only)', and then "I think i dont want
+G."."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -58,7 +59,7 @@ _JS = _DOM + """
     };
     const out = { rows: {}, modes: {}, refused: {} };
     for (const [name, c] of Object.entries(cases)) {
-      // What the row does, and what G does, each on a viewer of its own.
+      // What the row does, on a viewer of its own each time.
       const run = async (act) => {
         const said = [], did = [];
         const viewer = Object.assign(
@@ -95,7 +96,6 @@ _JS = _DOM + """
         (b) => b.textContent === v.renderer.rendererKind);
       out.rows[name] = {
         picked: await run((v, b) => other(v, b).click()),
-        key: await run((v) => v.toggleRenderer()),
         current: await run((v, b) => same(v, b).click()),
       };
     }
@@ -178,12 +178,11 @@ def test_the_row_offers_the_two_and_shows_the_one_drawing(got):
         assert drawn["note"]
 
 
-def test_picking_the_other_is_a_press_of_g(got):
-    for name, case in got["rows"].items():
-        assert case["picked"]["said"] == case["key"]["said"], name
-        assert case["picked"]["did"] == case["key"]["did"], name
-    assert got["rows"]["lit"]["picked"]["did"] == ["witness"]
-    assert got["rows"]["flyingWitness"]["picked"]["did"] == ["glimpse"]
+def test_picking_the_other_switches_and_says_so(got):
+    lit, flying = (got["rows"][k]["picked"] for k in ("lit", "flyingWitness"))
+    assert lit["did"] == ["witness"]
+    assert lit["said"] == ["witness, lit by the sun at azimuth 65°, elevation 45.5°."]
+    assert flying["did"] == ["glimpse"] and flying["said"] == ["glimpse draws."]
     assert got["rows"]["unlit"]["picked"]["did"] == ["sun screen"]
     for name in ("old", "nest", "city"):
         assert got["rows"][name]["picked"]["did"] == []
@@ -220,5 +219,14 @@ def test_the_sun_screen_names_only_a_lighting_there_is(got):
 
 
 def test_the_tutorial_refuses_every_key_the_flight_answers(got):
-    assert {"g", "i", "k", "p", "F12"} <= set(got["refused"])
+    assert {"i", "k", "p", "F12"} <= set(got["refused"])
     assert all(n == 1 for n in got["refused"].values()), got["refused"]
+
+
+def test_no_key_switches_and_nothing_says_one_does(got):
+    assert "g" not in got["refused"], "the flight answers G again"
+    named = [f"{path.relative_to(SOAR)}: {line.strip()}"
+             for path in sorted([*SOAR.glob("*.js"), *SOAR.glob("viewer/*.js"),
+                                 *SOAR.glob("*.html")])
+             for line in path.read_text().splitlines() if re.search(r"\bG\b", line)]
+    assert named == []

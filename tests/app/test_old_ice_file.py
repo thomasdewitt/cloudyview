@@ -65,7 +65,7 @@ _JS = """
       out[name] = {
         has: scene.hasIce, available: scene.iceAvailable, note: scene.iceNote,
         witness: witnessProblem(scene), behold: viewer.beholdProblem([320, 180]),
-        onI, onG: said, read, errors, on: viewer.iceModeOn,
+        onI, picked: said, read, errors, on: viewer.iceModeOn,
         kind: viewer.renderer.rendererKind,
       };
     }
@@ -98,12 +98,13 @@ def test_an_old_ice_file_is_said_plainly_and_nothing_is_read(said):
 def test_witness_and_behold_refuse_it_before_any_work(said):
     old = said["old"]
     assert old["has"] is True and old["available"] is False
-    # G says it at once: no sun to choose for a lighting that cannot be made.
-    assert old["onG"] == [f"Not switched to witness: {old['witness']}"]
+    # The menu's row says it at once: no sun to choose for a lighting that
+    # cannot be made.
+    assert old["picked"] == [f"Not switched to witness: {old['witness']}"]
     assert old["kind"] == "glimpse"
     # A fact about the demo, not something that went wrong in the page.
     assert old["errors"] == []
-    assert said["oldLit"]["onG"] == old["onG"], "before its lighting is looked at"
+    assert said["oldLit"]["picked"] == old["picked"], "before its lighting is looked at"
 
 
 def test_the_loader_still_refuses_the_file_itself(said):
@@ -116,7 +117,7 @@ def test_other_ice_is_read_as_before(said, name):
     assert got["has"] and got["available"] and got["note"] is None
     assert got["witness"] is None and got["behold"] is None
     assert got["read"] == [name]
-    assert got["onG"] == ["the sun screen opened"]
+    assert got["picked"] == ["the sun screen opened"]
 
 
 def test_a_field_without_ice_keeps_its_own_words(said):

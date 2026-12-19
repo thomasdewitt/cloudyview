@@ -725,10 +725,10 @@ export class UI {
   }
 
   /**
-   * glimpse or witness, as a choice of two. Picking the one that is not
-   * drawing is a press of G and nothing besides (viewer/witnessing.js
-   * toggleRenderer): the same refusals, the same words, the same sun screen
-   * where the case has no lighting. The row shows what is drawing, so a
+   * glimpse or witness, as a choice of two, and the one switch there is:
+   * picking the one that is not drawing is viewer/witnessing.js
+   * toggleRenderer, with its refusals, its words, and its sun screen where
+   * the case has no lighting. The row shows what is drawing, so a
    * press that is still loading has not moved it; the menu is built again
    * when the picture changes hands (_showRenderer).
    */
@@ -1258,9 +1258,6 @@ export class UI {
         : `minimap — ${app._minimapProblem ?? "not available for this field"}`],
       ["R", "record a flight track — R again to stop"],
       ["P", "capture a still"],
-      ["G", app.witnessUnavailable
-        ? `glimpse; witness — ${app.witnessUnavailable}`
-        : `glimpse or witness (now: ${app.renderer.rendererKind})`],
       ...(this.allows("quality") && !app.renderer.witnessActive
         ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
         : []),

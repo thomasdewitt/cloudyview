@@ -288,8 +288,8 @@ export const load = {
       this.ui.say("Flying glimpse: witness cannot draw this case. " +
                   this.witnessUnavailable, 10);
     } else if (asked && !this.sceneLightings.length) {
-      // Nothing is computed unasked: G opens the sun screen.
-      this.ui.say(`Flying glimpse: ${NO_LIGHTING}`, 10);
+      // Nothing is computed unasked.
+      this.ui.say(`Flying glimpse: ${NO_LIGHTING}${this.whereLightingIsComputed}`, 10);
     } else if (asked) {
       try {
         await this.setRenderer("witness", progress);

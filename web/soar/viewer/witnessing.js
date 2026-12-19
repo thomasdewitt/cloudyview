@@ -38,8 +38,7 @@ export function wantedWitnessFloor(search = location.search) {
 
 /** What is said where witness is asked for and the case has no lighting. */
 export const NO_LIGHTING =
-  "this case has no ready-made lighting for witness. G chooses a sun for it " +
-  "and computes its photon density.";
+  "this case has no ready-made lighting for witness.";
 
 export const witnessing = {
   /** The lightings this scene's demo names: [] for a file, or a demo
@@ -234,15 +233,22 @@ export const witnessing = {
     else this._showRenderer(kind);
   },
 
+  /** Where a lighting is computed, as a sentence to follow one that says
+   *  there is none; "" in a mode whose menu has no such row. */
+  get whereLightingIsComputed() {
+    return this.ui.allows("lightingModel")
+      ? " Lighting model in the menu computes one." : "";
+  },
+
   /** Whether witness has no lighting for the field as it tiles now, held
-   *  or ready-made: G then opens the sun screen. */
+   *  or ready-made: picking it then opens the sun screen. */
   get witnessNeedsLighting() {
     const held = this.renderer.witness;
     if (held) return held.periodic !== this.renderer.periodic;
     return !this.sceneLightings.length || !this.readyMadeFitsTiling;
   },
 
-  /** G, and the pause menu's "Lighting model" (ui.js _lightingModelRow):
+  /** The pause menu's "Lighting model" (ui.js _lightingModelRow):
    *  glimpse <-> witness, said on screen either way. Where there is no
    *  lighting for the field as it tiles, it opens the sun screen, which
    *  computes one. */
@@ -266,8 +272,8 @@ export const witnessing = {
         ? "\n\nIce detection is off: glimpse draws it." : "";
       this.ui.say(to === "witness"
         ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°. G for glimpse.${off}`
-        : "glimpse. G for witness.", to === "witness" && off ? 8 : 5);
+          `${w.sunElevation}°.${off}`
+        : "glimpse draws.", to === "witness" && off ? 8 : 5);
     }, (err) => {
       console.error(err);
       this.ui.say(`Not switched to ${to}: ${err.message}`, 8);

@@ -6,8 +6,8 @@
 //
 // A lighting is for the field as it tiles, so the other tiling is another
 // lighting too: the tiling switch under witness opens this screen with the
-// field tiled the other way (settings.js togglePeriodic), and G does where
-// the lighting there is is for the other tiling.
+// field tiled the other way (settings.js togglePeriodic), and the menu's
+// "Lighting model" does where the lighting there is is for the other tiling.
 //
 // The screen is two menu panels (ui.js): witnessSun, where the sun and the
 // air's dry haze are chosen, and witnessComputing, the progress with its
