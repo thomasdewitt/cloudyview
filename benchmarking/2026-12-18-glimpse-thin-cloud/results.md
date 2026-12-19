@@ -3,7 +3,7 @@
 Thin clouds looked too opaque in glimpse. Two things could do that: too
 little of what is behind comes through, or the cloud itself is too bright.
 Both are off. The brightness was off by far more and is fixed here. The
-see-through is geometry, so it is only measured, with a proposal at the end.
+see-through may be geometry, so it is only measured, and tried in scratch at the end.
 
 | | before | after |
 |---|---|---|
@@ -140,33 +140,77 @@ detail than glimpse shows, only a blurred glow of the background.
 That light is 3 to 5 % of a droplet pixel and 4 to 11 % of an ice pixel at
 depth 0.1 to 1.7.
 
-### Proposal, not built: the view ray's extinction
+### Tried in scratch, not built: the view ray's extinction
 
-This touches "geometry is exact", so it is Thomas's decision. The change
-would be to composite what is *behind* the cloud with exp(-0.5 depth) for ice
-in place of exp(-depth), leaving droplets alone. A reduced extinction for
-droplets would draw a crisp horizon where the tracer has a smear.
+Whether glimpse may do this is Thomas's decision ("geometry is exact"; asked
+on 2026-12-18, not answered when this was written). `see_through.py` edits
+the march in memory: thin ice shows what is behind it as if half of its
+extinction were not there, which is the share of ice's scattering that turns
+light by so little that it still counts as straight on. Droplets are left
+alone: their peak is wide, and a crisp show-through draws an edge where the
+tracer has a smear (tried at 0.42 on congestus: worse from above, a little
+better looking up).
 
-- **Edges.** Ice edges would look softer and smaller: half of the background
-  comes through at depth 1.4 instead of 0.7. No outline moves where the cloud
-  starts; it only fades in later.
-- **Occlusion.** Ice would hide less. At the depth where the march stops now,
-  4.5 % of the background would still show instead of 0.2 %, so the march
-  would have to go twice as deep in ice, which costs time. Cloud behind ice
-  must get the same treatment as sea and sky, or ice would hide a cloud and
-  show the sea.
-- **The sun's disc** must keep the full extinction: the spike already draws
-  the light turned by the peak, and it would count twice.
-- **The gain** is at most about a tenth of a pixel's light.
+Three forms, all with the opaque end in view:
 
-My recommendation is not to build it now: the brightness was nearly all of
-"too opaque".
+- **backdrop**: the whole ray is one stretch, and only sea and sky count as
+  behind it.
+- **all**: each stretch of cloud by itself, so cloud behind cloud counts too.
+- **scaled**: every step of the view ray has half the ice extinction, with no
+  stretches and no handover to the opaque end.
+
+Luminance over the tracer's (rms of the log ratio), by the ray's depth. Both
+TWP-ICE views look down through thin anvil ice at lower cloud and sea:
+
+| view, depth | now | backdrop | all | scaled |
+|---|---|---|---|---|
+| twpice -50a0, 0.35-1 | 0.77 (0.26) | 0.96 (0.08) | 0.97 (0.09) | 0.89 (0.14) |
+| 1-1.7 | 0.69 | 0.86 | 0.91 | 0.80 |
+| 1.7-3 | 0.61 | 0.71 | 0.78 | 0.70 |
+| twpice -75a90, 0.35-1 | 0.83 | 0.94 | 1.02 | 0.82 |
+| 1-1.7 | 0.76 | 0.85 | 0.96 | 0.77 |
+| 1.7-3 | 0.67 | 0.72 | 0.83 | 0.68 |
+| stratified -30a0, 0.35-1 | 0.66 | 0.81 | 0.81 | 0.72 |
+| 1-1.7 | 0.56 | 0.73 | 0.74 | 0.64 |
+| stratified -50a180, 0.35-1 | 0.89 | 1.02 | 1.06 | 0.86 |
+
+**The gain is larger than this page first said.** It said at most about a
+tenth of a pixel's light, reckoned for ice over sea and sky. With bright
+lower cloud behind thin ice it is up to a quarter of the pixel, and most of
+the darkness glimpse has left there goes away with it.
+
+**Each form costs something in the picture:**
+
+- **backdrop** draws dark rims around lower cloud seen through ice: the
+  show-through stops where what is behind turns from sea to thick cloud. Rays
+  that reach the march's cutoff do not move.
+- **all** draws jagged seams, because one nearly empty step decides where a
+  stretch ends. Over TWP-ICE most rays at the cutoff move, by 21 to 25 % in
+  the median, so it breaks "the thick end is unchanged".
+- **scaled** has neither seams nor rims. But it moves every ray at the cutoff
+  (4 to 17 % in the median), softens the detail in stratified's ice, and
+  gains the least.
+- Ice against the open sky (twpice 20a180) is already 1.10 to 1.23 of the
+  tracer's, and every form makes it brighter still.
+
+The outline does not move in any of them: where cloud starts is the same, and
+what changes is how much is seen through it. The sun's disc keeps the full
+extinction, or the light that the spike draws would count twice.
+
+A built version would also need each host to give glimpse the ice's share,
+which Python's does not do today (binding 8 is a dummy there).
+
+**Not ready to build as it stands.** The see-through does matter, for thin ice
+over bright cloud. Only `scaled` is free of artifacts, and it would need its
+light tuned again to keep the thick end where it is.
 
 ## Files
 
 - `thin_cloud.py` renders a demo's views into npz files.
 - `thin_change.py` adds glimpse before and after, does the exact comparison,
   and draws contact sheets. The shader before is that of 62cf8fb.
+- `see_through.py` is the trial of the view ray's extinction. It edits the
+  module in memory.
 - `thin_tables.py` prints the tables: `--own before` or `--own after`, with
   `--scale 4`.
 
