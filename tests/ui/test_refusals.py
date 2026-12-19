@@ -60,8 +60,7 @@ def test_a_file_that_is_not_netcdf(tab, tmp_path):
 
 def test_a_demo_whose_file_is_gone_then_one_that_is_there(tab, demos):
     """After a failed load the next one starts from nothing."""
-    name = demos.meta[demos.small]["volume"]
-    name = name if isinstance(name, str) else name["file"]
+    name = demos.field_file(demos.small)
     tab.page.route(f"**/{demos.small}/{name}*", lambda route: route.fulfill(status=404))
     tab.visit("research", f"?demo={demos.small}")
     assert "Could not open this field." in failure(tab)
@@ -93,7 +92,8 @@ def test_witness_asked_for_on_a_case_with_no_light(tab, demos):
 
 def test_witness_asked_for_on_a_case_it_cannot_draw(tab, demos):
     meta = demos.meta[demos.icy]
-    older = {k: v for k, v in meta["ice"].items() if k != "voxels_per_value"}
+    older = {k: v for k, v in meta["ice"].items()      # as scene.js tells one
+             if k not in ("shape_xyz", "voxels_per_value")}
     tab.described(demos.icy, {**meta, "ice": older})
     tab.fly(demos.icy, "research", "&renderer=witness")
     why = "witness needs this demo's ice file, which is in an older format."

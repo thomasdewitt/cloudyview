@@ -83,6 +83,11 @@ class Demos:
     icy = property(lambda s: s.smallest("ice", lambda m: m.get("ice")))
     iceless = property(lambda s: s.smallest("no ice", lambda m: not m.get("ice")))
 
+    def field_file(self, i):
+        """The file demo `i`'s field is in: whole, or its bricks."""
+        volume = self.meta[i]["volume"]
+        return volume["bricks"]["file"] if "bricks" in volume else volume["file"]
+
     def lacks(self):
         """What visitors of each demo go without, by its meta.json."""
         found = {}
