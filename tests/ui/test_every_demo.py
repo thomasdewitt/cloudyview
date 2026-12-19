@@ -1,0 +1,27 @@
+"""Every demo of the set opens in both modes, flies and has its menu, and the
+page throws and logs nothing on the way."""
+
+import pytest
+
+from tests.ui.conftest import ice_is_read
+from tests.ui.soar import ROWS
+
+
+@pytest.mark.parametrize("mode", ["basic", "research"])
+def test_it_opens_and_flies(tab, demos, each_demo, mode):
+    tab.fly(each_demo, mode)
+    frame, start = tab.js("soar.frameIndex"), tab.at
+    tab.hold("w", 0.5)
+    tab.until(f"soar.frameIndex > {frame}", "another frame")
+    assert tab.at != start
+
+    meta = demos.meta[each_demo]
+    assert tab.menu().rows() == ROWS[mode]
+    assert "This panel failed to build" not in tab.words()
+    if mode == "research":
+        assert tab.row("ice").is_enabled() == ice_is_read(meta)
+        what = ("older format" if meta.get("ice") and not ice_is_read(meta) else
+                "witness computes it first" if meta.get("lights") else
+                "has no light for this field yet")
+        assert what in tab.row("lightingModel").inner_text()
+    assert tab.resume().drawn_by == "glimpse"
