@@ -442,16 +442,32 @@ fn pt_brick_face_z(k: i32) -> f32 {
     return level_height(f32(k) * f32(pp.brick_voxels) - 0.5);
 }
 
+// x mod n for an integer that may be negative, floored: the integer
+// remainder of a negative number is not the same on every backend. Nor is
+// a float's quotient: a driver may divide by multiplying with 1 / m, and
+// for a whole multiple of n the quotient then falls just short of a whole
+// number and the result is n, not 0; so a result a period off is put back
+// (bricks.wgsl's br_wrap_index). Exact for |x| under some 2^23.
+fn pt_wrap_index(x: i32, n: i32) -> i32 {
+    let f = f32(x);
+    let m = f32(n);
+    var r = i32(f - m * floor(f / m));
+    if (r >= n) {
+        r = r - n;
+    }
+    if (r < 0) {
+        r = r + n;
+    }
+    return r;
+}
+
 // A brick's place in the stored grid, as the brick textures take it
 // (z, y, x): its own, or tiled, wrapped along x and y.
 fn pt_stored(cell: vec3<i32>) -> vec3<i32> {
     if (PERIODIC_DOMAIN) {
-        // Floored, in floats (exact at these sizes): the integer remainder
-        // of a negative place is not the same on every backend.
-        let n = vec2<f32>(pp.brick_dims.xy);
-        let c = vec2<f32>(cell.xy);
-        let w = vec2<i32>(c - n * floor(c / n));
-        return vec3<i32>(cell.z, w.y, w.x);
+        let n = vec2<i32>(pp.brick_dims.xy);
+        return vec3<i32>(cell.z, pt_wrap_index(cell.y, n.y),
+                         pt_wrap_index(cell.x, n.x));
     }
     return vec3<i32>(cell.z, cell.y, cell.x);
 }

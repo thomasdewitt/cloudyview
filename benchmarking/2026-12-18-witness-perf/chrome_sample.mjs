@@ -197,6 +197,12 @@ try {
             for (const t of targets) t.destroy();
             row(pass, median(ms));
           }
+          // A device the driver has taken (a job over its 2 s is enough)
+          // answers every call as if it had worked: its times are fiction.
+          const lost = await Promise.race([
+            d.lost.then((info) => info.reason + ": " + info.message),
+            new Promise((ok) => setTimeout(() => ok(null), 100))]);
+          if (lost !== null) throw new Error("the device is lost (" + lost + ")");
           return rows;
         } finally {
           s._capturing = false;
