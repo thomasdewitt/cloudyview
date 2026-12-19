@@ -26,8 +26,9 @@ channels, `beam.py`):
 | 5 | 1.1 or less | | |
 
 **2. The exposure stops at 4.** This is the larger part of what is seen. By
-day witness's pictures want exposures of 10 to 110 to put their highlights in
-place, and get 4. At 0.5 deg they want 1500 to 3400 in flat air and 380 to 1040
+day, without the sun in view, witness's pictures want 9 to 110 to put their
+brightest 1 % at display white, and get 4, which shows them as bright as
+glimpse's (`../2026-12-18-witness-exposure`). At 0.5 deg they want 1500 to 3400 in flat air and 380 to 1040
 in round air (the tracer's, which have no false sun), and still get 4. A real
 dusk is that dark too; an eye or a camera opens up.
 
