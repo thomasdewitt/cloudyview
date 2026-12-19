@@ -213,12 +213,12 @@ struct LmParams {
     // per channel (lightmarch.sea_down: the profile's at its lowest level,
     // less what the surface reflects), which lm_meet_sea lights the water's
     // body with. The ray on from the sea's step (m; lm.step's for the
-    // camera's), as lm_step_at takes it.
+    // camera's), as lm_step_near takes it.
     sea_down: vec3<f32>,
     on_step: f32,
     // The tangent of the angle a step through the box is at least as long
     // as, seen from the camera: at a distance t along the light's way to
-    // the camera a step is no shorter than t times this (lm_step_at), as
+    // the camera a step is no shorter than t times this (lm_ray), as
     // glimpse's is (march.wgsl, u.view_lod_tan). 0: lm.step and lm.on_step
     // at every distance.
     lod_tan: f32,
@@ -380,22 +380,62 @@ fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
     return lm_tau_to(p, d, MC_FAR);
 }
 
-// The march's step at p: lm.step for a camera ray, lm.on_step for the ray
-// on from the sea; on uneven levels a multiple of the horizontal voxel,
-// shortened where the levels are closer together than that, continuously
-// in height (volume.wgsl level_steps, whose ratio to the uniform block's
-// step it takes). And no shorter than lm.lod_tan times `far`, how far p is
-// from the camera along the light's way to it: a far step is long. Every
-// step still reads the field where it stands, so a far cloud is where the
-// field has it, sampled more sparsely along the ray: noisier from ray to
-// ray, and a stretch of cloud shorter than a step is met by its share of
-// the rays, not by all of them.
-fn lm_step_at(p: vec3<f32>, camera: bool, far: f32) -> f32 {
+// The march's step at p, seen from near by: lm.step for a camera ray,
+// lm.on_step for the ray on from the sea; on uneven levels a multiple of
+// the horizontal voxel, shortened where the levels are closer together than
+// that, continuously in height (volume.wgsl level_steps, whose ratio to the
+// uniform block's step it takes). The march's step is this and no shorter
+// than lm.lod_tan times how far its start is from the camera along the
+// light's way to it: a far step is long. Every step still reads the field
+// where it stands, so a far cloud is where the field has it, sampled more
+// sparsely along the ray: noisier from ray to ray, and a stretch of cloud
+// shorter than a step is met by its share of the rays, not by all of them.
+fn lm_step_near(p: vec3<f32>, camera: bool) -> f32 {
     var step = select(lm.on_step, lm.step, camera);
     if (UNEVEN_LEVELS) {
         step = step * level_steps_at(p).x / u.dt_view;
     }
-    return max(step, far * lm.lod_tan);
+    return step;
+}
+
+// Where a hop over empty cells ends, with lm.lod_tan: the start of the
+// first step whose sample is past them, counted along the steps a march
+// without the hop takes from `a` (at `far` from the camera, its step
+// without lm.lod_tan `near`): each max(near, lm.lod_tan times its start's
+// distance), sampled `jitter` of the way along; `run` is the empty cells'
+// length from the sample of the step at `a`. So where the steps fall along
+// a ray does not depend on the jitter, which is what leaves the optical
+// depth a ray counts unbiased: a hop of whole steps of the length at its
+// start would put the steps beyond it elsewhere for one jitter than for
+// another, and count a thin cloud after a long clear stretch some percent
+// too deep (benchmarking/2026-12-18-witness-perf). `near` is held over the
+// hop, as the hop without lm.lod_tan holds its step.
+fn lm_hop_end(a: f32, far: f32, near: f32, jitter: f32, run: f32) -> f32 {
+    let tan_lod = lm.lod_tan;
+    // The end of the empty cells, as a distance from the camera.
+    let past = far + jitter * max(near, far * tan_lod) + run;
+    var f = far;
+    var least = 1.0;
+    if (f * tan_lod < near) {
+        // Steps of `near` up to the distance where the angle's is longer.
+        let n = max(1.0, ceil(run / near));
+        let m = max(1.0, ceil((near / tan_lod - f) / near));
+        if (n <= m) {
+            return a + n * near;
+        }
+        f = f + m * near;
+        least = 0.0;
+    }
+    // From here each step starts 1 + tan_lod times as far out as the last,
+    // and its sample is 1 + jitter tan_lod times its start. Short of a
+    // whole number by rounding, the hop ends a step early and the march
+    // hops once more.
+    // @domain: tan_lod > 0 (the march calls this only with lm.lod_tan > 0)
+    let grow = log(1.0 + tan_lod);
+    // @domain: past > 0 (run > 0) and f >= near / tan_lod > 0
+    let ahead = log(past / (f * (1.0 + jitter * tan_lod)));
+    let steps = max(least, ceil(ahead / grow - 1e-3));
+    return a + (f * exp(steps * grow) - far);
 }
 
 // The march's step at p along d, toward the sun: as many voxels (lm.step
@@ -403,10 +443,10 @@ fn lm_step_at(p: vec3<f32>, camera: bool, far: f32) -> f32 {
 // shortest stretch of d between two faces of a voxel, each side over d's
 // component across it, the vertical one on uneven levels the levels'
 // spacing at p. Where d crosses the thin side slowly, the steps are longer
-// than lm_step_at's: twice on DYCOMS's 5 x 5 x 2.5 m voxels for a sun 30
+// than lm_step_near's: twice on DYCOMS's 5 x 5 x 2.5 m voxels for a sun 30
 // degrees up. On the four demos no cloud pixel moves by more than 0.3 %.
-// The view ray keeps lm_step_at: there what occludes what is exact, and
-// this step moves its optical depth by more than lm_step_at's own error.
+// The view ray keeps lm_step_near: there what occludes what is exact, and
+// this step moves its optical depth by more than lm_step_near's own error.
 fn lm_step_along(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let voxel = (u.bmax - u.bmin) / u.field_dims;
     var side = min(min(voxel.x, voxel.y), voxel.z);
@@ -1018,17 +1058,20 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
         let forward_liquid = lm.liquid_albedo * lm.liquid_g;
         let forward_ice = lm.ice_albedo * lm.ice_g;
-        // Step [a, a + dt] is sampled at a + jitter dt; dt is lm_step_at a,
-        // so where the step changes along the ray (uneven levels, and with
+        // Step [a, a + dt] is sampled at a + jitter dt; dt is the step at a
+        // (lm_step_near, and lm.lod_tan times a's distance if longer), so
+        // where the step changes along the ray (uneven levels, and with
         // lm.lod_tan the distance) the steps tile the ray with the sample's
-        // place in each the same.
+        // place in each the same, and with lm.lod_tan a hop over empty
+        // cells ends on that tiling too (lm_hop_end).
         var a = t0;
         for (var n = 0u; going && n <= LM_VIEW_STEPS; n = n + 1u) {
             if (n == LM_VIEW_STEPS) {
                 atomicAdd(&lm_capped[2], 1u);
                 break;
             }
-            let dt = lm_step_at(origin + dir * a, camera, before + a);
+            let near = lm_step_near(origin + dir * a, camera);
+            let dt = max(near, (before + a) * lm.lod_tan);
             // Where a float32 t is so coarse that a step would not move it
             // (some 2^24 steps out), the march through the box ends: only a
             // ray just off level in a tiled field gets that far (dycoms's
@@ -1045,7 +1088,10 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             let run = lm_empty_run(p, dir);
             if (run > 0.0) {
                 // Past the empty cells, to the first step beyond them.
-                let b = a + dt * max(1.0, ceil(run / dt));
+                var b = a + dt * max(1.0, ceil(run / dt));
+                if (lm.lod_tan > 0.0) {
+                    b = lm_hop_end(a, before + a, near, jitter, run);
+                }
                 t_done = min(b, t1);
                 if (air) {
                     going = lm_air_segment(origin, dir, a, t_done, jitter,

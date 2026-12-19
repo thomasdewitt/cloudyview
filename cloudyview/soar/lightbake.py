@@ -369,7 +369,7 @@ class FieldOnDevice:
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))
         # What the march's steps are counted in: the smallest voxel side, on
-        # uneven levels the horizontal one (lightmarch.wgsl lm_step_at
+        # uneven levels the horizontal one (lightmarch.wgsl lm_step_near
         # shortens the steps where the levels are closer than that).
         self.step_voxel = min(self.voxel[:2] if self.uneven else self.voxel)
 
