@@ -54,7 +54,7 @@ card, the Python host, each submit waited for by itself (`submit_times.py`):
 | the up table | 2 | 0.02 s | one |
 | the field's uploads | 23 | 0.15 s | |
 | a frame through the compute entry (`LightMarcher.render`, both hosts) | | | tiles, from the last tile's time, to the budget; the first tile is 8 rows of the picture's width, unmeasured |
-| a frame on the screen in the browser (`WitnessScreen.encode`) | 1 | the whole frame: Low on DYCOMS is 1.3 to 1.55 s in Chrome | not cut yet |
+| a frame on the screen in the browser (`WitnessScreen.encode`) | 1 | the whole frame: Low on DYCOMS is 1.3 to 1.55 s in Chrome | bands of pairs of rows spread over the picture, to 0.25 s from the frames before ("The frame in bands", below); before c2c9885, one job |
 | the photon bake (`lightbake.py: bake`), DYCOMS and stratified at 10 million photons and 65536 lanes | 693, 852 | 0.30 s, 0.49 s (medians 0.13 s, 0.16 s) | whole dispatches to 0.25 s, at least one; one dispatch steps every lane 32 events, so its time is the lanes' and nothing cuts it. At the default 2^20 lanes one dispatch is 16 times these medians, over 2 s: DYCOMS, stratified, congestus and `test_an_open_box_of_clear_air_is_the_tiled_column` all lose the device there. The browser's bake sizes a submit the same way (lightbake.js: `budgetS`, at least one dispatch, the lanes capped only by what a buffer may hold). Not cut yet |
 
 Not timed yet: glimpse's light cache, the ice share's fill, the even pass,
@@ -685,11 +685,10 @@ Both are an offline render's and refused otherwise.
 
 Not done, not checked:
 
-- The Radeon, which this is for: a frame over 2 s there, the search's time,
-  what a band costs a card bound by its throughput, and spread against
-  strips there. Kestrel had the card.
 - The exposure meter's pass is still one job, of 64 x 36 pixels at the
-  tier's march. Glimpse's frame is not in bands.
+  tier's march: some 14 ms on the Radeon at High's march, by the 6
+  microseconds a pixel above, not timed by itself. Glimpse's frame is not
+  in bands.
 - A view many times dearer than any drawn with the same settings, reached
   in one step (not by turning), on a card whose whole frame is over 2 s: the
   bands are sized from the frames before.
@@ -700,6 +699,101 @@ Not done, not checked:
   fails with and without this change: the sea picture from a light read
   from a file is 2.9e-6 of the largest value off Python's in 0.19 % of
   pixels, where the test allows 1e-6. The other 17 pass.
+- tests/ui on the draft's demo set with the bands (c2c9885, the 5080):
+  121 passed in 330 s, where Marigold's run before them took 326 s.
+
+### On the Radeon
+
+`band_flight.mjs` draws frames as the live loop does (`drawFrame`, nothing
+waited for inside a frame), into a target of 1920 x 1080 at the tier's
+render scale, the queue waited for between frames. DYCOMS, headless Chrome
+on the Radeon.
+
+| tier | picture | before: one job | now | submits a frame |
+|---|---|---|---|---|
+| Minimal | 384 x 216 | 353 ms (349 to 397) | 375 ms (354 to 450) | 2 or 3 |
+| Low | 672 x 378 | 1409 ms (1364 to 1604) | 1440 ms (1414 to 1519) | 6 or 7 |
+| Medium | 1152 x 648 | **ended by the driver at 2.0 s, both frames** | 3.5 and 3.7 s | 20 |
+| High | 1920 x 1080 | | 8.5 and 8.9 s | 54 |
+| a still, 640 x 360, 2 samples of Max's march | | | 7.7 s | 32 in all |
+
+Minimal and Low: the median of 12 frames, two runs of each in turn, "one
+job" being the same code with a budget no frame reaches. Medium before is
+the renderer at 8edbacd: each frame "took" 2.035 and 2.047 s, the kernel
+logged a `ring gfx_0.0.0 timeout` for each, the device was not lost that
+time, and the page had a picture from a job that was ended, with no error.
+With bands no job was ended at any tier (the kernel's log), and the still's
+mean is 128 of 255, not black.
+
+So bands cost this card 2 to 6 % at the tiers it can fly, inside its drift
+of 8 to 15 %, though of one sign.
+
+Spread against strips, each band fenced (`chrome_sample.mjs --passes
+bands`), the dearest band over the mean band:
+
+| | bands | spread | strips |
+|---|---|---|---|
+| Minimal, opening | 6 | 1.11 | 3.02 |
+| Minimal, down30 | 6 | 1.37 | 3.46 |
+| Low, opening | 7 | 1.23 | 3.81 |
+| Low, opening | 19 | 1.81 | 4.51 |
+| Low, down30 | 7 | 1.38 | 4.02 |
+| Low, down30 | 19 | 1.74 | 6.84 |
+
+Low's opening view in 7 strips of 196 ms on average has one of 746 ms. A
+strip sized to a quarter second from the picture's mean can be 1.7 s. All
+the bands submitted at once take what the picture takes whole, spread or
+strips (Minimal 357 to 364 against 346 ms; Low 1394 to 1442 against 1565,
+1049 to 1066 against 1074): on this card a band's own cost is not seen.
+
+`test_the_bands_of_a_picture_are_the_picture` passes in this Chrome too.
+
+One thing the flight showed about the cost that is kept: it is a pixel's,
+and a pixel of a small picture is dearer (a frame has a cost of its own).
+The app's own window in that run was 320 x 180, 64 x 36 at Minimal, and
+its 6.9 microseconds a pixel was carried to 384 x 216, where a pixel is
+4.3: three submits where two would do. The error is on the side of more
+bands, and goes by 2 % a march.
+
+## The grid's fill asked for all the rest in one slab (6b4fdb9)
+
+The first Medium flight on the Radeon lost the device before a frame was
+drawn, in the fill of the grid of the depth toward the sun, which Medium
+takes at full resolution (DYCOMS: 640 planes of 640 x 140; Minimal and Low
+have it at half).
+
+`tauSlabPlanes` sizes a slab of the page's fill to 12 ms of its own time,
+and where a plan of 8 s for the whole is given, to no fewer planes than
+keep it. Where no slabs can keep it, it asked for all the rest in one. On
+this card a plane is 23 ms in Chrome, 14.7 s for the grid. Each job's time
+on the card (`onSubmittedWorkDone` after every submit), ms:
+
+    before  60, 2005, 23, 2025, 24, 2024, then 25 of 21 to 27, 2, 119
+    now     59, 89, then 73 of 189 to 282, 2, 160
+
+Before: one plane, then 204 planes (what the slab's buffer holds), ended by
+the driver at 2 s; the 2 s read as that slab's cost made the next slab one
+plane, whose 23 ms made the one after 204 again. Three jobs ended, three
+kernel timeouts, 612 of the 640 planes never written, no error, and the
+page drew with that grid. The run before it lost the device at the same
+place. It has been so since 80f460c (the 17th) for any step up to a tier
+with the full grid on a card that cannot fill it in 8 s.
+
+Now a slab is at most a quarter second of its own time and at most four
+times the slab before, whatever the plan: 75 slabs, the longest 0.28 s,
+17.7 s, none ended. The fill on such a card runs past
+`GRID_FILL_DEADLINE_S`, which nothing reads (Kestrel checked loop.js: it
+asks only whether a fill is under way).
+
+- The Python host's fill has no plan and was never wrong this way (its
+  slabs go from the last one's time to 0.25 s). It has no limit on a
+  slab's growth either: one cheap plane first, and the next slab is as
+  many planes as a quarter second of those. Not changed, not seen to fail
+  (congestus on this card: longest 0.375 s).
+- For the read-back of what a picture rests on: a mark written by the
+  fill's last slab would not have caught this. The slabs that were ended
+  were in the middle, and the last 25 were written.
+- The even term after the fill is one job: 0.12 to 0.16 s here.
 
 ## The sea's dark pixels in a single frame
 
