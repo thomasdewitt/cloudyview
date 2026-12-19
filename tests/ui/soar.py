@@ -85,6 +85,16 @@ class Soar:
         self.settled()
 
     def settled(self):
+        """Wait until the app has finished what a load, or a change of renderer
+        or sun, starts by itself: the speed probe has given its last word (a
+        low first one is looked at again a second later, and `_probe` is null
+        in between), glimpse's sun shadows are stored, and no pipeline is
+        compiling.
+
+        Not waited for: what that last word starts in its turn. Where the page
+        picks witness then, its lighting loads and it is probed anew; wait for
+        `drawn_by` and call this again. Nor witness's grid, nor lines still to
+        be said (`hear`)."""
         self.until("""!soar._probe && soar._confirmTimer === null
                       && !soar.renderer.lightBakePending
                       && (soar.renderer._pendingPipelines?.size ?? 0) === 0""",

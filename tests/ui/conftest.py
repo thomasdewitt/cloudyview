@@ -14,9 +14,16 @@ one of them is missing the run stops and says which: nothing here is skipped
 for it. The demo set needs a case with a ready-made lighting, one with that and
 ice, and one without ice; tests that want one a set lacks fail and say so. The
 run ends with what each demo of the set lacks, also where every test passed:
-the app copes with an outdated file, and its visitors go without. It is left
-out of a plain
-`pytest tests/`, which says so (tests/conftest.py).
+the app copes with an outdated file, and its visitors go without.
+
+A test ends when its last line has run, and what the app does a second later is
+then seen by nobody: an error it logs included. So a test of what does not
+happen ("says nothing more", "stays with glimpse") first waits for
+Soar.settled(), which says what it covers. Until 2026-12-18 that left out the
+probe's second look, and full runs passed over an error that came right after.
+
+The suite is left out of a plain `pytest tests/`, which says so
+(tests/conftest.py).
 """
 
 import functools
