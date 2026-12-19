@@ -72,6 +72,58 @@ def test_the_majorant_grid_is_pathtracers(device, periodic, shape):
 
 
 @gpu
+@pytest.mark.parametrize("periodic", [False, True])
+@pytest.mark.parametrize("stored", ["whole", "bricks"])
+def test_the_majorant_grid_is_the_same_in_one_submit_or_many(
+        device, periodic, stored, monkeypatch):
+    """bricks.wgsl's grid built with each pass in one submit, and with each
+    pass cut into submits of one workgroup of 64 bricks, is the same to the
+    bit, and is the pathtracer's: a submit is kept short because a driver
+    resets the device under a job of 2 s (bricks.SUBMIT_READS)."""
+    from cloudyview.soar import bricks, fieldbricks
+    monkeypatch.setattr(fieldbricks, "store_as_bricks",
+                        lambda used: stored == "bricks")
+    shape = (160, 128, 61)
+    sigma = blobs(shape, seed=11 + periodic)
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, 0.0),
+        bmax=tuple(n * VOXEL for n in shape), periodic=periodic,
+        ice_fraction=None, device=device)
+    assert bool(field.store.bricks) == (stored == "bricks")
+    c = lbk.CELL_VOXELS
+    count = int(np.prod(bricks.brick_dims(shape, c)))
+    builder = bricks.BrickBuilder(device, periodic=periodic)
+    grids = []
+    for reads in (bricks.SUBMIT_READS, 1):
+        per = bricks.submit_bricks((c + 2) ** 3, reads)
+        assert (per >= count) == (reads != 1) and per % bricks.WORKGROUP == 0
+        buf = builder.build(field.store, c, submit_reads=reads)
+        grids.append(np.frombuffer(
+            lbk.read_waiting(device.queue, buf), np.uint32)[:count].copy())
+        buf.destroy()
+    np.testing.assert_array_equal(grids[0], grids[1])
+    half = sigma.astype(np.float16)
+    want = brick_majorant(half, c, periodic).astype(np.float32)
+    empty = want == 0
+    want = np.nextafter(want * np.float32(1.0 + 1e-5), np.float32(np.inf))
+    want[empty] = -empty_reach(~empty, periodic=periodic).astype(
+        np.float32)[empty]
+    np.testing.assert_array_equal(grids[0], want.reshape(-1).view(np.uint32))
+
+
+def test_a_submit_of_the_grid_is_whole_workgroups_within_a_dispatch():
+    """bricks.submit_bricks: whole workgroups, one at least, a dispatch's
+    most at most; a brick of 4 voxels reads 216 values in br_brick_max."""
+    from cloudyview.soar import bricks
+    assert bricks.submit_bricks(1) == bricks.ROW
+    assert bricks.submit_bricks(216) == bricks.ROW
+    assert bricks.submit_bricks(18 ** 3) == 92032
+    assert bricks.submit_bricks(18 ** 3) % bricks.WORKGROUP == 0
+    assert bricks.submit_bricks(10 ** 12) == bricks.WORKGROUP
+    assert bricks.submit_bricks(216, 64 * 216 * 3) == 3 * bricks.WORKGROUP
+
+
+@gpu
 def test_the_beam_in_a_tiled_slab(device):
     """band0_only tallies the unscattered beam: in a tiled slab of uniform
     extinction it is exp(-tau / sin(elevation)), tau the vertical depth to
@@ -116,6 +168,28 @@ def test_a_uniform_sky_gives_2pi_everywhere(device, periodic):
     ratio = light.sky / (2.0 * math.pi)
     assert abs(ratio.mean() - 1.0) < 3e-3
     assert np.abs(ratio - 1.0).max() < 0.02
+
+
+@gpu
+def test_the_sky_is_even_across_a_tiled_box_37_cells_wide(device):
+    """The uniform sky again in a tiled box 37 cells along x and 13 along y:
+    widths at which a float's quotient put a photon that crossed the period's
+    wall in the right cell at the wrong place, or in no cell
+    (tests/renderer/test_integer_wrap.py says on which cards). Then the cells
+    by the wall were out by tens of per cent."""
+    _, b = baker(device, np.full((148, 52, 12), 1e-7, np.float32), True)
+    assert b.cell_dims[:2] == (37, 13)
+    light = b.bake(sun_azimuth=0.0, sun_elevation=45.0,
+                   sun_irradiance=(1.0, 1.0, 1.0),
+                   liquid=scattering.liquid(), sky=np.ones((32, 64, 3)),
+                   photons=1 << 16, sky_photons=1 << 22, rounds=8,
+                   lanes=1 << 16)
+    ratio = light.sky / (2.0 * math.pi)
+    assert abs(ratio.mean() - 1.0) < 3e-3
+    # By column of cells along each axis, where the wall's error stood out.
+    assert np.abs(ratio.mean(axis=(1, 2, 3)) - 1.0).max() < 0.01
+    assert np.abs(ratio.mean(axis=(0, 2, 3)) - 1.0).max() < 0.01
+    assert np.abs(ratio - 1.0).max() < 0.06
 
 
 @pytest.fixture(scope="module")

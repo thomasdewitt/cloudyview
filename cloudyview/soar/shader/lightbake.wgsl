@@ -394,11 +394,22 @@ fn lb_unflat(i: u32) -> vec3<i32> {
 }
 
 // x mod n for an integer that may be negative, floored: the integer
-// remainder of a negative number is not the same on every backend.
+// remainder of a negative number is not the same on every backend. Nor is
+// a float's quotient: a driver may divide by multiplying with 1 / m (RADV
+// does), and for a whole multiple of n the quotient then falls just short
+// of a whole number and the result is n, not 0; so a result a period off
+// is put back. Exact for |x| under some 2^23.
 fn lb_wrap_index(x: i32, n: i32) -> i32 {
     let f = f32(x);
     let m = f32(n);
-    return i32(f - m * floor(f / m));
+    var r = i32(f - m * floor(f / m));
+    if (r >= n) {
+        r = r - n;
+    }
+    if (r < 0) {
+        r = r + n;
+    }
+    return r;
 }
 
 // --- the tally ---------------------------------------------------------------------
@@ -1096,9 +1107,12 @@ fn lb_fly(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> u32 {
         // Back into the stored grid, and the position by as many whole
         // periods: on the way out by the top or the floor too, where the
         // air takes the photon from the period's walls.
-        let turns = floor(vec2<f32>(next.xy) / vec2<f32>(dims.xy));
-        next = vec3<i32>(lb_wrap_index(next.x, dims.x),
-                         lb_wrap_index(next.y, dims.y), next.z);
+        // The periods counted from the wrapped cell, in whole numbers: a
+        // float's quotient need not agree with lb_wrap_index (it says why).
+        let inside = vec2<i32>(lb_wrap_index(next.x, dims.x),
+                               lb_wrap_index(next.y, dims.y));
+        let turns = vec2<f32>((next.xy - inside) / dims.xy);
+        next = vec3<i32>(inside, next.z);
         (*ln).pos = vec3<f32>(p.xy - turns * (u.bmax.xy - u.bmin.xy), p.z);
     } else if (any(next.xy < vec2<i32>(0)) || any(next.xy >= dims.xy)) {
         lb_out(ln, rng);

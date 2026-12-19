@@ -10,7 +10,21 @@ import { specializeShader } from "./shader.js";
 export const BRICKS_FILE = "bricks.wgsl";
 const PARAMS_NBYTES = 48;
 const WORKGROUP = 64;
-const ROW = 1 << 21;            // bricks.wgsl's BR_ROW
+// The most bricks one dispatch covers: 32768 workgroups of 64, under the
+// 65535 a dimension may have.
+const ROW = 1 << 21;
+const REACH_CAP = 32;           // bricks.wgsl's BR_REACH_CAP
+// The most reads of the field, or of the grid, in one submit: bricks.py's
+// SUBMIT_READS says why (a driver resets the device under a job of 2 s).
+export const SUBMIT_READS = 1 << 29;
+
+/** How many bricks one submit of a pass covers, the pass reading
+ *  `readsPerBrick` values a brick: whole workgroups, at most ROW. */
+export function submitBricks(readsPerBrick, submitReads = SUBMIT_READS) {
+  const most = Math.floor(Math.floor(submitReads / readsPerBrick) / WORKGROUP)
+             * WORKGROUP;
+  return Math.max(WORKGROUP, Math.min(ROW, most));
+}
 
 /** Bricks per field axis: the field's voxels over the brick's, rounded up
  *  (the last brick of an axis may overhang the box). */
@@ -77,9 +91,12 @@ export class BrickBuilder {
    * voxel in one texture, or the field's own bricks, which are not this
    * grid's), in a storage buffer of float32 per brick: `majorantBuf` if
    * given, else a new one (STORAGE, COPY_SRC, COPY_DST). Submitted, not
-   * waited for: the queue orders what reads it after.
+   * waited for: the queue orders what reads it after. Each pass goes in
+   * submits of at most `submitReads` reads (SUBMIT_READS); the grid is the
+   * same however it is cut.
    */
-  build(store, brickVoxels, majorantBuf = null) {
+  build(store, brickVoxels, majorantBuf = null,
+        { submitReads = SUBMIT_READS } = {}) {
     const d = this.device;
     const c = brickVoxels;
     if (!(Number.isInteger(c) && c >= 1)) {
@@ -102,15 +119,14 @@ export class BrickBuilder {
     }
     const dist = [0, 1].map(() =>
       d.createBuffer({ label: "brick-distances", size: count * 4, usage }));
-    const params = [0, 1, 2].map((axis) => {
-      const buf = d.createBuffer({
-        size: PARAMS_NBYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      d.queue.writeBuffer(buf, 0, new Uint32Array(
-        [dims[0], dims[1], dims[2], count,
-         c, axis, store.bricks ? 1 : 0, 0, nx, ny, nz, 0]));
-      return buf;
-    });
+    // One block, written again before each submit (its axis and its first
+    // brick): the queue keeps a write and a submit in order.
+    const params = d.createBuffer({
+      size: PARAMS_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const words = new Uint32Array(
+      [dims[0], dims[1], dims[2], count,
+       c, 0, store.bricks ? 1 : 0, 0, nx, ny, nz, 0]);
     const fieldGroup = d.createBindGroup({
       layout: this.fieldLayout,
       entries: [{ binding: 1, resource: store.view },
@@ -120,28 +136,39 @@ export class BrickBuilder {
       entries: Object.entries(resources).map(([binding, buffer]) =>
         ({ binding: Number(binding), resource: { buffer } })),
     });
-    const enc = d.createCommandEncoder({ label: "bricks" });
-    const perBrick = (name, grp) => {
-      const cp = enc.beginComputePass();
-      cp.setPipeline(this.pipelines[name]);
-      cp.setBindGroup(0, fieldGroup);
-      cp.setBindGroup(1, this.emptyGroup);
-      cp.setBindGroup(2, grp);
-      cp.dispatchWorkgroups(Math.ceil(Math.min(count, ROW) / WORKGROUP),
-                            Math.ceil(count / ROW), 1);
-      cp.end();
+    const perBrick = (name, grp, reads, axis = 0) => {
+      const per = submitBricks(reads, submitReads);
+      for (let first = 0; first < count; first += per) {
+        words[5] = axis;
+        words[7] = first;
+        d.queue.writeBuffer(params, 0, words);
+        const enc = d.createCommandEncoder({ label: "bricks" });
+        const cp = enc.beginComputePass();
+        cp.setPipeline(this.pipelines[name]);
+        cp.setBindGroup(0, fieldGroup);
+        cp.setBindGroup(1, this.emptyGroup);
+        cp.setBindGroup(2, grp);
+        cp.dispatchWorkgroups(
+          Math.ceil(Math.min(per, count - first) / WORKGROUP), 1, 1);
+        cp.end();
+        d.queue.submit([enc.finish()]);
+      }
     };
+    // What a thread reads: a brick's voxels and one beyond each face; the
+    // bricks along an axis out to the cap and one more, both ways; its own
+    // distance.
     perBrick("br_brick_max",
-             group("br_brick_max", { 0: params[0], 1: majorantBuf, 3: dist[0] }));
+             group("br_brick_max", { 0: params, 1: majorantBuf, 3: dist[0] }),
+             (c + 2) ** 3);
     let [src, dst] = dist;
     for (let axis = 0; axis < 3; axis++) {
-      perBrick("br_reach", group("br_reach", { 0: params[axis], 2: src, 3: dst }));
+      perBrick("br_reach", group("br_reach", { 0: params, 2: src, 3: dst }),
+               2 * (REACH_CAP + 1) + 1, axis);
       [src, dst] = [dst, src];
     }
     perBrick("br_reach_finish",
-             group("br_reach_finish", { 0: params[0], 1: majorantBuf, 2: src }));
-    d.queue.submit([enc.finish()]);
-    retireAfterSubmittedWork(d, ...dist, ...params);
+             group("br_reach_finish", { 0: params, 1: majorantBuf, 2: src }), 1);
+    retireAfterSubmittedWork(d, ...dist, params);
     return majorantBuf;
   }
 }

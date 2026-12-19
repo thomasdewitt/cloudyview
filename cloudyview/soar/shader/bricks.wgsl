@@ -18,6 +18,9 @@
 //
 // The passes, one thread a brick: br_brick_max, then br_reach once per axis
 // (the host swaps the distance buffers between passes), then br_reach_finish.
+// A pass over a big field is several dispatches, each of the bricks from
+// br.first on and each a submit of its own (the hosts say why): every brick
+// of a pass is written before the next pass reads any.
 
 struct BrParams {
     // Bricks per field axis (x, y, z), and their number.
@@ -34,7 +37,8 @@ struct BrParams {
     brick_voxels: u32,
     axis: u32,
     field_bricks: u32,
-    spare1: u32,
+    // The first brick of this dispatch: thread x is brick first + x.
+    first: u32,
     // The field's size in voxels (x, y, z): `vol`, when it is the atlas of
     // the field's bricks, has not the field's size. A spare.
     field_dims: vec3<u32>,
@@ -50,9 +54,6 @@ struct BrParams {
 @group(2) @binding(2) var<storage, read_write> br_dist_in: array<u32>;
 @group(2) @binding(3) var<storage, read_write> br_dist_out: array<u32>;
 
-// Dispatches of one thread per brick come in rows of this many (2^21: 32768
-// workgroups of 64, under the 65535 a dimension may have).
-const BR_ROW: u32 = 2097152u;
 // The farthest the reach passes look, in bricks.
 const BR_REACH_CAP: u32 = 32u;
 
@@ -67,11 +68,22 @@ fn br_flat(c: vec3<i32>) -> u32 {
 }
 
 // x mod n for an integer that may be negative, floored: the integer
-// remainder of a negative number is not the same on every backend.
+// remainder of a negative number is not the same on every backend. Nor is
+// a float's quotient: a driver may divide by multiplying with 1 / m (RADV
+// does), and for a whole multiple of n the quotient then falls just short
+// of a whole number and the result is n, not 0; so a result a period off
+// is put back. Exact for |x| under some 2^23.
 fn br_wrap_index(x: i32, n: i32) -> i32 {
     let f = f32(x);
     let m = f32(n);
-    return i32(f - m * floor(f / m));
+    var r = i32(f - m * floor(f / m));
+    if (r >= n) {
+        r = r - n;
+    }
+    if (r < 0) {
+        r = r + n;
+    }
+    return r;
 }
 
 // The field's voxel (x, y, z) as the texture holds it: x and y wrapped when
@@ -105,8 +117,8 @@ fn br_voxel(x: i32, y: i32, z: i32, n: vec3<i32>) -> f32 {
 // for one without.
 @compute @workgroup_size(64)
 fn br_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * BR_ROW;
-    if (gid.x >= BR_ROW || i >= br.bricks) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
         return;
     }
     let c = br_unflat(i);
@@ -136,8 +148,8 @@ fn br_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
 // cap + 1.
 @compute @workgroup_size(64)
 fn br_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * BR_ROW;
-    if (gid.x >= BR_ROW || i >= br.bricks) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
         return;
     }
     let axis = br.axis;
@@ -163,8 +175,8 @@ fn br_reach(@builtin(global_invocation_id) gid: vec3<u32>) {
 // cap (br_dist_in holds the distance after the last pass).
 @compute @workgroup_size(64)
 fn br_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * BR_ROW;
-    if (gid.x >= BR_ROW || i >= br.bricks) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
         return;
     }
     if (br_majorant[i] <= 0.0) {
