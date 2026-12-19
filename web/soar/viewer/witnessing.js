@@ -263,14 +263,16 @@ export const witnessing = {
   get witnessHoldsRate() { return null; },
 
   /** The renderer flown where the choice is not the visitor's: the
-   *  address's, else rendererFor's. null in a mode whose menu has the
-   *  Lighting model row. */
+   *  address's, where that is glimpse or witness can fly here, else
+   *  rendererFor's. null in a mode whose menu has the Lighting model row. */
   get rendererPicked() {
     if (this.ui.allows("lightingModel")) return null;
-    return wantedRenderer() ?? rendererFor({
-      lighting: !this.witnessUnavailable && this.readyMadeFitsTiling &&
-                this.sceneLightings.length > 0,
-      holdsRate: this.witnessHoldsRate });
+    const lighting = !this.witnessUnavailable && this.readyMadeFitsTiling &&
+                     this.sceneLightings.length > 0;
+    const asked = wantedRenderer();
+    if (asked === "glimpse") return asked;
+    if (asked === "witness" && (lighting || this.renderer.witnessActive)) return asked;
+    return rendererFor({ lighting, holdsRate: this.witnessHoldsRate });
   },
 
   /** On coming to a mode without the choice, in flight, and when the tier

@@ -5,6 +5,7 @@
 
 import * as K from "../constants.js";
 import { escalateQualityTier } from "../uniforms.js";
+import { wantedRenderer } from "./witnessing.js";
 
 export const autotier = {
   /**
@@ -318,8 +319,9 @@ export const autotier = {
     this._announceAutoTier(this._settledOn(tier));
     this._armGovernor();
     // Where the page picks the renderer, it can now say whether this machine
-    // holds the rate. Another one picked is probed in its turn.
-    this.flyRendererPicked();
+    // holds the rate. Another one picked is probed in its turn. What the
+    // address asks for does not hang on that, and was tried at the load.
+    if (wantedRenderer() === null) this.flyRendererPicked();
   },
 
   //

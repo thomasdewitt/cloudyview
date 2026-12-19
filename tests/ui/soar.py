@@ -85,7 +85,8 @@ class Soar:
         self.settled()
 
     def settled(self):
-        self.until("""!soar._probe && !soar.renderer.lightBakePending
+        self.until("""!soar._probe && soar._confirmTimer === null
+                      && !soar.renderer.lightBakePending
                       && (soar.renderer._pendingPipelines?.size ?? 0) === 0""",
                    "the flight to settle", LOAD_S)
 

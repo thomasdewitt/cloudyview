@@ -109,3 +109,5 @@ def test_witness_asked_for_in_basic_points_at_no_row(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "basic", "&renderer=witness")
     assert "in the menu" not in tab.hear("Flying glimpse:", 30)
+    tab.settled()
+    assert not any("Not switched" in line for line in tab.said()), "asked once is enough"
