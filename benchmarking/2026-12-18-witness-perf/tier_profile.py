@@ -103,7 +103,8 @@ def replace_once(source: str, old: str, new: str) -> str:
 COUNT_PATCHES = [
     ("@group(2) @binding(0) var<uniform> lm: LmParams;",
      "@group(2) @binding(0) var<uniform> lm: LmParams;\n"
-     "var<private> lm_n: array<f32, 8>;\nvar<private> lm_leg: u32 = 0u;"),
+     "var<private> lm_n: array<f32, 8>;\nvar<private> lm_leg: u32 = 0u;\n"
+     "var<private> lm_d: array<f32, 4>;"),
     ("            if (run > 0.0) {\n                // Past the empty cells",
      "            if (run > 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
      "                // Past the empty cells"),
@@ -114,6 +115,14 @@ COUNT_PATCHES = [
      "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
      "            var tau_sun = 0.0;",
      "            lm_n[lm_leg * 4u] += 1.0;\n"
+     "            if (lm_leg == 0u) {\n"
+     "                let n_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);\n"
+     "                let n_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);\n"
+     "                lm_d[0] += f32(n_t < 3e-3);\n"
+     "                lm_d[1] += f32(n_t < 0.02);\n"
+     "                lm_d[2] += f32(n_s < 0.02);\n"
+     "                lm_d[3] += f32(n_s < 0.05);\n"
+     "            }\n"
      "            var ice = 0.0;\n            if (lm.has_ice != 0u) {\n"
      "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
      "            var tau_sun = 0.0;"),
@@ -124,9 +133,9 @@ COUNT_PATCHES = [
      "        let k = lm_molecules(z) + vec3<f32>(lm_haze(z));\n"
      "        let most = max(max(k.x, k.y), k.z);\n"
      "        let h = min(min(lm.air_dtau"),
-    ("        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, &carry);",
+    ("        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);",
      "        lm_leg = leg;\n"
-     "        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, &carry);"),
+     "        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);"),
 ]
 
 
@@ -138,6 +147,21 @@ def count_patches(leg: int):
          f"lm_n[{k + 2}], lm_n[{k + 3}]) / f32(n * n);")]
 
 
+# The camera's leg's steps in cloud that begin with the first scattering's
+# transmittance (the thinned one) under 3e-3 and under 0.02, and with the
+# even term's (the scaled one) under 0.02 and under 0.05.
+COUNT_DEEP = COUNT_PATCHES + [
+    ("    lm_out[pixel] = sum / f32(n * n);",
+     "    lm_out[pixel] = vec4<f32>(lm_d[0], lm_d[1], lm_d[2], lm_d[3]) "
+     "/ f32(n * n);")]
+COUNT_NAMES = {
+    "count_cam": ("cloud", "clear_in_cell", "hops", "air"),
+    "count_on": ("cloud", "clear_in_cell", "hops", "air"),
+    "count_deep": ("first_under_3e-3", "first_under_0.02",
+                   "even_under_0.02", "even_under_0.05"),
+}
+
+
 # name: [(old, new), ...] on shader.assemble_transport("lightmarch.wgsl").
 VARIANTS = {
     # The cells' light: no read of lm_flux (the even term, and the air's
@@ -146,10 +170,13 @@ VARIANTS = {
         "    return textureSampleLevel(lm_flux, lm_flux_samp, uvw, 0.0).rgb\n"
         "         * lm.flux_scale;",
         "    return vec3<f32>(uvw.x * 0.0 + 1.0) * lm.flux_scale;")],
-    # The optical depth toward the sun: no read of the grid from the march.
+    # The optical depth toward the sun: no read of the grid from the march
+    # (no tier that flies marches toward the sun before it).
     "tau_const": [(
-        "    return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;",
-        "    return near + 1.0;")],
+        "        return sample_light_cache(p).r;\n    }\n"
+        "    let near = lm_tau_to(p, u.sun_dir, lm.near_m);",
+        "        return 1.0;\n    }\n"
+        "    let near = lm_tau_to(p, u.sun_dir, lm.near_m);")],
     # The ice's share: no read (and the droplets' albedo and g everywhere,
     # which moves where a ray stops a little).
     "ice_const": [(
@@ -157,47 +184,55 @@ VARIANTS = {
         "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
         "            var tau_sun = 0.0;",
         "            var ice = 0.0;\n            var tau_sun = 0.0;")],
-    # The air's light: a constant in place of its two phase functions, the
-    # two reads of J, the profile and the ratio (the air still dims).
-    "airlight_const": [(
-        "    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);\n"
-        "    let m = lm_molecules(z);\n"
-        "    let h = lm_haze(z) * lm.haze_albedo;\n"
-        "    let first = (m * mc_rayleigh(mu) + h * mc_hg(mu, lm.haze_g)) * beam;\n"
-        "    let rest = (m * lm_air_scattered(z, dir, 0u)\n"
-        "                + h * lm_air_scattered(z, dir, 1u)) * ratio;\n"
-        "    return lm.first_gain * first + lm.even_gain * rest;",
-        "    return beam * 1e-6 + ratio * 1e-9;")],
-    # The same with its arguments not worked out either: neither the beam
-    # in clear air (the depth toward the sun there) nor the ratio.
+    # The air's light: a constant, with neither the beam in clear air (the
+    # depth toward the sun there) nor the ratio worked out (the air still
+    # dims).
     "airlight_none": [(
-        "    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);\n"
         "    let m = lm_molecules(z);\n"
         "    let h = lm_haze(z) * lm.haze_albedo;\n"
-        "    let first = (m * mc_rayleigh(mu) + h * mc_hg(mu, lm.haze_g)) * beam;\n"
-        "    let rest = (m * lm_air_scattered(z, dir, 0u)\n"
-        "                + h * lm_air_scattered(z, dir, 1u)) * ratio;\n"
+        "    let first = (m * ray.rayleigh + h * ray.haze) * beam;\n"
+        "    let rest = (m * at.molecules + h * at.haze) * ratio;\n"
         "    return lm.first_gain * first + lm.even_gain * rest;",
         "    return vec3<f32>(1e-6);"),
         ("        let beam = lm.sun_irradiance * lm_air_sun(p.z) * lm_cloud_beam(p, in_box);\n"
-         "        let light = lm_air_light(p.z, dir, beam, lm_air_grid_ratio(p));",
-         "        let light = lm_air_light(p.z, dir, vec3<f32>(1.0), vec3<f32>(1.0));"),
+         "        let at = lm_air_at(p.z, ray, levels);\n"
+         "        let light = lm_air_light(p.z, ray, at, beam,\n"
+         "                                 lm_air_grid_ratio(p, at.profile));",
+         "        var at: LmAirAt;\n"
+         "        let light = lm_air_light(p.z, ray, at, vec3<f32>(1.0), vec3<f32>(1.0));"),
         ("                    let beam = lm.sun_irradiance * sun_air\n"
          "                             * lm_cloud_beam(p, true);\n"
-         "                    air_light = lm_air_light(p.z, dir, beam, lm_air_ratio(p));",
-         "                    air_light = lm_air_light(p.z, dir, vec3<f32>(1.0), vec3<f32>(1.0));"),
-        ("                air_light = lm_air_light(p.z, dir, lm.sun_irradiance * beam,\n"
-         "                                         lm_air_ratio(p));",
-         "                air_light = lm_air_light(p.z, dir, vec3<f32>(1.0), vec3<f32>(1.0));")],
+         "                    let at = lm_air_at(p.z, ray_air, &levels);\n"
+         "                    air_light = lm_air_light(\n"
+         "                        p.z, ray_air, at, beam,\n"
+         "                        lm_air_ratio(lm_flux_at(p), at.profile));",
+         "                    var at: LmAirAt;\n"
+         "                    air_light = lm_air_light(p.z, ray_air, at, vec3<f32>(1.0), vec3<f32>(1.0));"),
+        ("                let at = lm_air_at(p.z, ray_air, &levels);\n"
+         "                air_light = lm_air_light(p.z, ray_air, at,\n"
+         "                                         lm.sun_irradiance * beam,\n"
+         "                                         lm_air_ratio(flux, at.profile));",
+         "                var at: LmAirAt;\n"
+         "                air_light = lm_air_light(p.z, ray_air, at, vec3<f32>(1.0), vec3<f32>(1.0));")],
     # No ray on from the sea: the camera's leg alone.
     "no_onward": [(
         "        if (met.y < 0.0) {\n            break;\n        }\n"
-        "        origin = origin + d * met.y;",
+        "        before = before + met.y;",
         "        if (met.y < 0.0 || true) {\n            break;\n        }\n"
-        "        origin = origin + d * met.y;")],
+        "        before = before + met.y;")],
     "count_cam": count_patches(0),
     "count_on": count_patches(1),
+    "count_deep": COUNT_DEEP,
 }
+
+
+def keywords(text: str) -> dict:
+    """key=value,... as numbers."""
+    out = {}
+    for item in filter(None, text.split(",")):
+        key, value = item.split("=")
+        out[key.strip()] = float(value)
+    return out
 
 
 def patch_shader(names):
@@ -258,6 +293,11 @@ def witness_setup(args, spec):
         baker = LightBaker(field)
         light = BakedLight.load(light_path)
     else:
+        if getattr(args, "lanes", None):
+            # One dispatch of the walk steps every lane; a weak card needs
+            # fewer for a dispatch to end inside the driver's timeout. The
+            # lighting is the same whatever the lanes.
+            LightBaker.bake.__kwdefaults__["lanes"] = int(args.lanes)
         held = _Held(None, f["periodic"], False,
                      volume=(f["sigma"], f["ice_fraction"], f["bmin"],
                              f["bmax"], f["z_levels"]))
@@ -315,22 +355,21 @@ def run_witness(args, presets, spec, out):
                              sun_elevation=sun["elevation"])
             kw = dict(sub=sub, step_voxels=step, on_step_voxels=on_step,
                       near_voxels=w["nearVoxels"],
-                      wind_speed=scene.DEFAULT_WIND_SPEED)
+                      wind_speed=scene.DEFAULT_WIND_SPEED, **args.set)
             row = dict(renderer="witness", demo=args.demo, tier=tier,
                        view=name, size=list(size), window=[W, H],
                        divisor=divisor, step=step, on_step=on_step,
                        variant=args.variant, bricks=bool(field.store.bricks),
-                       shape=shape)
-            if any(n.startswith("count") for n in args.variant):
+                       shape=shape, set=args.set)
+            counting = [n for n in args.variant if n in COUNT_NAMES]
+            if counting:
                 r = m.render(view, seed=1, **kw)
-                c = r.radiance.reshape(-1, 3).astype(np.float64)
-                d = r.depth.reshape(-1).astype(np.float64)
-                row["counts_mean"] = {
-                    "cloud": c[:, 0].mean(), "clear_in_cell": c[:, 1].mean(),
-                    "hops": c[:, 2].mean(), "air": d.mean()}
-                row["counts_max"] = {
-                    "cloud": c[:, 0].max(), "clear_in_cell": c[:, 1].max(),
-                    "hops": c[:, 2].max(), "air": d.max()}
+                c = np.concatenate(
+                    [r.radiance.reshape(-1, 3), r.depth.reshape(-1, 1)],
+                    axis=1).astype(np.float64)
+                names = COUNT_NAMES[counting[0]]
+                row["counts_mean"] = dict(zip(names, c.mean(axis=0)))
+                row["counts_max"] = dict(zip(names, c.max(axis=0)))
             else:
                 for s in range(args.warm):
                     m.render(view, seed=s, **kw)
@@ -351,8 +390,7 @@ def run_witness(args, presets, spec, out):
             emit(row, out)
 
 
-def tight_ms(m, view, frames, *, sub, step_voxels, on_step_voxels,
-             near_voxels, wind_speed):
+def tight_ms(m, view, frames, *, wind_speed, **march):
     """A frame's time with the host's waiting taken out: `frames` marches of
     the whole picture, one dispatch each with a seed of its own, submitted
     one after another and waited for once. What LightMarcher.render adds to
@@ -367,9 +405,8 @@ def tight_ms(m, view, frames, *, sub, step_voxels, on_step_voxels,
                           usage=(wgpu.BufferUsage.STORAGE
                                  | wgpu.BufferUsage.COPY_SRC))
     group = m.march_group(out)
-    params = m._params((w, h), sub=sub, step_voxels=step_voxels, seed=0,
-                       near_voxels=near_voxels, wind_speed=wind_speed,
-                       fov=view.fov, on_step_voxels=on_step_voxels)
+    params = m._params((w, h), seed=0, wind_speed=wind_speed, fov=view.fov,
+                       **march)
     ints = params.view(np.uint32)
     ints[2], ints[67] = 0, 0
     d.queue.write_buffer(m.capped_buf, 0, bytes(16))
@@ -487,8 +524,13 @@ def main():
     ap.add_argument("--fov", type=float, default=100.0)
     ap.add_argument("--lights", type=Path, default=None)
     ap.add_argument("--photons", type=int, default=10_000_000)
+    ap.add_argument("--lanes", type=int, default=None,
+                    help="the bake's lanes, where a lighting is made here")
     ap.add_argument("--variant", default="",
                     help="comma-separated names of VARIANTS (witness)")
+    ap.add_argument("--set", default="", type=keywords,
+                    help="more of LightMarcher.render's numbers, "
+                         "key=value,...: lod_degrees=1.8")
     ap.add_argument("--scale", type=float, default=None,
                     help="every tier at this render scale, not its own")
     ap.add_argument("--step", type=float, default=None,

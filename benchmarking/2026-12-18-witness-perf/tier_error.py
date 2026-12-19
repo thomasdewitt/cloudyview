@@ -155,6 +155,8 @@ def main():
     ap.add_argument("--demo", required=True)
     ap.add_argument("--lights", type=Path, required=True)
     ap.add_argument("--photons", type=int, default=10_000_000)
+    ap.add_argument("--lanes", type=int, default=None,
+                    help="the bake's lanes, where a lighting is made here")
     ap.add_argument("--tiers", default="minimal,low")
     ap.add_argument("--views", default="opening,under,down30")
     ap.add_argument("--size", default="1920x1080")
