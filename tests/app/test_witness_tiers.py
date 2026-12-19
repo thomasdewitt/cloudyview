@@ -44,6 +44,7 @@ _JS = textwrap.dedent("""
     import * as K from "%(constants)s";
     import { Renderer } from "%(renderer)s";
     import { escalateQualityTier } from "%(uniforms)s";
+    import { MARCH_SETTINGS } from "%(lightmarch)s";
 
     const INPUT = %(input)s;
     // The real builder under witness: no device, no screen.
@@ -64,6 +65,7 @@ _JS = textwrap.dedent("""
       try { K.witnessGridDivisor(rule, voxels); return null; } catch (err) { return err.message; }
     });
     process.stdout.write(JSON.stringify({
+      marchSettings: MARCH_SETTINGS,
       witness: Object.fromEntries(INPUT.tiers.map((t) => [t, K.QUALITY_PRESETS[t].witness])),
       still: K.WITNESS_STILL, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
       divisors, refused,
@@ -83,6 +85,7 @@ def js():
     src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
                  "renderer": (SOAR / "renderer.js").as_posix(),
                  "uniforms": (SOAR / "uniforms.js").as_posix(),
+                 "lightmarch": (SOAR / "lightmarch.js").as_posix(),
                  "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs})}
     proc = subprocess.run(["node", "--input-type=module", "-e", src],
                           capture_output=True, text=True, cwd=REPO, env={**os.environ})
@@ -95,7 +98,21 @@ def test_the_tiers_are_the_decided_ones(js):
     for tier, (scale, rays, step, on, grid) in DECIDED.items():
         assert js["witness"][tier] == {
             "renderScale": scale, "rays": rays, "stepVoxels": step,
-            "onStepVoxels": on, "nearVoxels": 0, "grid": grid}, tier
+            "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": 0,
+            "grid": grid}, tier
+
+
+def test_every_tier_names_every_setting_of_the_march(js):
+    """A tier's witness block is the march's settings (lightmarch.js
+    MARCH_SETTINGS, which witnessscreen.js hands to the march by that list)
+    and renderScale, rays and grid, no more and no fewer: a setting missing
+    from one tier fails here, not first in a browser."""
+    assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
+                                   "lodDegrees"]
+    want = sorted(js["marchSettings"] + ["renderScale", "rays", "grid"])
+    for tier in TIERS:
+        assert sorted(js["witness"][tier]) == want, tier
+    assert sorted(js["still"]) == want
 
 
 def test_the_field_decides_the_grid_as_the_study_says(js):
@@ -196,7 +213,7 @@ _FILL_JS = textwrap.dedent("""
     const c = screen(null);
     Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
                        _gridAsked: 2 });
-    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, grid: "fit" };
+    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, grid: "fit" };
     c.setSettings(medium, { fillGrid: false });
     out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
     c.setSettings(medium);
