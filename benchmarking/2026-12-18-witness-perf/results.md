@@ -55,7 +55,7 @@ card, the Python host, each submit waited for by itself (`submit_times.py`):
 | the field's uploads | 23 | 0.15 s | |
 | a frame through the compute entry (`LightMarcher.render`, both hosts) | | | tiles, from the last tile's time, to the budget; the first tile is 8 rows of the picture's width, unmeasured |
 | a frame on the screen in the browser (`WitnessScreen.encode`) | 1 | the whole frame: Low on DYCOMS is 1.3 to 1.55 s in Chrome | not cut yet |
-| a round of the photon bake | | over 2 s at the default lanes (`test_an_open_box_of_clear_air_is_the_tiled_column` loses the device here; congestus needs `--lanes 65536`) | the caller's lanes |
+| the photon bake (`lightbake.py: bake`), DYCOMS and stratified at 10 million photons and 65536 lanes | 693, 852 | 0.30 s, 0.49 s (medians 0.13 s, 0.16 s) | whole dispatches to 0.25 s, at least one; one dispatch steps every lane 32 events, so its time is the lanes' and nothing cuts it. At the default 2^20 lanes one dispatch is 16 times these medians, over 2 s: DYCOMS, stratified, congestus and `test_an_open_box_of_clear_air_is_the_tiled_column` all lose the device there. The browser's bake sizes a submit the same way (lightbake.js: `budgetS`, at least one dispatch, the lanes capped only by what a buffer may hold). Not cut yet |
 
 Not timed yet: glimpse's light cache, the ice share's fill, the even pass,
 and all of it on Utah.
@@ -90,9 +90,14 @@ RDNA2**, not about a Mac's Metal or Windows' D3D12.
   therefore run back to back and the ratio is what is quoted; a difference
   under a tenth is not a finding unless it was interleaved and repeated.
 - Lightings are baked here at 10,000,000 photons (the demos ship 100
-  million; the march's cost does not depend on the count). Congestus loses
-  the device on this card with the bake's default 2^20 lanes (one dispatch
-  runs past the driver's limit); `--lanes 65536` bakes it. TWP-ICE in
+  million; the march's cost does not depend on the count), with
+  `--lanes 65536`: at the bake's default 2^20 lanes one dispatch runs past
+  the driver's limit on this card and the device is lost (the table at the
+  top). DYCOMS's and stratified's were baked again at 22:54 and 22:57 on
+  the 18th with the wrap of e3886c6 (their air grids, 3 and 102 columns
+  across, were wrong at the wall before; the bake takes the same time with
+  the old shader and the new, 91.5 and 90.8 s for DYCOMS); everything
+  under "The ray's end" and after it is on the new ones. TWP-ICE in
   the draft's demo set does not load (its ice block is the old format), so
   it is not here.
 - A job that runs longer than the driver allows (a full 1920 x 1080 witness
@@ -349,15 +354,17 @@ was lost"). A program that submits a long job and then only waits on
 onSubmittedWorkDone is told it finished.
 
 It is not always even that. Congestus under witness in this Chrome from the
-tree before 46e6900 (the majorant grid one job of 2.0 s), five loads, a
-reset in the kernel's log during each: three ended in the app's "The GPU
-device was lost" (device.lost: unknown, VK_ERROR_DEVICE_LOST); two came up
-and drew, the frame at Minimal 235 and 249 ms where the grid built in short
-submits gives 111 and 117 ms. In the second of those `device.lost` was
-checked after the frames and had not resolved (the first was not checked).
-I do not know what those two pages held: the grid could not be read back in
-a load that came up (the three tries at it were the three that lost the
-device). A job that runs right at the limit can evidently be reset without
+tree before 46e6900 (the majorant grid one job of 2.0 s), six loads, a
+reset in the kernel's log during each. Two ended in the app's "The GPU
+device was lost" (device.lost: unknown, VK_ERROR_DEVICE_LOST). Two more
+never came up in 7 and 10 minutes, watched by a check that could not have
+seen that message; probably the same, not seen. Two came up and drew, the
+frame at Minimal 235 and 249 ms where the grid built in short submits
+gives 111 and 117 ms. In the second of those `device.lost` was checked
+after the frames and had not resolved (the first was not checked). I do
+not know what those two pages held: the grid could not be read back in a
+load that came up (the four tries at it were the four that did not come
+up). A job that runs right at the limit can evidently be reset without
 the context being marked, and what it wrote is then anyone's guess. I first
 reported this to Marigold and Kestrel as "the page carries on, told
 nothing", from the first such load alone; that is one outcome of two.
@@ -473,32 +480,84 @@ from the scatter of the seeds' own means (0.01 to 0.2 % of the depth). With
 7ef1d3f's hop put back 38 of the 44 fail, by 0.1 to 13 % of the depth; with
 dc302ea's all 44 pass on both cards.
 
-## The ray's end, measured in copies of the shader (nothing merged)
+## The ray's end: closed, at a share of what its leg began with
 
-Today a ray in cloud is dropped when both of its carried weights are under
-3e-3 (`lm.cutoff`): what it would still have gathered is lost. Copies of
-the shader, Minimal, the same 16 seeds, against a march to 1e-6:
+Before, a ray in cloud was dropped when both of its carried weights were
+under 3e-3 (`lm.cutoff`): what it would still have gathered was lost. Now
+it is closed (`lm.close_at`, 3e-3, `CLOSE_AT` in both hosts): at the stop
+it takes the light at that point as the even and first terms already
+define it there, times what it carries over the extinction there, which is
+the march's own limit in a uniform medium. The share is of what the leg
+began with: the ray on from the sea begins with a facet's few per cent, and
+an absolute 3e-3 closes it just under the cloud's skin, where the cloud
+beyond is nothing like that point.
 
-| | rms, opening / under / down30 | the cloud's summed light | the whole picture's |
+Minimal, 32 seeds (the same for every arm), DYCOMS and stratified on the
+lightings baked again, against the same shader closed at 1e-6; rms in
+8-bit levels at opening / under / down30 (the sea under the deck), the
+cloud's summed light, and the share of all pixels over 2 % off. Minimal's
+grain is 5.0 / 3.7 / 4.1 (DYCOMS) and 5.1 / 1.2 / 4.2 (stratified).
+
+| DYCOMS | rms | cloud's sum | pixels over 2 % off |
 |---|---|---|---|
-| DYCOMS, dropped (today) | 0.19 / 0.21 / 0.22 | 0.9992 / 0.9984 / 0.9966 | 0.9988 / 0.9975 / 0.9955 |
-| DYCOMS, closed at 3e-3 | 0.097 / 0.175 / 0.26 | 1.0001 / 1.0003 / 0.9999 | 1.0003 / 1.0009 / 1.0027 |
-| stratified, dropped | 0.006 / 0.010 / 0.014 | | |
-| stratified, closed | 0.004 / 0.006 / 0.011 | | |
+| dropped at 3e-3 (before) | 0.189 / 0.207 / 0.214 | 0.9992 / 0.9984 / 0.9966 | 0 / 0.2 / 3.1 % |
+| closed, absolute 3e-3 | 0.093 / 0.170 / 0.252 | 1.0001 / 1.0003 / 0.9999 | 0 / 3.2 / 11.0 % |
+| closed, relative 3e-3 (now) | 0.041 / 0.043 / 0.007 | 1.0001 / 1.0003 / 0.9999 | 0 / 0 / 0 |
+| closed, relative 0.01 | 0.085 / 0.093 / 0.034 | 1.0000 / 1.0006 / 0.9995 | 0 / 0 / 0 |
+| closed, relative 0.03 | 0.402 / 0.350 / 0.096 | 1.0003 / 1.0028 / 0.9984 | 4.9 / 4.1 / 0 % |
+| closed, relative 0.1 | 1.17 / 1.24 / 0.35 | 0.9950 / 1.0060 / 0.9944 | 27 / 29 / 12 % |
 
-"Closed": at the stop the ray takes the light at that point as the even
-term already defines it there, times what the ray still carries over the
-extinction there, which is the limit of the march in a uniform medium and
-not a new approximation. It mends the cloud's light and overshoots the sea
-under the deck in down30 (pixels more than 2 % off go from 3.4 % to
-10.7 %): the ray on from the sea starts at the facet's weight, a few per
-cent, so a threshold that is an absolute 3e-3 ends it just under the deck's
-top, where the closure's uniform medium is wrong. The stop therefore has to
-be relative to what the leg began with. To build: the closure with a
-per-tier `close_at` relative to the leg's start, shown three ways (dropped,
-closed absolute, closed relative) against 1e-6, with the sea under the deck
-in the set. `depth` stays the cloud's optical depth actually crossed, and a
-given-up ray stays not `going`, as the sun's disc (85bd00c) reads them.
+| stratified | rms | largest |
+|---|---|---|
+| dropped at 3e-3 (before) | 0.006 / 0.010 / 0.013 | 0.2 / 0.2 / 1.0 |
+| closed, absolute 3e-3 | 0.004 / 0.005 / 0.009 | 0.2 / 0.2 / 0.6 |
+| closed, relative 3e-3 (now) | 0.003 / 0.003 / 0.006 | 0.2 / 0.2 / 0.5 |
+| closed, relative 0.01 | 0.014 / 0.011 / 0.043 | 0.6 / 0.7 / 4.6 |
+| closed, relative 0.03 | 0.063 / 0.056 / 0.149 | 4.2 / 1.9 / 18.6 |
+
+What it costs, this card, the Python host, ms a frame at opening / under /
+down30, dropped timed before and after the others (it came back within
+1 %):
+
+| | DYCOMS Minimal | DYCOMS Low | stratified Minimal | stratified Low |
+|---|---|---|---|---|
+| dropped (before) | 184 / 184 / 150 | 707 / 718 / 651 | 191 / 243 / 154 | 655 / 887 / 583 |
+| closed, relative 3e-3 | 187 / 190 / 158 | 720 / 742 / 686 | 215 / 271 / 178 | 731 / 991 / 667 |
+| closed, relative 0.01 | 166 / 169 / 141 | 633 / 663 / 601 | 192 / 258 / 160 | 659 / 935 / 599 |
+| closed, relative 0.03 | 143 / 146 / 123 | 537 / 569 / 514 | 168 / 239 / 144 | 571 / 854 / 516 |
+
+So as built (3e-3 for every tier) the frame is 2 to 5 % dearer on DYCOMS
+and 12 to 16 % on stratified: the ray on from the sea goes deeper than
+the absolute stop let it. Closed at 0.01 it is 6 to 10 % cheaper than
+before on DYCOMS and within 1 to 6 % on stratified, and still nearer the
+1e-6 march than dropping was on DYCOMS. A share per tier is the next
+commit; not done.
+
+## A closed ray's depth is counted to where it was closed
+
+A ray's `depth` was counted to the end of the step that took it under its
+share. A step by `lod_degrees` is long, and a ray the air has all but
+spent is closed by its first step in cloud, so the depth of rays that are
+given up rose with the angle. This, not the far limit, was the rise in
+down30's summed depth. A thick slab or deck that ends every ray, the
+picture's mean depth over its own at 0 degrees, at 0.3 / 0.6 / 1.2 / 1.8:
+
+| | before | now (`lm_past`) |
+|---|---|---|
+| a slab, open, from outside | 1.012 / 1.032 / 1.037 / 1.033 | 1.00000 at all four |
+| a deck, tiled, from under it | 1.009 / 1.021 / 1.044 / 1.063 | 1.00000 |
+| the same in air | 1.010 / 1.023 / 1.049 / 1.069 | 1.00000 |
+| a deck 20 to 100 km off in haze | 1.20 / 1.44 / 2.02 / 2.60 | 1.0001 / 1.0003 / 1.0011 / 1.0018 |
+
+The picture's mean light in the same cases moved by 0.0002 to 1.5 % with
+the angle, before and now alike: that is the long step's lighting, not
+this. `test_a_closed_ray_has_crossed_the_same_cloud_at_every_angle` holds
+the four. Not done: down30 of DYCOMS and stratified measured again with
+this in.
+
+Checked for both: test_lightmarch.py, test_lightmarch_air.py,
+test_witness_js.py, test_uniform_parity.py and lint on this card. Not
+run: the browser's parity test, tint_check, anything on the 5080.
 
 ## The sea's dark pixels in a single frame
 

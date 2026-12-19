@@ -366,7 +366,9 @@ def run_witness(args, presets, spec, out):
                              sun_elevation=sun["elevation"])
             kw = dict(sub=sub, step_voxels=step, on_step_voxels=on_step,
                       near_voxels=w["nearVoxels"],
-                      wind_speed=scene.DEFAULT_WIND_SPEED, **args.set)
+                      wind_speed=scene.DEFAULT_WIND_SPEED,
+                      **{"lod_degrees": w["lodDegrees"],
+                         "close_at": w["closeAt"], **args.set})
             row = dict(renderer="witness", demo=args.demo, tier=tier,
                        view=name, size=list(size), window=[W, H],
                        divisor=divisor, step=step, on_step=on_step,

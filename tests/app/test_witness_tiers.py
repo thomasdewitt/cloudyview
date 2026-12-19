@@ -99,7 +99,7 @@ def test_the_tiers_are_the_decided_ones(js):
         assert js["witness"][tier] == {
             "renderScale": scale, "rays": rays, "stepVoxels": step,
             "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": 0,
-            "grid": grid}, tier
+            "closeAt": 3e-3, "grid": grid}, tier
 
 
 def test_every_tier_names_every_setting_of_the_march(js):
@@ -108,7 +108,7 @@ def test_every_tier_names_every_setting_of_the_march(js):
     and renderScale, rays and grid, no more and no fewer: a setting missing
     from one tier fails here, not first in a browser."""
     assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
-                                   "lodDegrees"]
+                                   "lodDegrees", "closeAt"]
     want = sorted(js["marchSettings"] + ["renderScale", "rays", "grid"])
     for tier in TIERS:
         assert sorted(js["witness"][tier]) == want, tier
@@ -213,7 +213,7 @@ _FILL_JS = textwrap.dedent("""
     const c = screen(null);
     Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
                        _gridAsked: 2 });
-    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, grid: "fit" };
+    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, grid: "fit" };
     c.setSettings(medium, { fillGrid: false });
     out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
     c.setSettings(medium);

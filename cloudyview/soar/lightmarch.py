@@ -46,6 +46,9 @@ SUB = 2
 # A ray stops when every transmittance is below this, and nothing behind it is
 # added but the sun's disc (no sky, no air past it).
 CUTOFF = 3e-3
+# A ray in cloud is closed when what it carries is under this share of what
+# its leg began with (lm.close_at; lightmarch.wgsl, lm_ray).
+CLOSE_AT = 3e-3
 # Clear air is crossed in steps of at most this optical depth (its densest
 # channel) and this height (m).
 AIR_DTAU = 0.05
@@ -230,7 +233,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  first_gain: float, sea: Optional[dict] = None,
                  air: Optional[dict] = None,
                  on_step_voxels: Optional[float] = None,
-                 lod_degrees: float = 0.0) -> np.ndarray:
+                 lod_degrees: float = 0.0,
+                 close_at: float = CLOSE_AT) -> np.ndarray:
     """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
     plain numbers alone, so that another host can be held to it word for
     word. ints[2] and ints[67], the first row (or plane) and the first
@@ -241,7 +245,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     `near_voxels` the step and the near march in those, and
     `on_step_voxels` the ray on from the sea's step (None: step_voxels's);
     `lod_degrees` the angle a step is at least as long as, seen from the
-    camera (0: the same step at every distance); `tau_steps` the cap
+    camera (0: the same step at every distance); `close_at` the share of
+    its leg's light below which a ray in cloud is closed; `tau_steps` the cap
     on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
     `ice_asymmetry` are None without an ice phase function. `through` is an
     index into LightMarcher.render's modes. `sea` is None for the black
@@ -265,6 +270,9 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     p[71] = (step_voxels if on_step_voxels is None
              else on_step_voxels) * step_voxel
     p[72] = math.tan(math.radians(lod_degrees))
+    if not 0.0 < close_at < 1.0:
+        raise ValueError(f"close_at is a share between 0 and 1; got {close_at}")
+    p[73] = close_at
     p[12:15] = sun_irradiance
     p[15] = float(np.asarray(sun_irradiance) @ LUM)
     p[16:19] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
@@ -735,7 +743,7 @@ class LightMarcher:
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
                 fov=None, on_step_voxels=None,
-                lod_degrees=0.0) -> np.ndarray:
+                lod_degrees=0.0, close_at=CLOSE_AT) -> np.ndarray:
         """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
         air = None
@@ -770,7 +778,7 @@ class LightMarcher:
                  else {"wind_speed": wind_speed, "fov": fov,
                        "down": self.sea_down}),
             air=air, on_step_voxels=on_step_voxels,
-            lod_degrees=lod_degrees)
+            lod_degrees=lod_degrees, close_at=close_at)
 
     def march_group(self, out, *, beam_thinned: bool = True):
         """lm_pixel's group 2, writing into `out` (a storage buffer of a
@@ -811,7 +819,8 @@ class LightMarcher:
                air_dz: float = AIR_DZ, grid: bool = True, up: bool = True,
                wind_speed: Optional[float] = None,
                on_step_voxels: Optional[float] = None,
-               lod_degrees: float = 0.0) -> MarchResult:
+               lod_degrees: float = 0.0,
+               close_at: float = CLOSE_AT) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -880,7 +889,8 @@ class LightMarcher:
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
-            on_step_voxels=on_step_voxels, lod_degrees=lod_degrees)
+            on_step_voxels=on_step_voxels, lod_degrees=lod_degrees,
+            close_at=close_at)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to

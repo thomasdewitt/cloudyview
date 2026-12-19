@@ -85,7 +85,7 @@ def test_the_constants_are_pythons():
             "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
             "GRID_CLEAR_MIN"]
     march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
-             "SUB", "CUTOFF", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
+             "SUB", "CUTOFF", "CLOSE_AT", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
              "SUN_MARCH_MAX_VOXELS", "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
     got = run_node("""
         console.log(JSON.stringify({
@@ -201,6 +201,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
         on_step_voxels=2.9 if sea else None,
         lod_degrees=1.3 if sea else 0.0,
+        close_at=0.0123 if sea else lm.CLOSE_AT,
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
@@ -225,6 +226,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
                                      "down": down},
         "onStepVoxels": 2.9 if sea else None,
         "lodDegrees": 1.3 if sea else 0.0,
+        **({"closeAt": 0.0123} if sea else {}),
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,

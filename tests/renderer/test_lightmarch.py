@@ -14,7 +14,7 @@ import math
 import numpy as np
 import pytest
 
-from cloudyview import levels, scattering
+from cloudyview import atmosphere, levels, scattering
 from cloudyview.soar import lightbake as lbk
 from cloudyview.soar import lightmarch as lmh
 from cloudyview.soar.uniforms import ViewState
@@ -36,10 +36,11 @@ def device():
 
 def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
             photons=1 << 16, bmin=(0.0, 0.0, 0.0), z_levels=None,
-            bricks=None):
+            bricks=None, air=None):
     """`z_levels`: the heights of uneven levels, whose box the levels set
     (voxel's z is then not used). `bricks`: the stored form, by the rule
-    if None."""
+    if None. `air`: the air the light is baked in and the march goes
+    through (an atmosphere.Air; with it there is no sky)."""
     shape = np.array(sigma.shape)
     bmin = np.asarray(bmin, np.float64)
     bmax = bmin + shape * np.asarray(voxel)
@@ -52,7 +53,7 @@ def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
     baker = lbk.LightBaker(field)
     liquid = scattering.liquid()
     light = baker.bake(sun_azimuth=sun_az, sun_elevation=sun_el,
-                       sun_irradiance=SUN, liquid=liquid, sky=sky,
+                       sun_irradiance=SUN, liquid=liquid, sky=sky, air=air,
                        photons=photons, rounds=2)
     return lmh.LightMarcher(baker, light, liquid=liquid, sky=sky), light
 
@@ -358,6 +359,66 @@ def thin_marchers(device):
             made[name] = (m, v, at_0)
         return made[name]
     return get
+
+
+def thick_cloud(name):
+    """A field whose cloud ends every ray that enters it, by name: an open
+    box 4 km long, its last kilometre cloud, looked along from outside; or
+    a tiled one 2.56 km across under a deck 400 m thick, looked up through
+    from 105 m at 15 degrees, or `far` at 1.6: there the deck is 20 to 100
+    km off along the rays."""
+    if "slab" in name:
+        sigma = np.zeros((400, 32, 32), np.float32)
+        sigma[300:] = 0.05
+        return dict(sigma=sigma, voxel=(10.0, 40.0, 40.0), periodic=False,
+                    position=(-200.0, 640.0, 640.0), azimuth=90.0,
+                    elevation=0.0, fov=4.0)
+    sigma = np.zeros((64, 64, 128), np.float32)
+    sigma[:, :, 88:] = 0.05
+    far = "far" in name
+    return dict(sigma=sigma, voxel=(40.0, 40.0, 10.0), periodic=True,
+                position=(1285.0, 1285.0, 105.0), azimuth=30.0,
+                elevation=1.6 if far else 15.0, fov=2.0 if far else 8.0)
+
+
+@gpu
+@pytest.mark.parametrize("name, within", [
+    ("a slab, open", 1e-4),
+    ("a deck, tiled", 1e-4),
+    ("a deck, tiled, in air", 1e-4),
+    ("a deck, tiled, far, in air", 5e-3),
+])
+def test_a_closed_ray_has_crossed_the_same_cloud_at_every_angle(
+        device, name, within):
+    """The other half of where cloud is: rays that are given up. A ray
+    closed in cloud (lm.close_at) reports the cloud it crossed up to where
+    it fell under its share, so the picture's mean optical depth is the
+    one with lod_degrees 0 at every angle: to 1e-4 where the rays reach the
+    cloud whole (measured: the same to five places), and to 0.5 % where
+    haze has spent them to within a few times their share on the way (or
+    altogether, in the picture's lower rows), measured 0.01 to 0.18 %.
+    Counted to the end of the step that closed the ray, as it was, the
+    depth rose with the angle by 1 to 6 % in the first three and by 20,
+    44, 102 and 160 % in the last: a step by the angle is long, and a ray
+    the air has all but spent is closed by its first step in cloud."""
+    c = thick_cloud(name)
+    air = None
+    if "in air" in name:
+        air = atmosphere.Air(
+            haze_dry=0.3 / atmosphere.HAZE_HEIGHT_M
+            / float(atmosphere.haze_growth(0.6)), relative_humidity=0.6)
+    m, _ = marcher(device, c["sigma"], c["voxel"], c["periodic"], 30.0, 60.0,
+                   photons=1 << 12, air=air)
+    v = view(c["position"], c["azimuth"], c["elevation"], c["fov"],
+             (64, 64), 30.0, 60.0)
+
+    def depth(**march):
+        return np.mean([m.render(v, seed=s, **march).depth.mean(
+            dtype=np.float64) for s in range(4)])
+    at_0 = depth()
+    assert at_0 > 5.0, "the rays are not ended by the cloud"
+    for lod in (0.3, 0.6, 1.2, 1.8):
+        assert abs(depth(lod_degrees=lod) / at_0 - 1.0) < within, lod
 
 
 @gpu

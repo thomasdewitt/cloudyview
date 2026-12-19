@@ -101,7 +101,8 @@ def cases():
                                               on_step_voxels=2.0,
                                               lod_degrees=1.2)),
                dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
-                    size=(48, 32), march=dict(seed=2, wind_speed=5.0))]))
+                    size=(48, 32), march=dict(seed=2, wind_speed=5.0,
+                                              close_at=0.05))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
     # with ice one value per 2 x 2 x 2 voxels as the demos ship it
     # (cloudyview/ice_share.py), and few lanes, so that the lanes are
@@ -160,7 +161,7 @@ def browser_case(c, light_file=None) -> dict:
 
 CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
          "wind_speed": "windSpeed", "on_step_voxels": "onStepVoxels",
-         "lod_degrees": "lodDegrees"}
+         "lod_degrees": "lodDegrees", "close_at": "closeAt"}
 
 
 def view_of(c, v) -> ViewState:
