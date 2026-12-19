@@ -68,11 +68,22 @@ fn br_flat(c: vec3<i32>) -> u32 {
 }
 
 // x mod n for an integer that may be negative, floored: the integer
-// remainder of a negative number is not the same on every backend.
+// remainder of a negative number is not the same on every backend. Nor is
+// a float's quotient: a driver may divide by multiplying with 1 / m (RADV
+// does), and for a whole multiple of n the quotient then falls just short
+// of a whole number and the result is n, not 0; so a result a period off
+// is put back. Exact for |x| under some 2^23.
 fn br_wrap_index(x: i32, n: i32) -> i32 {
     let f = f32(x);
     let m = f32(n);
-    return i32(f - m * floor(f / m));
+    var r = i32(f - m * floor(f / m));
+    if (r >= n) {
+        r = r - n;
+    }
+    if (r < 0) {
+        r = r + n;
+    }
+    return r;
 }
 
 // The field's voxel (x, y, z) as the texture holds it: x and y wrapped when

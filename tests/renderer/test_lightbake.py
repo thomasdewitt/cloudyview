@@ -170,6 +170,28 @@ def test_a_uniform_sky_gives_2pi_everywhere(device, periodic):
     assert np.abs(ratio - 1.0).max() < 0.02
 
 
+@gpu
+def test_the_sky_is_even_across_a_tiled_box_37_cells_wide(device):
+    """The uniform sky again in a tiled box 37 cells along x and 13 along y:
+    widths at which a float's quotient put a photon that crossed the period's
+    wall in the right cell at the wrong place, or in no cell
+    (tests/renderer/test_integer_wrap.py says on which cards). Then the cells
+    by the wall were out by tens of per cent."""
+    _, b = baker(device, np.full((148, 52, 12), 1e-7, np.float32), True)
+    assert b.cell_dims[:2] == (37, 13)
+    light = b.bake(sun_azimuth=0.0, sun_elevation=45.0,
+                   sun_irradiance=(1.0, 1.0, 1.0),
+                   liquid=scattering.liquid(), sky=np.ones((32, 64, 3)),
+                   photons=1 << 16, sky_photons=1 << 22, rounds=8,
+                   lanes=1 << 16)
+    ratio = light.sky / (2.0 * math.pi)
+    assert abs(ratio.mean() - 1.0) < 3e-3
+    # By column of cells along each axis, where the wall's error stood out.
+    assert np.abs(ratio.mean(axis=(1, 2, 3)) - 1.0).max() < 0.01
+    assert np.abs(ratio.mean(axis=(0, 2, 3)) - 1.0).max() < 0.01
+    assert np.abs(ratio - 1.0).max() < 0.06
+
+
 @pytest.fixture(scope="module")
 def cloud():
     """A block of cloud, liquid below and mostly ice above, in an open box."""
