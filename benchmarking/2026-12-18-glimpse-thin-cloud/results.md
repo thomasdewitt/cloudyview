@@ -100,7 +100,8 @@ frames: 5.4, 4.6, 3.7 display counts rms before, 3.2, 3.4, 2.4 after).
   scattered by cloud more than once, so I take it to come from the anvil
   below, which glimpse does not carry; two errors used to cancel.
 - Thin cloud in the shade of other cloud (TWP-ICE's opening view) stays 1.4
-  to 1.9 times too bright. The skylight fills light it, not the beam.
+  to 1.9 times too bright. I wrote here that the skylight fills light it. They
+  do not: see "Thin cloud in shade" below.
 - Ice from 1 to 4 deg off the sun is still 3 to 5 times too bright (it was 7
   to 17).
 - Not measured: a low sun, the night city against any reference (its moonlit
@@ -230,3 +231,51 @@ The runs differ from each other by more than before differs from after, in
 both directions, so no cost is resolved here. Minimal is 0.3 to 0.5 ms on
 this card either way, too short to say anything; its cost on a weak card is
 not measured.
+
+## Thin cloud in shade
+
+`shade.py`, 2026-12-18: glimpse's own light with one of its lights left out at
+a time, in the same 25 views, against the same tracer pictures. Thin is a
+slant depth of 0.1 to 3; shade is the depth toward the sun.
+
+**The diffused beam carries it** (`DIFFUSE_BEAM_STRENGTH`, the sunlight that
+has leaked through cloud): 70 to 78 % of glimpse's light on thin droplets 8 to
+100 deep in shade, seen from above. The ambient fill is 6 to 10 %, the high-sun
+skylight 3 to 8 %, the bounce 6 to 9 %.
+
+**It is wrong by direction.** Glimpse x 4 over the tracer, droplets:
+
+| depth toward the sun | 0-1 | 1-3 | 3-8 | 8-20 | 20-100 |
+|---|---|---|---|---|---|
+| looking down, now | 0.90 | 1.16 | 1.73 | 2.24 | 1.87 |
+| looking up, now | 0.94 | 0.83 | 0.67 | 0.77 | 0.87 |
+| looking down, weighted | 0.69 | 0.62 | 0.66 | 0.75 | 0.75 |
+| looking up, weighted | 0.89 | 0.73 | 0.41 | 0.39 | 0.44 |
+| looking down, directed | 0.84 | 0.93 | 1.10 | 1.13 | 0.96 |
+| looking up, directed | 0.95 | 0.87 | 0.87 | 1.07 | 1.08 |
+
+Glimpse sends that light every way alike. In the tracer light that has leaked
+through cloud is still going down, and a thin cloud turns it little. Thick
+cloud in the same shade shows no such difference: glimpse has it at 0.5 to 0.9
+of the tracer's both ways.
+
+- **Weighted**: the thin-ray weight of the beam, 0.12, on this light too. It
+  does not cure it: from below the cloud goes to 0.4 of the tracer's.
+- **Directed**: this light times 1 + 1.2 dir.z on a thin ray, brought in over a
+  depth toward the sun of 3. It does, for droplets. Two constants and one line
+  in `march.wgsl`, no uniform, neither host. Tried in memory, not built.
+
+The thick end does not move: through cloud deeper than 7 a pixel of the
+displayed picture changes by 1.4 counts of 255 at most, 0.001 in the mean.
+
+What it costs, and what it does not do:
+
+- **TWP-ICE's opening view, where this was first seen, does not change** (1.6
+  and 1.6 at 20 to 100). Its sightlines are near level, where the factor is 1.
+- **Thin ice seen from above** goes from 0.88 to 0.71 at 1 to 3 deep, from 0.80
+  to 0.74 at 0 to 1. It was already too dim.
+- The 1.2 and the 3 are fitted to congestus, with a little of TWP-ICE, and then
+  tried on those same views. The sun was at 51.5 and 45 deg; straight down and
+  away from the sun are nearly the same direction there, so a low sun is open.
+- It is a small thing to look at: wisps in a cloud's shadow dim by 10 to 17
+  counts in the mean in the two views that show it best.
