@@ -864,15 +864,15 @@ export class Renderer {
         // not afford. Crude, and deliberately so: it is a gate, not a
         // model, and it only has to be right to within the factor of safety
         // in HOLD_MAX_FRAME_MS.
-        // Under witness the march alone: the pixels and the step.
-        costRatio: (step.scale / below.scale) ** 2
-                 * (this.witnessActive
-                    ? below.witness.stepVoxels / witness.stepVoxels
-                    : preset.lightCache
-                    ? below.stepFactor / sampling.stepFactor
-                    : (2 / 3) * (below.stepFactor / sampling.stepFactor)
-                      + (1 / 3) * (below.lightStepFactor
-                                   / sampling.lightStepFactor)),
+        // Under witness the most its march can cost, as the auto tier has it.
+        costRatio: this.witnessActive
+          ? K.witnessCostAtMost(below, { scale: step.scale, witness })
+          : (step.scale / below.scale) ** 2
+            * (preset.lightCache
+               ? below.stepFactor / sampling.stepFactor
+               : (2 / 3) * (below.stepFactor / sampling.stepFactor)
+                 + (1 / 3) * (below.lightStepFactor
+                              / sampling.lightStepFactor)),
       });
     }
     this._holdLadder = rungs;

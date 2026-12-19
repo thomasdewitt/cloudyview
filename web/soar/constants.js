@@ -1034,6 +1034,50 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
   low: 2.8,
   medium: 2.5,
 };
+// The longest witness frame the automatic tier may try. A driver resets the
+// card under a job that has run for 2 s (amdgpu, measured; Windows's default
+// is the same), and the page ends with it; a witness frame at Low is 1.3 to
+// 1.55 s on an integrated Radeon 610M, where one at Minimal is 0.34
+// (benchmarking/2026-12-18-witness-perf/results.md, "A job over two seconds
+// loses the device"). So a tier is drawn only if the one below it, as just
+// measured, puts it under this at the most it can cost (witnessCostAtMost).
+// The ratios above cannot say that: they are a fast card's, for what is
+// worth flying, and the cadence clock and the governor climb without them.
+export const WITNESS_TRY_MAX_MS = 1000.0;
+// The most times shorter a distance step of so many degrees (lodDegrees) has
+// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low
+// (the same record, its table under 7ef1d3f). An angle a tier is to have
+// needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 5.2, 0.6: 8.1, 1.2: 16.3, 1.8: 21.5 };
+
+/**
+ * The most a witness frame `above` can cost over one `below`, each
+ * { scale, witness }: its render scale and its march's settings. By the work:
+ * the pixels, the steps of whichever ray's shorten more, and what `below`'s
+ * distance step saves that `above`'s does not. A longer distance step above
+ * is not counted in its favour, since the saving is a most, not a least.
+ * Rays are not counted: each is a submit of its own.
+ */
+export function witnessCostAtMost(below, above) {
+  const saves = ({ witness: { lodDegrees } }) => {
+    const s = WITNESS_LOD_SAVES[lodDegrees];
+    if (!(s >= 1)) {
+      throw new Error(`no saving recorded for a distance step of ${lodDegrees} ` +
+                      "degrees: measure it and add it to WITNESS_LOD_SAVES");
+    }
+    return s;
+  };
+  const b = below.witness, a = above.witness;
+  return (above.scale / below.scale) ** 2
+    * Math.max(b.stepVoxels / a.stepVoxels, b.onStepVoxels / a.onStepVoxels)
+    * Math.max(1.0, saves(below) / saves(above));
+}
+
+/** The same between two tiers as flown. */
+export function witnessTierCostAtMost(from, to) {
+  const flown = ({ witness }) => ({ scale: witness.renderScale, witness });
+  return witnessCostAtMost(flown(QUALITY_PRESETS[from]), flown(QUALITY_PRESETS[to]));
+}
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
 // settled, before being announced — walking upward from the tier already
