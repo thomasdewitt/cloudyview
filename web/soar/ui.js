@@ -1009,7 +1009,9 @@ export class UI {
     const app = this.app;
     const m = this.menu;
     const s = app.sunScreen;
-    const head = this._header("witness", "Change the sun");
+    // Before witness has any lighting there is no sun of its to change.
+    const head = this._header("witness",
+                              app.renderer.witness ? "Change the sun" : "Choose a sun");
     head.append(el("div", "row note",
                    "The picture is glimpse's, to aim the sun by. witness's light " +
                    "is the photon density for the sun you choose."));
@@ -1116,8 +1118,10 @@ export class UI {
     m.append(note, held);
   }
 
-  /** What the sun screen's Cancel puts back. */
+  /** What the sun screen's Cancel puts back: glimpse alone, where witness
+   *  has no lighting to go back to. */
   _sunScreenBack() {
+    if (!this.app.renderer.witness) return "Back to glimpse";
     const s = this.app.sunScreen;
     const tiling = s && s.before.periodic !== this.app.renderer.periodic;
     return tiling ? "Back to the sun, the tiling and the lighting you had"
