@@ -30,7 +30,7 @@ from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
 from .pathtracer import COX_MUNK, WIND_RANGE_M_S, phase_buffer
 from .uniforms import ViewState
 
-PARAMS_NBYTES = 288
+PARAMS_NBYTES = 304
 # The march's step, in voxels (the smallest side); the march toward the sun
 # takes the same.
 STEP_VOXELS = 0.5
@@ -229,7 +229,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  direct_tau: bool, beam_thinned: bool, even_gain: float,
                  first_gain: float, sea: Optional[dict] = None,
                  air: Optional[dict] = None,
-                 on_step_voxels: Optional[float] = None) -> np.ndarray:
+                 on_step_voxels: Optional[float] = None,
+                 lod_degrees: float = 0.0) -> np.ndarray:
     """LmParams, as the head of shader/lightmarch.wgsl lays it out, from
     plain numbers alone, so that another host can be held to it word for
     word. ints[2] and ints[67], the first row (or plane) and the first
@@ -239,7 +240,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     march step is measured in (FieldOnDevice.step_voxel), `step_voxels` and
     `near_voxels` the step and the near march in those, and
     `on_step_voxels` the ray on from the sea's step (None: step_voxels's);
-    `tau_steps` the cap
+    `lod_degrees` the angle a step is at least as long as, seen from the
+    camera (0: the same step at every distance); `tau_steps` the cap
     on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
     `ice_asymmetry` are None without an ice phase function. `through` is an
     index into LightMarcher.render's modes. `sea` is None for the black
@@ -262,6 +264,7 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     p[11] = step_voxels * step_voxel
     p[71] = (step_voxels if on_step_voxels is None
              else on_step_voxels) * step_voxel
+    p[72] = math.tan(math.radians(lod_degrees))
     p[12:15] = sun_irradiance
     p[15] = float(np.asarray(sun_irradiance) @ LUM)
     p[16:19] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
@@ -731,7 +734,8 @@ class LightMarcher:
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
-                fov=None, on_step_voxels=None) -> np.ndarray:
+                fov=None, on_step_voxels=None,
+                lod_degrees=0.0) -> np.ndarray:
         """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
         air = None
@@ -765,7 +769,8 @@ class LightMarcher:
             sea=(None if wind_speed is None
                  else {"wind_speed": wind_speed, "fov": fov,
                        "down": self.sea_down}),
-            air=air, on_step_voxels=on_step_voxels)
+            air=air, on_step_voxels=on_step_voxels,
+            lod_degrees=lod_degrees)
 
     def march_group(self, out, *, beam_thinned: bool = True):
         """lm_pixel's group 2, writing into `out` (a storage buffer of a
@@ -805,7 +810,8 @@ class LightMarcher:
                first_gain: float = 1.0, air_dtau: float = AIR_DTAU,
                air_dz: float = AIR_DZ, grid: bool = True, up: bool = True,
                wind_speed: Optional[float] = None,
-               on_step_voxels: Optional[float] = None) -> MarchResult:
+               on_step_voxels: Optional[float] = None,
+               lod_degrees: float = 0.0) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -828,7 +834,10 @@ class LightMarcher:
         the air's grid; `up` False marches the air above the grid's top
         too, instead of reading it from its table (lm_up_fill);
         `on_step_voxels` is the ray on from the sea's step (None: the
-        camera ray's, step_voxels).
+        camera ray's, step_voxels). `lod_degrees` lets a step grow with its
+        distance from the camera, as soar's lower tiers fly: no shorter
+        than the distance times the angle's tangent (0: the same step at
+        every distance, as every still is made).
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -871,7 +880,7 @@ class LightMarcher:
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
-            on_step_voxels=on_step_voxels)
+            on_step_voxels=on_step_voxels, lod_degrees=lod_degrees)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to

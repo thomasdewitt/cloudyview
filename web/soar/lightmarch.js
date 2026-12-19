@@ -32,7 +32,7 @@ import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
          requireFloor, sunDirection } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
-export const PARAMS_NBYTES = 288;
+export const PARAMS_NBYTES = 304;
 export const STEP_VOXELS = 0.5;
 export const TAU_DIVISOR = 2;
 export const NEAR_VOXELS = 16.0;
@@ -302,7 +302,9 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
  * or array. ints[2] and ints[67], the first row (or plane) and the first
  * column of a dispatch, are left for the host to set before each one.
  * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
- * `onStepVoxels` the ray on from the sea's step (null: stepVoxels's).
+ * `onStepVoxels` the ray on from the sea's step (null: stepVoxels's);
+ * `lodDegrees` the angle a step is at least as long as, seen from the
+ * camera (0: the same step at every distance).
  * `sea` is null for the black floor, or { windSpeed, fov, down } (m/s;
  * degrees; in air, seaDown's light into the water, else null);
  * `air` null, or { desc, levelDz, levels, airDtau, airDz, gridTop, grid }:
@@ -316,7 +318,7 @@ export function marchParams({
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
-  air = null, onStepVoxels = null,
+  air = null, onStepVoxels = null, lodDegrees = 0,
 }) {
   const p = new Float32Array(PARAMS_NBYTES / 4);
   const ints = new Uint32Array(p.buffer);
@@ -327,6 +329,7 @@ export function marchParams({
   p.set(cellSize, 8);
   p[11] = stepVoxels * stepVoxel;
   p[71] = (onStepVoxels === null ? stepVoxels : onStepVoxels) * stepVoxel;
+  p[72] = Math.tan(radians(lodDegrees));
   p.set(sunIrradiance, 12);
   p[15] = dot3(sunIrradiance, LUM);
   p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
@@ -803,7 +806,8 @@ export class LightMarcher {
                  evenGain = 1.0, firstGain = 1.0, beamThinned = true,
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
-                 onStepVoxels = null, tauDivisor = this.tauDivisor } = {}) {
+                 onStepVoxels = null, lodDegrees = 0,
+                 tauDivisor = this.tauDivisor } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -853,7 +857,7 @@ export class LightMarcher {
       iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
-      peakShare: this.meta.peak_share, sea, air, onStepVoxels,
+      peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
     });
   }
 

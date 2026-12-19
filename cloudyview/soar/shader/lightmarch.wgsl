@@ -216,6 +216,12 @@ struct LmParams {
     // camera's), as lm_step_at takes it.
     sea_down: vec3<f32>,
     on_step: f32,
+    // The tangent of the angle a step through the box is at least as long
+    // as, seen from the camera: at a distance t along the light's way to
+    // the camera a step is no shorter than t times this (lm_step_at), as
+    // glimpse's is (march.wgsl, u.view_lod_tan). 0: lm.step and lm.on_step
+    // at every distance.
+    lod_tan: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -378,13 +384,18 @@ fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
 // on from the sea; on uneven levels a multiple of the horizontal voxel,
 // shortened where the levels are closer together than that, continuously
 // in height (volume.wgsl level_steps, whose ratio to the uniform block's
-// step it takes).
-fn lm_step_at(p: vec3<f32>, camera: bool) -> f32 {
-    let step = select(lm.on_step, lm.step, camera);
-    if (!UNEVEN_LEVELS) {
-        return step;
+// step it takes). And no shorter than lm.lod_tan times `far`, how far p is
+// from the camera along the light's way to it: a far step is long. Every
+// step still reads the field where it stands, so a far cloud is where the
+// field has it, sampled more sparsely along the ray: noisier from ray to
+// ray, and a stretch of cloud shorter than a step is met by its share of
+// the rays, not by all of them.
+fn lm_step_at(p: vec3<f32>, camera: bool, far: f32) -> f32 {
+    var step = select(lm.on_step, lm.step, camera);
+    if (UNEVEN_LEVELS) {
+        step = step * level_steps_at(p).x / u.dt_view;
     }
-    return step * level_steps_at(p).x / u.dt_view;
+    return max(step, far * lm.lod_tan);
 }
 
 // The march's step at p along d, toward the sun: as many voxels (lm.step
@@ -954,8 +965,10 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
 // the carry's radiance and its transmittances are dimmed by what it crosses.
 // Returns the cloud's optical depth along it, and how far along it met the
 // sea (-1 if it did not). The sun's disc is seen only by a `camera` ray.
+// `before` is how far the light has still to go from `origin` to the camera
+// (0 for the camera's ray; the camera's way to the sea for the ray on).
 fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
-          held_carry: ptr<function, LmCarry>) -> vec2<f32> {
+          before: f32, held_carry: ptr<function, LmCarry>) -> vec2<f32> {
     var carry = *held_carry;
     var depth = 0.0;
     let air = lm.air_on != 0u;
@@ -1006,15 +1019,16 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         let forward_liquid = lm.liquid_albedo * lm.liquid_g;
         let forward_ice = lm.ice_albedo * lm.ice_g;
         // Step [a, a + dt] is sampled at a + jitter dt; dt is lm_step_at a,
-        // so on uneven levels the steps tile the ray with the sample's place
-        // in each the same.
+        // so where the step changes along the ray (uneven levels, and with
+        // lm.lod_tan the distance) the steps tile the ray with the sample's
+        // place in each the same.
         var a = t0;
         for (var n = 0u; going && n <= LM_VIEW_STEPS; n = n + 1u) {
             if (n == LM_VIEW_STEPS) {
                 atomicAdd(&lm_capped[2], 1u);
                 break;
             }
-            let dt = lm_step_at(origin + dir * a, camera);
+            let dt = lm_step_at(origin + dir * a, camera, before + a);
             // Where a float32 t is so coarse that a step would not move it
             // (some 2^24 steps out), the march through the box ends: only a
             // ray just off level in a tiled field gets that far (dycoms's
@@ -1221,14 +1235,16 @@ fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
     var depth = 0.0;
     var origin = u.cam_origin;
     var d = dir;
+    var before = 0.0;
     for (var leg = 0u; leg < 2u; leg = leg + 1u) {
-        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, &carry);
+        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);
         if (leg == 0u) {
             depth = met.x;
         }
         if (met.y < 0.0) {
             break;
         }
+        before = before + met.y;
         origin = origin + d * met.y;
         d = lm_meet_sea(origin, d, &carry, rng);
         if (all(d == vec3<f32>(0.0))) {
