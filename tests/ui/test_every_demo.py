@@ -1,5 +1,5 @@
-"""Every demo of the set opens in both modes, flies and has its menu, and the
-page throws and logs nothing on the way."""
+"""Every demo of the set opens in both modes, flies, has its menu and shows its
+ice where it has any, and the page throws and logs nothing on the way."""
 
 import pytest
 
@@ -25,3 +25,11 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
                 "has no light for this field yet")
         assert what in tab.row("lightingModel").inner_text()
     assert tab.resume().drawn_by == "glimpse"
+
+    if mode == "research" and ice_is_read(meta):
+        tab.ice_on()
+        tab.settled()
+        frame = tab.js("soar.frameIndex")
+        tab.hold("w", 0.5)
+        tab.until(f"soar.frameIndex > {frame}", "a frame of the ice")
+        assert tab.js("soar.iceModeOn")

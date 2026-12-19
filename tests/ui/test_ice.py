@@ -4,8 +4,6 @@ import pytest
 
 from tests.ui.soar import WORK_S
 
-ON = "Ice detection on — liquid burns red, ice glows cyan."
-
 
 @pytest.fixture
 def icy(shared, demos):
@@ -15,16 +13,9 @@ def icy(shared, demos):
     return tab
 
 
-def ice_on(tab):
-    tab.press("i")
-    said = tab.hear(ON, WORK_S)
-    assert tab.js("soar.iceModeOn && soar.renderer.iceMode")
-    return said
-
-
 def test_on_and_off_by_the_key_and_by_the_row(icy):
     tab = icy.draw_with("glimpse").resume()
-    ice_on(tab)
+    tab.ice_on()
     tab.press("i")
     tab.hear("Ice detection off.")
     tab.menu().row("ice").click()
@@ -36,7 +27,7 @@ def test_on_and_off_by_the_key_and_by_the_row(icy):
 
 def test_basic_mode_has_none_and_ends_it(icy):
     tab = icy.draw_with("glimpse").resume()
-    ice_on(tab)
+    tab.ice_on()
     tab.menu().row("mode").locator("button", has_text="basic").click()
     assert not tab.js("soar.iceModeOn || soar.renderer.iceMode")
     tab.row("mode").locator("button", has_text="research").click()
@@ -45,13 +36,13 @@ def test_basic_mode_has_none_and_ends_it(icy):
 
 def test_witness_lends_the_picture_and_takes_it_back(icy):
     tab = icy.draw_with("witness").resume()
-    assert "witness comes back when it goes off" in ice_on(tab)
+    assert "witness comes back when it goes off" in tab.ice_on()
     assert tab.drawn_by == "glimpse"
     tab.press("i")
     tab.hear("Ice detection off. Back to witness.")
     tab.until("soar.renderer.witnessActive", "witness back", WORK_S)
 
-    ice_on(tab.resume())
+    tab.resume().ice_on()
     tab.mark()
     tab.menu().lighting_model("witness").click()
     tab.hear("Ice detection is off: glimpse draws it.", WORK_S)
