@@ -45,6 +45,7 @@ import numpy as np
 from .. import atmosphere, ice_share, levels, scattering
 from . import shader
 from . import fieldbricks
+from .batches import BatchSize
 from .bricks import BrickBuilder
 from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
                          phase_buffer)
@@ -65,14 +66,8 @@ STEPS = 32
 # A round's tickets: the counter, past its end by up to a lane each, stays
 # in 32 bits.
 MAX_ROUND_PHOTONS = 1 << 31
-# How long a batch of dispatches aims to take (s). The count a batch takes is
-# the last one's scaled to this, up to SUBMIT_CAP, and each round begins at
-# the count of its own first batch, which steps every lane: a round's packed
-# tail is fast, and carried into the next round's full lanes its count ran
-# past the round's last photon (in the browser's bake of a million photons
-# on congestus, 1.8 s of 5.7, 2026-12-17).
+# How long a batch of dispatches aims to take (s): batches.BatchSize.
 SUBMIT_BUDGET_S = 0.25
-SUBMIT_CAP = 4096
 # The longest the host waits for the device before it takes the device as
 # lost (s). wgpu-native does not report a lost context (a dispatch that would
 # not yield, NVRM Xid 109): its read never returns.
@@ -230,14 +225,16 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
 
 
 def round_params(p: np.ndarray, *, source: str, per_round: int, first: int,
-                 unit: float, level_unit: float,
-                 grid_unit: float) -> np.ndarray:
+                 unit: float, level_unit: float, grid_unit: float,
+                 steps: int = STEPS) -> np.ndarray:
     """A copy of bake_params's block with a round's words: its source ("sun"
-    or "sky"), its photons and the index of its first, and the fixed-point
-    units of the cells' tally, the profile's and the grid's (bake() rescales
-    these between rounds from what it reads back)."""
+    or "sky"), its photons and the index of its first, the fixed-point units
+    of the cells' tally, the profile's and the grid's (bake() rescales these
+    between rounds from what it reads back), and the events a lane takes in a
+    dispatch, which bake() changes within a round too."""
     p = p.copy()
     ints = p.view(np.uint32)
+    ints[3] = steps
     ints[7] = per_round
     ints[11] = first
     ints[19] = SOURCES.index(source)
@@ -1094,7 +1091,7 @@ class LightBaker:
         n_levels = int(levels) if air is not None else 0
         level_words = profile_words(n_levels)
 
-        lanes = int(lanes)
+        lanes = max(math.ceil(lanes / WORKGROUP), 1) * WORKGROUP
         lane_bufs = [d.create_buffer(size=lanes * LANE_NBYTES,
                                      usage=self.storage_usage)
                      for _ in range(2)]
@@ -1121,7 +1118,7 @@ class LightBaker:
             0: self.params_buf, 3: status, 4: tally[0], 5: tally[1],
             6: tally[2], 10: sums[0], 11: sums[1], 12: sums[2], 13: sums[3]})
 
-        out, stats = {}, {"lanes": lanes, "cell_voxels": self.cell_voxels}
+        out, stats = {}, {"lanes": 0, "cell_voxels": self.cell_voxels}
         zero = np.zeros(1, np.uint32).tobytes()
         try:
             for source, total in work.items():
@@ -1148,23 +1145,30 @@ class LightBaker:
                 for buf in sums:
                     enc.clear_buffer(buf)
                 d.queue.submit([enc.finish()])
-                full_submit, dispatches, events = 1, 0, 0
+                batch = BatchSize(budget_s=SUBMIT_BUDGET_S, lanes_most=lanes,
+                                  workgroup=WORKGROUP, steps_most=STEPS)
+                dispatches, events = 0, 0
                 violations, cut, largest = 0, 0, 0
                 t_start = time.perf_counter()
                 for r in range(rounds):
                     units.append(unit)
-                    self._write_params(round_params(
+                    batch.begin_round()
+                    words_now = round_params(
                         block, source=source, per_round=per_round,
                         first=r * per_round, unit=unit,
-                        level_unit=level_unit, grid_unit=grid_unit))
+                        level_unit=level_unit, grid_unit=grid_unit,
+                        steps=batch.steps)
+                    self._write_params(words_now)
                     cur = 0
                     enc = d.create_command_encoder()
                     enc.clear_buffer(lane_bufs[cur])
                     enc.clear_buffer(status)
                     enc.clear_buffer(level_buf)
                     d.queue.submit([enc.finish()])
-                    stepped, spare_lanes, got = lanes, 0, 0
-                    per_submit, first = full_submit, True
+                    # The lanes that have had a dispatch, and those that get
+                    # the next.
+                    begun = stepped = batch.lanes
+                    spare_lanes, got = 0, 0
                     while got < per_round:
                         t0 = time.perf_counter()
                         enc = d.create_command_encoder()
@@ -1173,24 +1177,26 @@ class LightBaker:
                         cp.set_bind_group(0, scene)
                         cp.set_bind_group(1, f.empty_group)
                         cp.set_bind_group(2, step_groups[cur])
-                        for _ in range(per_submit):
+                        for _ in range(batch.dispatches):
                             cp.dispatch_workgroups(
                                 math.ceil(stepped / WORKGROUP), 1, 1)
                         cp.end()
                         d.queue.submit([enc.finish()])
                         words = self._read(status, np.uint32)
                         resting, got = int(words[1]), int(words[2])
-                        dispatches += per_submit
+                        dispatches += batch.dispatches
+                        stats["lanes"] = max(stats["lanes"], begun)
                         took = time.perf_counter() - t0
                         if progress is not None:
                             progress(source, r * per_round + got, total,
                                      time.perf_counter() - t_start)
-                        per_submit = int(min(max(
-                            per_submit * SUBMIT_BUDGET_S / max(took, 1e-4),
-                            1), SUBMIT_CAP))
-                        if first:
-                            full_submit, first = per_submit, False
-                        flying = lanes + spare_lanes - resting
+                        batch.took(took, all_flying=resting == 0)
+                        if resting == 0:
+                            begun = stepped = batch.lanes
+                        if batch.steps != words_now.view(np.uint32)[3]:
+                            words_now.view(np.uint32)[3] = batch.steps
+                            self._write_params(words_now)
+                        flying = begun + spare_lanes - resting
                         if (got < per_round and stepped > PACK_FLOOR
                                 and flying <= PACK_SHARE * stepped):
                             d.queue.write_buffer(status, 20, zero)

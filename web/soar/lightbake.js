@@ -11,8 +11,7 @@
 // - Nothing blocks. The status is copied into a buffer that is mapped with
 //   mapAsync after each batch of dispatches.
 // - A batch is a command buffer of dispatches sized to a time budget
-//   (budgetS). Where one dispatch alone is over it, the events a lane takes
-//   in a dispatch (lb.steps) come down.
+//   (budgetS), from a few lanes up: batches.js.
 // - The lanes come down to what this device lets one buffer hold.
 // A photon's path depends on its number and the seed alone, and the tally
 // is integer addition, so none of these moves a count.
@@ -27,6 +26,7 @@
 
 "use strict";
 
+import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
@@ -904,8 +904,9 @@ export class LightBaker {
    *     12.5 m, WIND_RANGE_M_S), the march's to draw at the same wind
    *     (BakedLight.requireFloor); the field must hold the wave tile
    *     (FieldOnDevice.setSea);
-   *   lanes — photons in flight at once (DEFAULT_LANES; fewer where the
-   *     device's buffers are smaller): changes no photon;
+   *   lanes — the most photons in flight at once (DEFAULT_LANES; fewer where
+   *     the device's buffers are smaller, or one dispatch of them is over the
+   *     budget): changes no photon;
    *   budgetS — a batch's time on the GPU (pathtracer.js's BUDGET_S);
    *   onProgress({ photons, total, round, seconds }) — after every batch;
    *   signal — an AbortSignal: stops after the batch in flight, and throws.
@@ -1012,8 +1013,8 @@ export class LightBaker {
     const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
 
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
-    const lanes = Math.max(WORKGROUP, Math.min(lanesWanted, most32,
-                                               65535 * WORKGROUP));
+    const lanes = Math.max(WORKGROUP, Math.min(
+      Math.ceil(lanesWanted / WORKGROUP) * WORKGROUP, most32, 65535 * WORKGROUP));
     // The walk's buffers, from here to its groups: what fails to fit ends
     // the walk (closeAllocations) before a batch is sent.
     const temporary = [];
@@ -1081,16 +1082,10 @@ export class LightBaker {
     const levelRows = [];
     const gridSum = new Float64Array(gridCells * 3);
     const gridSq = new Float64Array(gridCells);
-    const stats = { lanes, cellVoxels: this.cellVoxels, dispatches: 0,
+    const stats = { lanes: 0, cellVoxels: this.cellVoxels, dispatches: 0,
                     events: 0, violations: 0, cut: 0, largestCounter: 0 };
-    let perSubmit = 1;
-    // The batch a round begins with: as its predecessor's first batch sized
-    // it, with every lane flying. A round's last batches have few lanes
-    // flying and are fast; the size they lead to, carried into the next
-    // round, ran its full lanes up to 4096 dispatches past its last photon
-    // (benchmarking/2026-12-17-browser-lighting/results.md).
-    let roundSubmit = 1;
-    let steps = STEPS;
+    const batch = new BatchSize({ budgetS, lanesMost: lanes, workgroup: WORKGROUP,
+                                  stepsMost: STEPS });
     const tStart = performance.now();
     const perCell = [Math.ceil(Math.min(this.cells, ROW) / WORKGROUP),
                      Math.ceil(this.cells / ROW), 1];
@@ -1100,51 +1095,51 @@ export class LightBaker {
       d.queue.submit([enc.finish()]);
       for (let r = 0; r < rounds; r++) {
         units.push(unit);
-        roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
-                         gridUnit, steps });
-        d.queue.writeBuffer(this.paramsBuf, 0, p);
+        batch.beginRound();
+        let steps = batch.steps;
+        const writeParams = () => {
+          roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
+                           gridUnit, steps });
+          d.queue.writeBuffer(this.paramsBuf, 0, p);
+        };
+        writeParams();
         let cur = 0;
         enc = d.createCommandEncoder();
         enc.clearBuffer(laneBufs[cur]);
         enc.clearBuffer(status);
         enc.clearBuffer(levelBuf);
         d.queue.submit([enc.finish()]);
-        let stepped = lanes;
+        let begun = batch.lanes;        // the lanes that have had a dispatch
+        let stepped = begun;            // and those that get the next
         let spareLanes = 0;
         let got = 0;
-        perSubmit = roundSubmit;
-        let firstBatch = true;
         while (got < perRound) {
           const t0 = performance.now();
           enc = d.createCommandEncoder({ label: "lightbake-batch" });
           pass(enc, "lb_step", stepGroups[cur],
-               [Math.ceil(stepped / WORKGROUP), 1, 1], perSubmit);
+               [Math.ceil(stepped / WORKGROUP), 1, 1], batch.dispatches);
           enc.copyBufferToBuffer(status, 0, statusRead, 0, STATUS_NBYTES);
           d.queue.submit([enc.finish()]);
           const words = await readStatus();
           const resting = words[S_DONE];
           got = words[S_FINISHED];
-          stats.dispatches += perSubmit;
+          stats.dispatches += batch.dispatches;
+          stats.lanes = Math.max(stats.lanes, begun);
           const took = (performance.now() - t0) / 1000;
           onProgress?.({ photons: r * perRound + got, total: photons, round: r,
                          seconds: (performance.now() - tStart) / 1000 });
           if (stopped()) stop();
-          // The batch to the budget: more dispatches, or fewer events in
-          // each where one alone is over it. Neither is meant to change a
-          // photon, but on congestus the result does depend on the
-          // dispatches a batch, so on when lanes are packed; cause not
-          // found (benchmarking/2026-12-17-browser-lighting/results.md).
-          perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
-                                                   Math.max(took, 1e-4)), 1), 4096);
-          if (firstBatch) roundSubmit = perSubmit;
-          firstBatch = false;
-          if (perSubmit === 1 && took > 2 * budgetS && steps > 1) {
-            steps = Math.max(1, Math.floor(steps * budgetS / took));
-            roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
-                             gridUnit, steps });
-            d.queue.writeBuffer(this.paramsBuf, 0, p);
+          // The size is not meant to change a photon, but on congestus the
+          // result does depend on the dispatches a batch, so on when lanes
+          // are packed; cause not found
+          // (benchmarking/2026-12-17-browser-lighting/results.md).
+          batch.took(took, resting === 0);
+          if (resting === 0) stepped = begun = batch.lanes;
+          if (batch.steps !== steps) {
+            steps = batch.steps;
+            writeParams();
           }
-          const flying = lanes + spareLanes - resting;
+          const flying = begun + spareLanes - resting;
           if (got < perRound && stepped > PACK_FLOOR && flying <= PACK_SHARE * stepped) {
             d.queue.writeBuffer(status, 4 * S_PACKED, new Uint32Array([0]));
             enc = d.createCommandEncoder({ label: "lightbake-pack" });
@@ -1254,7 +1249,7 @@ export class LightBaker {
           : meta.ice ? [meta.ice.habit, meta.ice.roughness] : "custom",
         photons: { sun: photons },
         stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
-                 leaving: prof.leaving, steps },
+                 leaving: prof.leaving },
         air: { ...air }, windSpeed, margin, levelDz, profile: prof.profile,
         profileSe: prof.profileSe, profileRadiance: prof.profileRadiance,
         airGrid: grid, airGridSe: gridSe, airGridDims: [...col.gridDims],

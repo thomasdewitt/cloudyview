@@ -9,8 +9,7 @@
 // - Nothing blocks. The status is copied into a buffer that is mapped with
 //   mapAsync after each batch of dispatches.
 // - A batch is a command buffer of dispatches sized to a time budget
-//   (budgetS). Where one dispatch alone is over it, the rounds a lane takes
-//   in a dispatch (pp.steps) come down. Neither changes a sample.
+//   (budgetS), from a few lanes up: batches.js. The size changes no sample.
 // - Rounds may be smaller than the most one ticket counter holds (roundSpp).
 //   A round's end is a checkpoint: every pixel has the same samples, the
 //   sums are integers, and each sample's stream is seeded from its pixel,
@@ -28,6 +27,7 @@
 
 "use strict";
 
+import { BatchSize } from "./batches.js";
 import { BrickBuilder, BRICKS_FILE, assembleBricks, brickDims } from "./bricks.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { loadShaders, specializeShader } from "./shader.js";
@@ -630,7 +630,8 @@ export class PathTracer {
       zLevels: this.unevenLevels ? f.zLevels : null,
     });
     const ints = new Uint32Array(params.buffer);
-    const lanes = Math.min(Math.max(lanesWanted, WORKGROUP), 65535 * WORKGROUP);
+    const lanes = Math.min(Math.max(Math.ceil(lanesWanted / WORKGROUP), 1),
+                           65535) * WORKGROUP;
     const uniforms = packUniforms({ ...state, fieldShape: f.store.shape },
                                   view);
     d.queue.writeBuffer(this.uniformBuf, 0, uniforms);
@@ -745,12 +746,13 @@ export class PathTracer {
     const perRound = Math.min(Math.floor(MAX_ROUND_TICKETS / pixels),
                               roundSpp ?? Infinity);
     if (!(perRound >= 1)) throw new Error(`roundSpp is 1 or more; got ${roundSpp}`);
-    let perSubmit = 1;
+    const batch = new BatchSize({ budgetS, lanesMost: lanes, workgroup: WORKGROUP,
+                                  stepsMost: steps });
+    let lanesUsed = 0;
     let dispatches = 0;
     let totalSteps = 0;
     let violation = null;
     let cur = 0;
-    let stepsNow = steps;
     const tStart = performance.now();
     let first = true;
     while (base < spp && !signal?.aborted) {
@@ -758,7 +760,8 @@ export class PathTracer {
       const tickets = pixels * thisRound;
       ints[7] = tickets;
       ints[24] = base;
-      ints[3] = stepsNow;
+      batch.beginRound();
+      ints[3] = batch.steps;
       d.queue.writeBuffer(this.paramsBuf, 0, params);
       if (!first) {
         // Every lane is at rest (PT_DONE) and the counter past its end:
@@ -769,7 +772,8 @@ export class PathTracer {
         d.queue.submit([enc.finish()]);
       }
       first = false;
-      let stepped = lanes;
+      let begun = batch.lanes;          // the lanes that have had a dispatch
+      let stepped = begun;              // and those that get the next
       let spareLanes = 0;
       let got = 0;
       let roundSteps = 0;
@@ -781,7 +785,7 @@ export class PathTracer {
         cp.setBindGroup(0, sceneGroup);
         cp.setBindGroup(1, this.emptyGroup);
         cp.setBindGroup(2, pathGroups[cur]);
-        for (let k = 0; k < perSubmit; k++) {
+        for (let k = 0; k < batch.dispatches; k++) {
           cp.dispatchWorkgroups(Math.ceil(stepped / WORKGROUP), 1, 1);
         }
         cp.end();
@@ -795,23 +799,21 @@ export class PathTracer {
           const v = new Float32Array(words.buffer, 4 * STATUS_WORDS, VIOLATION_WORDS);
           violation = Object.fromEntries(VIOLATION_FIELDS.map((k, i) => [k, v[i]]));
         }
-        dispatches += perSubmit;
+        dispatches += batch.dispatches;
+        lanesUsed = Math.max(lanesUsed, begun);
         const took = (performance.now() - t0) / 1000;
         onProgress?.({ samples: pixels * base + got, total,
                        seconds: (performance.now() - tStart) / 1000 });
         if (signal?.aborted) break;
-        // The batch to the budget: more dispatches, or fewer rounds in each
-        // where one alone is over it. Neither changes a sample.
-        perSubmit = Math.min(Math.max(Math.floor(perSubmit * budgetS /
-                                                 Math.max(took, 1e-4)), 1), 4096);
-        if (perSubmit === 1 && took > 2 * budgetS && stepsNow > 1) {
-          stepsNow = Math.max(1, Math.floor(stepsNow * budgetS / took));
-          ints[3] = stepsNow;
+        batch.took(took, resting === 0);
+        if (resting === 0) stepped = begun = batch.lanes;
+        if (batch.steps !== ints[3]) {
+          ints[3] = batch.steps;
           d.queue.writeBuffer(this.paramsBuf, 0, params);
         }
         // The tail: pack the lanes in flight into the other buffer and step
         // only those.
-        const flying = lanes + spareLanes - resting;
+        const flying = begun + spareLanes - resting;
         if (got < tickets && stepped > PACK_FLOOR && flying <= PACK_SHARE * stepped) {
           d.queue.writeBuffer(status, 12, new Uint32Array([0]));
           const penc = d.createCommandEncoder({ label: "pathtrace-pack" });
@@ -855,7 +857,7 @@ export class PathTracer {
     return {
       ...(words ? resolveFilm(words, pixels, scale) : {}),
       film: words, spp: base, complete, width: w, height: h, scale, violation,
-      seconds, dispatches, steps: totalSteps, lanes, uniforms, params,
+      seconds, dispatches, steps: totalSteps, lanes: lanesUsed, uniforms, params,
       checkpoint: !complete && words
         ? { film: words, pixelWords: PIXEL_WORDS, base, spp, key } : null,
     };
