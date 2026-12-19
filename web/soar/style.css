@@ -42,6 +42,7 @@
      unblurred. */
   --panel-bg: rgba(6, 9, 13, 0.94);
   --panel-line: rgba(150, 172, 200, 0.22);
+  --panel-line-lit: rgba(170, 195, 225, 0.42);
   --panel-radius: 2px;
   --ink-bright: #f0f5fb;
 
@@ -550,6 +551,8 @@ body.switched.mode-research #choice-open { animation: fade .3s both; }
      are overlaid (where the property is defined to do nothing) and stops the
      jump where they are not. */
   scrollbar-gutter: stable;
+  /* The browser's own is a white bar down the picture in light mode. */
+  scrollbar-color: var(--panel-line-lit) transparent;
   padding: 0.5rem 0.5rem;
   margin: 0 -0.5rem;
 }
