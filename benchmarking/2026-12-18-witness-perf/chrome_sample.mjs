@@ -7,6 +7,7 @@
 //       [--tiers minimal,low] [--views opening,under,down30] \
 //       [--window 1920x1080] [--passes screen,plain,compute] [--out FILE.jsonl]
 //       [--set lodDegrees=1.2,stepVoxels=2] [--scale 0.125] [--view NAME:x,y,z,az,el]
+//       [--band-pixels 2048,16384]
 //
 // DIR is a demo set whose meta.json names a lighting (the draft's scratch
 // set); it is served, not written. --web is a checkout's web/ (another
@@ -30,7 +31,13 @@
 //   plain     the same without the motion guide;
 //   compute   lm_pixel, the entry the Python host times
 //             (LightMarcher.render's seconds: its first band of 8 rows and
-//             a fence a band are in it).
+//             a fence a band are in it);
+//   bands     screen cut into bands of --band-pixels pixels each
+//             (web/soar/bands.js), spread over the picture and as strips:
+//             whole_ms the picture in one pass, ms all its bands submitted
+//             at once and fenced once, cpu_ms the page's time making them,
+//             and each band's own time when each is fenced (mean, median,
+//             the longest).
 //
 // The picture is the tier's render scale of --window (--scale: another),
 // the march the tier's own (QUALITY_PRESETS[tier].witness) with --set's
@@ -61,6 +68,7 @@ const [W, H] = option("--window", "1920x1080").split("x").map(Number);
 const passes = option("--passes", "screen,plain,compute").split(",");
 const out = option("--out", null);
 const scale = option("--scale", null);
+const bandPixels = option("--band-pixels", "2048,16384").split(",").map(Number);
 const settings = Object.fromEntries(option("--set", "").split(",").filter(Boolean)
   .map((item) => { const [k, v] = item.split("="); return [k, Number(v)]; }));
 const WARMUP = 2;
@@ -171,6 +179,82 @@ try {
                 if (i >= ${WARMUP}) ms.push(got.seconds * 1000);
               }
               row(pass, median(ms));
+              continue;
+            }
+            if (pass === "bands") {
+              // The screen pass cut into bands of BAND_PIXELS pixels
+              // (web/soar/bands.js), spread over the picture and as strips
+              // of neighbouring rows: each band fenced (its own time), and
+              // all of them submitted at once with one fence at the end, as
+              // the live loop does (and how long the page took to make
+              // them: cpu_ms).
+              const BD = await import("${server.base}/soar/bands.js");
+              const formats = ["rgba16float", "rgba16float"];
+              const targets = formats.map((format) => d.createTexture({
+                size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT }));
+              const pipeline = await w.pipeline({ toneMap: true, guide: true, formats });
+              w.requireSun(base);
+              w.prepare(base);
+              const attachments = (first) => targets.map((t) => ({
+                view: t.createView(), loadOp: first ? "clear" : "load",
+                storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 0 } }));
+              const spread = BD.pairOrder(size[1]);
+              const orders = { spread, strips: spread.map((_, k) => k) };
+              const submitBand = (order, from, pairs) => {
+                const enc = d.createCommandEncoder();
+                const n = Math.min(pairs, order.length - from);
+                w.encode(enc, attachments(from === 0), pipeline, n >= order.length ? {}
+                  : { band: { width: size[0], runs: BD.bandRuns(order, from, n, size[1]) } });
+                d.queue.submit([enc.finish()]);
+              };
+              let frame = 0;
+              const fresh = () => d.queue.writeBuffer(w.frameUniformBuf, 0,
+                U.packUniforms(w.sceneState(), { ...base, frameIndex: frame++ }));
+              const whole = [];
+              for (let i = 0; i < ${WARMUP + SAMPLES}; i++) {
+                fresh();
+                const t = performance.now();
+                submitBand(spread, 0, spread.length);
+                await d.queue.onSubmittedWorkDone();
+                if (i >= ${WARMUP}) whole.push(performance.now() - t);
+              }
+              for (const pixels of ${JSON.stringify(bandPixels)}) {
+                const pairs = Math.max(1, Math.floor(pixels / (2 * size[0])));
+                for (const [name, order] of Object.entries(orders)) {
+                  // Each band's own time, twice over; the second is kept.
+                  let each = [];
+                  for (let i = 0; i < 2; i++) {
+                    fresh();
+                    each = [];
+                    for (let from = 0; from < order.length; from += pairs) {
+                      const t = performance.now();
+                      submitBand(order, from, pairs);
+                      await d.queue.onSubmittedWorkDone();
+                      each.push(performance.now() - t);
+                    }
+                  }
+                  const at_once = [], cpu = [];
+                  for (let i = 0; i < ${WARMUP + SAMPLES}; i++) {
+                    fresh();
+                    const t = performance.now();
+                    for (let from = 0; from < order.length; from += pairs) {
+                      submitBand(order, from, pairs);
+                    }
+                    const made = performance.now() - t;
+                    await d.queue.onSubmittedWorkDone();
+                    if (i >= ${WARMUP}) { at_once.push(performance.now() - t); cpu.push(made); }
+                  }
+                  const sum = each.reduce((a, b) => a + b, 0);
+                  const sorted = each.slice().sort((a, b) => a - b);
+                  row(pass, { order: name, band_pixels: pairs * 2 * size[0], pairs,
+                              bands: each.length, whole_ms: median(whole.slice()).ms,
+                              ...median(at_once), cpu_ms: median(cpu).ms,
+                              fenced_sum_ms: sum, band_mean_ms: sum / each.length,
+                              band_median_ms: sorted[sorted.length >> 1],
+                              band_max_ms: sorted[sorted.length - 1] });
+                }
+              }
+              for (const t of targets) t.destroy();
               continue;
             }
             const guide = pass === "screen";

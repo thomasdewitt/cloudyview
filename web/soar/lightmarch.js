@@ -310,6 +310,31 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
 }
 
 /**
+ * One pass of lm_screen into `colorAttachments`: `pipeline` a
+ * LightMarcher.screenPipeline's, `groups` its three bind groups (the scene's,
+ * the empty one, screenGroup's). `band` null draws the whole picture; {
+ * width, runs }, each run { y, rows }, draws those rows of a picture `width`
+ * wide and no others, each run under a scissor (bands.js). A pixel's ray
+ * does not depend on the scissor, so a picture's bands, the first clearing
+ * the attachments and the rest loading them, are the picture drawn whole,
+ * to the bit.
+ */
+export function encodeScreen(encoder, colorAttachments, pipeline, groups, band = null) {
+  const pass = encoder.beginRenderPass({ label: "witness", colorAttachments });
+  pass.setPipeline(pipeline);
+  groups.forEach((group, k) => pass.setBindGroup(k, group));
+  if (band === null) {
+    pass.draw(3);
+  } else {
+    for (const { y, rows } of band.runs) {
+      pass.setScissorRect(0, y, band.width, rows);
+      pass.draw(3);
+    }
+  }
+  pass.end();
+}
+
+/**
  * LmParams (the head of shader/lightmarch.wgsl), the twin of lightmarch.py's
  * march_params, argument for argument (camelCase): every one a plain number
  * or array. ints[2] and ints[67], the first row (or plane) and the first

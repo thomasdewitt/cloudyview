@@ -25,7 +25,8 @@ import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, MARCH_SETTINGS, floorWind, marchLightOf } from "./lightmarch.js";
+import { CAPPED, LightMarcher, MARCH_SETTINGS, encodeScreen, floorWind,
+         marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
@@ -506,18 +507,18 @@ export class WitnessScreen {
   }
 
   /** Draw the sample into `colorAttachments` with `pipeline`, reading the
-   *  frame's uniform block, or the meter's when `meter`. */
-  encode(encoder, colorAttachments, pipeline, { meter = false } = {}) {
+   *  frame's uniform block, or the meter's when `meter`. `band`, { width,
+   *  runs }, draws those rows of a picture `width` wide and no others
+   *  (lightmarch.js encodeScreen): the caller clears the attachments with
+   *  the first band and loads them with the rest. */
+  encode(encoder, colorAttachments, pipeline, { meter = false, band = null } = {}) {
     if (!this._written[meter ? "meter" : "frame"]) {
       throw new Error("witness's parameters are not written: prepare first");
     }
-    const pass = encoder.beginRenderPass({ label: "witness", colorAttachments });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, meter ? this.meterScene : this.frameScene);
-    pass.setBindGroup(1, this.field.layouts.emptyGroup);
-    pass.setBindGroup(2, meter ? this.meterGroup : this.group);
-    pass.draw(3);
-    pass.end();
+    encodeScreen(encoder, colorAttachments, pipeline,
+                 [meter ? this.meterScene : this.frameScene,
+                  this.field.layouts.emptyGroup,
+                  meter ? this.meterGroup : this.group], band);
   }
 
   /**

@@ -20,7 +20,9 @@
 // lightFile, when given, a light file (cloudyview/soar/lightfile.py) of the
 // same field, gzipped and base64, which is read (web/soar/lightfile.js),
 // held to the light computed here, and drawn in the same views.
-// lights.json: { adapter, results: { label: { ... } }, errors }.
+// lights.json: { adapter, results: { label: { ... } }, errors }. Each case's
+// `bands` says, for each view, whether the march on screen drawn in bands
+// (web/soar/bands.js) is the picture drawn whole.
 //
 // Needs a Chrome started with --remote-debugging-port (tools/tint_check.mjs
 // gives the command). Exit code 2: it could not run (no Chrome, a software
@@ -50,6 +52,7 @@ async (input) => {
   const LF = await import("/soar/lightfile.js");
   const BR = await import("/soar/bricks.js");
   const FS = await import("/soar/fieldstore.js");
+  const BD = await import("/soar/bands.js");
   const sameBytes = (a, b) => {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
@@ -67,6 +70,72 @@ async (input) => {
   };
   const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
   const device = await acquireDevice(await acquireAdapter());
+  // A texture's texels, row after row, without the rows' padding.
+  const texels = async (texture, w, h, bytes) => {
+    const row = Math.ceil(w * bytes / 256) * 256;
+    const buf = device.createBuffer({
+      size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture }, { buffer: buf, bytesPerRow: row }, [w, h]);
+    device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const padded = new Uint8Array(buf.getMappedRange());
+    const out = new Uint8Array(w * bytes * h);
+    for (let y = 0; y < h; y++) {
+      out.set(padded.subarray(y * row, y * row + w * bytes), y * w * bytes);
+    }
+    buf.unmap();
+    buf.destroy();
+    return out;
+  };
+  // The march on screen (lm_screen, as a frame draws it: tone mapped, with
+  // the motion guide) of each view, whole and in bands of so many pairs of
+  // rows (bands.js), each band a submit of its own: whether the bands'
+  // picture is the whole one's, byte for byte, in both targets.
+  const BAND_PAIRS = [1, 3, 5];
+  const inBands = async (march, views) => {
+    const out = [];
+    const formats = ["rgba16float", "rgba16float"];
+    const pipeline = await march.screenPipeline({ toneMap: true, guide: true, formats });
+    for (const v of views) {
+      const opts = v.march ?? {};
+      const [w, h] = v.view.outputSize;
+      const sea = (opts.windSpeed ?? null) !== null;
+      const [scene] = march.sceneFor(v.view, { sea });
+      device.queue.writeBuffer(march.paramsBuf, 0, march.screenParams(
+        w, { ...opts, fov: sea ? v.view.camera.fov : null }));
+      const groups = [scene, march.field.layouts.emptyGroup,
+                      march.screenGroup(march.paramsBuf)];
+      const targets = formats.map((format) => device.createTexture({
+        size: [w, h], format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
+      const order = BD.pairOrder(h);
+      const picture = async (pairs) => {
+        for (let from = 0; from < order.length; from += pairs) {
+          const enc = device.createCommandEncoder();
+          LM.encodeScreen(enc, targets.map((target, k) => ({
+            view: target.createView(), loadOp: from === 0 ? "clear" : "load",
+            storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: k === 0 ? 1 : 0 } })),
+            pipeline, groups, pairs >= order.length ? null
+              : { width: w, runs: BD.bandRuns(
+                    order, from, Math.min(pairs, order.length - from), h) });
+          device.queue.submit([enc.finish()]);
+        }
+        return [await texels(targets[0], w, h, 8), await texels(targets[1], w, h, 8)];
+      };
+      const same = (a, b) => sameBytes(a[0], b[0]) && sameBytes(a[1], b[1]);
+      const whole = await picture(order.length);
+      const r = { size: [w, h], pairs: order.length,
+                  // A picture of more than one value, drawn the same twice:
+                  // without both the comparison says nothing.
+                  values: new Set(new Uint16Array(whole[0].buffer)).size,
+                  again: same(await picture(order.length), whole), bands: {} };
+      for (const pairs of BAND_PAIRS) r.bands[pairs] = same(await picture(pairs), whole);
+      for (const target of targets) target.destroy();
+      out.push(r);
+    }
+    return out;
+  };
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
   const sources = await LB.loadWitnessSources(new URL("/soar/shader/", location.href));
@@ -140,6 +209,7 @@ async (input) => {
         { ...(c.marcher ?? {}), majorantBuf: baker.majorantBuf });
       r.tau = toB64(await march.readTau());
       r.views = await draw(march, c.views);
+      r.bands = await inBands(march, c.views);
       march.destroy();
       if (c.lightFile) {
         const raw = await new Response(new Blob([b64(c.lightFile)]).stream()

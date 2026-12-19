@@ -605,6 +605,102 @@ metadata as `close_at`. `tier_profile.py` and `tier_error.py` take a tier's
 picture moves: the number is the one the hosts had. tests/app and
 tests/lint: 556 passed, 1 skipped (no card needed).
 
+## The closure at High on the 5080
+
+One picture of each real demo before and after e6fd68f, as asked: High's
+settings at 1920 x 1080 on the 5080, 64 seeds, against the same march
+closed at 1e-6. Rms in 8-bit levels, opening / under / down30.
+
+| | the ray dropped (before) | closed at 3e-3 (now) |
+|---|---|---|
+| DYCOMS | 0.195 / 0.219 / 0.234 | 0.043 / 0.045 / 0.008 |
+| stratified | 0.006 / 0.010 / 0.014 | 0.005 / 0.005 / 0.009 |
+
+DYCOMS's cloud summed over the reference's: 0.9992 / 0.9984 / 0.9966
+before, 1.0001 / 1.0003 / 0.9999 now; 4.2 % of down30's pixels were over
+2 % off, none now. One frame's grain there is 1.6 to 2.3 levels. The same
+as Minimal on the Radeon showed (0.189 / 0.207 / 0.214 against 0.041 /
+0.043 / 0.007).
+
+## The frame in bands
+
+A witness sample's march was one job on the card, whatever it took. It now
+goes as bands, each a submit of its own (`web/soar/bands.js`,
+`renderer.js`), so that no job is longer than a band: 0.25 s is aimed at,
+an eighth of what a driver allows. The picture is the one drawn whole, to
+the byte: `test_the_bands_of_a_picture_are_the_picture` draws lm_screen as
+a frame does, whole and in bands of 1, 3 and 5 pairs of rows, in Chrome,
+and compares the sample and the motion guide (three fields, their eight
+views; the 5080).
+
+**A band is not a strip.** Its pairs of rows are spread evenly over the
+picture (their numbers with the bits reversed), because a march's cost sits
+where the cloud is. DYCOMS at High, 1920 x 1080, 16 bands, each timed alone
+on the 5080: the dearest band over the mean band was 2.85 (opening) and
+4.68 (down30) for strips of neighbouring rows, 1.15 and 1.52 spread. With
+strips, a band's time says little of the next band's, and a band sized
+from the picture's mean can be several times its budget; DYCOMS fills the
+view, and a field with sky above it is worse.
+
+**How much a band holds** comes from what a pixel of the marches before
+cost with the same settings and grid (the sample's time on the queue over
+its pixels; the dearest is kept and let go by 2 % a march, so a turn to
+clear sky and back does not size the bands for sky). With none before, the
+cost is found first, off the frame: bands from 2048 pixels, each waited for
+and the next up to four times it, until one has taken a quarter of the
+budget or the picture is drawn. A live frame is not drawn meanwhile
+(`drawFrame` resolves false, as it does for a pipeline still compiling); an
+offline render waits. On the 5080 that search is five or six bands and
+tens of milliseconds.
+
+**What a band costs a fast card.** A band has a time of its own, whatever
+its size. The sample in one pass and all its bands submitted at once (ms,
+headless Chrome, the 5080, DYCOMS opening):
+
+| | whole | 6 or 16 bands | 54 or 135 | 540 |
+|---|---|---|---|---|
+| High, 1920 x 1080, strips | 62 | 91 | 152 | 535 |
+| High, spread | 62 | 113 | 258 | 552 |
+| Minimal, 384 x 216, strips | 5.3 | 7.5 | 41 | |
+| Minimal, spread | 5.3 | 12.8 | 53 | |
+
+So 1 to 3 ms a band at High's settings, and spread bands dearer than strips
+by the draws they are made of. A first design drew a frame with nothing
+measured in bands of 2048 pixels: 0.55 s for a 62 ms frame. That is why
+the cost is searched for instead. A 64-ray witness still at 1280 x 720
+(Max's march, whose sample is a quarter of a second there): 17.1 s before;
+22.6 s with a budget of 0.1 s; 18.7 s at 0.25 s; 17.0 s with a budget no
+sample reaches, the search alone. A band costs some 25 ms at those
+settings, so what bands add is that over the budget, on a card that needs
+none. 0.25 s is the Python host's `SUBMIT_BUDGET_S`.
+
+A flight on the 5080 (tools/witness_flight.mjs, DYCOMS, High, headless):
+witness comes up, both stills are saved, and the sample alone is 62.4 ms
+where it was 62.2.
+
+For the still: `drawFrame` takes `onBand({ done, total })`, in rows of the
+sample being drawn, and `signal`, an AbortSignal, whose reason it rejects
+with before the next band or sample; a stopped sample is not averaged in.
+Both are an offline render's and refused otherwise.
+
+Not done, not checked:
+
+- The Radeon, which this is for: a frame over 2 s there, the search's time,
+  what a band costs a card bound by its throughput, and spread against
+  strips there. Kestrel had the card.
+- The exposure meter's pass is still one job, of 64 x 36 pixels at the
+  tier's march. Glimpse's frame is not in bands.
+- A view many times dearer than any drawn with the same settings, reached
+  in one step (not by turning), on a card whose whole frame is over 2 s: the
+  bands are sized from the frames before.
+- One pair of rows is the least a band holds. At 3840 wide that is 7680
+  pixels.
+- With my headless Chromium (149, on the 5080)
+  `test_a_light_from_a_file_is_drawn_the_same[tiled, uneven levels, ...]`
+  fails with and without this change: the sea picture from a light read
+  from a file is 2.9e-6 of the largest value off Python's in 0.19 % of
+  pixels, where the test allows 1e-6. The other 17 pass.
+
 ## The sea's dark pixels in a single frame
 
 In one frame at Minimal (DYCOMS, opening view) 1443 pixels of the sea are
