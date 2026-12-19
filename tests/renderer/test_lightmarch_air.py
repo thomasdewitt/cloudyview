@@ -17,6 +17,7 @@ import pytest
 from cloudyview import atmosphere, scattering
 from cloudyview.soar import lightbake as lbk
 from cloudyview.soar import lightmarch as lmh
+from cloudyview.soar.pathtracer import SUN_HALF_ANGLE_DEG, air_numbers
 from cloudyview.soar.uniforms import ViewState
 from tests.conftest import soar_gpu_adapter
 
@@ -152,6 +153,77 @@ def test_clear_air_on_vertical_rays_is_the_integral(device):
                                    err_msg=f"first, from {z0} m, up {up}")
         np.testing.assert_allclose(got_rest, rest, rtol=0.01,
                                    err_msg=f"rest, from {z0} m, up {up}")
+
+
+def the_disc(device, sigma, floor_z, elevation, camera_z):
+    """The sun's disc as a camera aimed at it sees it through hazy air: the
+    picture with the disc less the one without, for the pixels well inside
+    the disc, and the sine of each one's elevation."""
+    p = scattering.liquid()
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, floor_z),
+        bmax=(sigma.shape[0] * VOXEL, sigma.shape[1] * VOXEL,
+              floor_z + sigma.shape[2] * VOXEL), periodic=True, device=device)
+    baker = lbk.LightBaker(field)
+    light = baker.bake(sun_azimuth=SUN[0], sun_elevation=elevation,
+                       sun_irradiance=E, liquid=p, air=hazy(),
+                       photons=1 << 16, rounds=2)
+    march = lmh.LightMarcher(baker, light, liquid=p)
+    n, fov = 48, 0.4
+    view = ViewState(camera_position=[400.0, 400.0, camera_z],
+                     azimuth=SUN[0], elevation=elevation, fov=fov,
+                     output_size=(n, n), render_size=(n, n),
+                     sun_azimuth=SUN[0], sun_elevation=elevation)
+    with_it, without = (march.render(view, sub=4, sun_disc=on).radiance
+                        .astype(np.float64) for on in (True, False))
+    # A picture this narrow is flat: a pixel's place in it is its angle.
+    t = np.radians(fov) * ((np.arange(n) + 0.5) / n - 0.5)
+    inside = np.hypot(t[:, None], t[None, :]) < np.radians(0.18)
+    up = np.sin(np.radians(elevation) - np.broadcast_to(t[:, None], (n, n)))
+    return (with_it - without)[inside], up[inside]
+
+
+def through_the_air(z, up):
+    """The disc's radiance seen from height z through all the air, and no
+    cloud, along rays of these sines of the elevation."""
+    d = air_numbers(hazy())
+    column = (np.asarray(d["rayleigh"]) * d["rayleigh_height"]
+              * math.exp(-z / d["rayleigh_height"])
+              + d["haze_most"] * d["haze_height"]
+              * math.exp(-z / d["haze_height"]))
+    solid = 2.0 * math.pi * (1.0 - math.cos(math.radians(SUN_HALF_ANGLE_DEG)))
+    return np.asarray(E) / solid * np.exp(-column / up[:, None])
+
+
+@gpu
+@pytest.mark.parametrize("elevation", [0.5, 1.5, 3.0, 20.0])
+def test_the_suns_disc_is_dimmed_by_all_the_air(device, elevation):
+    """A ray toward a low sun is given up in the air, below the march's
+    cutoff. The disc was then shown through what the ray had left there, up
+    to 0.003 of a disc some 46000 times as bright as a sunlit white wall: a
+    false sun, where the air lets nothing through."""
+    got, up = the_disc(device, np.zeros(SHAPE, np.float32), FLOOR_Z,
+                       elevation, 200.0)
+    np.testing.assert_allclose(got, through_the_air(200.0, up), rtol=0.03,
+                               atol=1e-3)
+
+
+@gpu
+def test_cloud_past_where_a_ray_is_given_up_hides_the_sun(device):
+    """A ray given up in the air never reaches the cloud beyond. Here what
+    all the air leaves of the disc is still many times a sunlit white wall,
+    and a cloud 22 deep along the ray stands before the sun, past the height
+    where the ray is given up."""
+    elevation, base = 2.5, 6000.0
+    sigma = np.full(SHAPE, 1.0 / (SHAPE[2] * VOXEL), np.float32)
+    got, up = the_disc(device, sigma, base, elevation, 200.0)
+    clear = through_the_air(200.0, up)
+    assert clear[:, 0].max() > 1.0
+    # Where a ray is spent: the air's optical depth from the camera has
+    # passed the cutoff's in every channel.
+    below = clear / through_the_air(base, up)
+    assert below.max() < lmh.CUTOFF
+    assert got.max() < 1e-3
 
 
 @gpu
