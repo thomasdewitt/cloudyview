@@ -68,6 +68,49 @@ def test_a_witness_still_from_a_glimpse_flight(tab):
     assert tab.drawn_by == "glimpse"
 
 
+@pytest.mark.parametrize("flown, kind, how", [
+    ("glimpse", "glimpse", "Cancel"), ("glimpse", "witness", "Escape"),
+    ("witness", "glimpse", "Escape"), ("witness", "witness", "Cancel")])
+def test_a_cancelled_still_is_not_saved(tab, flown, kind, how):
+    """And the flight is given back as it was. Meanwhile a click does not fly
+    on, and no key opens the menu or changes what is drawn."""
+    if "witness" in (flown, kind):
+        tab.draw_with("witness").draw_with(flown).resume()
+    saved = []
+
+    def on_download(file):
+        saved.append(file.suggested_filename)
+
+    tab.page.on("download", on_download)
+    tab.press("p")
+    tab.pick(kind)
+    tab.pick("4K")
+    if kind == "witness":
+        tab.pick("1,024")
+    tab.button("Save a still").click()
+    tab.until("""parseFloat(document.querySelector(
+                   "#viewer-progress .bar span").style.width) > 0""",
+              "the still's first samples", WORK_S)
+    assert tab.page.locator("#hint").is_hidden()
+    tab.page.locator("#view").click(position={"x": 40, "y": 300})
+    for key in "pik":
+        tab.press(key)
+    assert tab.js("soar._capture !== null && !soar.captured && soar.paused")
+    assert tab.panel is None and not tab.js("soar.iceModeOn")
+    if how == "Cancel":
+        tab.page.locator("#viewer-progress button").click()
+    else:
+        tab.press("Escape")
+    tab.hear("Still cancelled; nothing was saved.", 60)
+    assert tab.js("soar._capture === null && !soar._capturing")
+    assert tab.panel is None and tab.drawn_by == flown
+    assert tab.page.locator("#viewer-progress").is_hidden()
+    assert tab.page.locator("#hint").is_visible()
+    still(tab, "glimpse")
+    tab.page.remove_listener("download", on_download)
+    assert len(saved) == 1, "the cancelled still gave a file"
+
+
 def test_a_recording_stops_short_of_a_track(tab):
     tab.js("""() => { for (let i = 0; i < 2; i++) document.dispatchEvent(
       new KeyboardEvent("keydown", { key: "r", bubbles: true })); }""")

@@ -480,7 +480,8 @@ export const load = {
     this._stopLoop();
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
-    this._videoAbort = true;
+    this.cancelCapture();
+    await this._capture?.ended;
     await this.releaseBehold();
     this.tutorial?.destroy();
     this.tutorial = null;

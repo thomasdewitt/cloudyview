@@ -23,17 +23,24 @@ const STILL_FORMAT = "rgba8unorm";
  * worse picture for no gain. Restored afterwards so the live view is
  * untouched, which also means the accumulation the viewer had built up is
  * spent — the caller resets it.
+ *
+ * `signal` (an AbortSignal) aborted rejects with its reason, at the next
+ * sample or band of the march; nothing is read back then.
  */
 export async function renderStill(device, renderer, view, size, tier,
                                   overlays = null, onProgress = null,
-                                  { frames = null, witness = null } = {}) {
+                                  { frames = null, witness = null,
+                                    signal = null } = {}) {
   const target = createOfflineTarget(device, size, "soar-still");
   await renderer.beginOffline(tier, { witness });
   try {
     await renderAccumulated(
-      renderer, target.view, size, view, frames ?? captureFrames(tier), overlays,
-      onProgress && ((done, total) =>
-        onProgress(STILL_MARCH_SHARE * done / total)));
+      renderer, target.view, size, view, frames ?? captureFrames(tier), {
+        overlays, signal,
+        onProgress: onProgress && ((done, total) =>
+          onProgress(STILL_MARCH_SHARE * done / total)),
+      });
+    signal?.throwIfAborted();
     // The read-back is where the GPU is actually waited on. It gets the rest
     // of the bar rather than a stage name of its own — the caller says what
     // is happening once, and the bar says how far along it is.
@@ -51,10 +58,10 @@ export async function renderStill(device, renderer, view, size, tier,
 }
 
 /** How much of a still's progress bar the marching owns; the rest is the
- *  read-back and the PNG encode. Progress is measured in completed passes
+ *  read-back and the PNG encode. Progress is measured in what is drawn
  *  (see renderAccumulated), so the march genuinely owns almost all of the
  *  wall time and the tail is small. */
-const STILL_MARCH_SHARE = 0.95;
+export const STILL_MARCH_SHARE = 0.95;
 
 /**
  * One offscreen colour target for an offline render.
@@ -93,26 +100,41 @@ export function captureFrames(tier) {
 /**
  * Accumulate `frames` jittered passes of one camera into `targetView`.
  *
- * `onProgress(done, total)` is optional, and asking for it changes how the
- * loop runs: drawFrame returns once its marches are SUBMITTED (at most two
- * are ever queued — renderer._submit), so a loop that counts returns still
- * counts the CPU a march or two ahead of the GPU. Reporting therefore waits
- * for `queue.onSubmittedWorkDone()` after each pass, so `done` counts passes
- * the GPU has FINISHED and the bar moves at the speed the work does. The
- * await also frees the event loop, which is what lets the browser paint the
- * bar at all, and it works in a hidden tab (a frame-callback wait would
- * not).
+ * `onProgress(done, total)` is optional, in passes, and asking for it
+ * changes how the loop runs: drawFrame returns once its marches are
+ * SUBMITTED (at most two are ever queued — renderer._submit), so a loop that
+ * counts returns still counts the CPU a march or two ahead of the GPU. A
+ * pass is therefore reported after `queue.onSubmittedWorkDone()`, so whole
+ * numbers of `done` count passes the GPU has FINISHED and the bar moves at
+ * the speed the work does. The await also frees the event loop, which is
+ * what lets the browser paint the bar at all, and it works in a hidden tab
+ * (a frame-callback wait would not). Within a pass `done` is a fraction: the
+ * pass's samples, and of each the rows handed to the card (drawFrame's
+ * onBand), which are at most two submits ahead of it. One sample of a large
+ * still can take a small card many seconds.
  *
  * The sync costs one CPU/GPU bubble per pass, which is noise against a pass
  * that marches the whole volume at capture resolution. The video path,
  * which read-backs every frame anyway, does not ask for progress; its queue
  * depth is bounded by _submit like every other offline render's.
+ *
+ * `signal` (an AbortSignal) aborted rejects with its reason before the next
+ * sample or band (drawFrame).
  */
 export async function renderAccumulated(renderer, targetView, size, view,
-                                        frames, overlays = null,
-                                        onProgress = null, lens = null) {
+                                        frames,
+                                        { overlays = null, onProgress = null,
+                                          lens = null, signal = null } = {}) {
   renderer.resetAccumulation();
   for (let i = 0; i < frames; i++) {
+    signal?.throwIfAborted();
+    let sample = 0;
+    const onBand = onProgress && (({ done, total }) => {
+      const drawn = (sample + done / total) / renderer.sppPerFrame;
+      if (done === total) sample += 1;
+      // The whole pass is reported below, once the card has finished it.
+      if (drawn < 1) onProgress(i + drawn, frames);
+    });
     await renderer.drawFrame(
       targetView, STILL_FORMAT, size,
       { ...view, frameIndex: (view.frameIndex ?? 0) + i },
@@ -121,7 +143,8 @@ export async function renderAccumulated(renderer, targetView, size, view,
       // water steps once per rendered frame — on its last pass, the one that
       // stays on the target — and a still passes none: stills are dry.
       { deltaSeconds: null, overlays,
-        lens: i === frames - 1 ? lens : null });
+        lens: i === frames - 1 ? lens : null,
+        onBand, signal });
     if (!onProgress) continue;
     await renderer.device.queue.onSubmittedWorkDone();
     onProgress(i + 1, frames);
