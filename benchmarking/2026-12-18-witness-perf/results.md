@@ -6,6 +6,60 @@ bad machines like my mac, similar to say glimpse low/med", and later "we are
 not only shooting for the mac, we are designing for like the general public
 here."
 
+## No job may run two seconds
+
+A driver gives one job on the card some 2 s and then ends it. Every submit
+that grows with the field, the picture or the photons has to be cut to a
+budget far under that (the hosts' is 0.25 s).
+
+The 2 s are the job's own run, not the wait behind other programs: two
+Chromes on this card each submitting 1.5 s jobs at the same time had their
+jobs run one after the other, a job taking up to 2.24 s from its submit,
+and none of the twelve was reset (`long_job.mjs` on both; every result
+right). I had told Marigold and Kestrel that two programs share the 2 s,
+from a reset during a test run beside a timing run; that reset was a test
+whose own bake round is over 2 s (below), and the claim was wrong. What
+another program does cost is the wait.
+
+- Linux, amdgpu (this box, kernel 7.3.8), `modinfo -p amdgpu`:
+  "lockup_timeout: GPU lockup timeout in ms (default: 2000. ...)". Measured
+  six times of six with a job known to be over: the kernel's
+  "ring gfx_0.0.0 timeout" is stamped 2.006 to 2.03 s after the submit.
+- Windows: `TdrDelay`, default 2 seconds, "Specifies the number of seconds
+  that the GPU can delay the preempt request from the GPU scheduler";
+  "TdrDelay is effectively the timeout threshold" (Microsoft Learn, "Testing
+  and Debugging TDR During Driver Development",
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/display/tdr-registry-keys,
+  read 2026-12-18; `TdrDdiDelay`, the time the driver then has to answer, is
+  5 s). This file first said 10 s; that was wrong.
+- macOS: not looked up.
+
+What the program sees, on this card:
+
+- The Python host (wgpu): the context is lost. The fence after the job
+  returns as if nothing had happened, the next submit raises "Parent device
+  is lost", and Python aborts (leaving a core dump of some 630 MB unless
+  `ulimit -c 0`). Other contexts on the card can go down with it.
+- Chrome (Dawn on Vulkan): the job's own completion promise resolves as if
+  it had finished, and the device is lost at the next submit; sometimes it
+  is not lost at all. "What a page is told when its job is ended", below.
+
+Submits that grow with the field, congestus (2048 x 2048 x 385) on this
+card, the Python host, each submit waited for by itself (`submit_times.py`):
+
+| what | submits | longest | how it is cut |
+|---|---|---|---|
+| the majorant grid (`bricks.py`) | 65 | 0.26 s | a fixed count of reads a submit (46e6900); before, one submit of 2.0 s |
+| the grid of the depth toward the sun (`_sun_tau`) | 159 | 0.375 s | planes, from the last submit's time, to 0.25 s |
+| the up table | 2 | 0.02 s | one |
+| the field's uploads | 23 | 0.15 s | |
+| a frame through the compute entry (`LightMarcher.render`, both hosts) | | | tiles, from the last tile's time, to the budget; the first tile is 8 rows of the picture's width, unmeasured |
+| a frame on the screen in the browser (`WitnessScreen.encode`) | 1 | the whole frame: Low on DYCOMS is 1.3 to 1.55 s in Chrome | not cut yet |
+| a round of the photon bake | | over 2 s at the default lanes (`test_an_open_box_of_clear_air_is_the_tiled_column` loses the device here; congestus needs `--lanes 65536`) | the caller's lanes |
+
+Not timed yet: glimpse's light cache, the ice share's fill, the even pass,
+and all of it on Utah.
+
 ## The weak card, and how a frame is timed
 
 The box's integrated Radeon 610M (RADV RAPHAEL_MENDOCINO, two RDNA2 compute
@@ -38,14 +92,13 @@ RDNA2**, not about a Mac's Metal or Windows' D3D12.
 - Lightings are baked here at 10,000,000 photons (the demos ship 100
   million; the march's cost does not depend on the count). Congestus loses
   the device on this card with the bake's default 2^20 lanes (one dispatch
-  runs past the driver's limit, below); `--lanes 65536` bakes it. TWP-ICE in
+  runs past the driver's limit); `--lanes 65536` bakes it. TWP-ICE in
   the draft's demo set does not load (its ice block is the old format), so
   it is not here.
 - A job that runs longer than the driver allows (a full 1920 x 1080 witness
   frame in one draw is one) resets the card's ring and takes every other
   context on it down too, the Chromes included. Time at a tier's render
-  size. The limit is 2 s, not the 10 s this file first said: see "A job
-  over two seconds loses the device".
+  size (the top of this file).
 - A Python that loses the device aborts and leaves a core dump of some
   630 MB with systemd; `ulimit -c 0` before it keeps none.
 
@@ -159,53 +212,41 @@ Not chased further. What it means for the tiers: **a tier's numbers cannot
 be set from Python's times; they are set from Chrome's on this card**, with
 the 5080 as a check that nothing which helps here hurts there.
 
-## A job over two seconds loses the device
-
-This kernel's amdgpu (7.3.8) resets a ring whose job has run for 2 s. Six
-runs of six: the kernel's "ring gfx_0.0.0 timeout" stamp is 2.006 to 2.03 s
-after the clock at the submit, the context is lost, and the next submit
-raises "Parent device is lost". Windows's default for the same thing (TDR)
-is also 2 s. So on a weak machine no single submit may approach 2 s, whoever
-makes it.
-
-What crosses it today on this card:
-
-- Congestus's majorant grid (`BrickBuilder.build`: five compute passes over
-  25.4 million bricks in one submit, in `bricks.py` and `bricks.js` alike)
-  takes 2.0 s. Earlier in the day it ended just under and congestus loaded;
-  later it ended just over, every time, and congestus could not be set up
-  on this card at all. The fence after it returns as if nothing happened and
-  the loss shows at the next submit, which is the lighting's upload. DYCOMS
-  and stratified are far under.
-- A witness frame at Low at lodDegrees 0 in Chrome is 1.3 to 1.55 s (below):
-  one frame is most of the way there. A tier probe that climbs has to start
-  at the bottom and stop well short of it.
-- The bake's default 2^20 lanes on congestus, and a 1920 x 1080 witness
-  frame in one draw (above).
-
-Not fixed here: the majorant build is not this branch's file. It wants its
-passes dispatched in row ranges, each submit sized to SUBMIT_BUDGET_S as the
-bake's and the grid fill's are.
-
-## 7ef1d3f: a step at least as long as an angle seen from the camera
+## 7ef1d3f, dc302ea: a step at least as long as an angle seen from the camera
 
 `lm.lod_tan` (word 72 of the block, now 304 bytes): a step through the box
 is `max(step, far * lod_tan)`, `far` the distance from the camera along the
 light's way (the camera's leg, and for the ray on from the sea the leg's
 length plus its own). It is glimpse's law (0.6 degrees times the tier's
-lodStrength there). The samples stay jittered points of the field itself and
-a hop over empty cells stays whole steps from the hop's start, so the
-optical depth along a ray is still unbiased and a ray still sees only cloud
-it crosses; what changes is the noise of one ray, and, because the light a
-ray returns is not linear in its optical depth, a small bias that does not
-average away (measured below). `lod_degrees` / `lodDegrees` in the hosts; 0
-in every tier (d95fd51 puts the word in every tier's block through
-`MARCH_SETTINGS`), and at 0 the float32 pictures are the bits of 1f83e76's
-(DYCOMS, Minimal, three views: means, single frames, depth).
+lodStrength there). The samples stay jittered points of the field itself,
+so a ray still sees only cloud it crosses; what changes is the noise of one
+ray, and, because the light a ray returns is not linear in its optical
+depth, a small bias in the light that does not average away (measured
+below). `lod_degrees` / `lodDegrees` in the hosts; 0 in every tier (d95fd51
+puts the word in every tier's block through `MARCH_SETTINGS`), and at 0 the
+float32 pictures are the bits of 1f83e76's (DYCOMS, Minimal, three views:
+means, single frames, depth), before dc302ea and after it.
 
-Milliseconds a frame, DYCOMS, opening / under / down30.
+**As first merged (7ef1d3f) it counted thin far cloud too deep.** A hop over
+empty cells was whole steps of the length the step had at the hop's start.
+With a step that grows along the ray, where the steps then fell depended on
+the jitter, and the sum of extinction times step was no longer the optical
+depth: in a one-dimensional copy, a 60 m slab between 2 and 6 km came out
+2.1 % too deep at 1.2 degrees and 3.2 % at 1.8, and in the shader a 40 m
+sheet 3 km from a camera outside the box a third too deep at 1.8. dc302ea:
+`lm_hop_end` ends a hop where the march without hops would have put a step
+(steps of the near length up to the distance where the angle's is longer,
+then steps growing by 1 + lod_tan each, counted in closed form). The sheet's
+mean depth over its exact one is then 1.0002, 1.0002, 1.0006, 0.9989,
+1.0022 at 0, 0.6, 1.2, 1.8 and 3.0 degrees, and
+`test_a_long_step_counts_a_thin_far_cloud_at_its_depth` holds it and fails
+on 7ef1d3f. What I told Marigold of 7ef1d3f, that the depth stayed unbiased,
+was wrong.
 
-Chrome, `screen` pass (what a flying frame costs):
+Milliseconds a frame, opening / under / down30.
+
+Chrome, `screen` pass (what a flying frame costs), DYCOMS, timed on 7ef1d3f
+(the Python host's times did not move with dc302ea):
 
 | lodDegrees | Minimal 384 x 216 | Low 672 x 378 |
 |---|---|---|
@@ -216,65 +257,248 @@ Chrome, `screen` pass (what a flying frame costs):
 | 1.8 | 29 / 31 / 29 | 63 / 71 / 74 |
 | 0 again | 358 / 345 / 228 | 1451 / 1553 / 1046 |
 
-Python host:
+Python host, dc302ea, DYCOMS (640 x 640 x 140, stored whole):
 
 | lod_degrees | Minimal | Low |
 |---|---|---|
-| 0 | 180 / 182 / 149 | 703 / 693 / 633 |
-| 0.3 | 51 / 56 / 51 | 145 / 160 / 176 |
-| 0.6 | 31 / 36 / 35 | 86 / 93 / 108 |
-| 1.2 | 18.7 / 20.5 / 21.7 | 52 / 57 / 65 |
-| 1.8 | 14.7 / 16.1 / 17.0 | 41 / 45 / 51 |
-| 3.0 | 11.4 / 12.6 / 13.4 | 33 / 35 / 40 |
+| 0 | 184 / 179 / 148 | 707 / 706 / 660 |
+| 0.3 | 54 / 59 / 53 | 146 / 163 / 183 |
+| 0.6 | 31 / 35 / 37 | 84 / 95 / 108 |
+| 1.2 | 18.9 / 21.5 / 23.1 | 55 / 60 / 70 |
+| 1.8 | 15.0 / 16.5 / 17.8 | 41 / 45 / 51 |
 
-The picture, Minimal, 10,000,000-photon lighting, against steps of 0.5
-voxel on both legs; rms and largest pixel in 8-bit levels, "bias" the part
-of the rms that more frames would not remove (the product of the errors of
-two halves of the seeds, averaged over the picture).
+Python host, dc302ea, stratified (1024 x 1024 x 300, stored as bricks):
 
-DYCOMS, 16 seeds, opening / under (bias not separated in this run):
+| lod_degrees | Minimal | Low |
+|---|---|---|
+| 0 | 190 / 247 / 156 | 658 / 918 / 586 |
+| 0.3 | 77 / 98 / 97 | 208 / 276 / 319 |
+| 0.6 | 55 / 71 / 82 | 150 / 199 / 247 |
+| 1.2 | 41 / 56 / 65 | 113 / 157 / 197 |
+| 1.8 | 36 / 50 / 59 | 101 / 140 / 179 |
 
-| | rms | largest | cloud's summed light |
+The bricked field gains half as much: at 1.2 degrees Minimal is a ninth of
+its time on DYCOMS and a quarter on stratified. What is left there (the
+air's steps, the hops, the ray on from the sea) is not profiled yet.
+
+The picture after dc302ea, Minimal, 10,000,000-photon lighting, 64 seeds,
+against steps of 0.5 voxel on both legs; opening / under / down30. rms and
+largest pixel in 8-bit levels; "bias" is the part of the rms that more
+frames would not remove (the product of the errors of two halves of the
+seeds, averaged over the picture); "summed depth" is the sum over the
+picture of the optical depth a ray counts, each pixel's held to 1, over the
+reference's.
+
+DYCOMS (a parked picture's grain is 5.0 / 3.7 / 4.0):
+
+| | rms | bias | largest | summed depth |
+|---|---|---|---|---|
+| the tier (1.5 voxels) | 0.021 / 0.023 / 0.036 | 0.017 / 0.021 / 0.033 | 0.2 / 0.1 / 0.2 | 1.0000 / 1.0000 / 1.0000 |
+| 0.3 | 0.035 / 0.040 / 0.053 | 0.029 / 0.038 / 0.047 | 0.7 / 0.2 / 0.5 | 1.0005 / 1.0000 / 1.0035 |
+| 0.6 | 0.075 / 0.079 / 0.106 | 0.062 / 0.072 / 0.094 | 1.2 / 0.5 / 1.1 | 1.0008 / 1.0000 / 1.0080 |
+| 1.2 | 0.191 / 0.158 / 0.248 | 0.158 / 0.143 / 0.222 | 3.2 / 1.3 / 3.1 | 1.0012 / 1.0000 / 1.0152 |
+| 1.8 | 0.344 / 0.242 / 0.434 | 0.298 / 0.219 / 0.396 | 6.3 / 2.0 / 5.2 | 1.0014 / 1.0000 / 1.0201 |
+
+Stratified (grain 5.1 / 1.2 / 4.2):
+
+| | rms | bias | largest | summed depth |
+|---|---|---|---|---|
+| the tier (1.5 voxels) | 0.008 / 0.003 / 0.029 | 0.000 / 0.001 / 0.005 | 0.1 / 0.0 / 0.4 | 1.0000 / 1.0000 / 1.0004 |
+| 0.3 | 0.035 / 0.017 / 0.040 | 0.003 / 0.005 / 0.008 | 8.0 / 0.5 / 1.0 | 1.0013 / 1.0003 / 1.0206 |
+| 0.6 | 0.095 / 0.045 / 0.103 | 0.000 / 0.020 / 0.029 | 16.5 / 2.3 / 3.7 | 1.0021 / 1.0003 / 1.0352 |
+| 1.2 | 0.255 / 0.119 / 0.269 | 0.000 / 0.068 / 0.122 | 14.1 / 4.2 / 13.4 | 1.0028 / 1.0002 / 1.0492 |
+| 1.8 | 0.454 / 0.214 / 0.463 | 0.227 / 0.148 / 0.279 | 21.5 / 6.1 / 31.0 | 1.0028 / 1.0002 / 1.0546 |
+
+- The light: through 1.8 degrees the error is under a tenth of the parked
+  grain on both fields in the opening view and down30, and a fifth of it
+  under stratified's deck at 1.8 (0.21 against 1.16). On DYCOMS most of it
+  is bias.
+- Where the cloud is, opening and under: the summed depth is within 0.3 %
+  of the reference's at every angle, and the share of the picture with a
+  mean depth over 0.05 moves in its fourth digit (DYCOMS opening 65.075 %
+  against 65.085 to 65.107 %; stratified opening 64.071 % against 64.055 to
+  64.125 %, not in order of the angle).
+- down30's summed depth rises with the angle, to 2 % on DYCOMS and 5.5 % on
+  stratified at 1.8 degrees, and dc302ea did not move it (stratified was
+  1.02, 1.035, 1.049, 1.055 before), so it is not the hop. A guess, not
+  shown: toward the horizon a ray is given up in the air, the depth is
+  counted while the ray lives, and the last, long step is counted whole. The
+  measure is then of where rays are given up and not of where cloud is.
+  `test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does` (below)
+  takes the far limit out.
+- Congestus's numbers were taken on 7ef1d3f and are withdrawn; it sets up on
+  this card again as of 46e6900 and is next, with the side views and Utah.
+
+## What a page is told when its job is ended
+
+`long_job.mjs`: a bare page in the Chrome on this card makes one compute job
+of a chosen length (a loop in every thread) and notes everything WebGPU
+tells it.
+
+| the job | onSubmittedWorkDone | error scopes, uncapturederror | the next submit | read back |
+|---|---|---|---|---|
+| 0.5 s | resolves at 0.50 s | nothing | works | every thread's result right |
+| 1.5 s | resolves at 1.49 s | nothing | works | right |
+| 3 s asked | **resolves at 2.06 s** | nothing | `device.lost` resolves: reason "unknown", "vkQueueSubmit failed with VK_ERROR_DEVICE_LOST"; `mapAsync` rejects "[Device] is lost." | nothing can be read |
+
+So the job that is ended tells the page nothing: its promise resolves, no
+error scope holds anything, no uncapturederror fires. The page learns at its
+next submit, through `device.lost`, which the app already watches
+(`watchDevice` in gpu.js: it stops the frame loop and shows "The GPU device
+was lost"). A program that submits a long job and then only waits on
+onSubmittedWorkDone is told it finished.
+
+It is not always even that. Congestus under witness in this Chrome from the
+tree before 46e6900 (the majorant grid one job of 2.0 s), five loads, a
+reset in the kernel's log during each: three ended in the app's "The GPU
+device was lost" (device.lost: unknown, VK_ERROR_DEVICE_LOST); two came up
+and drew, the frame at Minimal 235 and 249 ms where the grid built in short
+submits gives 111 and 117 ms. In the second of those `device.lost` was
+checked after the frames and had not resolved (the first was not checked).
+I do not know what those two pages held: the grid could not be read back in
+a load that came up (the three tries at it were the three that lost the
+device). A job that runs right at the limit can evidently be reset without
+the context being marked, and what it wrote is then anyone's guess. I first
+reported this to Marigold and Kestrel as "the page carries on, told
+nothing", from the first such load alone; that is one outcome of two.
+
+What follows for the hosts: nothing on the page can vouch for a job that
+ran near 2 s, so no job may come near it; and `chrome_sample.mjs` now
+refuses a device that is lost when its frames are done (its load check did
+not see the app's failure, whose `#loading` is hidden by then). A check
+that would catch the unmarked case is a count written by a build's last
+pass and read by the host; not built.
+
+## 46e6900: the majorant grid in submits a weak card finishes
+
+`BrickBuilder.build` put its five passes over every brick in one submit:
+2.0 s for congestus's 25.4 million bricks on this card, which lost the
+device six times of six in Python. Each pass now goes in submits of at most
+`SUBMIT_READS` = 2^29 reads of the field or the grid (a brick of 4 voxels
+reads 216 in the first pass, so a submit is at most 2^21 bricks, one
+dispatch), the bricks of a dispatch counted from `BrParams.first` (the
+block's spare word; still 48 bytes). Both hosts; still submitted and not
+waited for.
+
+- The grid is the same to the bit however it is cut: built with each pass
+  whole and with each pass in submits of 64 bricks, tiled and open, stored
+  whole and as bricks, and held to the path tracer's numpy
+  (`test_the_majorant_grid_is_the_same_in_one_submit_or_many`); the page's
+  the same in `tools/witness_parity.mjs`.
+- Congestus on this card, Python: 65 submits, the longest 0.26 s, 2.9 s in
+  all, no reset. Chrome: it loads, and Minimal's `screen` pass at 384 x 216
+  from the opening view is 111 and 117 ms (two loads).
+
+## e3886c6, fa98d91: a whole number wrapped by a float's quotient
+
+`br_wrap_index` (bricks.wgsl), `lb_wrap_index` (lightbake.wgsl) and
+`pt_stored` (pathtrace.wgsl) wrapped a cell's or a brick's index into a
+tiled field's period as x - n floor(x / n) in float32, with the note that
+it was exact at these sizes. It is not: a float's quotient may be 2.5 ulp
+off in WGSL, and at whole multiples of some n the result is n, a place past
+the grid, and not 0. `wrap_probe.py` on the card, x from -256 to 767 and n
+to 512:
+
+- the RTX 5080 (driver 620.73.04): wrong for 71 of the 512 n; x = n itself
+  is wrong for n = 33, 37, 41, 47, 55, 66, 74, 75, 82, 94, 107, 109, 110,
+  115, 121, 132, 139, 148, 150, 159, 164, 188, 214, 218, 220, 227, 230, 235,
+  242, 245, 255, 264, 278, 296, 300, 318, 328, 376, 427, 428, 436, 440, 454,
+  460, 470, 477, 484, 490, 495, 497, 510; other n only at negative
+  multiples some periods out (7, 13, 14, 15, 26, 28, 30, 56, 60, ...);
+- this Radeon under RADV (Mesa 26.2.8): wrong for 137 of the 512 n, each at
+  every positive multiple: 3, 6, 7, 12, 13, 14, 15, 24, 26, 28, 30, 37, 41,
+  45, 47, 48, 51, 52, 55, 56, 60, 61, 63, 74, 82, 83, 90, 91, 94, 96, 97,
+  102, 104, 107, 109, 110, 112, 115, 119, 120, 121, 122, 123, 126, ...
+
+What it broke in a tiled field that many cells, bricks or air columns
+across: the majorant grid's reach at the period's wall; in the bake, a
+photon across the +x or +y wall was put in a cell past the grid, and its
+periods were counted by the same quotient, so its position was not moved;
+the air grid's tally at the wall; in the tracer, the brick read at the
+wall. Under a uniform sky a tiled box 37 by 13 cells had its mean flux off
+1.1 % on the 5080 and 6 % on the Radeon, and the cells by the wall by tens
+of per cent (6 cells across on the Radeon: the first column 0.64 of its
+due).
+
+The fix: a result a period off is put back (exact for |x| under 2^23
+whatever the quotient's rounding), and the bake counts the periods from the
+wrapped cell in whole numbers. Where the quotient was exact nothing changes.
+`tests/renderer/test_integer_wrap.py` holds the three functions to numpy on
+the card, and `test_the_sky_is_even_across_a_tiled_box_37_cells_wide` the
+bake; both fail on the old shaders on both cards. On the Radeon the old
+shaders also failed `test_the_majorants_are_numpys[True]`,
+`test_a_uniform_sky_gives_2pi_everywhere[True]` and two tiled cases of
+`test_witness_through_bricks_is_witness`.
+
+Which earlier results could carry it. Widths of the nine tiled demos
+(congestus, dycoms, marine-congestus-coarse, rce-dales, rce-sam, rce,
+stratified, utah-convection-coarse, utah-convection): cells of the bake and
+bricks of the tracer across, both of 4 voxels, 512, 160, 256, 126, 120,
+135, 256, 128, 512; the air grid's columns across (the period over 1000 m)
+20, 3, 20, 101, 96, 108, 102, 51, 51. TWP-ICE is open; its air grid's width
+depends on the margin and was not checked.
+
+- Made on the 5080 (every shipped lighting and every tracer picture, by
+  Marigold's account): none of those widths is wrong at x = n or anywhere
+  from -33 to n + 33, which is as far as the bake's walk and the grid's
+  reach go, so the lightings' cells and majorants are clean. Further out
+  the 5080 has 120 and 126 wrong from 3 periods to the -x or -y side
+  (x = -360, -378, ...), and 51 and 102 from 7 periods (-357, -714), the
+  rest nowhere within 200,000. The tracer's grid is endless along x and y,
+  so a tracer path of rce-sam or rce-dales three or more periods (288 and
+  302 km) to the -x or -y side read a brick past the grid: not measured in
+  a picture. The air grid's tally follows a photon's stretch through the
+  air unwrapped, so Utah's at 357 km and stratified's at 714 km to that
+  side could be touched; a stretch that long is rare and I have not counted
+  them.
+- Made on this Radeon, mine: the bake's cells of rce-sam and rce-dales
+  would be wrong (not baked here). The air grids of DYCOMS (3 across) and
+  stratified (102) are in RADV's list, so the two lightings behind this
+  file's DYCOMS and stratified numbers had their air grid's tally wrong at
+  the wall. Every number here is one march against another under the same
+  lighting, or a time, so none is withdrawn for it; the lightings are baked
+  again before the tier block.
+
+## The standing check on where cloud is (de4011e)
+
+`test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does`: thin cloud
+kilometres from the camera past empty cells, thinner than a step by the
+angle is long, with no air and no ray given up, so nothing but the steps is
+measured. Eleven fields (a sheet, a column, a layer, a lattice of columns;
+open and tiled; even and uneven levels; stored whole and as bricks; the
+camera inside the box and outside it) at 0.3, 0.6, 1.2 and 1.8 degrees.
+Over a 128 x 128 picture and 16 seeds the mean optical depth is the one at
+0 degrees within 4 standard errors of the difference, the standard error
+from the scatter of the seeds' own means (0.01 to 0.2 % of the depth). With
+7ef1d3f's hop put back 38 of the 44 fail, by 0.1 to 13 % of the depth; with
+dc302ea's all 44 pass on both cards.
+
+## The ray's end, measured in copies of the shader (nothing merged)
+
+Today a ray in cloud is dropped when both of its carried weights are under
+3e-3 (`lm.cutoff`): what it would still have gathered is lost. Copies of
+the shader, Minimal, the same 16 seeds, against a march to 1e-6:
+
+| | rms, opening / under / down30 | the cloud's summed light | the whole picture's |
 |---|---|---|---|
-| the tier (1.5 voxels) | 0.030 / 0.025 | | |
-| 0.3 | 0.048 / 0.046 | 1.3 | |
-| 0.6 | 0.105 / 0.096 | 2.3 | 1.0011 |
-| 1.2 | 0.27 / 0.20 | 6.8 | 1.0036 |
-| 1.8 | 0.45 / 0.30 | 13 | 1.0076 |
-| 3.0 | 0.91 / 0.53 | 21 | 1.022 |
+| DYCOMS, dropped (today) | 0.19 / 0.21 / 0.22 | 0.9992 / 0.9984 / 0.9966 | 0.9988 / 0.9975 / 0.9955 |
+| DYCOMS, closed at 3e-3 | 0.097 / 0.175 / 0.26 | 1.0001 / 1.0003 / 0.9999 | 1.0003 / 1.0009 / 1.0027 |
+| stratified, dropped | 0.006 / 0.010 / 0.014 | | |
+| stratified, closed | 0.004 / 0.006 / 0.011 | | |
 
-against a parked picture's grain of 5.0 / 3.7 and a flying frame's 16 / 10.
-
-Congestus, opening view, 128 seeds:
-
-| | rms | bias | largest | cover | changed sides of depth 0.05 | summed depth | thin sides' light |
-|---|---|---|---|---|---|---|---|
-| the tier | 0.024 | 0.013 | 0.55 | 51.44 % | 0.03 % | 1.0000 | 1.0000 |
-| 0.3 | 0.055 | 0.032 | 1.6 | 51.44 % | 0.10 % | 1.0000 | 0.9998 |
-| 0.6 | 0.19 | 0.14 | 5.2 | 51.45 % | 0.22 % | 0.9999 | 0.9985 |
-| 1.2 | 0.65 | 0.58 | 15 | 51.37 % | 0.46 % | 0.9992 | 0.9930 |
-| 1.8 | 1.30 | 1.23 | 28 | 51.28 % | 0.62 % | 0.9987 | 0.9874 |
-
-against a parked picture's grain of 0.86 and a flying frame's 2.5 (cover is
-the share of the picture whose mean depth is over 0.05; the reference's is
-51.44 %).
-
-- On the deck the error stays under a tenth of what the tier already shows
-  through 1.8 degrees. On congestus it is nearly all bias, and by 1.2
-  degrees it is the size of the parked grain: it would show in a parked
-  picture.
-- Where the cloud is: nothing appears where there is none; thin edges get
-  more transparent with the angle (cover down 0.07 points at 1.2 degrees,
-  0.16 at 1.8), and thin sides darker by 0.7 and 1.3 %. An edge does not
-  move outward or thicken.
-- Congestus at Low, 32 seeds, 1.2 degrees against the tier, seven views of
-  which four look along and down at the cloud's sides (s1 to s4, at
-  10235, 10235 and 1500 to 3500 m): rms 0.5 to 1.8 with noise and bias
-  together, largest pixel 8 to 40; the difference pictures show speckle
-  inside the cloud and no displaced edge.
-- Not measured yet: the side views at Minimal with the bias separated, and
-  a field stored as bricks (stratified, utah). Congestus on this card waits
-  on the majorant build above.
+"Closed": at the stop the ray takes the light at that point as the even
+term already defines it there, times what the ray still carries over the
+extinction there, which is the limit of the march in a uniform medium and
+not a new approximation. It mends the cloud's light and overshoots the sea
+under the deck in down30 (pixels more than 2 % off go from 3.4 % to
+10.7 %): the ray on from the sea starts at the facet's weight, a few per
+cent, so a threshold that is an absolute 3e-3 ends it just under the deck's
+top, where the closure's uniform medium is wrong. The stop therefore has to
+be relative to what the leg began with. To build: the closure with a
+per-tier `close_at` relative to the leg's start, shown three ways (dropped,
+closed absolute, closed relative) against 1e-6, with the sea under the deck
+in the set. `depth` stays the cloud's optical depth actually crossed, and a
+given-up ray stays not `going`, as the sun's disc (85bd00c) reads them.
 
 ## The sea's dark pixels in a single frame
 
