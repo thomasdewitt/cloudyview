@@ -908,8 +908,8 @@ Python host has neither the usage nor the cost (`../2026-12-18-witness-perf`,
 "The brick atlas is slow to sample in Chrome"). Without it High's march on
 bricks is 41 ms in that record's view over the water, where it was 95, and
 the opening is as it was. So in this section every time on the water and
-the cruise, and the step-down's moves below, hold for the page as it is
-now, and are to be taken again if that usage goes.
+the cruise, and the step-down's moves below, hold for the page as it was
+then; they are taken again at the end of this file.
 
 So **the step-down now does act on the 5080**, from High, by the two
 governors (before: e486c39's):
@@ -952,3 +952,80 @@ stops at Medium (7.6 ms times 6.9 is over its 25 ms), and the governor climbs
 after its first window of flight, 1.6 s later; 1.8 s from the first frame. A
 ratio of 3 in place of 6.9 lets the probe do it at 0.2 s and changes none of
 the other three demos there.
+
+### With the field's texture a render target by its size only (2026-12-20)
+
+Pika's change (`../2026-12-18-witness-perf`, "The usage by the texture's
+size") makes congestus's bricks fast to read in Chrome. The flights again
+(`flight_frames.mjs`, now also from the views "under" and "down30" of
+`tier_views.json`; 94cd00e, the draft demos, headless Chrome, RTX 5080 alone,
+1501 points each), median ms, in brackets High as timed before the change:
+
+| flight | 1560 x 888: High | Medium | Low | 1920 x 1080: High | Medium | Low |
+|---|---|---|---|---|---|---|
+| opening | 11.8 (11.8) | 5.4 | 2.2 | 15.0 (15.9) | 6.5 | 2.2 |
+| water | 42.6 (96.1) | 13.9 | 4.3 | 60.3 (136.5) | 19.1 | 5.4 |
+| cruise | 33.9 (57.1) | 10.8 | 3.2 | 47.6 (79.2) | 15.1 | 4.3 |
+| under the cloud | 45.4 | 13.8 | 4.3 | 61.3 | 18.2 | 5.4 |
+| looking down | 42.9 | 13.9 | 4.3 | 60.3 | 19.0 | 5.4 |
+
+Minimal is 2.2 ms everywhere.
+
+**The step-down as merged (83 ms) no longer acts on the 5080 at either
+size**, and the tier that stays is High at 16 to 22 frames a second where
+Medium flies at 45 to 60. `governor_flights.mjs` over these frames from High;
+"factor" is the step-down's alone, times the 41.7 ms a tier must hold on
+trial (the trial's early end kept at 2). Moves, time under 24 frames a
+second, time at High:
+
+| flight | size | factor 2 (merged) | 1.25 | 1 |
+|---|---|---|---|---|
+| opening, under, opening, down, 30 s each | 1560 | 0, 50 %, 100 % | 0, 50 %, 100 % | 3, 6 %, 31 % |
+| | 1920 | 0, 50 %, 100 % | 3, 7 %, 32 % | 3, 7 %, 32 % |
+| the same, 60 s in the heavy views, 240 s | 1560 | 0, 50 %, 100 % | 0, 50 %, 100 % | 4, 5 %, 49 % |
+| | 1920 | 0, 50 %, 100 % | 4, 6 %, 49 % | 4, 6 %, 49 % |
+| water, opening, cruise, ... 150 s | 1560 | 0, 39 %, 100 % | 0, 39 %, 100 % | 5, 6 %, 6 % |
+| | 1920 | 0, 58 %, 100 % | 5, 7 %, 7 % | 5, 7 %, 7 % |
+
+1.25 (52 ms) helps at 1920 x 1080 and does nothing at 1560 x 888, where the
+heavy views are 46 to 48 ms a frame with the 3 ms taken for presenting. At 1
+the limit is the one a trial must hold, and no tier can be flown on that
+could not have been climbed to. On this card's frames times 1.5 and 2 all
+three give the same, since High there is over 83 ms; times 3, where Medium is
+what stays, these three flights are 52 to 61 % under 24 with 2 and 7 to 9 %
+with 1.25 or 1. Lowering the trial's early end with it, to the same factor,
+takes off 1 or 2 % more in some and is not needed.
+
+**High can still be lost for the field**, not by stepping down but by two
+failed trials, about 65 s apart, in a heavy view that lasts: 20 s at the
+opening, 150 s under the cloud, 300 s at the opening ends at Medium for good
+(factor 1, 1920 x 1080: High 7 % of the time). The merged rule does the same
+on a card 1.5 times slower. Replayed with a tier that has held for one window
+on this field never refused for good, only for the minute: High 61 % of that
+flight, at the same 2 % under 24; and 300 s under the cloud goes from 4 to
+5 %, one try of 2 s a minute.
+
+The factor is 1 in the code since this was measured
+(`WITNESS_STEP_DOWN_MISS`); the trial's early end stays at 2. The tier that
+has held is still refused by two failed trials in that commit.
+
+**Where the automatic tier lands**, flying at the opening, the 5080's times a
+number, Chrome's queue clock, after 10 min:
+
+| 5080 times | DYCOMS | congestus | Utah | stratified |
+|---|---|---|---|---|
+| 1 | Medium 10 ms | High 17 | Medium 14 | Medium 14 |
+| 1.5 | Medium 15 | High 26 | Medium 21 | Medium 21 |
+| 2 | Medium 20 | High 34 | Medium 28 | Medium 28 |
+| 3 | Medium 29 | Medium 20 | Low 14 | Low 10 |
+| 5 | Low 11 | Medium 33 | Low 23 | Low 17 |
+
+On the Radeon's own times all four end at Minimal (12, 20, 33 and 24 ms), and
+**Low is still tried there, twice**: the probe leaves it (12 ms times 7.0 is
+over its 25), but the governor climbs after its first window of flight
+whatever the ratio says, so long as the next frame is under a second. 2 to
+5 s of slow flight in all by the queue clock.
+
+Not looked at: the frames of a page on a display, whose loop is held to the
+card as headless Chrome's is not; other demos' flights; Utah away from its
+opening.

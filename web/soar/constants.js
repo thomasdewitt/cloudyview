@@ -1258,27 +1258,40 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // left alone, since automatic downshift invites tier-bouncing at regime
 // boundaries, and an over-tiered stretch is sluggish, not broken.
 //
-// Under witness, from 2026-12-20, a bad miss steps down too: flight at over
-// GOVERNOR_BAD_MISS times the limit for WITNESS_MISSES_RATE_SECONDS. There
-// the second half of that reason fails: witness's Low on a Radeon 610M is
-// 121 ms a sample at congestus's opening view and 520 to 596 in others, so a
-// card that holds Low at the opening can be at 6 frames a second under the
-// cloud, in a mode with no control over it. And the cooldown answers the
-// first half: the tier left is not tried again for GOVERNOR_RETRY_COOLDOWN_MS,
-// so a tier is come back to and left at most once a minute, each dip costing
-// about 6 s of slow flight. A step down does not refuse the tier for good;
-// a heavy view that lasts does, by two failed trials. Replayed on timed
-// frames of congestus (benchmarking/2026-12-17-browser-lighting,
-// governor_flights.mjs), without and with the bad miss, on a card 3.5 times
-// that Radeon's speed and on an RTX 5080 at 1560 x 888 from High:
+// Under witness, from 2026-12-20, the governor steps down too: from a tier
+// flown at over the limit for WITNESS_MISSES_RATE_SECONDS. There the second
+// half of that reason fails. High on an RTX 5080 at 1920 x 1080 is 15 ms at
+// congestus's opening view and 61 under its cloud, where Medium is 18; and
+// Low on a Radeon 610M, 107 ms at that opening, is 276 to 311 in other
+// views. And the cooldown answers the first half: the tier left is not tried
+// again for GOVERNOR_RETRY_COOLDOWN_MS, so a tier is come back to and left at
+// most once a minute, each dip costing about 6 s of slow flight.
 //
-//                                       moves     under 24 frames a second
-//     3.5 x: four views, 4 min         4 -> 8         55 % ->  7 %
-//       two dips of 12 s in 5 min      4 -> 8         12 % ->  6 %
-//       under the cloud for 5 min      0 -> 5        100 % ->  3 %
-//     5080: level over the water       0 -> 1        100 % -> 24 %
-//       at the opening, 30 s           0 -> 0          0 % ->  0 %
-//       all three views, 2.5 min       0 -> 5         59 % ->  6 %
+// The limit is the one a trial must hold (WITNESS_STEP_DOWN_MISS is 1), so a
+// tier stays by what it was let in by. Replayed on timed frames of congestus
+// (benchmarking/2026-12-17-browser-lighting, governor_flights.mjs), without
+// the step down and with it, from High on an RTX 5080 and from Medium on a
+// card three times slower. The flights: the opening view, under the cloud,
+// the opening and looking down, 30 s each; the same with 60 s in the heavy
+// two, 4 min; and over the water, the opening and through the cloud layer in
+// turn, 2.5 min.
+//
+//                              moves     under 24 frames a second
+//     5080, 1560 x 888   1    0 -> 3         50 % -> 6 %
+//                        2    0 -> 4         50 % -> 5 %
+//                        3    0 -> 5         39 % -> 6 %
+//     5080, 1920 x 1080  1    0 -> 3         50 % -> 7 %
+//                        2    0 -> 4         50 % -> 6 %
+//                        3    0 -> 5         58 % -> 7 %
+//     3 times slower     1    4 -> 5         53 % -> 9 %
+//                        2    4 -> 8         52 % -> 7 %
+//                        3    4 -> 5         61 % -> 7 %
+//
+// At 1.25 times the limit nothing changes at 1560 x 888, where the heavy
+// views are 46 to 48 ms, and at 2 times nothing does on that card at all.
+//
+// A step down does not refuse a tier for good; a heavy view that lasts does,
+// by two failed trials.
 //
 // The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a
@@ -1303,10 +1316,13 @@ export const GOVERNOR_MIN_SECONDS = 1.5;
 // over so many times the rate's limit (AUTO_TIER_CADENCE_HOLD_MS): 30 of them
 // prove no more than 8 and cost the visitor seconds. witness at Low on an
 // integrated Radeon 610M is 124 to 183 ms where it is tried, which was 4 to
-// 6 s a trial and is 1.2 to 1.8. The factor is also what witness steps down
-// at in flight. Both numbers proposed (2026-12-20), not measured.
+// 6 s a trial and is 1.2 to 1.8. Both numbers proposed (2026-12-20), not
+// measured.
 export const GOVERNOR_BAD_MISS = 2.0;
 export const GOVERNOR_BAD_MISS_FRAMES = 8;
+// How many times that limit a frame of witness must be for the tier it is
+// drawn at, above the cheapest, to be left in flight (the block above).
+export const WITNESS_STEP_DOWN_MISS = 1.0;
 // A rung that failed its trial is not retried before this. Long enough to
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
@@ -1314,9 +1330,9 @@ export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
 // How long witness may miss the rate in flight before its tier is left
 // (viewer/autotier.js _witnessMisses). The probe judged it at the opening view
 // only, and another view of the same field can cost several times that one.
-// Above the cheapest tier it is a bad miss (GOVERNOR_BAD_MISS) that counts,
-// and the tier below is flown. At the cheapest any miss does
-// (WITNESS_HOLDS_RATE_MS), and the governor says so (viewer/witnessing.js
+// Above the cheapest tier the tier below is flown then
+// (WITNESS_STEP_DOWN_MISS). At the cheapest (WITNESS_HOLDS_RATE_MS) there is
+// none, and the governor says so (viewer/witnessing.js
 // refuseWitness): in a mode that picks the renderer the rest of the field is
 // then glimpse's. In seconds of flight, with no window between that was
 // good enough. Longer than the one window a tier is judged by on trial,

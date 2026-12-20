@@ -422,12 +422,12 @@ export const autotier = {
   },
 
   /**
-   * Under witness, leave a tier that has missed the rate by too much for
+   * Under witness, leave a tier that has missed the rate for
    * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
    * not tried again before the cooldown has passed; and at the cheapest
    * tier, where the other renderer is the one way down, by refusing witness
-   * on this field (refuseWitness). Too much is any miss at the cheapest
-   * tier, and GOVERNOR_BAD_MISS times the limit above it. True where the
+   * on this field (refuseWitness). Above the cheapest a miss is
+   * WITNESS_STEP_DOWN_MISS times the limit a trial must hold. True where the
    * tier was left.
    *
    * A step down is no strike: a tier that holds most of a flight is not lost
@@ -447,7 +447,7 @@ export const autotier = {
     const tier = this.qualityTier;
     const at = order.indexOf(tier);
     const limit = at === 0 ? K.WITNESS_HOLDS_RATE_MS
-                           : K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS;
+                           : K.WITNESS_STEP_DOWN_MISS * K.AUTO_TIER_CADENCE_HOLD_MS;
     const missed = median > limit
       ? g.samples.reduce((sum, ms) => sum + Math.min(ms, median), g.missedMs) : 0;
     if (full) g.missedMs = missed;

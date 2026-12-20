@@ -116,7 +116,7 @@ _JS = """
       away: flight([{ ms: SLOW, seconds: 5 }, { ms: 3600e3 }, { ms: SLOW, seconds: 1.5 }]),
       // Not the governor's to say.
       glimpse: flight([{ ms: SLOW, seconds: 60 }], { kind: "glimpse" }),
-      above: flight([{ ms: SLOW, seconds: 60 }], { tier: "low" }),
+      above: flight([{ ms: 0.98 * RATE, seconds: 60 }], { tier: "low" }),
       far: flight([{ ms: 1.1 * K.GOVERNOR_BAD_MISS * RATE, seconds: 60 }],
                   { kind: "glimpse", tier: "low" }),
       byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
@@ -138,6 +138,8 @@ _JS = """
       twice: flight([{ ms: { ...HEAVY, medium: 400 }, seconds: 20 }], { tier: "medium" }),
       once: flight([{ ms: { ...LIGHT, medium: 400 }, seconds: 20 }], { tier: "medium" }),
       passing: flight([{ ms: HEAVY, seconds: 5 }, { ms: LIGHT, seconds: 60 }], low),
+      // Over the rate by less than a trial is ended early for.
+      byLittle: flight([{ ms: { minimal: 17, low: 1.05 * RATE }, seconds: 20 }], low),
     };
 
     // The same at Low through the page's own frame loop, which is what keeps
@@ -278,7 +280,7 @@ def test_what_is_no_slow_flight_refuses_nothing(js, flown):
 @pytest.mark.parametrize("flown", ["glimpse", "above", "far", "byHand"])
 def test_nothing_else_is_refused_or_left(js, flown):
     """glimpse keeps its tier whatever the view costs, and has nothing below
-    the cheapest. Above it witness's keeps one that misses the rate by little,
+    the cheapest. Above it witness's keeps one that is just inside the rate,
     and a tier picked by hand has no governor."""
     assert js["miss"][flown]["refused"] == []
     assert len(js["miss"][flown]["tiers"]) == 1
@@ -296,6 +298,13 @@ def test_a_tier_left_in_a_heavy_view_comes_back(js):
         assert js["cooldown"] <= back - left <= js["cooldown"] + 3
     assert not js["down"]["dips"]["never"]
     assert js["down"]["dips"]["refused"] == []
+
+
+def test_a_tier_is_left_at_the_limit_a_trial_must_hold(js):
+    """Not at the trial's early end, twice that: a tier over the rate by a
+    twentieth would fail its trial, so it is not flown on either."""
+    (_, _), (left, tier) = js["down"]["byLittle"]["tiers"]
+    assert tier == "minimal" and left <= js["seconds"] + 3
 
 
 def test_a_heavy_view_that_lasts_ends_by_the_trials(js):
