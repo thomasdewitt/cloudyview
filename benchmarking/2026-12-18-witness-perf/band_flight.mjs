@@ -5,6 +5,7 @@
 //   node benchmarking/2026-12-18-witness-perf/band_flight.mjs \
 //       --demos DIR --demo dycoms --cdp 9334 [--web web] [--tiers minimal,low,high] \
 //       [--window 1920x1080] [--frames 4] [--still 640x360:2] [--out FILE.jsonl]
+//       [--renderer glimpse] [--set lodDegrees=1.2]
 //
 // Each frame is Renderer.drawFrame with waitForPipeline false (the live
 // loop's call: nothing waited for inside a frame) at the tier's render scale
@@ -18,6 +19,9 @@
 // submits a drawn frame made (its bands), each drawn frame's time, and
 // whether the device was lost. --still SIZE:FRAMES then renders a witness
 // still of so many samples through capture.js, the offline path.
+// --renderer glimpse draws glimpse's frames the same way (the frame a
+// visitor's card has to hold, whichever renderer), and --set gives witness
+// settings in place of the tier's.
 //
 // What this cannot see is a job's own time; the kernel can
 // (journalctl -k | grep 'ring gfx.*timeout').
@@ -44,6 +48,9 @@ const tiers = option("--tiers", "minimal,low,high").split(",");
 const [W, H] = option("--window", "1920x1080").split("x").map(Number);
 const frames = Number(option("--frames", "4"));
 const still = option("--still", null);
+const kind = option("--renderer", "witness");
+const set = Object.fromEntries(option("--set", "").split(",").filter(Boolean)
+  .map((item) => { const [k, v] = item.split("="); return [k, Number(v)]; }));
 const out = option("--out", null);
 if (!demosDir || !demo) {
   console.error("usage: band_flight.mjs --demos DIR --demo ID [--cdp 9334] " +
@@ -83,13 +90,13 @@ try {
     localStorage.setItem("soar.mode", "research");
     localStorage.setItem("soar.tutorialDone", "1");
     localStorage.setItem("soar.tutorialResearchDone", "1"); true`);
-  await tab.goto(`${server.base}/soar/?demo=${demo}&renderer=witness&witnessFloor=sea`);
+  await tab.goto(`${server.base}/soar/?demo=${demo}&renderer=${kind}&witnessFloor=sea`);
   await tab.waitFor(`(() => { const L = document.getElementById("loading");
     if (L.classList.contains("failed") && !L.hidden) throw new Error(L.innerText);
     return window.soar?.scene && L.hidden; })()`, 600000);
   await tab.waitFor(`(() => {
     if (${JSON.stringify(said)}.length) throw new Error("the page said an error");
-    return window.soar.renderer.witnessActive; })()`, 600000);
+    return window.soar.renderer.witnessActive === ${kind === "witness"}; })()`, 600000);
   // The app's loop off for good, and the queue's submits counted.
   await tab.eval(`(() => { const s = window.soar;
     s._capturing = true;
@@ -104,7 +111,12 @@ try {
     await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
     const row = await tab.eval(`(async () => {
       const s = window.soar, r = s.renderer, d = s.device;
-      await r.witness.gridReady;
+      const K = await import("${server.base}/soar/constants.js");
+      const witness = r.witnessActive ? r.witness : null;
+      // --set: settings in place of the tier's, given as a tier's are.
+      if (witness) witness.setSettings({ ...K.QUALITY_PRESETS[${JSON.stringify(tier)}].witness,
+                                         ...${JSON.stringify(set)} });
+      await witness?.gridReady;
       await d.queue.onSubmittedWorkDone();
       const size = [${W}, ${H}];
       const target = d.createTexture({ size, format: s.canvasFormat,
@@ -129,12 +141,13 @@ try {
       target.destroy();
       const c = r._witnessCost;
       return { tier: ${JSON.stringify(tier)}, render: [r._targets.w, r._targets.h],
-               march: { ...r.witness.settings }, divisor: r.witness.tauDivisor,
+               march: witness && { ...witness.settings },
+               divisor: witness && witness.tauDivisor, set: ${JSON.stringify(set)},
                asked, skipped, frames_ms: drawn, submits,
                pixel_us: c ? c.perPixelS * 1e6 : null,
                seconds: (performance.now() - t0) / 1000, lost: window.__lost };
     })()`, 3600000);
-    emit({ renderer: "witness-chrome", pass: "band_flight", demo, window: [W, H],
+    emit({ renderer: `${kind}-chrome`, pass: "band_flight", demo, window: [W, H],
            adapter, ...row });
     if (row.lost !== null) throw new Error(`the device is lost (${row.lost})`);
   }
