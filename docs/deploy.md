@@ -84,31 +84,77 @@ gone. `rsync -a --delete` in place does the same cleanup with no such
 moment: staging preserves mtimes, so the unchanged demos are skipped
 outright and an app-only deploy touches ~500 kB of fingerprinted files.
 
-## Before this ships: load Utah once on Windows
+## Before this ships: load it once on Windows
 
 Not done as of 2026-12-20, and no machine of the project can do it.
 
-Open `utah-convection` in Chrome on a Windows machine and let it load to
-the end. Its field is stored as bricks, and since 2026-12-20 the texture of
-its bricks is made without the usage that let Chrome on Windows zero-fill a
-texture as a render target (`web/soar/volumetexture.js`,
-`VOLUME_CLEAR_STAGING_MAX_BYTES`): that usage made the bricks 1.3 to 2.3
-times slower to read where it was measured (Vulkan on Linux). Without it,
-the first write into the texture makes Chrome's D3D12 backend stage the
-whole of it in one buffer, 1.46 GB for Utah, under D3D12's 2 GiB cap by
-about a quarter. Fields under the cap loaded that way on Windows until
-September 2026, but no bricked Utah ever has.
+Chrome and Edge on Windows zero-fill a texture before its first partial
+write. One that is not made as a render target they fill from a single
+buffer in memory, the size of the whole texture with its rows padded to 256
+bytes, and Direct3D 12 allows no buffer over 2 GiB. Since 2026-12-20 a
+cloud field's texture is a render target only where that buffer would be
+over 1.5 GiB (`web/soar/volumetexture.js`, `VOLUME_CLEAR_STAGING_MAX_BYTES`),
+because the usage makes it slow to read on the cards it was timed on.
+Utah's bricks need 1.35 GiB, and are now filled from memory.
 
-What to look for: the load ending with an error (the September one read
-"Buffer size exceeds the max buffer size limit"), the tab lost, or a stall
-of many seconds at the first part of the download.
+**How to load it.** WebGPU is only there on a page from https or from
+`localhost`, so this box's address typed into a browser on the Windows
+machine will not do. Either copy the staged `dist/soar/` there and serve the
+folder that holds it on that machine's own `localhost`, or serve it here and
+tunnel. Here:
 
-If it fails: lower `VOLUME_CLEAR_STAGING_MAX_BYTES` from 1.5 GiB to 1 GiB.
-That puts the usage back on Utah alone (the other bricked demos stage
-0.78 GB or less), and Utah is then slow to read again as it was.
+    python3 tools/dev_server.py --demos DEMO_SET
 
-Not known either: whether the usage costs anything to read on D3D12 or on
-Metal. Only Vulkan was timed.
+and on the Windows machine, then opening http://localhost:8765/soar/ there:
+
+    ssh -N -L 8765:localhost:8765 USER@THIS_BOX
+
+The demo set must be the one that ships: `utah-convection/meta.json` has
+`bricks` under `volume`. Stored whole, as on the site until now, Utah is
+over the line and tests nothing new.
+
+**Which machine.** Chrome or Edge, not Firefox, which is not built on the
+same code. The one to worry about has integrated graphics, where that buffer
+and the texture share one memory, or 8 GB in all.
+
+**What to load**, in Research mode, where the menu has "Lighting model" and
+"Quality". By their names in the list, and never the coarse ones: Utah is
+"STEAM high-based convection", congestus "STEAM marine cumulus congestus",
+stratified "STEAM stratified cirrus".
+
+| | asks for | GiB in one buffer |
+|---|---|---|
+| Utah, to the end of its load | the bricks | 1.35 |
+| Utah or congestus, flown under glimpse | glimpse's stored shadows | 1.00 |
+| Utah or congestus under witness, Quality at Minimal, then Low | witness's grid, made again in flight | 0.50 |
+| stratified under witness, Quality at Low, then Medium | the same | 0.75 |
+
+Only the first is new. The others have never been a render target.
+
+**What to expect if it fails.** "The graphics card ran out of memory.", the
+tab lost, or a stall of many seconds: at the first part of the download for
+the bricks, in flight for the grid. Not the message of September, "Buffer
+size exceeds the max buffer size limit": every buffer here is under it.
+
+**If the bricks fail,** lower `VOLUME_CLEAR_STAGING_MAX_BYTES` to 1 GiB. Of
+the demos that makes Utah's bricks alone a render target again, and slow to
+read as they were. It takes away the 1.35 GiB and none of the others:
+glimpse still needs its 1.00 on Utah and on congestus. Two tests in
+`tests/app/test_soar_volume_upload.py` then fail and are to be changed with
+it: `test_the_render_target_usage_is_by_the_clear_s_staging_bytes`, which
+holds the line's value, and
+`test_the_demos_bricks_are_read_without_the_render_target_usage`, which
+holds every bricked demo under it.
+
+**How little is known:** one person's report that the coarse congestus,
+about 0.5 GiB, loaded on Windows; nothing between that and 2 GiB. Whether
+the usage slows reading on Windows or on a Mac is not known either: only
+Linux (Vulkan) was timed.
+
+**Worth doing first, with no setup:** open the site as it is now on that
+machine and fly the fine congestus. It is still stored whole there and made
+as a render target, so it says whether September's fix works
+(`docs/soar-bugs.md`, 23). Once this ships no demo can say that.
 
 ## Before committing on the site repo
 

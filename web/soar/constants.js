@@ -817,6 +817,11 @@ export const DEFAULT_QUALITY_TIER = "high";
 // card's memory, so the budgets are fixed: DYCOMS, stratified and TWP-ICE
 // take the full grid in the top three tiers, congestus and Utah the half,
 // and Minimal a quarter on congestus and Utah only.
+// A known limit: Chrome on Windows first fills the grid from one buffer of
+// its size with the rows padded to 256 bytes, which Direct3D 12 caps at
+// 2 GiB, and a full grid inside the first budget comes to as much as
+// 1.98 GiB (a dropped field of about 2048 x 2032 x 129 voxels), so that
+// budget cannot be raised without counting the padding (docs/deploy.md).
 export const WITNESS_GRID_RULES = Object.freeze(["fit", "half", "small"]);
 export const WITNESS_FULL_GRID_MAX_BYTES = 2 ** 30;
 export const WITNESS_SMALL_GRID_MAX_BYTES = 2 ** 28;

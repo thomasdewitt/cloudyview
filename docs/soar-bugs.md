@@ -163,10 +163,12 @@ it).
 
 ## 23. Edge or Chrome on Windows: a ≥2 GiB volume dies at the first slab upload
 
-**Status:** fix pushed 2026-09-13 (`dcabe7b`, branch
-`claude/cyberpunk-detailed-bug-wxt72c`), reasoned from Dawn's source, **not
-yet confirmed on the reporting machine**. Close this entry once a Windows
-Chrome flies the fine congestus demo.
+**Status:** open. Fixed 2026-09-13 (`dcabe7b`) by reasoning from Dawn's
+source, and **never confirmed on a Windows machine**. The site as it stands
+on 2026-12-20 can confirm it: its fine congestus is stored whole, at the
+size that failed, with the fix in. Once the bricked demos ship, none is
+large enough to; then it takes a dropped file that is stored whole and over
+the line below. Close this entry when one such field has flown there.
 
 Reported 2026-09-13, Windows, **Edge** (Chromium, so Dawn — the same
 backend as Chrome), RTX 5060, cyberpunk "Fly more detailed
@@ -186,21 +188,28 @@ touches it. On D3D12 (`TextureD3D12.cpp`, `ClearTexture`) a texture whose
 resource lacks `ALLOW_RENDER_TARGET` is cleared by copying zeros from one
 staging buffer of `Align(rowBytes, 256) × height × depth` — the full
 level, one `DynamicUploader` allocation — and D3D12's buffer cap is 2 GiB.
-So on Windows any volume of 2 GiB or more could never load, whatever the
-card's memory; the same demos load on the Mac because Metal's buffer
+So on Windows any volume over 2 GiB by that count could never load, whatever
+the card's memory; the same demos load on the Mac because Metal's buffer
 limit is far larger and the same staging copy fits. Not an OOM: nothing
 was allocated, the descriptor was refused at validation.
 
-The fix is the other branch of that `if`: both volume textures now carry
-`RENDER_ATTACHMENT` (never drawn into), which makes the clear a
-`ClearRenderTargetView` over the depth slices, no staging at all. WebGPU
-allows the usage on 3D textures (the `depthSlice` attachment addition);
-r16float and r8unorm are both renderable. A refused `writeTexture` is
-also now captured at the slab (`streamWholeVolume`) and reported with the
-planes, the volume shape and its size, instead of as a bug.
+The fix is the other branch of that `if`: a texture with
+`RENDER_ATTACHMENT` (never drawn into) is cleared by
+`ClearRenderTargetView` over the depth slices, with no staging at all. Every
+volume texture carried it until 2026-12-20. It is not free: on Vulkan it
+makes the texture slower to read: witness's march up to 2.3 times on an RTX
+5080, glimpse's frame up to 5 times on an integrated Radeon
+(`benchmarking/2026-12-18-witness-perf/results.md`, "The usage by the
+texture's size"). So `volumetexture.js` now asks for it only where the
+staging would be over `VOLUME_CLEAR_STAGING_MAX_BYTES`, 1.5 GiB; a volume
+under that is staged again as before September, which is itself untried on
+Windows above about 0.5 GiB (`docs/deploy.md`, "Before this ships").
 
-Things to check when it is confirmed: whether the `RENDER_ATTACHMENT` flag
-costs anything measurable on the Mac (it should not), and whether Firefox
-on Windows — wgpu, not Dawn — was ever affected (its clear path is
-different; the fine desert demo loaded fine in Firefox on the Fedora box
-before this).
+A refused `writeTexture` is captured at the slab (`streamWholeVolume`) and
+reported with the planes, the volume's shape and its size, instead of as a
+bug. Running out of memory is not captured there: it reaches the page's own
+handler, which says "The graphics card ran out of memory."
+
+Not known: whether the usage costs anything on Metal or on D3D12, and
+whether Firefox on Windows — wgpu, not Dawn — was ever affected (its clear
+path is different).
