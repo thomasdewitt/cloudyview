@@ -15,6 +15,7 @@ import { specializeShader, shaderVariantKey } from "./shader.js";
 import { GUIDE_FORMAT, HISTORY_AUX_FORMAT, RESOLVE_UNIFORM_FLOATS,
          resolveShader, cameraDelta, defaultReprojection,
          packResolveUniforms } from "./reproject.js";
+import { GRID_FILL_SLAB_S, tauSlabPlanes } from "./lightmarch.js";
 import { CAPPED_CHECK_FRAMES } from "./witnessscreen.js";
 import { BAND_BUDGET_S, BAND_GROWTH, bandPairs, bandRuns, heldCost, nextBandPairs,
          pairOrder } from "./bands.js";
@@ -3189,6 +3190,38 @@ export class Renderer {
         continue;
       }
       this.stepLightBake(64);
+    }
+  }
+
+  /**
+   * Finish a bake that is in flight while the frames go on: some planes at a
+   * time, each lot waited for and sized by the one before to take the card
+   * LIGHT_CACHE_SHARE times as long as the frames queued ahead of it did, and
+   * GRID_FILL_SLAB_S at the least (tauSlabPlanes). On an integrated Radeon
+   * the work is 15 s of Utah's, too long to hold the picture still for.
+   * onProgress(share) after each lot; what it throws ends the fill, the bake
+   * still pending.
+   */
+  async shareLightBake({ onProgress = null } = {}) {
+    const done = () => this.device.queue.onSubmittedWorkDone()
+      .then(() => performance.now());
+    let planes = 1;
+    let from = performance.now();
+    while (this.lightBakePending) {
+      const compiling = this.bakePipelinePending();
+      if (compiling) {
+        await compiling;
+        continue;
+      }
+      const ahead = done();
+      this.stepLightBake(planes);
+      const [began, ended] = await Promise.all([ahead, done()]);
+      const waitS = (began - from) / 1000;
+      planes = tauSlabPlanes({ n: planes, ownS: (ended - began) / 1000, waitS, rest: 0,
+                               elapsedS: 0,
+                               slabS: Math.max(GRID_FILL_SLAB_S, K.LIGHT_CACHE_SHARE * waitS) });
+      from = ended;
+      onProgress?.(this._lightBake ? this._lightBake.next / this._lightBake.cx : 1);
     }
   }
 

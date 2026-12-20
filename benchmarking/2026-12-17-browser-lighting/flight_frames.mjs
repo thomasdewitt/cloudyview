@@ -8,17 +8,20 @@
 // window's size, fenced on an idle queue, the live loop held off): one
 // frame a point, in order, so the history behind each is a flight's.
 //
-//   node flight_frames.mjs DEMO OUT.json [WxH]
+//   node flight_frames.mjs DEMO OUT.json [WxH] [VIEW,VIEW]
+//
+// Each VIEW is a view of the demo in tier_views.json (under, down30): W held
+// from there too, after the three flights below.
 //
 // The demo set is the folder in SOAR_DEMOS, or temp/witness-demos; only read.
 // Needs a Chrome with --remote-debugging-port=9333 (or CDP_PORT's) and the card
 // to itself.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { openTab, requireHardwareAdapter, serveTree } from "../../tools/soar_cdp.mjs";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
-const [demo, out, sizeArg] = process.argv.slice(2);
+const [demo, out, sizeArg, viewsArg] = process.argv.slice(2);
 const [W, H] = (sizeArg ?? "1560x888").split("x").map(Number);
 const FOV = 100;
 const TIERS = ["high", "medium", "low", "minimal"];
@@ -33,6 +36,11 @@ const FLIGHTS = {
   water: { position: [0, 0, 300], azimuth: 90, elevation: -30 },
   cruise: { position: [10235, 10235, 1500], azimuth: 190, elevation: 0 },
 };
+for (const name of viewsArg?.split(",") ?? []) {
+  const view = JSON.parse(readFileSync(new URL("tier_views.json", import.meta.url)))[demo]?.views[name];
+  if (!view) throw new Error(`tier_views.json has no view ${name} of ${demo}`);
+  FLIGHTS[name] = { position: view.position, azimuth: view.azimuth, elevation: view.elevation };
+}
 
 const server = await serveTree(`${REPO}/web`, { mounts: { "/soar/demos": process.env.SOAR_DEMOS ?? `${REPO}/temp/witness-demos` } });
 const tab = await openTab(process.env.CDP_PORT ?? "9333");

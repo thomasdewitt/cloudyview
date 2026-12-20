@@ -1,9 +1,11 @@
 """glimpse's stored sun shadows (the cache of the depth toward the sun,
-soar-light-tau) are let go while witness draws, and made again at once,
-before glimpse's first frame, on the way back (viewer/witnessing.js
-_showGlimpse; renderer.js releaseLightCache). Decided 2026-12-17: the
-cache is 992 MiB on Utah's field, and its own work 0.4 to 0.6 s
-(benchmarking/2026-12-17-browser-lighting/results.md)."""
+soar-light-tau) are let go while witness draws, and made again before
+glimpse's first frame on the way back (viewer/witnessing.js _showGlimpse;
+renderer.js releaseLightCache), with witness's frames going on meanwhile
+(shareLightBake). Decided 2026-12-17: the cache is 992 MiB on Utah's field,
+and its own work 0.4 to 0.6 s on an RTX 5080
+(benchmarking/2026-12-17-browser-lighting/results.md). On an integrated
+Radeon it is 15 s, for which the picture stood still until 2026-12-20."""
 
 import json
 import os
@@ -69,7 +71,7 @@ def test_letting_the_cache_go_puts_the_march_on_the_stand_in():
 _VIEWER_JS = textwrap.dedent("""
     import { witnessing } from "%s";
 
-    function viewer({ failBake = false } = {}) {
+    function viewer({ failBake = false, during = () => {} } = {}) {
       const log = [];
       const self = Object.create(witnessing);
       const r = {
@@ -79,17 +81,23 @@ _VIEWER_JS = textwrap.dedent("""
         get lightCacheHeld() { return this.held; },
         device: { queue: { onSubmittedWorkDone: async () => log.push("done on the card") } },
         async allocateLightCache() { this.held = true; log.push("allocate"); },
-        startLightBake() { log.push(`bake, frames held ${self._preparingGlimpse}`); },
-        async finishLightBake() {
+        startLightBake() { log.push("bake"); },
+        async finishLightBake() { log.push("finish at once"); },
+        async shareLightBake({ onProgress }) {
           if (failBake) throw new Error("no pipeline");
-          log.push("finish");
+          for (const share of [0.252, 0.254, 0.5, 1]) {
+            await null;
+            during(self, share);
+            onProgress(share);
+          }
+          log.push("shared");
         },
         releaseLightCache() { this.held = false; log.push("release"); },
         setRendererKind(kind) { this._kind = kind; log.push(`draw ${kind}`); },
       };
       Object.assign(self, {
         scene: {}, renderer: r, iceModeOn: false, _capturing: false,
-        _preparingGlimpse: false,
+        _preparingGlimpse: null,
         ui: { say: (m) => log.push(`say ${m}`) },
         _viewKwargs: () => ({}), _beginAutoTier: () => log.push("probe"),
         _wake: () => {},
@@ -101,7 +109,7 @@ _VIEWER_JS = textwrap.dedent("""
       const { self, log } = viewer();
       await self._showGlimpse();
       out.back = { log: [...log], held: self.renderer.lightCacheHeld,
-                   preparing: self._preparingGlimpse };
+                   preparing: self._preparingGlimpse !== null };
       log.length = 0;
       self._showRenderer("witness");
       out.away = { log, held: self.renderer.lightCacheHeld };
@@ -112,7 +120,68 @@ _VIEWER_JS = textwrap.dedent("""
       catch (err) { out.failed = err.message; }
       out.failedState = { log, kind: self.renderer.rendererKind,
                           held: self.renderer.lightCacheHeld,
-                          preparing: self._preparingGlimpse };
+                          preparing: self._preparingGlimpse !== null };
+    }
+    {
+      // A still owns the card: nothing to share it with, and its own words.
+      const { self, log } = viewer();
+      self._capturing = true;
+      await self._prepareGlimpseCache();
+      out.still = log;
+    }
+    {
+      // Asked for twice, the second while the first fill is on its way.
+      const { self, log } = viewer();
+      const first = self._showGlimpse();
+      const early = self.renderer.rendererKind;
+      await Promise.all([first, self._showGlimpse()]);
+      out.twice = { log, early };
+    }
+    for (const at of ["filling", "filled"]) {
+      // A still begun while the shadows are made, over before they are or
+      // after: it lets them go as it ends, witness being what is flown.
+      let asked = false, end;
+      const still = (v) => {
+        asked = true;
+        v._capturing = true;
+        v._capture = { ended: new Promise((resolve) => { end = resolve; }) };
+        v._wake = () => {};
+      };
+      const over = (v, log) => {
+        v.renderer.releaseLightCache();
+        v._capturing = false;
+        v._capture = null;
+        log.push("still over");
+        end();
+      };
+      const { self, log } = viewer({ during: (v, share) => {
+        if (!asked && share > 0.3) still(v);
+        if (at === "filling" && share === 1 && v._capture) over(v, log);
+      } });
+      const shown = self._showGlimpse();
+      if (at === "filled") {
+        await new Promise((ok) => setTimeout(ok, 20));
+        log.push(`${self.renderer.rendererKind} under the still`);
+        over(self, log);
+      }
+      await shown;
+      out[`still ${at}`] = { log, held: self.renderer.lightCacheHeld };
+    }
+    for (const [name, other] of [["left", false], ["leftByOne", true]]) {
+      // No longer wanted by who asked, a quarter of the way; and by one of two.
+      let wanted = true;
+      const { self, log } = viewer({ during: (_, share) => { wanted = share < 0.3; } });
+      const asks = [self._showGlimpse(() => wanted)];
+      if (other) asks.push(self._showGlimpse());
+      await Promise.all(asks);
+      out[name] = { log, kind: self.renderer.rendererKind, held: self.renderer.lightCacheHeld,
+                    preparing: self._preparingGlimpse !== null };
+    }
+    {
+      // Another field meanwhile, which holds a cache of its own.
+      const { self, log } = viewer({ during: (v, share) => { if (share > 0.3) v.scene = {}; } });
+      await self._showGlimpse();
+      out.nextField = { log, held: self.renderer.lightCacheHeld };
     }
     process.stdout.write(JSON.stringify(out));
 """)
@@ -127,8 +196,11 @@ def test_back_to_glimpse_fills_the_cache_before_the_first_frame(viewer):
     back = viewer["back"]
     assert back["log"] == [
         "say Preparing glimpse's stored sun shadows…",
-        "allocate", "bake, frames held true", "finish", "done on the card",
-        "draw glimpse", "probe"]
+        "allocate", "bake",
+        "say Preparing glimpse's stored sun shadows… (25%)",
+        "say Preparing glimpse's stored sun shadows… (50%)",
+        "say Preparing glimpse's stored sun shadows…",
+        "shared", "done on the card", "draw glimpse", "probe"]
     assert back["held"] is True and back["preparing"] is False
 
 
@@ -144,3 +216,126 @@ def test_a_cache_that_cannot_be_filled_leaves_witness_drawing_without_it(viewer)
     assert state["kind"] == "witness"
     assert state["held"] is False and state["preparing"] is False
     assert "release" in state["log"] and "draw glimpse" not in state["log"]
+
+
+def test_a_still_fills_the_cache_at_once_and_says_nothing(viewer):
+    assert viewer["still"] == ["allocate", "bake", "finish at once", "done on the card"]
+
+
+def test_a_second_ask_waits_for_the_first_fill(viewer):
+    """glimpse is not drawn on a part-filled cache, nor shown twice."""
+    log = viewer["twice"]["log"]
+    assert viewer["twice"]["early"] == "witness"
+    assert log.count("allocate") == log.count("bake") == 1
+    assert log.count("draw glimpse") == 1 and log.index("shared") < log.index("draw glimpse")
+
+
+@pytest.mark.parametrize("at", ["filling", "filled"])
+def test_a_still_meanwhile_is_waited_for_and_the_cache_made_again(viewer, at):
+    """The still has the renderer until it ends, and the change comes after
+    it, on shadows that are there."""
+    got = viewer[f"still {at}"]
+    log = got["log"]
+    assert log.count("allocate") == 2 and log.count("draw glimpse") == 1
+    assert log.index("still over") < log.index("draw glimpse")
+    assert "glimpse under the still" not in log
+    assert got["held"] is True
+
+
+def test_a_fill_nobody_wants_any_more_is_left(viewer):
+    """A visitor back in a mode with the choice, or with ice detection off
+    again, keeps witness; where another still waits for glimpse, it comes."""
+    left = viewer["left"]
+    assert left["kind"] == "witness" and left["held"] is False
+    assert left["preparing"] is False
+    assert "shared" not in left["log"] and "(50%)" not in "".join(left["log"])
+    both = viewer["leftByOne"]
+    assert both["kind"] == "glimpse" and both["held"] is True
+    assert both["log"].count("draw glimpse") == 1
+    assert both["log"].count("allocate") == 1, "one fill, not begun again"
+
+
+def test_a_fill_left_for_another_field_touches_nothing_of_its(viewer):
+    assert viewer["nextField"]["held"] is True
+    assert not {"release", "draw glimpse"} & set(viewer["nextField"]["log"])
+
+
+_SHARE_JS = textwrap.dedent("""
+    import { Renderer } from "%s";
+    import { LIGHT_CACHE_SHARE } from "%s";
+
+    // A card that does its work in order: each lot of planes takes planeS a
+    // plane, and the viewer has a frame of frameS queued ahead of every lot.
+    const CX = 1024;
+    async function fill({ planeS, frameS }) {
+      let now = 0, busy = 0;
+      performance.now = () => now;
+      const told = [];
+      const pump = () => setImmediate(() => {
+        told.sort((a, b) => a.at - b.at);
+        const next = told.shift();
+        if (!next) return;
+        now = Math.max(now, next.at);
+        next.resolve();
+        pump();
+      });
+      const lots = [], shares = [];
+      const r = Object.create(Renderer.prototype);
+      Object.assign(r, {
+        device: { queue: { onSubmittedWorkDone: () => {
+          if (busy <= now) busy = now + 1000 * frameS;
+          return new Promise((resolve) => { told.push({ at: busy, resolve }); pump(); });
+        } } },
+        _lightBake: { next: 0, cx: CX },
+        bakePipelinePending: () => null,
+        stepLightBake(planes) {
+          const b = this._lightBake, n = Math.min(planes, b.cx - b.next);
+          lots.push(n);
+          busy += 1000 * planeS * n;
+          b.next += n;
+          if (b.next >= b.cx) this._lightBake = null;
+        },
+      });
+      await r.shareLightBake({ onProgress: (share) => shares.push(share) });
+      return { seconds: now / 1000, longest: Math.max(...lots) * planeS, lots: lots.length,
+               planes: lots.reduce((a, b) => a + b, 0), shares };
+    }
+    process.stdout.write(JSON.stringify({ share: LIGHT_CACHE_SHARE, fills: {
+      radeon: await fill({ planeS: 15 / CX, frameS: 0.05 }),
+      fast: await fill({ planeS: 0.6 / CX, frameS: 0.015 }),
+      idle: await fill({ planeS: 15 / CX, frameS: 0 }),
+      slowest: await fill({ planeS: 60 / CX, frameS: 0.6 }),
+    } }));
+""")
+
+
+@pytest.fixture(scope="module")
+def share():
+    return _node(_SHARE_JS % ((SOAR / "renderer.js").as_posix(),
+                              (SOAR / "constants.js").as_posix()))
+
+
+def test_the_fill_takes_its_share_of_the_card_and_no_more(share):
+    """Utah on an integrated Radeon, 15 s of planes against frames of 50 ms:
+    no lot longer than LIGHT_CACHE_SHARE frames, so the frames go on, and the
+    whole is done in the time that share gives it. A card with 0.6 s of it is
+    done in little over a second."""
+    fills, times = share["fills"], share["share"]
+    assert 0.8 * times * 0.05 <= fills["radeon"]["longest"] <= times * 0.05
+    assert fills["radeon"]["seconds"] == pytest.approx(15 * (1 + 1 / times), rel=0.15)
+    assert fills["fast"]["seconds"] <= 1.5
+
+
+def test_the_fill_keeps_its_jobs_short(share):
+    """With no frames ahead (a paused view), and with frames of 0.6 s."""
+    fills = share["fills"]
+    assert fills["idle"]["longest"] <= 0.03
+    assert fills["idle"]["seconds"] == pytest.approx(15, rel=0.05)
+    assert fills["slowest"]["longest"] <= 0.3
+
+
+def test_the_fill_is_whole_and_says_how_far_it_is(share):
+    for run in share["fills"].values():
+        assert run["planes"] == 1024
+        assert run["shares"] == sorted(run["shares"]) and run["shares"][-1] == 1
+        assert len(run["shares"]) == run["lots"]

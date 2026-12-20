@@ -55,7 +55,8 @@ _JS = _DOM + """
           log.push(`draw ${to}`);
           this.renderer.rendererKind = to;
           this.renderer.witnessActive = to === "witness";
-        } });
+        },
+        async _showGlimpse(wanted) { if (wanted()) await this.setRenderer("glimpse"); } });
       return { v, ui, log };
     };
     const out = { rule: {}, picked: {}, rows: {} };

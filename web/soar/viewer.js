@@ -202,9 +202,9 @@ export class Viewer {
     // with: { glimpse: { tier, ms, clock }, witness: … }, each missing until
     // it has been probed (_settleAutoTier).
     this.tierMeasured = {};
-    // Set while glimpse's stored sun shadows are made again at once
-    // (viewer/witnessing.js _prepareGlimpseCache): the live loop waits.
-    this._preparingGlimpse = false;
+    // Set while glimpse's stored sun shadows are made again under witness
+    // (viewer/witnessing.js _prepareGlimpseCache): { scene, wanted, promise }.
+    this._preparingGlimpse = null;
     this._confirmed = false;
     // The in-flight tier governor — armed when the probe settles, fed one
     // rAF delta per marched camera-moving frame. See the GOVERNOR_* block
