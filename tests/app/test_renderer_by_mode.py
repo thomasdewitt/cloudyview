@@ -31,7 +31,8 @@ _JS = _DOM + """
 
     const EAST = { azimuth: 100, elevation: 51.5 }, GOLDEN = { azimuth: 255, elevation: 12 };
     // A viewer in `mode`: `suns` its case's ready-made lightings, `held` the
-    // one witness holds (null: one computed here), `kind` drawing.
+    // one witness holds (null: one computed here), `kind` drawing, `rate` the
+    // answer of witnessHoldsRate ("measured": its own, from tierMeasured).
     const viewer = (mode, { suns = [EAST], kind = "glimpse", held = 0, rate = null,
                             scene = {}, periodic = true } = {}) => {
       const log = [];
@@ -43,7 +44,7 @@ _JS = _DOM + """
         mode, app: v, menu: new Node("div"), panel: "main",
         say: (m) => log.push(`say ${m}`), open: (p) => log.push(`open ${p}`) });
       Object.defineProperty(v, "sceneLightings", { value: suns.map((sun) => ({ sun })) });
-      Object.defineProperty(v, "witnessHoldsRate", { value: rate });
+      if (rate !== "measured") Object.defineProperty(v, "witnessHoldsRate", { value: rate });
       Object.assign(v, { ui, scene: { periodicDefault: true, ...scene }, iceModeOn: false,
         sunAzimuth: suns[0]?.azimuth ?? 0, sunElevation: suns[0]?.elevation ?? 45,
         _iceRequest: 0, _syncIceReadout() {}, _wake() {},
@@ -60,6 +61,9 @@ _JS = _DOM + """
       return { v, ui, log };
     };
     const out = { rule: {}, picked: {}, rows: {} };
+    // The frame witness must be under at the cheapest tier to be given.
+    const GIVEN = K.WITNESS_GIVEN_UNDER_SHARE * K.WITNESS_HOLDS_RATE_MS;
+    out.given = { share: K.WITNESS_GIVEN_UNDER_SHARE, ms: GIVEN, line: K.WITNESS_HOLDS_RATE_MS };
     for (const lighting of [true, false]) {
       for (const holdsRate of [true, false, null]) {
         out.rule[`${lighting} ${holdsRate}`] = rendererFor({ lighting, holdsRate });
@@ -72,7 +76,10 @@ _JS = _DOM + """
       nothing: [holds(undefined), holds({})],
       glimpse: [["low", 30], ["minimal", 42], ["minimal", 66], ["minimal", 67]].map(
         ([tier, ms]) => holds({ glimpse: { tier, ms } })),
-      witness: [["low", 30], ["minimal", 19], ["minimal", 41], ["minimal", 49]].map(
+      // The last two are above the cheapest tier, or the rate's own line.
+      witness: [["minimal", 19], ["minimal", 33.4], ["minimal", 0.99 * GIVEN],
+                ["minimal", 1.01 * GIVEN], ["minimal", K.WITNESS_HOLDS_RATE_MS],
+                ["minimal", 49], ["low", 30], ["low", K.WITNESS_HOLDS_RATE_MS]].map(
         ([tier, ms]) => holds({ witness: { tier, ms } })),
       // witness's own measurement is the answer, whatever glimpse's was.
       both: [holds({ glimpse: { tier: "high", ms: 5 }, witness: { tier: "minimal", ms: 49 } }),
@@ -133,6 +140,28 @@ _JS = _DOM + """
     };
     out.settled = { own: settled("", "high"), low: settled("", "minimal"),
                     address: settled("?renderer=witness", "high") };
+    // The same last word with the pick itself behind it: witness drawing in
+    // `mode`, its probe settled at `tier` with a frame of `ms`.
+    const read = async (mode, tier, ms, search = "") => {
+      const { v, ui, log } = viewer(mode, { kind: "witness", rate: "measured" });
+      ui.notice = () => {};
+      Object.assign(v, autotier, { canvas: {}, _confirmed: true, _autoTier: true,
+        _applyTierDefaults() {}, tierMeasured: { glimpse: { tier: "low", ms: 20 } } });
+      globalThis.location = { search };
+      v._settleAutoTier(tier, ms, "queue");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      globalThis.location = { search: "" };
+      return [v.renderer.rendererKind, log.filter((line) => line.startsWith("say"))];
+    };
+    const between = (GIVEN + K.WITNESS_HOLDS_RATE_MS) / 2;
+    out.read = {
+      roomy: await read("basic", "minimal", 0.99 * GIVEN),
+      between: await read("basic", "minimal", between),
+      betweenAbove: await read("basic", "low", between),
+      betweenAsked: await read("basic", "minimal", between, "?renderer=witness"),
+      betweenResearch: await read("research", "minimal", between),
+      over: await read("basic", "minimal", 1.2 * K.WITNESS_HOLDS_RATE_MS),
+    };
 
     // Coming to basic in flight, from a research flight of either kind.
     const come = async (over, withIce = false) => {
@@ -232,13 +261,32 @@ def test_the_rate_is_what_the_tier_probe_found(out):
     is worth trying where glimpse settled above its cheapest tier or holds
     15 frames a second there (the Radeon's 42 ms on DYCOMS, where witness
     takes 19). Once witness has been flown its own measurement is the
-    answer: above the cheapest tier, or 24 frames a second there (the
-    Radeon's 19 ms on DYCOMS holds, its 49 ms on Utah does not), whatever
-    glimpse was measured at."""
+    answer: above the cheapest tier, or with room under 24 frames a second
+    there, whatever glimpse was measured at."""
     assert out["holds"]["nothing"] == [None, None]
     assert out["holds"]["glimpse"] == [True, True, True, False]
-    assert out["holds"]["witness"] == [True, True, True, False]
+    assert out["holds"]["witness"] == [True, True, True, False, False, False, True, True]
     assert out["holds"]["both"] == [False, True]
+
+
+def test_witness_is_given_with_room_under_the_line_it_is_refused_at(out):
+    """In a mode that picks. Utah on an integrated Radeon reads 40.5 to 44.6
+    ms over four loads, about the 41.7 the governor refuses witness at in
+    flight: given there, it was flown for 8 s and taken away. Every one of
+    the four is glimpse's now, and the 33.3 ms of a 30 Hz beat is witness's."""
+    given = out["given"]
+    assert 34.0 < given["ms"] < 40.5 / 1.1 < given["line"]
+    drawn = {name: kind for name, (kind, _) in out["read"].items()}
+    assert drawn["roomy"] == "witness"
+    assert drawn["between"] == drawn["over"] == "glimpse"
+    assert out["read"]["between"][1] == ["say This mode is drawn by glimpse."]
+
+
+def test_the_room_is_asked_at_the_cheapest_tier_and_by_the_page_alone(out):
+    """From a tier above there is one to step down to. In research, and where
+    the address asks for witness, nobody asked the page."""
+    for name in ("betweenAbove", "betweenResearch", "betweenAsked"):
+        assert out["read"][name] == ["witness", []], name
 
 
 def test_witness_can_be_refused_for_a_field(out):

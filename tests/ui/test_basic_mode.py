@@ -102,10 +102,12 @@ def to_mode(tab, name):
 
 
 @pytest.mark.parametrize("chosen, ms, flown", [
-    ("witness", 60, "glimpse"), ("witness", 30, "witness"), ("glimpse", 30, "witness")])
+    ("witness", 60, "glimpse"), ("witness", 38, "glimpse"), ("witness", 30, "witness"),
+    ("glimpse", 30, "witness")])
 def test_coming_from_research_the_page_picks_again(shared, demos, chosen, ms, flown):
     """For itself, by what witness measured on this field, whichever of the
-    two the visitor was flying by choice."""
+    two the visitor was flying by choice. 38 ms holds the rate and has no
+    room under it (K.WITNESS_GIVEN_UNDER_SHARE)."""
     tab = shared(demos.lit)
     to_mode(tab, "research")                     # where the test before left it
     tab.draw_with(chosen).mark()
