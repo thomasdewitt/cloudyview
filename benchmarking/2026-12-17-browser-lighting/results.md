@@ -1072,3 +1072,17 @@ as long as a frame:
 The longest time between two frames is 245 to 252 ms in all three. One
 flight each; the frames are the renderer's draws, counted with the camera
 moving through them, and the pictures were not looked at.
+
+**The pictures, on the RTX 5080**: Utah, the same view with forward held,
+1280 x 720, the animation frames waiting for the card, the change asked for
+by script, every frame copied off the canvas's texture. 17 frames in 767 ms;
+each of the 16 that have one before them differs from it. In the five looked
+at the sea moves under the flyer while the percentage goes from 2 to 96.
+glimpse's first frame has its cloud shadows in place.
+
+**In a page whose frames do not wait for the card** the same change was still
+going after 2.1 s, with 121 frames submitted and no percentage on the line
+yet; it was not followed to its end. The reading, not tested: headless Chrome
+submits frames faster than the card draws them, and each lot of planes waits
+behind that queue, which could not grow while the frames were held. A window
+should hold the loop to the card. Nobody has watched this change in a window.
