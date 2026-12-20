@@ -1238,3 +1238,36 @@ beside it in constants.js.
 Checks: tests/app and tests/lint 606 passed, 1 skipped. No shader changed.
 Not checked: tests/ui; views other than the opening for whole frames;
 Medium's fade on a field other than congestus; the look, by eye.
+
+### The page's refusal of a short grid, tested (2026-12-20)
+
+`tools/witness_parity.mjs` now fills the grid once more with the second
+slab's job left out, and `test_the_page_refuses_a_grid_with_a_slab_not_written`
+holds that the page's fill throws by the count and the marcher keeps the
+grid it had. Radeon, Chrome: `test_witness_browser.py` 21 passed.
+
+### Whole frames from three views, Minimal and Low, Radeon (2026-12-20)
+
+`band_flight.mjs --views` (new: the camera put at a named view of
+`tier_views.json`). Chrome, 1920 x 1080, median of 5 frames, ms; Medium at
+0.3 degrees in the tree but not flown here. No device lost.
+
+| field, view | witness Minimal | glimpse Minimal | witness Low | glimpse Low |
+|---|---|---|---|---|
+| DYCOMS opening | 21 | 43 | 141 | 257 |
+| DYCOMS under | 23 | 38 | 160 | 233 |
+| DYCOMS down30 | 19 | 10 | 151 | 54 |
+| stratified opening | 28 | 9 | 183 | 52 |
+| stratified under | 35 | 12 | 249 | 66 |
+| stratified down30 | 38 | 5 | 298 | 15 |
+| congestus opening | 30 | 18 | 125 | 94 |
+| congestus under | 54 | 19 | 508 | 122 |
+| congestus down30 | 59 | 7 | 551 | 31 |
+| Utah opening | 52 | 31 | 324 | 186 |
+| Utah under | 70 | 23 | 366 | 148 |
+| Utah down30 | 79 | 5 | 391 | 14 |
+
+Witness at Minimal is within 41.7 ms (`WITNESS_HOLDS_RATE_MS`) in every
+view of DYCOMS and stratified, at congestus's opening view only (54 and 59
+under the cloud and looking down), and nowhere on Utah. The largest frame
+at Low is 551 ms, in three bands: no tier's flight comes near the 2 s.

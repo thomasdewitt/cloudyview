@@ -378,3 +378,16 @@ def test_a_light_from_a_file_is_drawn_the_same(both, label):
                   f"of pixels by over 1e-6")
             limit = c.get("file_limit", 1e-6)
             assert np.all(off <= limit), (label, v["camera"], off.max())
+
+
+@pytest.mark.parametrize("label", [c["label"] for c in cases() if c.get("views")])
+def test_the_page_refuses_a_grid_with_a_slab_not_written(both, label):
+    """A job the driver ends part-way is reported to the page as done (its
+    slabs once left 612 of 640 planes unwritten with no error). With the
+    second slab's job left out, the fill throws by lm_tau's count of what it
+    wrote, and the marcher keeps the grid it had."""
+    short = both[label][2]["shortFill"]
+    assert short["jobs"] >= 2
+    assert "pairs of texels were written" in short["threw"]
+    assert short["kept"] is True
+
