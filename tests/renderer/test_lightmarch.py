@@ -643,6 +643,64 @@ def test_the_glint_under_a_thin_cloud_is_the_tracers(device):
 
 
 @gpu
+@pytest.mark.parametrize("draws, dark", [(None, "none"), (1, "many")])
+def test_the_sea_in_air_has_no_dark_pixels_in_a_frame(device, monkeypatch,
+                                                      draws, dark):
+    """One frame at one ray a pixel, in air over an empty tiled field,
+    looking 3 degrees down toward the sun's side over a sea in a light
+    wind: the way on from the sea is one of LM_SEA_DRAWS facets drawn
+    (lm_meet_sea), and no pixel of the sea is under a fifth of its own mean
+    over 32 frames, which is how a pixel looks whose one facet gave no way
+    on and lost its reflected sky. Measured over 8 frames (Radeon,
+    2026-12-20): 0 in each of them with the four draws, 19 to 31 of 1792
+    with one draw, which the second case holds the scene to so that the
+    first cannot pass for want of dots."""
+    from cloudyview.soar import shader
+    if draws is not None:
+        line = "const LM_SEA_DRAWS: u32 = "
+        whole = shader.assemble_transport
+
+        def assembled(program):
+            source = whole(program)
+            if program != "lightmarch.wgsl":
+                return source
+            at = source.index(line)
+            end = source.index(";", at)
+            return source[:at] + f"{line}{draws}u" + source[end:]
+        monkeypatch.setattr(shader, "assemble_transport", assembled)
+    sun_az, sun_el, size, wind = 40.0, 30.0, (64, 48), 5.0
+    sigma = np.zeros((16, 16, 8), np.float32)
+    field = lbk.FieldOnDevice(sigma, bmin=(0.0, 0.0, 500.0),
+                              bmax=(800.0, 800.0, 700.0), periodic=True,
+                              ice_fraction=None, device=device)
+    baker = lbk.LightBaker(field)
+    liquid = scattering.liquid()
+    air = atmosphere.Air(
+        haze_dry=0.3 / atmosphere.HAZE_HEIGHT_M
+        / float(atmosphere.haze_growth(0.6)), relative_humidity=0.6)
+    light = baker.bake(sun_azimuth=sun_az, sun_elevation=sun_el,
+                       sun_irradiance=SUN, liquid=liquid, air=air,
+                       photons=1 << 14, rounds=2, wind_speed=wind)
+    m = lmh.LightMarcher(baker, light, liquid=liquid)
+    v = view((0.0, 0.0, 50.0), sun_az, -3.0, 40.0, size, sun_az, sun_el)
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    frames = [m.render(v, seed=s, wind_speed=wind, sun_disc=False,
+                       sub=1).radiance.astype(np.float64) @ lum
+              for s in range(32)]
+    mean = np.mean(frames, axis=0)
+    w, h = size
+    rows = (np.arange(h) + 0.5)[:, None] * np.ones((1, w))
+    cols = np.ones((h, 1)) * (np.arange(w) + 0.5)[None, :]
+    sea = ray_directions(v, np.stack([cols, rows], axis=-1))[..., 2] < -0.01
+    assert sea.sum() > 1500
+    counts = [int(((f < 0.2 * mean) & sea).sum()) for f in frames[:8]]
+    if dark == "none":
+        assert max(counts) <= 4, counts
+    else:
+        assert min(counts) >= 10, counts
+
+
+@gpu
 def test_without_the_sea_the_floor_stays_black(device):
     """A ray going down past the cloud finds nothing at the floor unless the
     render has the sea: without air and without a wind, a view down at an

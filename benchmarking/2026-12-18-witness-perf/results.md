@@ -1166,6 +1166,21 @@ tests/lint 663 passed, 1 skipped. Not checked: the 5080; Utah; the goldens
 (the soar set already differs on this branch); other tiers than Minimal,
 which draw the same code with more rays.
 
+Open, and nobody has looked: what the 224 pixels under a fifth that remain
+at stratified's low sun are. Not measured: Utah, and the frame's cost in
+the page (the 1 to 2 % is the Python host's).
+
+A test holds the picture (`test_the_sea_in_air_has_no_dark_pixels_in_a_
+frame`): a small empty field in air, 3 degrees down toward the sun's side,
+one frame at one ray a pixel, the sea's pixels under a fifth of their mean
+(under a twentieth this scene shows none either way: its reflected sky is
+a smaller part of the pixel than under DYCOMS's deck). Over 8 frames: 0 in
+each with four draws against a bound of 4; 19 to 31 of 1792 with one draw,
+which fails it. The mean is held by this record, not by a test.
+
+`node tools/tint_check.mjs` in the Radeon's Chrome with the change: 633
+modules, 0 failed.
+
 ## Notes for the automatic tier and the visitor's flight
 
 - witness's automatic tier only climbs and re-tests on every switch. On this
@@ -1695,3 +1710,48 @@ under it); DYCOMS at Low 2.3 to 7.6 ms.
 
 Not checked: a low sun or a view into the sun's glint, where the
 highlight could pass 3.4 and the held 4.0 would then be over.
+
+## What a weak card gets, start to end (2026-12-20, core 0c34835)
+
+Basic mode, the four demos, Chrome headless on the Radeon 610M at 1920 x
+1080, the page as a visitor opens it. The frame loop is paced to the card
+by hand (`requestAnimationFrame` made to wait for the queue's work), which
+a headless page does not do of itself; with that the governor's frame
+times mean what they would in a window. No window on this card was
+possible on this box. Seconds from the page's opening; W held from the
+opening view once witness's probe has settled.
+
+| | glimpse drawn | glimpse settled (probe, ms) | "drawn by witness" | witness settled (probe, ms) | in flight |
+|---|---|---|---|---|---|
+| DYCOMS | 1 | 2, Minimal (15) | 5 | 6, Minimal (13) | 17 ms a frame, held |
+| stratified | 1 | 3, Minimal (27) | 8 | 9, Minimal (24) | 24 ms, held |
+| congestus | 2 | 4, Minimal (32) | 20 | 21, Minimal (22) | 19 to 38 ms, held |
+| Utah | 4 | 6.5, Minimal (52) | 64 to 66 | 66 to 67, Minimal (33) | see below |
+
+On the first three witness at Minimal is what the visitor flies. The
+governor tries Low 2 s after the flight begins and again a minute on, and
+steps back each time within 1 to 3 s (frames of 79 to 131 ms seen
+meanwhile). None was refused.
+
+Utah, with the camera then put under the cloud (25587, 25587, 300 m,
+looking 30 degrees down) and W held, two flights:
+- witness at Minimal there draws 18 to 21 frames a second (the governor's
+  median 50 to 53 ms);
+- 7 s on, the governor refuses witness ("53 ms a frame in flight at the
+  cheapest tier") and the page says "Preparing glimpse's stored sun
+  shadows…";
+- for the next 32 s (both flights) witness goes on drawing and the camera
+  goes on moving, at 6 to 8 frames a second;
+- then "This mode is drawn by glimpse.", at Low, 60 frames a second
+  (probe 8.9 ms), Medium tried at once and a minute on and stepped back.
+So from the opening: 64 s of glimpse at Minimal while the lighting is made
+ready, some seconds of witness, and for a visitor who flies under the
+cloud, 7 s at 20 frames a second, 32 s at 7, then glimpse at 60.
+
+Kestrel's 23.7 s for the same change was flown before the share was a
+named constant; here it is 32 s at LIGHT_CACHE_SHARE 2. Utah's load to
+witness is 64 s here where the same paced page took 51.5 s earlier in the
+night and the unpaced one 70 to 77 s in between; the machine's load
+average was under 2 at the end of these flights, so what moves it from
+sitting to sitting is not known, and neither is how much of the 32 s is
+the sitting.
