@@ -1469,3 +1469,43 @@ DYCOMS 0.6 / 3.4 / 5.7 / 9.7, 13.2 ms; stratified 1.0 / 4.0 / 8.3 / 12.5,
 download is in these times. On Utah the 42 s between the probe and
 witness are the ice share (10 s) and "Preparing the lighting…" (32 s),
 glimpse flying meanwhile.
+
+### Utah in Basic on the Radeon, flown away from its opening (2026-12-20)
+
+Not flown as a visitor would. The governor that sends a card back to
+glimpse reads the time between animation frames, and headless Chrome does
+not hold its loop to the card's pace (tools/witness_flight.mjs): with
+forward held under Utah's cloud, where witness's frame is 60 ms, the
+headless page read the beat as held and climbed, "testing Low", "testing
+Medium" (35 s there), "testing High". That is the headless page's and says
+nothing of a window; the flight needs a window on a screen, which was not
+opened.
+
+What the switch itself is, with witness refused by hand
+(`refuseWitness`, the call the governor makes) 3 s after witness's probe
+settled, three times: the page says "Preparing glimpse's stored sun
+shadows…" and goes on drawing witness for 15 to 16 s, then "This mode is
+drawn by glimpse.", and glimpse's probe settles 4 s later at Low, 8 to 9
+ms. By the constants the governor would call it after 6 s of flight
+missing the rate (`WITNESS_MISSES_RATE_SECONDS`), so about 22 s from
+leaving the opening to glimpse, the last 16 of them witness at 44 to 60 ms
+with a line of text up. Canvas pictures cannot be taken headless.
+
+A thin margin, seen in all five loads of Utah: glimpse's probe reads 55 to
+56 ms where its frame alone is 22, the lighting loading under it. The line
+below which witness is tried is 66.7 (`WITNESS_TRIED_UNDER_GLIMPSE_MS`); a
+slower disk or a real download could put the reading over it and leave on
+glimpse a card that holds witness.
+
+In one of those five loads the page ended at "Rendering stopped.
+witness's parameters are not written: prepare first", some seconds after
+the camera was put under the cloud. Not reproduced in four more tries, with
+and without screenshots, nor by a screenshot or a resize on DYCOMS. By
+reading: the one draw of witness's sample made across awaits is the cost
+probe's (`_probeWitnessCost`), which writes the screen's block once and
+then draws band after band; the screen forgets its block at any change of
+settings; and the probe's own check compares keys, so settings changed and
+changed back between two bands (a held view's rung taken and left) pass it
+with nothing written. The probe now writes the block before every band
+(`tests/app/test_witness_bands.py`, which fails without it). That this was
+the path taken in the page is inferred, not shown.
