@@ -63,7 +63,8 @@ _JS = """
     }
 
     // A flight with the governor, as the loop feeds it: frames of `ms` each
-    // (by tier, where that is a table) for `seconds`, in flight or not (a
+    // (by tier, where that is a table; by the seconds since the tier was last
+    // changed, where an entry is a function) for `seconds`, in flight or not (a
     // held view, a pause). The tiers flown and when witness was refused, in
     // seconds since the start.
     const flight = (stretches, { kind = "witness", tier = "minimal", auto = true } = {}) => {
@@ -85,7 +86,9 @@ _JS = """
         if (field) { v.tierMeasured = {}; arm(); continue; }
         const until = now + seconds * 1000;
         do {
-          const took = ms[v.qualityTier] ?? ms;
+          const of = ms[v.qualityTier] ?? ms;
+          const took = typeof of === "function"
+            ? of((now - from) / 1000 - tiers.at(-1)[0]) : of;
           now += took;
           if (still) v._governorReset(); else v._governorFrame(took);
           if (v.qualityTier !== tiers.at(-1)[1]) {
@@ -151,6 +154,11 @@ _JS = """
       heldAgain: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 300 },
                          { ms: LIGHT, seconds: 300 }, { ms: HEAVY, seconds: 200 }], low),
     };
+    // Low good for so many seconds each time it is flown, and then just over
+    // the limit.
+    const goodFor = (seconds) => flight([{ seconds: 1300,
+      ms: { minimal: 17, low: (since) => since < seconds ? 35 : 1.05 * RATE } }], low);
+    out.line = { on: goodFor(8), lasting: goodFor(20) };
     // What a tier that has held is marked by, which lifts its refusal.
     out.held = Object.fromEntries(["glimpse", "witness"].map((kind) => {
       const v = viewer(kind, "low");
@@ -362,6 +370,32 @@ def test_a_trial_that_holds_starts_the_waits_over(js):
     got = js["down"]["heldAgain"]
     assert waits(got)[:4] == pytest.approx([js["cooldown"] * n for n in (1, 1, 2, 4)], abs=3)
     assert waits(got)[4:6] == pytest.approx([js["cooldown"]] * 2, abs=3)
+
+
+def stays(got, low="low"):
+    """Seconds each climb onto `low` lasted."""
+    moves = got["tiers"][1:]
+    return [left - up for (up, tier), (left, _) in zip(moves[1::2], moves[2::2]) if tier == low]
+
+
+def test_a_tier_on_the_limit_is_tried_less_and_less(js):
+    """It holds its trial and misses soon after, as High does in the replayed
+    cruise where its median is just over the limit: up for 16 s at most. That
+    was a climb a minute for as long as the flight went on. The first time it
+    is left it was the probe's tier, and no climb has failed."""
+    got, wait = js["line"]["on"], js["cooldown"]
+    assert all(13 < stay < 18 for stay in stays(got))
+    assert waits(got) == pytest.approx([wait, wait, 2 * wait, 4 * wait, 8 * wait], abs=3)
+    assert not got["never"] and got["refused"] == []
+
+
+def test_a_tier_up_for_longer_than_that_comes_back_each_minute(js):
+    """28 s at a time, the least of the stays that were of use in the replays:
+    no climb of these has failed, however many there are."""
+    got = js["line"]["lasting"]
+    assert all(25 < stay < 29 for stay in stays(got))
+    assert len(waits(got)) >= 12
+    assert waits(got) == pytest.approx([js["cooldown"]] * len(waits(got)), abs=3)
 
 
 def test_only_witness_marks_a_tier_as_held(js):

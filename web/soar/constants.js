@@ -1329,7 +1329,8 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 //
 // A step down does not refuse a tier for good, and under witness neither do
 // failed trials where it has held the rate here before: in a heavy view that
-// lasts it waits longer after each (viewer/autotier.js _governorWait).
+// lasts it waits longer after each (viewer/autotier.js _governorWait), and so
+// does a tier that holds its trial and no longer (WITNESS_CLIMB_LASTS_MS).
 //
 // The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a
@@ -1366,13 +1367,36 @@ export const WITNESS_STEP_DOWN_MISS = 1.0;
 // enough that a machine that was merely still warming up gets another look.
 export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
 // The longest wait for a tier of witness's that has held the rate on this
-// field, which each trial it fails doubles from the cooldown and a window it
-// holds puts back (viewer/autotier.js _governorWait): 1, 2, 4, 8 minutes.
+// field, which each trial it fails doubles from the cooldown and a climb that
+// lasts puts back (WITNESS_CLIMB_LASTS_MS; viewer/autotier.js _governorWait):
+// 1, 2, 4, 8 minutes.
 // Every trial is about 2 s of slow flight and two lines on the screen. Over
 // 15 min under congestus's cloud that is 4 of them where a minute each time
 // is 14; back at the opening view after 5 min of it, High is flown again
 // within 4 min, where two failed trials used to refuse it for the field.
 export const WITNESS_RETRY_MAX_MS = 8 * GOVERNOR_RETRY_COOLDOWN_MS;
+// How long after the climb onto it a tier of witness's must still be flown for
+// the climb to count as one that held. Stepped down from sooner, it has failed
+// a trial: a tier with its median on the limit holds the 1.5 s of its trial,
+// misses within seconds, and came back every minute for as long as the flight
+// went on. Replayed (benchmarking/2026-12-17-browser-lighting,
+// governor_flights.mjs) on the cruise through congestus, 30 min from Medium,
+// the frames scaled so that High's median is as given; moves of the tier:
+//
+//     High's median, ms     39    40    41    42    43    45
+//     without               1     36    40    52    52    52
+//     20 s                  1     36    40    12    12    12
+//     60 s                  1     30    12    12    12    12
+//
+// 20 s lies between the two kinds of stay there. From 42 ms High is up for 2
+// to 16 s at a time. At 40 and 41 it is up for 29 s or more, which the rule
+// leaves as it was. Longer is dearer than it looks, because the cooldown takes
+// most of a minute of every light stretch: over 48 rhythms of a light and a
+// heavy view in turn High was flown 32 % of the time without the rule, 31 at
+// 20 s, 24 at 45 and 20 at 60. A tier up for less than this after a minute's
+// wait is flown less than a quarter of the time, which is what is lost where
+// the rule is wrong. Proposed (2026-12-20).
+export const WITNESS_CLIMB_LASTS_MS = 20000.0;
 // How long witness may miss the rate in flight before its tier is left
 // (viewer/autotier.js _witnessMisses). The probe judged it at the opening view
 // only, and another view of the same field can cost several times that one.

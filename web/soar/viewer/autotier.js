@@ -342,6 +342,8 @@ export const autotier = {
       // rung that has never held here (`held`, _governorWait).
       refusedUntil: {},
       refusals: {},
+      // tier -> performance.now() of the last climb onto it.
+      climbedAt: {},
       // tier -> true where it has held the rate for a window here, under
       // witness: such a tier is not refused for the field (_governorWait).
       held: {},
@@ -403,10 +405,7 @@ export const autotier = {
     } else if (holds) {
       const wasTrial = g.trialFrom !== null;
       g.trialFrom = null;   // this tier is proven now, trial or not
-      if (this.renderer.witnessActive) {
-        g.held[this.qualityTier] = true;
-        g.refusals[this.qualityTier] = 0;
-      }
+      if (this.renderer.witnessActive) g.held[this.qualityTier] = true;
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
       if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
           && this._mayTry(next, this.qualityTier, median)) {
@@ -414,6 +413,7 @@ export const autotier = {
         this._governorSetTier(next, from, median, "raised",
           `testing ${this._tierLabel(next)}`);
         g.trialFrom = from;
+        g.climbedAt[next] = performance.now();
       } else if (wasTrial) {
         // A trial that held and has nowhere further to climb right now:
         // the testing toast gets its answer.
@@ -433,13 +433,15 @@ export const autotier = {
    * here is left for longer each time instead, and never for good: a heavy
    * view refutes it there, and it is wanted back where the view is light.
    * The wait doubles, to WITNESS_RETRY_MAX_MS, because each trial is slow
-   * flight and two lines on the screen; a window it holds starts it over.
+   * flight and two lines on the screen; a climb that lasts starts it over
+   * (_witnessMisses).
    */
   _governorWait(tier) {
     const g = this._governor;
     const failed = g.refusals[tier];
     if (g.held[tier]) {
-      return Math.min(K.GOVERNOR_RETRY_COOLDOWN_MS * 2 ** (failed - 1), K.WITNESS_RETRY_MAX_MS);
+      return Math.min(K.GOVERNOR_RETRY_COOLDOWN_MS * 2 ** Math.max(0, failed - 1),
+                      K.WITNESS_RETRY_MAX_MS);
     }
     return failed >= 2 ? Infinity : K.GOVERNOR_RETRY_COOLDOWN_MS;
   },
@@ -453,8 +455,11 @@ export const autotier = {
    * WITNESS_STEP_DOWN_MISS times the limit a trial must hold. True where the
    * tier was left.
    *
-   * A step down is no strike: a tier that holds most of a flight is not lost
-   * to the field by two dips. What failed trials cost it is _governorWait's.
+   * A step down is a strike, as a failed trial is, where the climb onto the
+   * tier did not last (WITNESS_CLIMB_LASTS_MS): one that sits on the limit
+   * holds its trial and misses after it, over and over. Where it lasted, or
+   * the probe began there, the strikes are put back to none: a tier that
+   * holds most of a flight does not wait longer for each dip.
    *
    * Asked at each frame of a window, with the window's median so far and
    * whether the window is full. A frame counts for what it took and at most
@@ -477,7 +482,9 @@ export const autotier = {
     if (missed < K.WITNESS_MISSES_RATE_SECONDS * 1000
         || g.samples.length < K.GOVERNOR_BAD_MISS_FRAMES) return false;
     if (at > 0) {
-      g.refusedUntil[tier] = performance.now() + K.GOVERNOR_RETRY_COOLDOWN_MS;
+      const climbed = performance.now() - (g.climbedAt[tier] ?? -Infinity);
+      g.refusals[tier] = climbed > K.WITNESS_CLIMB_LASTS_MS ? 0 : (g.refusals[tier] ?? 0) + 1;
+      g.refusedUntil[tier] = performance.now() + this._governorWait(tier);
       this._governorSetTier(order[at - 1], tier, median, "stepped down",
                             this._settledOn(order[at - 1]));
     } else if (!this.tierMeasured.witnessRefused) {

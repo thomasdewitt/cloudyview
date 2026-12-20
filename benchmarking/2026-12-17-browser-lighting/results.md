@@ -1009,7 +1009,8 @@ Both are in the code since this was measured: the factor is 1
 (`WITNESS_STEP_DOWN_MISS`, the trial's early end still 2), and a tier of
 witness's that has held for a window on this field is not refused for good.
 Its wait doubles with each trial it fails, 1, 2, 4 and at most 8 minutes, and
-a window it holds puts the wait back to one (`_governorWait`). The doubling is
+a window it holds puts the wait back to one (`_governorWait`; now it takes a
+climb that lasts, see "a climb that does not last" below). The doubling is
 for what the visitor sees: every trial writes two lines on the screen
 ("testing High.", "set to Medium") besides its 2 s of slow flight. 20 s at the
 opening and then under the cloud, from High; moves of the tier, and time
@@ -1163,25 +1164,8 @@ A glimpse reading close to it can still have witness tried on one load and not
 on the next. **The probe's own step back** holds a tier at 41.7 ms and is asked
 once, so it cannot go to and fro either.
 
-**The governor's tiers above the cheapest do have it, not fixed here.** A tier
-holds at 41.7 ms and is stepped down from over 41.7, and a window that holds
-puts the doubled wait back to a minute (`_governorWait`, this record, above).
-Replayed with `governor_flights.mjs`: the 5080's congestus cruise at 1920 x
-1080, from Medium, every time scaled by one factor so that High's median is as
-given. "Tried": a step down within a minute of the climb counts as a failed
-trial, and only a tier that has stayed up longer gets its wait put back.
-
-| High's median, ms | moves in 10 min, now / tried | in 30 min | under 24 fps in 30 min |
-|---|---|---|---|
-| 38, 39 | 1 / 1 | 1 / 1 | 15, 20 % / the same |
-| 40 | 12 / 11 | 36 / 30 | 14 / 12 % |
-| 41 | 14 / 8 | 40 / 12 | 15 / 5 % |
-| 42, 43 | 18 / 8 | 52 / 12 | 7, 8 / 2, 1 % |
-| 45 | 18 / 8 | 52 / 12 | 8 / 2 % |
-
-Fifteen of this record's flights (five sequences; 1560 x 888, 1920 x 1080 and
-the latter's times three) come out the same either way. Each move is a line on
-the screen and a change of sharpness, not of renderer.
+**The governor's tiers above the cheapest did have it**; the section after this
+one is about them.
 
 ### Which Chrome the Radeon's figures here came from
 
@@ -1208,3 +1192,53 @@ fresh one:
 The batch times of 19 December (DYCOMS and stratified, the photon density
 computed on the card) are older than that Chrome; which one they ran in is not
 recorded. Both fields fit.
+
+## 2026-12-20 (Opus 5.5) — a climb that does not last is a failed trial
+
+A tier above the cheapest is held at 41.7 ms and stepped down from at over
+41.7, and one window that held put the doubled wait back to a minute. So a tier
+of witness's with its median on the limit held the 1.5 s of its trial, missed
+soon after, and was tried again every minute for the rest of the flight.
+
+Now a step down within 20 s of the climb counts as a failed trial
+(`WITNESS_CLIMB_LASTS_MS`, proposed, Thomas's to change): the waits go 1, 1, 2,
+4, 8 minutes. A tier that was up for longer has its strikes put back to none
+when it is left. The strikes are settled there only; that a window held no
+longer clears them. A tier that has never held is still refused for the field
+by two failed trials.
+
+All of it replayed (`governor_flights.mjs`), none flown. **On the limit:** the
+5080's congestus cruise at 1920 x 1080, 30 min from Medium, every time scaled by
+one factor so that High's median is as given:
+
+| High's median, ms | moves, before -> now | under 24 fps | High's share of the time | High up for, s, before |
+|---|---|---|---|---|
+| 38, 39 | 1 -> 1 | 15, 20 % -> the same | 100 % -> 100 % | all of it |
+| 39.5 to 41 | 35 to 40 -> the same | 13 to 15 % -> the same | 34 to 43 % -> the same | 29 to 89 |
+| 42, 43, 45 | 52 -> 12 | 7 to 8 % -> 1 to 2 % | 13 % -> 2 to 3 % | 2 to 16 |
+
+Nothing improves at 39.5 to 41 ms: High holds for half a minute or more at a
+time there, and the rule leaves such a tier alone.
+
+**Why 20 s.** A minute was tried first. It takes the case above as well, and
+takes away a tier that held: the cooldown uses up most of a minute of every
+light stretch, so with 90 s of a light view and 12 of a heavy one in turn the
+tier is up for 40 s at a time, though it holds in all of the light. The opening
+and under the cloud in turn, 30 min, from High, at 48 rhythms of 20 to 110 s of
+the one and 12 to 45 of the other; means:
+
+| a climb lasts from | moves | High's share of the time | most of High lost in one rhythm |
+|---|---|---|---|
+| no rule | 36 | 32 % | |
+| 20 s | 30 | 31 % | 25 -> 4 %, 20 s light and 20 heavy |
+| 30 s | 25 | 29 % | 32 -> 9 %, 25 and 20 |
+| 45 s | 19 | 24 % | 37 -> 9 %, 50 and 45 |
+| 60 s | 16 | 20 % | 52 -> 13 %, 100 and 20 |
+
+At 30 and 45 s the moves at 39.5 to 41 ms fall to 14 to 20, and High's share to
+13 to 18 %; 30 s is also where that replay's stays are (29 s, the cruise's line
+come round again), so which side they fall on is the replay's doing.
+
+Eighteen flights of this record (six sequences, the two with the longest views
+and the two dips of 12 s among them; 1560 x 888, 1920 x 1080 and the latter's
+times three) come out the same, move for move.
