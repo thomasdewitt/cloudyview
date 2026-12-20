@@ -253,14 +253,40 @@ export const witnessing = {
   },
 
   /** Whether this machine flies witness fast enough for rendererFor, or null
-   *  while nothing measures it. NOT MEASURED YET: it waits for what witness's
-   *  tiers cost (the timing under way on branch mc-perf), so it is null and
-   *  every basic flight is glimpse's. Answer it here, and nothing else has
-   *  to change: it is asked when a field loads, on coming to basic, and each
-   *  time the tier probe settles, when tierMeasured has what it found. Once
-   *  tierMeasured.witness is there the answer has to rest on it, whatever
-   *  glimpse was measured at, or the two renderers would take turns. */
-  get witnessHoldsRate() { return null; },
+   *  while nothing has been measured on this field. It is asked when a
+   *  field loads, on coming to basic, and each time the tier probe settles,
+   *  when tierMeasured has what it found. Once witness has been flown the
+   *  answer is its own measurement and nothing else (K.WITNESS_HOLDS_RATE_MS),
+   *  whatever glimpse was measured at, or the two renderers would take
+   *  turns: a witness found too slow is not tried again on this field.
+   *  Before that it is whether glimpse's measurement makes witness worth
+   *  trying (K.WITNESS_TRIED_UNDER_GLIMPSE_MS). Anything else that finds
+   *  witness too slow on this field says so through refuseWitness, and that
+   *  no is kept as the probe's is. */
+  get witnessHoldsRate() {
+    const { witness, glimpse, witnessRefused } = this.tierMeasured ?? {};
+    const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
+    if (witnessRefused) return false;
+    if (witness) return witness.tier !== floor || witness.ms <= K.WITNESS_HOLDS_RATE_MS;
+    if (glimpse) return glimpse.tier !== floor || glimpse.ms <= K.WITNESS_TRIED_UNDER_GLIMPSE_MS;
+    return null;
+  },
+
+  /**
+   * Witness is too slow on this field, for `reason` (a few words, for the
+   * console): witnessHoldsRate is no until another field loads, whatever
+   * the probe measured, and the renderer is picked again, which in a mode
+   * that picks puts glimpse back. For what the tier probe cannot see, such
+   * as a flight that misses the rate at the cheapest tier.
+   */
+  refuseWitness(reason) {
+    if (typeof reason !== "string" || !reason) {
+      throw new Error("refuseWitness: say why, in a few words");
+    }
+    this.tierMeasured.witnessRefused = reason;
+    console.info(`soar: witness is not flown on this field again: ${reason}`);
+    return this.flyRendererPicked();
+  },
 
   /** The renderer flown where the choice is not the visitor's: the
    *  address's, where that is glimpse or witness can fly here, else
@@ -277,12 +303,19 @@ export const witnessing = {
 
   /** On coming to a mode without the choice, in flight, and when the tier
    *  probe has settled in one: draw with the renderer picked for it, and say
-   *  so where that is another. */
+   *  so where that is another. witness's lighting takes a while to load, and
+   *  what is picked is asked again after it: a visitor back in a mode with
+   *  the choice by then keeps what they fly there. */
   async flyRendererPicked() {
+    const { scene } = this;
     const kind = this.rendererPicked;
-    if (!this.scene || kind === null || kind === this.renderer.rendererKind) return;
+    if (!scene || kind === null || kind === this.renderer.rendererKind) return;
     try {
-      await this.setRenderer(kind, (message, share) => this._sayShare(message, share));
+      if (kind === "witness") {
+        await this._holdWitness((message, share) => this._sayShare(message, share));
+        if (this.scene !== scene || this.rendererPicked !== kind) return;
+      }
+      await this.setRenderer(kind);
       this.ui.say(`This mode is drawn by ${kind}.`, 4);
     } catch (err) {
       console.error(err);

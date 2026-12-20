@@ -962,7 +962,12 @@ angle 0 never enters), and under five other arrangements; the old shader
 gives its own bits again when run twice, and with smaller edits (the
 sample point a variable, the density read moved, a branch on the angle).
 So it is the compilation, of a march that hops, and not a different
-computation; which expression is not found. One arrangement of the test
+computation; which expression is not found. With the ray all but never
+closed (closeAt 1e-9, congestus) the same share of values differs, the
+radiance by at most 1.2e-5 of the value in place of 5e-4, the depth still
+by up to 2.7e-4 in a few rays: the closure made a small difference large,
+and is not where it starts. A few rays take a step or a hop differently;
+the rest are the same to the bit. One arrangement of the test
 for the box's end moved DYCOMS too and is not the one kept.
 
 Checked with two reads: `tests/renderer/test_lightmarch.py`,
@@ -976,6 +981,108 @@ A sitting's absolute times are its own: the first sitting after the
 Chrome was restarted had congestus under / down30 at 132 / 145 ms where
 the one before and the one after had 91 / 110 and 93 / 109, on the old
 tree too.
+
+## The tier block: Minimal and Low fly with a distance step (2026-12-20)
+
+Minimal is { renderScale 0.125, lodDegrees 1.8 } and Low { 0.35, 1.2 };
+Medium, High and Max keep 0. The angles and Minimal's scale are glimpse's
+for the same tiers. Marigold's ruling, to go to Thomas with the numbers
+below.
+
+Chrome on the Radeon, the shader of 426bdcc, one sitting, ms a sample at
+the scale the tier had (Minimal 0.2), opening / under / down30, by angle:
+
+| field, tier | 0 | 0.6 | 1.2 | 1.8 |
+|---|---|---|---|---|
+| DYCOMS, Minimal | 339 / 333 / 237 | 80 / 91 / 66 | 49 / 54 / 45 | 36 / 39 / 35 |
+| DYCOMS, Low | 1330 / 1327 / 1061 | 220 / 248 / 225 | 130 / 144 / 146 | 99 / 106 / 107 |
+| stratified, Minimal | 354 / 362 / 223 | 106 / 119 / 125 | 66 / 87 / 101 | 55 / 73 / 91 |
+| stratified, Low | 1010 / 1339 / 850 | 252 / 340 / 401 | 175 / 248 / 312 | 148 / 208 / 272 |
+| congestus, Minimal | 118 / 280 / 196 | 90 / 161 / 147 | 68 / 118 / 125 | 58 / 98 / 112 |
+| congestus, Low | 248 / 1262 / 1125 | 158 / 690 / 730 | 121 / 520 / 596 | 103 / 438 / 545 |
+| Utah, Minimal | 332 / 393 / 312 | 168 / 221 / 260 | 126 / 167 / 209 | 107 / 139 / 176 |
+| Utah, Low | 1081 / 1113 / 781 | 423 / 502 / 561 | 320 / 379 / 442 | 274 / 322 / 379 |
+
+The most an angle saves is on DYCOMS at Low: 6.1, 10.2 and 13.5 times at
+0.6, 1.2 and 1.8 degrees, which is `WITNESS_LOD_SAVES` now (8.1, 16.3 and
+21.5 with one read); 0.3 keeps its 5.2 from one read, not timed again.
+
+Whole frames (`band_flight.mjs`, the opening view only, a 1920 x 1080
+window, medians of 6, ms):
+
+| field | Radeon: witness Minimal before | after | glimpse Minimal | witness Low after | glimpse Low |
+|---|---|---|---|---|---|
+| DYCOMS | 357 | 19 | 42 | 133 | 254 |
+| stratified | 289 | 28 | 9 | 183 | 52 |
+| congestus | 117 | 30 | 18 | 124 | 94 |
+| Utah | 335 | 49 | 30 | 321 | 186 |
+
+No device lost and no `ring gfx` timeout. On the 5080, before -> after:
+Minimal 5.5 -> 2.4 (DYCOMS), 3.5 -> 2.7 (congestus), 5.6 -> 2.5 (Utah); Low
+11.8 -> 2.2, 5.5 -> 2.3, 13.0 -> 4.4; Medium the same (30.8 / 30.4, 8.9 /
+8.9, 26.1 / 25.5).
+
+What the angle costs, congestus, 32 seeds, against 0.5-voxel steps with no
+distance step, five views (opening, under, down30, s2, s4), reference ->
+tier. Minimal's were taken at its old scale of 0.2.
+
+| | Minimal, 1.8 | Low, 1.2 |
+|---|---|---|
+| cover | 0.5141 -> 0.5133, 0.4335 -> 0.4320, 0.0692 -> 0.0682, 0.5729 -> 0.5716, 0.6168 -> 0.6140 | 0.5091 -> 0.5089, 0.4308 -> 0.4301, 0.0683 -> 0.0676, 0.5691 -> 0.5688, 0.6094 -> 0.6082 |
+| mean opacity | 0.4367 -> 0.4314, 0.4102 -> 0.4046, 0.0642 -> 0.0613, 0.4757 -> 0.4697, 0.5368 -> 0.5222 | 0.4368 -> 0.4345, 0.4102 -> 0.4069, 0.0642 -> 0.0621, 0.4757 -> 0.4725, 0.5367 -> 0.5284 |
+| summed depth | 0.9997, 0.9979, 0.9865, 0.9993, 0.9984 | 0.9998, 0.9986, 0.9929, 0.9997, 0.9991 |
+| rms, levels | 0.55 to 1.34 | 0.41 to 0.87 |
+
+Glimpse's fade at the same angles has no read-out in the Python host, so
+there is no number of glimpse's beside these.
+
+The fall in summed depth has no bound that does not grow with the angle.
+On down30, far thin cloud behind much air, it is 1.35 % at 1.8 degrees
+with two reads and 1.38 % with one (same seeds; at Low and 1.2 degrees
+0.71 % and 1.35 %); on the opening view 0.03 % and 0.31 %. A ray's depth
+is counted to where the ray is closed. A ray the air has nearly spent is
+closed inside its first step in cloud, and that step's depth is counted
+only up to the closing point: a frame whose reads met the cloud counts
+that much, a frame whose reads missed counts none, and the mean is the
+share of frames that met it times the depth to the closing point, where
+short steps count the whole of that depth in every frame. So the fall is
+confined to rays closed inside a long step, and there it is as large as
+the share of the step's reads that miss; more reads shrink it (Low), and
+at Minimal on this view two do not. Closed at 1e-6 it is gone (above).
+Where cloud is does not move.
+
+The held view. Its top rung is sampled like High, with no distance step,
+and is priced at the most it can cost (`witnessCostAtMost`). From Minimal
+that was one rung of 81 times the flight frame, which no card could be
+shown to afford. The ladder now keeps the stone at the hold scale where
+the tier flies with a distance step, and the top rung then only drops the
+step: Minimal 0.125 -> 0.25 with its own sampling (4 times), then 0.25
+without the step (20.25 times); Low 0.35 -> 0.5 (2.04), then 10.2. The
+gate is the frame measured on the rung below times the rung's ratio
+against `HOLD_MAX_FRAME_MS` (400 ms): on the Radeon, 19 ms x 4 = 76 ms and
+76 x 20.25 = 1.5 s, so there the held view settles on the stone, sharper
+than it flew and with the distance step; the last rung is reached only
+where the frame on the stone is under 19.75 ms. A held frame in the live
+loop is finished before the view moves on (all its bands are on the queue
+within its animation frame; only an offline render stops at the next
+band), so the 400 ms stands.
+
+What draws with a distance step: the flight at Minimal and Low and those
+stones. A still is Max's settings; a video took the tier's block as flown
+and now takes it with lodDegrees 0 (`beginOffline`); the Python `witness`
+command and `soar` never read the block.
+
+`tier_error.py`'s arms inherit the tier's settings, so a reference arm now
+has to say `lod_degrees=0` (the one-read numbers above were first taken
+against a reference at 1.8 degrees, and redone).
+
+Checked: on the Radeon `test_lightmarch.py`, `test_lightmarch_air.py`,
+`test_witness_browser.py`, `tests/app` and `tests/lint` with a Chrome
+required, 699 passed (one test added since: 700); `tint_check` 633 modules;
+on the 5080 `test_lightmarch.py` and `test_witness_browser.py`, 81 passed.
+Not run: the rest of `tests/renderer`, `tests/ui`, a flight in a window.
+Not measured: any view but the opening one in the whole-frame flights; the
+fade at Minimal's new scale; `witnessHoldsRate`.
 
 ## dc302ea and the hosts' last places on the 5080
 
@@ -1021,3 +1128,194 @@ done; the sea's draw is `transport.wgsl`'s.
 - "Soft and grey at low tiers": Minimal and Low draw 0.2 and 0.35 of the
   window. The distance step is what could pay for more pixels: at 0.6
   degrees Minimal's frame in Chrome is a sixth of today's.
+
+### The held view when "Render scale, still" is raised (2026-12-20)
+
+Found by Kestrel on 34b5616: with the hold scale above the preset's at
+Minimal or Low, the stone stayed at the preset's scale, so the top rung
+sharpened the picture and dropped the distance step at once (up to 81
+times) and the hold's gate, whose clock is the time between frames and
+never under 16.7 ms at 60 Hz, refused it on every card: asking for a
+sharper still gave a worse one than the preset. Kestrel's fix, taken as
+written: the stone is the hold scale at the tier's own sampling, whatever
+the hold scale is, so the last rung only ever drops the step (20.25 times
+at Minimal, 10.2 at Low), and the ladder is the flight alone where the hold
+scale is no sharper than the flight's. Test:
+`test_a_card_on_the_beat_gets_the_still_it_asked_for`, eleven slider
+settings at each tier.
+
+Known and not changed here (Kestrel's simulation with the real probe and
+governor on the whole frames above): the Radeon tries Low twice about a
+minute apart, 4 to 6 s each at 5 to 8 frames a second, on DYCOMS, stratified
+and congestus, because Minimal is on the beat there; and on a 50 Hz screen
+Minimal's held view never drops the step (20 ms x 20.25 > 400 ms), for the
+same reason of the gate's clock.
+
+### The grid's fill is held to a count of what it wrote (2026-12-20)
+
+A job the driver ends at 2 s is reported to the host as done, so a grid of
+the optical depth toward the sun with a slab missing would be drawn from
+with no sign of it. `lm_tau` now adds one to a word of `lm_capped`
+(`LM_WRITTEN`, the buffer grown from 4 words to 8) for each thread that
+writes its pair of texels, every slab adding its own, and both hosts hold
+the total against the grid's, ceil(nz / 2) x ny x nx, when the fill ends:
+a short count raises (Python) or throws and gives the texture back (the
+page). Test: `test_a_grid_with_a_slab_not_written_is_refused` leaves one
+slab's job out. Radeon: lightmarch, air, browser parity, app and lint 700
+passed before the test was added, the test passes; tint_check 633, 0
+failed. Not checked: the page's throw with a slab left out (only that a
+whole fill passes, by the parity tests); the 5080; a time for the fill
+(one atomic add a thread). Not done: the bake. Its walk is already driven
+by a count read back from the card (a round runs until `finished` reaches
+its photons), but the pass that folds a round's counters into the sums
+(`lb_fold`) and the even pass are single jobs with no count.
+
+The Python march is one job a frame, so on the Radeon it loses the card on
+views that take over 2 s (`tier_error.py`'s fine reference at Medium's
+scale on congestus, view s4): references at that scale are taken on the
+5080.
+
+## Medium takes a small distance step (2026-12-20)
+
+With Minimal and Low at 1.8 and 1.2 degrees and Medium at none, the step
+from Low to Medium carried the whole cost of dropping the angle. Whole
+frames in Chrome, opening view, 1920 x 1080 (`band_flight.mjs`, ms):
+
+| Radeon 610M | Minimal | Low | Medium, no angle | Medium, 0.3 | High |
+|---|---|---|---|---|---|
+| DYCOMS | 19 | 134 | 3791 | 1008 | 8702 |
+| stratified | 28 | 182 | 2659 | 1058 | 7117 |
+| congestus | 30 | 124 | 711 | 615 | 1492 |
+| Utah | 54 | 322 | 3179 | 1606 | 7253 |
+
+Low to Medium was 28.2 / 14.6 / 5.7 / 9.9 and is 7.0 / 5.8 / 5.0 / 5.0;
+Medium to High was about 2.3 and is 8.6 / 6.7 / 2.4 / 4.5. No device lost,
+no ring timeout in these runs.
+
+| RTX 5080 | Minimal | Low | Medium, 0.3 | High |
+|---|---|---|---|---|
+| DYCOMS | 2.4 | 2.4 | 9.7 | 66.6 |
+| stratified | 2.4 | 3.4 | 14.3 | 82.3 |
+| congestus | 2.3 | 2.3 | 7.6 | 18.1 |
+| Utah | 2.8 | 4.5 | 14.3 | 53.8 |
+
+Low to Medium 4.0 / 4.2 / 3.3 / 3.2, Medium to High 6.9 / 5.8 / 2.4 / 3.8.
+
+The cliff is the field's and can only be shared out. What an angle saves,
+samples at Low's scale on the Radeon in Chrome over three views (time with
+no angle over time with it):
+
+| | 0.1 | 0.2 | 0.3 | 0.6 | 1.2 |
+|---|---|---|---|---|---|
+| DYCOMS | 1.8-2.0 | 2.5-3.0 | 3.1-3.9 | 4.7-6.5 | 7.2-11.1 |
+| stratified | 1.3-1.8 | 1.5-2.3 | 1.7-2.8 | 2.1-4.0 | 2.7-5.8 |
+| Utah | 1.1-1.3 | 1.1-1.6 | 1.2-1.9 | 1.4-2.6 | 1.7-3.4 |
+| congestus | 1.0-1.1 | 1.1-1.3 | 1.2-1.5 | 1.6-1.8 | 2.0-2.5 |
+
+`WITNESS_LOD_SAVES` takes the largest: 3.9, 6.5, 11.1 (6.1 and 10.2 in the
+earlier sitting).
+
+What it costs at Medium, congestus, 16 seeds, against step 0.5 with no
+angle, on the 5080 (`tier_error.py`; cover is the share of the picture in
+cloud):
+
+| view | cover, fine | no angle | 0.2 | 0.3 | opacity fine / 0.3 | summed depth, 0.3 |
+|---|---|---|---|---|---|---|
+| opening | 0.50711 | +0.00000 | +0.00000 | -0.00006 | 0.4367 / 0.4367 | 1.0000 |
+| under | 0.42951 | +0.00001 | -0.00009 | -0.00014 | 0.4103 / 0.4098 | 0.9997 |
+| down30 | 0.06767 | +0.00001 | -0.00007 | -0.00011 | 0.0642 / 0.0637 | 0.9988 |
+| s2 | 0.56723 | +0.00000 | -0.00003 | -0.00004 | 0.4757 / 0.4754 | 1.0000 |
+| s4 | 0.60539 | +0.00002 | -0.00010 | -0.00010 | 0.5367 / 0.5358 | 0.9999 |
+
+Decided by Marigold: Medium at 0.3, Low as it is, High and Max at none. A
+held view at Medium now climbs flight, the hold scale with the angle, then
+the angle dropped (2.78 and 3.9 times).
+
+`WITNESS_COST_RATIO_TO_NEXT` is now 7.0 / 4.2 / 6.9: the Radeon's largest
+for Minimal to Low, the 5080's largest for the other two; the reasons are
+beside it in constants.js.
+
+Checks: tests/app and tests/lint 606 passed, 1 skipped. No shader changed.
+Not checked: tests/ui; views other than the opening for whole frames;
+Medium's fade on a field other than congestus; the look, by eye.
+
+### The page's refusal of a short grid, tested (2026-12-20)
+
+`tools/witness_parity.mjs` now fills the grid once more with the second
+slab's job left out, and `test_the_page_refuses_a_grid_with_a_slab_not_written`
+holds that the page's fill throws by the count and the marcher keeps the
+grid it had. Radeon, Chrome: `test_witness_browser.py` 21 passed.
+
+### Whole frames from three views, Minimal and Low, Radeon (2026-12-20)
+
+`band_flight.mjs --views` (new: the camera put at a named view of
+`tier_views.json`). Chrome, 1920 x 1080, median of 5 frames, ms; Medium at
+0.3 degrees in the tree but not flown here. No device lost.
+
+| field, view | witness Minimal | glimpse Minimal | witness Low | glimpse Low |
+|---|---|---|---|---|
+| DYCOMS opening | 21 | 43 | 141 | 257 |
+| DYCOMS under | 23 | 38 | 160 | 233 |
+| DYCOMS down30 | 19 | 10 | 151 | 54 |
+| stratified opening | 28 | 9 | 183 | 52 |
+| stratified under | 35 | 12 | 249 | 66 |
+| stratified down30 | 38 | 5 | 298 | 15 |
+| congestus opening | 30 | 18 | 125 | 94 |
+| congestus under | 54 | 19 | 508 | 122 |
+| congestus down30 | 59 | 7 | 551 | 31 |
+| Utah opening | 52 | 31 | 324 | 186 |
+| Utah under | 70 | 23 | 366 | 148 |
+| Utah down30 | 79 | 5 | 391 | 14 |
+
+Witness at Minimal is within 41.7 ms (`WITNESS_HOLDS_RATE_MS`) in every
+view of DYCOMS and stratified, at congestus's opening view only (54 and 59
+under the cloud and looking down), and nowhere on Utah. The largest frame
+at Low is 551 ms, in three bands: no tier's flight comes near the 2 s.
+
+### The even term's light is held to a count too (2026-12-20)
+
+The bake's two single jobs timed alone on the Radeon (Python, full grid):
+`lb_fold` 0.0015 / 0.007 / 0.038 / 0.051 s on DYCOMS / stratified /
+congestus / Utah; the even pass (`lm_even`) 0.12 / 0.73 / 0.13 / 0.16 s.
+The even pass on stratified is a third of the way to the 2 s on the weakest
+card expected, so `lm_even` now counts the cells it wrote in word
+`LM_EVEN_WRITTEN` of `lm_capped`, and both hosts refuse an even light whose
+count is short (Python raises; the page throws and gives the texture
+back). It refuses; it does not let a slower card finish, which needs the
+pass in slabs like the grid's fill (not done). `lb_fold` has no count yet.
+Tests: `test_an_even_light_not_written_is_refused` (Python) and
+`test_the_page_refuses_an_even_light_not_written` (Chrome), the job left
+out. Radeon: lightmarch, air, browser parity, app and lint 709 passed;
+tint_check 633, 0 failed. Not checked: the 5080.
+
+### What the angle costs at Minimal's eighth (2026-12-20)
+
+The tier block's costs were taken with Minimal at a fifth of the window.
+Again at its eighth (240 x 135), congestus, 64 seeds, against step 0.5 with
+no angle, Radeon (`tier_error.py`; "none" is the tier without its angle):
+
+| view | cover, fine | none | tier (1.8) | opacity fine / tier | summed depth |
+|---|---|---|---|---|---|
+| opening | 0.52204 | +0.00000 | -0.00037 | 0.4367 / 0.4313 | 0.9998 |
+| under | 0.43744 | -0.00006 | -0.00179 | 0.4103 / 0.4046 | 0.9980 |
+| down30 | 0.07111 | -0.00009 | -0.00164 | 0.0642 / 0.0613 | 0.9938 |
+| s2 | 0.57966 | -0.00028 | -0.00093 | 0.4756 / 0.4696 | 0.9997 |
+| s4 | 0.62864 | -0.00009 | -0.00194 | 0.5368 / 0.5223 | 0.9987 |
+
+Inside what constants.js says of 1.8 degrees (cover 0.003, opacity 0.015,
+depth 1.4 %). Low at 1.2 in the same run, four views (the fifth lost the
+card: the fine reference at Low's scale is over 2 s in the unbanded Python
+march): cover down by at most 0.00057, opacity by 0.0033, depth 0.63 %.
+
+### The even term's light in slabs (2026-12-20)
+
+`lm_even` now takes a slab of the cells along x from `lm.row_base`, and
+both hosts size the slabs from the last one's time (Python to
+SUBMIT_BUDGET_S, the page by `tauSlabPlanes` to its BUDGET_S), as the
+grid's fill does; the count is the sum over the slabs. So the pass that
+was one job of 0.73 s on the Radeon on stratified is no longer one a slower
+card can lose. Pictures: congestus at Minimal, three views, raw float,
+before against after on the Radeon: every value the same. Radeon:
+lightmarch, air, browser parity, app and lint 709 passed; tint_check 633,
+0 failed. Not checked: the 5080; the pass's whole time in slabs (it adds a
+wait a slab); a tab hidden during it.

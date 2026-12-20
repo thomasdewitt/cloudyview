@@ -615,9 +615,25 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // is nearer the march all the way than 16 voxels before the half grid, and
 // cheaper), the angle a step far from the camera is at least as long as
 // (lodDegrees: a step at distance t is no shorter than t times its tangent,
-// glimpse's law with witness's own number; 0, the same step at every
-// distance, in every tier until benchmarking/2026-12-18-witness-perf has
-// measured edges), the share of its leg's light under which a ray in cloud
+// glimpse's law at glimpse's angles for the tier: 1.8 degrees in Minimal and
+// 1.2 in Low, which with Minimal's eighth of the window is what lets a weak
+// card fly them; 0.3 in Medium, which shares out the cost of dropping the
+// angle between the step up to Medium and the step up to High (without it
+// Medium was up to 28 times Low on that card); and 0, the same step at
+// every distance, in High and Max, which a still, a video and a held
+// view's last rung are sampled like.
+// Such a step reads the cloud at two points (lightmarch.wgsl
+// LM_LONG_READS), and where cloud is does not move with it, but far cloud
+// is a little fainter in the mean and noisier: on congestus over five views
+// the cover falls by at most 0.003 of the picture at 1.8 degrees and 0.0012
+// at 1.2, the mean opacity by at most 0.015 and 0.009, and a far thin
+// cloud's summed depth by up to 1.4 % and 0.7 %; at Medium's 0.3 the cover
+// falls by at most 0.00014, the mean opacity by at most 0.0009 and that
+// summed depth by 0.12 %
+// (benchmarking/2026-12-18-witness-perf/results.md, "The tier block" and
+// "Medium takes a small distance step"). A
+// still and a video are marched without it, and a held view drops it on
+// its last rung), the share of its leg's light under which a ray in cloud
 // is closed (closeAt; lightmarch.wgsl lm_ray: the rest of the ray is taken
 // as going on through cloud like the point it stopped at, so a larger share
 // is fewer steps and a coarser brightness deep in cloud; where cloud is
@@ -657,7 +673,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, grid: "fit" },
+    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -669,7 +685,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, grid: "half" },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -686,7 +702,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.2, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
@@ -881,6 +897,11 @@ export const RENDER_SCALE_SLIDER_STEP = 0.025;
 // a native still is far smaller than the difference between a settled picture
 // and one that never arrives.
 //
+// Under witness the stone at the hold scale itself is kept where it flies
+// with a distance step (Minimal and Low), and the top rung then only drops
+// that step: a card that cannot afford the top rung settles on the stone, so
+// at Minimal and Low a held picture may keep the distance step.
+//
 // Intermediate rungs keep the flight tier's sampling because they are meant to
 // be cheap stepping stones: their job is to put something settled on screen
 // while the expensive rung is still being paid for, not to be the answer.
@@ -1009,35 +1030,42 @@ export const AUTO_TIER_TARGET_MS = 1000.0 / 30.0;
 //     raised to the measured 6-8, which would hold machines a tier lower
 //     than they fly today. What it means for the ordering rule above: a
 //     climb can land on a tier up to about twice its predicted cost, which
-//     is a sluggish settle the governor then corrects, and not a frozen
-//     machine.
+//     the probe then steps back from where it misses the rate, and not a
+//     frozen machine.
 export const AUTO_TIER_COST_RATIO_TO_NEXT = {
   minimal: 4.0,
   low: 4.6,
   medium: 3.0,
 };
-// witness's, measured 2026-12-17 in the app (benchmarking/2026-12-17-
-// browser-lighting/tier_frames.mjs): the whole frame on an RTX 5080 at
-// 1920 x 1080 and 100 degrees, each tier chosen as the menu does, on
-// DYCOMS, congestus and Utah in three views each (the opening; under the
-// cloud and 30 degrees down from 300 m, both with the horizon). The ratio
-// of a tier's frame to the one below it in the same view; the largest of
-// the nine, rounded up:
+// witness's, for the tiers as they are since 2026-12-20 (distance steps of
+// 1.8, 1.2 and 0.3 degrees in Minimal, Low and Medium): the whole frame in
+// Chrome at 1920 x 1080 and 100 degrees, the opening view of DYCOMS,
+// stratified, congestus and Utah, each tier's frame over the one below it
+// (benchmarking/2026-12-18-witness-perf/band_flight.mjs, the median of 2
+// to 5 frames; results.md, "Medium takes a small distance step"):
 //
-//     minimal -> low     1.06 to 3.61   (by pixels and step: 4.6)
-//     low -> medium      1.51 to 2.75   (2.9)
-//     medium -> high     1.72 to 2.42   (2.8)
+//                        RTX 5080          Radeon 610M (integrated)
+//     minimal -> low     1.0 to 1.6        4.1 to 6.9
+//     low -> medium      3.2 to 4.2        5.0 to 7.0
+//     medium -> high     2.4 to 6.9        2.4 to 8.6
 //
-// Under the ratios of the pixels and the step, most at the two lowest
-// tiers, whose frames on this card are mostly what does not shrink with
-// the march (5 to 8 ms at Minimal's 384 x 216 whatever the field). On a
-// slower GPU the ratios rise toward those of the work, as glimpse's do
-// (AUTO_TIER_COST_RATIO_TO_NEXT): a climb there lands on a tier up to a
-// quarter dearer than predicted, which the governor corrects.
+// The spread within a card is the field's: a distance step saves about ten
+// times on a flat layer seen to the horizon (DYCOMS) and about two on a
+// tower (congestus), so the step up to a tier with a smaller angle costs
+// that much more on the one than on the other, and no setting evens it.
+// On the 5080 Minimal and Low are mostly what does not shrink with the
+// march (2.3 to 4.5 ms whatever the field), so its first ratio says
+// nothing of a card that has to decide there.
+//
+// The table: minimal -> low the Radeon's largest, since a card deciding at
+// Minimal is a slow one; the other two the 5080's largest, the card whose
+// frames at those tiers are near the target. A slower card on a flat layer
+// can so land on a Medium 1.7 times dearer than predicted, or a High 1.3
+// times; the probe steps back from a tier it climbed to that misses.
 export const WITNESS_COST_RATIO_TO_NEXT = {
-  minimal: 3.7,
-  low: 2.8,
-  medium: 2.5,
+  minimal: 7.0,
+  low: 4.2,
+  medium: 6.9,
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
@@ -1059,10 +1087,12 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
-// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low
-// (the same record, its table under 7ef1d3f). An angle a tier is to have
-// needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 5.2, 0.6: 8.1, 1.2: 16.3, 1.8: 21.5 };
+// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low,
+// a long step reading the cloud at two points (the same record, "The tier
+// block"; 0.3, 0.6 and 1.2 as timed again on 2026-12-20, "Medium takes a
+// small distance step", the larger of the two sittings kept). An angle a
+// tier is to have needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
@@ -1092,6 +1122,27 @@ export function witnessTierCostAtMost(from, to) {
   const flown = ({ witness }) => ({ scale: witness.renderScale, witness });
   return witnessCostAtMost(flown(QUALITY_PRESETS[from]), flown(QUALITY_PRESETS[to]));
 }
+// Whether a machine flies witness "fast enough" for a visitor who is not
+// offered the choice (viewer/witnessing.js witnessHoldsRate; Thomas,
+// 2026-12-18: "Basic mode gets witness if it is performant enough,
+// otherwise glimpse"). He has given no number; these two are proposed
+// (2026-12-20) and his to change.
+//
+// The verdict is witness's own: where the tier probe, run under witness,
+// settled above the cheapest tier, or at it with a frame no longer than
+// this, the rate the governor counts as held (AUTO_TIER_CADENCE_HOLD_MS, 24
+// frames a second).
+export const WITNESS_HOLDS_RATE_MS = AUTO_TIER_TARGET_MS * 1.25;
+// Until witness has been flown there is only glimpse's frame to go by, and
+// it says little: on an integrated Radeon 610M witness's Minimal frame was
+// 0.45 to 3.1 times glimpse's over the four demos (19 / 28 / 30 / 49 ms
+// against 42 / 9 / 18 / 30; benchmarking/2026-12-18-witness-perf/results.md,
+// "The tier block"). So witness is tried, once a field, wherever glimpse
+// settled above its cheapest tier or its frame there is no longer than
+// this, twice the target: a machine on which witness would hold the rate is
+// not kept from it by a slow glimpse, and one this slow under glimpse is
+// not put through the lighting's download to find witness slower still.
+export const WITNESS_TRIED_UNDER_GLIMPSE_MS = AUTO_TIER_TARGET_MS * 2.0;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
 // settled, before being announced — walking upward from the tier already
@@ -1193,10 +1244,34 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // ever steps to a tier adjacent to one that just measured affordable, and
 // Max is unreachable (it is not in QUALITY_TIERS_CHEAPEST_FIRST).
 //
-// Climb-only, apart from the trial step-back. A tier that held its trial
-// and later hits a heavy region is left alone: automatic downshift invites
-// tier-bouncing at regime boundaries, and an over-tiered stretch is
-// sluggish, not broken. The user's hand always wins — a tier picked in the
+// Under glimpse climb-only, apart from the trial step-back, as decided on
+// 2026-08-19: a tier that held its trial and later hits a heavy region is
+// left alone, since automatic downshift invites tier-bouncing at regime
+// boundaries, and an over-tiered stretch is sluggish, not broken.
+//
+// Under witness, from 2026-12-20, a bad miss steps down too: flight at over
+// GOVERNOR_BAD_MISS times the limit for WITNESS_MISSES_RATE_SECONDS. There
+// the second half of that reason fails: witness's Low on a Radeon 610M is
+// 121 ms a sample at congestus's opening view and 520 to 596 in others, so a
+// card that holds Low at the opening can be at 6 frames a second under the
+// cloud, in a mode with no control over it. And the cooldown answers the
+// first half: the tier left is not tried again for GOVERNOR_RETRY_COOLDOWN_MS,
+// so a tier is come back to and left at most once a minute, each dip costing
+// about 6 s of slow flight. A step down does not refuse the tier for good;
+// a heavy view that lasts does, by two failed trials. Replayed on timed
+// frames of congestus (benchmarking/2026-12-17-browser-lighting,
+// governor_flights.mjs), without and with the bad miss, on a card 3.5 times
+// that Radeon's speed and on an RTX 5080 at 1560 x 888 from High:
+//
+//                                       moves     under 24 frames a second
+//     3.5 x: four views, 4 min         4 -> 8         55 % ->  7 %
+//       two dips of 12 s in 5 min      4 -> 8         12 % ->  6 %
+//       under the cloud for 5 min      0 -> 5        100 % ->  3 %
+//     5080: level over the water       0 -> 1        100 % -> 24 %
+//       at the opening, 30 s           0 -> 0          0 % ->  0 %
+//       all three views, 2.5 min       0 -> 5         59 % ->  6 %
+//
+// The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a
 // hand-set render scale pauses the governor rather than being stomped by a
 // climb.
@@ -1211,14 +1286,33 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 //
 // Which of the two is waited for depends on the frame rate. Above 20 fps
 // the seconds are, so a tier that holds the beat is tested for 1.5 s. Below
-// it the frame count is, so a tier failing its trial at 100 ms a frame is
-// flown for 3 s before the step back.
+// it the frame count is, so a tier failing its trial at 80 ms a frame is
+// flown for 2.4 s before the step back.
 export const GOVERNOR_MIN_FRAMES = 30;
 export const GOVERNOR_MIN_SECONDS = 1.5;
+// A trial that misses badly is ended sooner, at so many frames in a row each
+// over so many times the rate's limit (AUTO_TIER_CADENCE_HOLD_MS): 30 of them
+// prove no more than 8 and cost the visitor seconds. witness at Low on an
+// integrated Radeon 610M is 124 to 183 ms where it is tried, which was 4 to
+// 6 s a trial and is 1.2 to 1.8. The factor is also what witness steps down
+// at in flight. Both numbers proposed (2026-12-20), not measured.
+export const GOVERNOR_BAD_MISS = 2.0;
+export const GOVERNOR_BAD_MISS_FRAMES = 8;
 // A rung that failed its trial is not retried before this. Long enough to
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
 export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
+// How long witness may miss the rate in flight before its tier is left
+// (viewer/autotier.js _witnessMisses). The probe judged it at the opening view
+// only, and another view of the same field can cost several times that one.
+// Above the cheapest tier it is a bad miss (GOVERNOR_BAD_MISS) that counts,
+// and the tier below is flown. At the cheapest any miss does
+// (WITNESS_HOLDS_RATE_MS), and the governor says so (viewer/witnessing.js
+// refuseWitness): in a mode that picks the renderer the rest of the field is
+// then glimpse's. In seconds of flight, with no window between that was
+// good enough. Longer than the one window a tier is judged by on trial,
+// because it changes a picture that was settled. Chosen, not measured.
+export const WITNESS_MISSES_RATE_SECONDS = 6.0;
 
 // Ceiling on the timestep the camera, bird and recorder integrate over, so a
 // stall (a tab in the background, a shader compile) does not fling the camera

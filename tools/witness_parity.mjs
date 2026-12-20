@@ -58,6 +58,45 @@ async (input) => {
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
     return x.length === y.length && x.every((v, i) => v === y[i]);
   };
+  // The grid's fill again with the second slab's job left out, as a driver
+  // that ends a job part-way leaves it (the page is told the job is done):
+  // what the fill threw, the jobs it made, and whether the marcher still has
+  // the grid it had.
+  async function fillWithASlabLeftOut(march) {
+    const proto = GPUComputePassEncoder.prototype;
+    const dispatch = proto.dispatchWorkgroups;
+    const had = march.tauTex;
+    let jobs = 0;
+    let threw = null;
+    proto.dispatchWorkgroups = function (...groups) {
+      jobs += 1;
+      if (jobs !== 2) dispatch.apply(this, groups);
+    };
+    try {
+      (await march._sunTau()).destroy();
+    } catch (err) {
+      threw = err.message;
+    } finally {
+      proto.dispatchWorkgroups = dispatch;
+    }
+    return { threw, jobs, kept: march.tauTex === had };
+  }
+
+  // The even term's light again with its jobs left out: what it threw.
+  async function evenWithItsJobLeftOut(march) {
+    const proto = GPUComputePassEncoder.prototype;
+    const dispatch = proto.dispatchWorkgroups;
+    proto.dispatchWorkgroups = function () {};
+    try {
+      (await march._evenLight(march.tauTex)).destroy();
+      return null;
+    } catch (err) {
+      return err.message;
+    } finally {
+      proto.dispatchWorkgroups = dispatch;
+    }
+  }
+
   const draw = async (march, views) => {
     const out = [];
     for (const v of views) {
@@ -210,6 +249,8 @@ async (input) => {
       r.tau = toB64(await march.readTau());
       r.views = await draw(march, c.views);
       r.bands = await inBands(march, c.views);
+      r.shortFill = await fillWithASlabLeftOut(march);
+      r.shortEven = await evenWithItsJobLeftOut(march);
       march.destroy();
       if (c.lightFile) {
         const raw = await new Response(new Blob([b64(c.lightFile)]).stream()

@@ -1,0 +1,351 @@
+"""The automatic quality tier where a tier turns out slower than expected
+(viewer/autotier.js): the start-up probe leaves one it climbed to that misses
+the rate, the governor ends a trial that misses it badly within a few frames,
+and under witness it leaves a tier that misses it in flight: for the one below,
+or at the cheapest by saying so, which in a mode that picks the renderer gives
+the field to glimpse (viewer/witnessing.js refuseWitness)."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from tests.conftest import REPO
+
+SOAR = REPO / "web" / "soar"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None,
+                                reason="needs node")
+
+_JS = """
+    globalThis.location = { search: "" };
+    const K = await import("SOAR/constants.js");
+    const { autotier } = await import("SOAR/viewer/autotier.js");
+    const { loop } = await import("SOAR/viewer/loop.js");
+    const { witnessing } = await import("SOAR/viewer/witnessing.js");
+    console.info = () => {};
+    const ORDER = K.QUALITY_TIERS_CHEAPEST_FIRST;
+    const RATE = K.AUTO_TIER_CADENCE_HOLD_MS;
+    const BEAT = 1000 / 60;
+    let now = 0;
+    performance.now = () => now;
+
+    // A viewer drawing with `kind`, its tiers settled or not.
+    const viewer = (kind, tier = "minimal") => ({
+      ...autotier, _autoTier: true, qualityTier: tier, tierMeasured: {},
+      canvas: {}, _disposed: false,
+      ui: { notice() {}, allows: () => true },
+      _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
+      renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: tier,
+                  setQualityTier(t) { this.qualityTier = t; } } });
+
+    const out = { order: ORDER, probe: {} };
+
+    // Every tier under `slow` 1 ms, and `slow` twice what the rate allows.
+    for (const kind of ["glimpse", "witness"]) {
+      for (const clock of ["queue", "cadence"]) {
+        for (const slow of ORDER.slice(1)) {
+          const v = viewer(kind), drawn = ["minimal"];
+          v._beginAutoTier();
+          v._probe.clock = clock;
+          v._confirmed = true;      // the verdict as it is, with no second look
+          for (let i = 0; i < 200 && v._probe; i++) {
+            const tier = v.renderer.qualityTier;
+            const ms = tier === slow ? 2 * RATE : 1;
+            v._probeFrame(clock === "cadence" ? Math.max(BEAT, ms) : ms);
+            if (drawn.at(-1) !== v.renderer.qualityTier) drawn.push(v.renderer.qualityTier);
+          }
+          out.probe[`${kind} ${clock} ${slow}`] = {
+            drawn, flown: v.qualityTier, measured: v.tierMeasured[kind] };
+        }
+      }
+    }
+
+    // A flight with the governor, as the loop feeds it: frames of `ms` each
+    // (by tier, where that is a table) for `seconds`, in flight or not (a
+    // held view, a pause). The tiers flown and when witness was refused, in
+    // seconds since the start.
+    const flight = (stretches, { kind = "witness", tier = "minimal", auto = true } = {}) => {
+      const v = viewer(kind, tier);
+      const refused = [], tiers = [[0, tier]];
+      v.refuseWitness = function (why) {
+        refused.push({ at: (now - from) / 1000, why });
+        return witnessing.refuseWitness.call(this, why);
+      };
+      const from = now;
+      v._autoTier = auto;
+      // The tier above refused already: what is flown is `tier`.
+      const arm = () => {
+        v._armGovernor();
+        if (v._governor) v._governor.refusedUntil[ORDER[ORDER.indexOf(tier) + 1]] = Infinity;
+      };
+      arm();
+      for (const { ms, seconds = 0, still = false, field = false } of stretches) {
+        if (field) { v.tierMeasured = {}; arm(); continue; }
+        const until = now + seconds * 1000;
+        do {
+          const took = ms[v.qualityTier] ?? ms;
+          now += took;
+          if (still) v._governorReset(); else v._governorFrame(took);
+          if (v.qualityTier !== tiers.at(-1)[1]) {
+            tiers.push([(now - from) / 1000, v.qualityTier]);
+          }
+        } while (now < until);
+      }
+      const holds = Object.getOwnPropertyDescriptor(witnessing, "witnessHoldsRate").get.call(v);
+      return { refused, holds, flown: v.qualityTier, tiers,
+               never: v._governor?.refusedUntil.low === Infinity };
+    };
+    const SLOW = 1.5 * K.WITNESS_HOLDS_RATE_MS, FINE = 0.8 * K.WITNESS_HOLDS_RATE_MS;
+    const many = (n, ...stretches) => Array.from({ length: n }, () => stretches).flat();
+    out.seconds = K.WITNESS_MISSES_RATE_SECONDS;
+    out.miss = {
+      steady: flight([{ ms: SLOW, seconds: 60 }]),
+      crawling: flight([{ ms: 8 * K.WITNESS_HOLDS_RATE_MS, seconds: 60 }]),
+      nextField: flight([{ ms: SLOW, seconds: 20 }, { field: true }, { ms: SLOW, seconds: 20 }]),
+      // 4 s at a time, with what comes between.
+      stops: flight(many(3, { ms: SLOW, seconds: 4 }, { ms: 300, seconds: 5, still: true })),
+      eased: flight(many(20, { ms: SLOW, seconds: 4 }, { ms: FINE, seconds: 4 })),
+      // Never long enough in flight.
+      once: flight([{ ms: SLOW, seconds: 4 }, { ms: FINE, seconds: 60 }]),
+      held: flight(many(50, { ms: FINE, seconds: 2 }, { ms: 400, seconds: 8, still: true })),
+      glances: flight(many(50, { ms: SLOW, seconds: 1 }, { ms: 30, seconds: 1, still: true })),
+      stall: flight(many(30, { ms: FINE, seconds: 4 }, { ms: 5000 })),
+      // Away for an hour in the middle of a slow window.
+      away: flight([{ ms: SLOW, seconds: 5 }, { ms: 3600e3 }, { ms: SLOW, seconds: 1.5 }]),
+      // Not the governor's to say.
+      glimpse: flight([{ ms: SLOW, seconds: 60 }], { kind: "glimpse" }),
+      above: flight([{ ms: SLOW, seconds: 60 }], { tier: "low" }),
+      far: flight([{ ms: 1.1 * K.GOVERNOR_BAD_MISS * RATE, seconds: 60 }],
+                  { kind: "glimpse", tier: "low" }),
+      byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
+    };
+
+    // Low on a card that holds it in one view and is far from it in another,
+    // where Minimal is good in both.
+    const LIGHT = { minimal: 17, low: 35 };
+    const HEAVY = { minimal: 17, low: 1.8 * K.GOVERNOR_BAD_MISS * RATE };
+    const CRAWL = { minimal: 17, low: 6 * K.GOVERNOR_BAD_MISS * RATE };
+    const low = { tier: "low" };
+    out.cooldown = K.GOVERNOR_RETRY_COOLDOWN_MS / 1000;
+    out.down = {
+      dips: flight([...many(3, { ms: LIGHT, seconds: 90 }, { ms: HEAVY, seconds: 12 }),
+                    { ms: LIGHT, seconds: 90 }], low),
+      lasting: flight([{ ms: HEAVY, seconds: 400 }], low),
+      crawling: flight([{ ms: CRAWL, seconds: 20 }], low),
+      // Medium far from the rate, and Low too; and Medium alone.
+      twice: flight([{ ms: { ...HEAVY, medium: 400 }, seconds: 20 }], { tier: "medium" }),
+      once: flight([{ ms: { ...LIGHT, medium: 400 }, seconds: 20 }], { tier: "medium" }),
+      passing: flight([{ ms: HEAVY, seconds: 5 }, { ms: LIGHT, seconds: 60 }], low),
+    };
+
+    // The same at Low through the page's own frame loop, which is what keeps
+    // from the governor all that is no flight. What the loop needs besides is
+    // stood in for, and draws nothing.
+    globalThis.window = { devicePixelRatio: 1 };
+    const looped = async (stretches) => {
+      let asked = null;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      globalThis.cancelAnimationFrame = () => { asked = null; };
+      const v = { ...loop, ...viewer("witness", "low"),
+        stop: false, _raf: null, _loopGeneration: 0, _lastSignature: null, _probe: null,
+        _confirmTimer: null, frameIndex: 0, sceneTime: 0, recorder: {}, scene: {},
+        camera: { at: 0, position: [0, 0, 0], constrain() {}, signature() { return `${this.at}`; },
+                  move(dt) { if (!v.still) this.at += dt; } },
+        canvas: { clientWidth: 8, clientHeight: 8 },
+        context: { getCurrentTexture: () => ({ createView() {} }) },
+        _aeTick() {}, _iceTick() {} };
+      v.ui.drawStats = () => {};
+      Object.assign(v.renderer, { witness: {}, setCameraMoving() {}, holdTick() {},
+                                  presentLast() {}, drawFrame: async () => true });
+      v._armGovernor();
+      v._governor.refusedUntil.medium = Infinity;
+      v._startLoop();
+      const drawn = ["low"];
+      for (const { ms, seconds = 0, still = false, capturing = false, filling = false } of stretches) {
+        Object.assign(v, { still, _capturing: capturing });
+        v.renderer.witness.gridFilling = filling;
+        const until = now + seconds * 1000;
+        do {
+          now += ms[v.qualityTier] ?? ms;
+          await asked();
+          if (drawn.at(-1) !== v.qualityTier) drawn.push(v.qualityTier);
+        } while (now < until);
+      }
+      return drawn;
+    };
+    out.looped = {
+      flown: await looped([{ ms: HEAVY, seconds: 20 }]),
+      held: await looped(many(5, { ms: LIGHT, seconds: 2 }, { ms: HEAVY, seconds: 12, still: true })),
+      filling: await looped([{ ms: HEAVY, seconds: 20, filling: true }]),
+      capture: await looped([{ ms: LIGHT, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
+                             { ms: LIGHT, seconds: 4 }]),
+      captureInHeavy: await looped([{ ms: HEAVY, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
+                                    { ms: HEAVY, seconds: 0.5 }]),
+      away: await looped([{ ms: HEAVY, seconds: 4 }, { ms: 3600e3 }, { ms: HEAVY, seconds: 0.5 }]),
+    };
+
+    // Low on trial from Minimal, its frames as given, the last one again for
+    // as long as it takes: the frames to the verdict, and the verdict.
+    const trial = (kind, frames) => {
+      const v = viewer(kind, "low");
+      v._armGovernor();
+      v._governor.trialFrom = "minimal";
+      let n = 0;
+      while (v._governor.trialFrom && n < 1000) {
+        const ms = frames[Math.min(n, frames.length - 1)];
+        n += 1;
+        now += ms;
+        v._governorFrame(ms);
+      }
+      return { n, flown: v.qualityTier, strikes: v._governor.refusals.low ?? 0 };
+    };
+    const BAD = K.GOVERNOR_BAD_MISS * RATE;
+    out.bad = { frames: K.GOVERNOR_BAD_MISS_FRAMES, warmup: K.AUTO_TIER_WARMUP_FRAMES_CADENCE,
+                full: K.GOVERNOR_MIN_FRAMES };
+    out.trial = {};
+    for (const kind of ["glimpse", "witness"]) {
+      out.trial[kind] = {
+        badly: trial(kind, [1.1 * BAD]),
+        byLittle: trial(kind, [0.9 * BAD]),
+        // Good for a while, then bad.
+        turned: trial(kind, [...Array(20).fill(30), 1.1 * BAD]),
+        // One frame short of enough, then good ones.
+        hitch: trial(kind, [30, 30, ...Array(K.GOVERNOR_BAD_MISS_FRAMES - 1).fill(1.1 * BAD), 30]),
+      };
+    }
+    console.log(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def js():
+    run = subprocess.run(
+        ["node", "--input-type=module", "-e", _JS.replace("SOAR", SOAR.as_uri())],
+        capture_output=True, text=True, check=False)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+@pytest.mark.parametrize("slow", ["low", "medium", "high"])
+@pytest.mark.parametrize("clock", ["queue", "cadence"])
+@pytest.mark.parametrize("kind", ["glimpse", "witness"])
+def test_the_probe_leaves_a_tier_that_misses_the_rate(js, kind, clock, slow):
+    """A climb on the queue's clock rests on a prediction, from ratios that
+    were measured on other cards and fields, and can land on a tier that is
+    far over the rate. Nothing later puts that right: the governor steps back
+    from its own climbs only. So the probe goes back to the tier below, which
+    held, and says what that one measured."""
+    order = js["order"]
+    below = order[order.index(slow) - 1]
+    got = js["probe"][f"{kind} {clock} {slow}"]
+    assert got["drawn"] == order[:order.index(slow) + 1] + [below]
+    assert got["flown"] == below
+    assert got["measured"]["tier"] == below and got["measured"]["clock"] == clock
+    assert got["measured"]["ms"] == pytest.approx(1 if clock == "queue" else 1000 / 60)
+
+
+def test_witness_that_stays_too_slow_is_refused_once(js):
+    """At the cheapest tier, after so many seconds of flight over the rate
+    (up to one window of it more, 3 s at the most here), and then not again
+    on the field: the answer stays no. The next field starts afresh."""
+    for flown in ("steady", "crawling"):
+        got = js["miss"][flown]
+        assert len(got["refused"]) == 1 and got["holds"] is False, flown
+    assert js["seconds"] <= js["miss"]["steady"]["refused"][0]["at"] <= js["seconds"] + 3
+    assert "ms a frame in flight" in js["miss"]["steady"]["refused"][0]["why"]
+    # 30 frames of a third of a second are a window of 10 s.
+    assert js["miss"]["crawling"]["refused"][0]["at"] <= 11
+    assert len(js["miss"]["nextField"]["refused"]) == 2
+
+
+def test_a_stop_does_not_excuse_a_slow_flight(js):
+    """What is flown over the rate adds up over the stops between, and the
+    stops themselves, whose frames climb the hold ladder and are long on
+    purpose, count for nothing. A window that held the rate wipes it out."""
+    assert len(js["miss"]["stops"]["refused"]) == 1
+    assert js["miss"]["eased"]["refused"] == []
+
+
+@pytest.mark.parametrize("flown", ["once", "held", "glances", "stall", "away"])
+def test_what_is_no_slow_flight_refuses_nothing(js, flown):
+    """One slow passage; held views; moves too short to judge; a frame of
+    5 s now and then; an hour away in the middle of a slow window."""
+    assert js["miss"][flown]["refused"] == []
+
+
+@pytest.mark.parametrize("flown", ["glimpse", "above", "far", "byHand"])
+def test_nothing_else_is_refused_or_left(js, flown):
+    """glimpse keeps its tier whatever the view costs, and has nothing below
+    the cheapest. Above it witness's keeps one that misses the rate by little,
+    and a tier picked by hand has no governor."""
+    assert js["miss"][flown]["refused"] == []
+    assert len(js["miss"][flown]["tiers"]) == 1
+
+
+def test_a_tier_left_in_a_heavy_view_comes_back(js):
+    """witness at a tier far from the rate steps down one after so many
+    seconds of it, and the tier is tried again once the cooldown has passed
+    and kept where it holds, after the third dip as after the first: it held
+    most of the flight."""
+    moves = js["down"]["dips"]["tiers"][1:]
+    assert [tier for _, tier in moves] == ["minimal", "low"] * 3
+    for (left, _), (back, _), began in zip(moves[::2], moves[1::2], (90, 192, 294)):
+        assert js["seconds"] - 1 <= left - began <= js["seconds"] + 3
+        assert js["cooldown"] <= back - left <= js["cooldown"] + 3
+    assert not js["down"]["dips"]["never"]
+    assert js["down"]["dips"]["refused"] == []
+
+
+def test_a_heavy_view_that_lasts_ends_by_the_trials(js):
+    """Stepped down from once, then two trials that fail, and the tier is
+    refused for the field."""
+    got = js["down"]["lasting"]
+    assert [tier for _, tier in got["tiers"]] == ["low"] + ["minimal", "low"] * 2 + ["minimal"]
+    assert got["never"] and got["tiers"][-1][0] < 3 * js["cooldown"]
+    assert got["refused"] == [], "Minimal holds the rate there"
+
+
+def test_it_steps_down_one_tier_at_a_time(js):
+    assert [tier for _, tier in js["down"]["once"]["tiers"]] == ["medium", "low"]
+    assert [tier for _, tier in js["down"]["twice"]["tiers"]] == ["medium", "low", "minimal"]
+
+
+def test_frames_of_half_a_second_do_not_take_a_whole_window(js):
+    """30 frames of them would be a quarter of a minute."""
+    (_, _), (left, tier) = js["down"]["crawling"]["tiers"]
+    assert tier == "minimal" and left <= js["seconds"] + 2
+
+
+def test_a_heavy_view_flown_through_leaves_no_tier(js):
+    assert js["down"]["passing"]["tiers"] == [[0, "low"]]
+
+
+@pytest.mark.parametrize("what", ["held", "filling", "capture", "captureInHeavy", "away"])
+def test_what_is_no_flight_leaves_no_tier(js, what):
+    """A held view, whose ladder's frames are long on purpose; frames that
+    share the card with witness's grid being filled; a capture a minute long,
+    from a light view and in the middle of a heavy one; and an hour away from
+    the tab in a heavy view. The same frames flown are left."""
+    assert js["looped"]["flown"] == ["low", "minimal"]
+    assert js["looped"][what] == ["low"]
+
+
+@pytest.mark.parametrize("kind", ["glimpse", "witness"])
+def test_a_trial_that_misses_badly_ends_early(js, kind):
+    """So many frames in a row each far over the rate's limit are answer
+    enough; a tier that misses by less is flown the whole window, as before.
+    Either way it is stepped back from, with a strike."""
+    bad, got = js["bad"], js["trial"][kind]
+    back = {"flown": "minimal", "strikes": 1}
+    assert got["badly"] == {"n": bad["warmup"] + bad["frames"], **back}
+    assert got["byLittle"] == {"n": bad["warmup"] + bad["full"], **back}
+    assert got["turned"] == {"n": 20 + bad["frames"], **back}
+
+
+@pytest.mark.parametrize("kind", ["glimpse", "witness"])
+def test_a_hitch_does_not_end_a_trial(js, kind):
+    """A few bad frames among good ones: Low has held, and the climb goes on."""
+    assert js["trial"][kind]["hitch"]["strikes"] == 0
+    assert js["trial"][kind]["hitch"]["flown"] == "high"

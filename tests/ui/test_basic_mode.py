@@ -1,5 +1,7 @@
-"""Basic mode: the page picks the renderer, and under witness the suns are the
-case's ready-made ones (viewer/witnessing.js rendererFor, ui.js _sunRow)."""
+"""Basic mode: the page picks the renderer, witness where this machine holds the
+rate with it and glimpse otherwise, and under witness the suns are the case's
+ready-made ones (viewer/witnessing.js rendererFor, witnessHoldsRate; ui.js
+_sunRow)."""
 
 import time
 
@@ -9,7 +11,8 @@ from tests.ui.soar import WORK_S
 
 
 def test_the_visitor_is_offered_no_renderer_and_no_tier(shared, demos):
-    tab = shared(demos.lit, "basic").resume()
+    # glimpse, for the sun it can move.
+    tab = shared(demos.lit, "basic", "&renderer=glimpse").resume()
     assert tab.drawn_by == "glimpse"
     words = tab.menu().words()
     assert "Lighting model" not in words and "Quality" not in words
@@ -54,15 +57,15 @@ def test_witness_with_two_offers_them_and_nothing_else(two_lightings, demos):
     assert rows.nth(1).is_disabled() and rows.nth(0).is_enabled()
 
 
-# The page's own answer, given here from what the probe measured: yes once
-# glimpse has been probed, and after witness has been, SAYS.
-ANSWER = """
+# Whether the machine holds the rate with witness, given here in place of what
+# this one measures: ANSWER, an expression of the page's tierMeasured.
+HOLDS = """
 let viewer;
 Object.defineProperty(window, "soar", { configurable: true, get: () => viewer, set(v) {
   viewer = v;
   Object.defineProperty(v, "witnessHoldsRate", { get() {
     const { glimpse, witness } = this.tierMeasured;
-    return witness ? SAYS : glimpse ? true : null;
+    return ANSWER;
   } });
 } });
 """
@@ -70,7 +73,9 @@ Object.defineProperty(window, "soar", { configurable: true, get: () => viewer, s
 
 @pytest.mark.parametrize("says, flown", [("true", "witness"), ("false", "glimpse")])
 def test_the_page_picks_again_when_the_probe_has_settled(tab, demos, says, flown):
-    tab.page.add_init_script(ANSWER.replace("SAYS", says))
+    """Yes once glimpse has been probed, and what `says` after witness has."""
+    tab.page.add_init_script(HOLDS.replace(
+        "ANSWER", f"witness ? {says} : glimpse ? true : null"))
     tab.fly(demos.lit, "basic")
     tab.hear("This mode is drawn by witness.", WORK_S)
     tab.until("soar.tierMeasured.witness && !soar._probe && soar._confirmTimer === null",
@@ -86,14 +91,105 @@ def test_the_page_picks_again_when_the_probe_has_settled(tab, demos, says, flown
 
 def test_the_sun_panel_gives_way_when_witness_comes(tab, demos):
     """Its sliders are for glimpse's sun."""
+    tab.page.add_init_script(HOLDS.replace("ANSWER", "window.__holds ?? null"))
     tab.fly(demos.lit, "basic").open("sun", "sun")
-    tab.js("""() => { Object.defineProperty(soar, "witnessHoldsRate", { value: true });
-                      return soar.flyRendererPicked(); }""")
+    tab.js("() => { window.__holds = true; return soar.flyRendererPicked(); }")
     assert tab.drawn_by == "witness" and tab.panel == "main"
 
 
-def test_coming_from_witness_in_research_the_page_picks_again(shared, demos):
-    tab = shared(demos.lit).draw_with("witness")
-    tab.row("mode").locator("button", has_text="basic").click()
-    tab.hear("This mode is drawn by glimpse.", WORK_S)
+def to_mode(tab, name):
+    tab.menu().row("mode").locator("button", has_text=name).click()
+
+
+@pytest.mark.parametrize("chosen, ms, flown", [
+    ("witness", 60, "glimpse"), ("witness", 30, "witness"), ("glimpse", 30, "witness")])
+def test_coming_from_research_the_page_picks_again(shared, demos, chosen, ms, flown):
+    """For itself, by what witness measured on this field, whichever of the
+    two the visitor was flying by choice."""
+    tab = shared(demos.lit)
+    to_mode(tab, "research")                     # where the test before left it
+    tab.draw_with(chosen).mark()
+    tab.js("(ms) => { soar.tierMeasured.witness = { tier: 'minimal', ms }; }", ms)
+    to_mode(tab, "basic")
+    if flown != chosen:
+        tab.hear(f"This mode is drawn by {flown}.", WORK_S)
+    tab.settled()
+    assert tab.drawn_by == flown
+    assert sum("This mode is drawn by" in line for line in tab.said()) == (flown != chosen)
+
+
+def test_back_in_research_before_witness_has_come(shared, demos):
+    """Basic's pick takes a moment to load. A visitor who is back in research
+    by then flies what they chose there."""
+    tab = shared(demos.lit, own="back")
+    tab.draw_with("glimpse").mark()
+    tab.js("soar.tierMeasured.witness = { tier: 'minimal', ms: 30 }")
+    to_mode(tab, "basic")
+    to_mode(tab, "research")
+    tab.until("!soar._witnessLoading", "the lighting to have loaded", WORK_S)
+    time.sleep(1.0)
     assert tab.drawn_by == "glimpse"
+    assert not any("This mode is drawn by" in line for line in tab.said())
+
+
+@pytest.fixture
+def slow_flight(shared, demos):
+    """Under witness in research, W held, every frame made to take as long as
+    it is told: what a heavy view is to a card that held the rate where the
+    flight began."""
+    tab = shared(demos.lit)
+    to_mode(tab, "research")
+    tab.draw_with("witness")
+    tab.js("""() => {
+        const r = soar.renderer, draw = r.drawFrame;
+        window.__wait = 0;
+        r.drawFrame = async function (...args) {
+          if (window.__wait) await new Promise((done) => setTimeout(done, window.__wait));
+          return draw.apply(this, args);
+        };
+    }""")
+
+    def fly(tier, wait):
+        """From `tier`, as settled on, with the rate held so far."""
+        tab.js("""([tier, wait]) => {
+            soar.qualityTier = tier;
+            soar.renderer.setQualityTier(tier);
+            soar.tierMeasured = { witness: { tier: "minimal", ms: 30 } };
+            soar._armGovernor();
+            window.__wait = wait;
+        }""", [tier, wait])
+        tab.mark()
+        tab.page.keyboard.down("w")
+        return tab
+    yield tab, fly
+    tab.page.keyboard.up("w")
+    tab.js("() => { window.__wait = 0; delete soar.renderer.drawFrame; }")
+
+
+def test_witness_that_turns_out_too_slow_in_flight_gives_way(slow_flight):
+    """The probe saw the opening view only. Once, for the rest of the field,
+    and with the line every change of renderer has."""
+    tab, fly = slow_flight
+    to_mode(tab, "basic")
+    tab.resume()
+    fly("minimal", 60)
+    tab.hear("This mode is drawn by glimpse.", 30)
+    tab.js("window.__wait = 0")                  # fast again, and it stays
+    tab.settled()
+    time.sleep(3.0)
+    assert tab.drawn_by == "glimpse"
+    assert sum("This mode is drawn by" in line for line in tab.said()) == 1
+
+
+def test_in_research_the_visitor_chose(slow_flight):
+    """There a slow witness stays; on coming to basic it is known."""
+    tab, fly = slow_flight
+    tab.resume()
+    fly("minimal", 60)
+    tab.until("soar.tierMeasured.witnessRefused", "the governor's word", 30)
+    time.sleep(1.0)
+    assert tab.drawn_by == "witness"
+    tab.page.keyboard.up("w")
+    tab.js("window.__wait = 0")
+    to_mode(tab, "basic")
+    tab.hear("This mode is drawn by glimpse.", WORK_S)

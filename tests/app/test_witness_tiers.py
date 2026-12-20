@@ -22,15 +22,20 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
 TIERS = ["minimal", "low", "medium", "high", "max"]
-# The decided table: render scale, rays a pixel, step, ray on, grid rule;
-# no near march in any.
+# The decided table: render scale, rays a pixel, step, ray on, the distance
+# step's angle in degrees, grid rule; no near march in any. Minimal and Low
+# fly with a distance step, at glimpse's angles for the same tiers, and
+# Minimal at glimpse's scale (2026-12-20,
+# benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
 DECIDED = {
-    "max": (1.0, 4, 0.5, 0.5, "fit"),
-    "high": (1.0, 1, 1.0, 4.0, "fit"),
-    "medium": (0.6, 1, 1.0, 4.0, "fit"),
-    "low": (0.35, 1, 1.0, 4.0, "half"),
-    "minimal": (0.2, 1, 1.5, 6.0, "small"),
+    "max": (1.0, 4, 0.5, 0.5, 0, "fit"),
+    "high": (1.0, 1, 1.0, 4.0, 0, "fit"),
+    "medium": (0.6, 1, 1.0, 4.0, 0.3, "fit"),
+    "low": (0.35, 1, 1.0, 4.0, 1.2, "half"),
+    "minimal": (0.125, 1, 1.5, 6.0, 1.8, "small"),
 }
+# Settings of "Render scale, still" (the hold scale) a ladder is built for.
+HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
 # The demos' fields (voxels a side, as their meta.json gives them).
 FIELDS = {
     "DYCOMS": (640, 640, 140),
@@ -48,12 +53,12 @@ _JS = textwrap.dedent("""
 
     const INPUT = %(input)s;
     // The real builder under witness: no device, no screen.
-    function underWitness(tier) {
+    function underWitness(tier, hold = K.QUALITY_PRESETS[tier].holdRenderScale) {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
-      r._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;
+      r._holdRenderScale = hold;
       r._buildHoldLadder();
       return { scale: r._flightRenderScale, spp: r.sppPerFrame, ladder: r._holdLadder };
     }
@@ -70,23 +75,30 @@ _JS = textwrap.dedent("""
       still: K.WITNESS_STILL, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
-      ratios: K.WITNESS_COST_RATIO_TO_NEXT,
+      ratios: K.WITNESS_COST_RATIO_TO_NEXT, saves: K.WITNESS_LOD_SAVES,
+      holdMax: K.HOLD_MAX_FRAME_MS,
+      sliders: Object.fromEntries(INPUT.tiers.map((t) => [t, INPUT.holds.map(
+        (hold) => ({ hold, flight: K.QUALITY_PRESETS[t].witness.renderScale,
+                     ladder: underWitness(t, hold).ladder }))])),
       climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
-      glimpseClimb: escalateQualityTier("minimal", 6.5),
+      glimpseClimb: escalateQualityTier("minimal", 6.0),
     }));
 """)
 
 
 @pytest.fixture(scope="module")
 def js():
-    # DYCOMS's opening view, the app's whole frame at 1920 x 1080 on an
-    # RTX 5080 (tier_frames.mjs, 2026-12-17): Minimal 6.5 ms, Low 15.1.
-    climbs = [["minimal", 6.5], ["low", 15.1], ["minimal", 7.6], ["high", 1.0]]
+    # DYCOMS's opening view, the whole frame at 1920 x 1080 (band_flight.mjs,
+    # 2026-12-20): Minimal, Low and Medium on an RTX 5080, Minimal on an
+    # integrated Radeon; then a frame glimpse's table climbs from, and High.
+    climbs = [["minimal", 2.4], ["low", 2.4], ["medium", 9.7], ["minimal", 19.0],
+              ["minimal", 6.0], ["high", 1.0]]
     src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
                  "renderer": (SOAR / "renderer.js").as_posix(),
                  "uniforms": (SOAR / "uniforms.js").as_posix(),
                  "lightmarch": (SOAR / "lightmarch.js").as_posix(),
-                 "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs})}
+                 "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs,
+                                      "holds": HOLDS})}
     proc = subprocess.run(["node", "--input-type=module", "-e", src],
                           capture_output=True, text=True, cwd=REPO, env={**os.environ})
     if proc.returncode != 0:
@@ -95,10 +107,10 @@ def js():
 
 
 def test_the_tiers_are_the_decided_ones(js):
-    for tier, (scale, rays, step, on, grid) in DECIDED.items():
+    for tier, (scale, rays, step, on, lod, grid) in DECIDED.items():
         assert js["witness"][tier] == {
             "renderScale": scale, "rays": rays, "stepVoxels": step,
-            "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": 0,
+            "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": lod,
             "closeAt": 3e-3, "grid": grid}, tier
 
 
@@ -140,16 +152,37 @@ def test_under_witness_a_tier_flies_at_its_own_scale_and_rays(js):
 
 def test_a_held_view_keeps_the_tiers_grid(js):
     """The hold ladder samples as its rungs say, on the tier's own grid: a
-    held view is not worth filling the grid again for."""
+    held view is not worth filling the grid again for. A rung is sharper
+    than the one below it, or as sharp with a shorter distance step, and is
+    priced at the most it can cost over the one below: the pixels, the
+    steps, and what the distance step it drops saved."""
+    saves = js["saves"]
     for tier in TIERS:
         rungs = js["built"][tier]["ladder"]
         assert all(r["witness"]["grid"] == js["witness"][tier]["grid"] for r in rungs), tier
-        scales = [r["scale"] for r in rungs]
-        assert scales == sorted(scales) and len(set(scales)) == len(scales), tier
         for below, rung in zip(rungs, rungs[1:]):
+            lod, lod_below = (r["witness"]["lodDegrees"] for r in (rung, below))
+            assert rung["scale"] > below["scale"] or (
+                rung["scale"] == below["scale"] and lod < lod_below), tier
             want = ((rung["scale"] / below["scale"]) ** 2
-                    * below["witness"]["stepVoxels"] / rung["witness"]["stepVoxels"])
+                    * below["witness"]["stepVoxels"] / rung["witness"]["stepVoxels"]
+                    * saves[str(lod_below)] / saves[str(lod)])
             assert rung["costRatio"] == pytest.approx(want, rel=1e-12), tier
+
+
+def test_a_held_view_drops_the_distance_step_last(js):
+    """Minimal, Low and Medium fly with a distance step, and the top rung,
+    sampled like High, has none. The ladder first sharpens to the hold scale with
+    the tier's own sampling and then drops the step at that scale, so a card
+    that cannot afford the last rung settles on a picture sharper than it
+    flew, which keeps the distance step. High, which flies without one, has
+    nothing to climb."""
+    shape = {tier: [(r["scale"], r["witness"]["lodDegrees"])
+                    for r in js["built"][tier]["ladder"]] for tier in TIERS}
+    assert shape["minimal"] == [(0.125, 1.8), (0.25, 1.8), (0.25, 0)]
+    assert shape["low"] == [(0.35, 1.2), (0.5, 1.2), (0.5, 0)]
+    assert shape["medium"] == [(0.6, 0.3), (1.0, 0.3), (1.0, 0)]
+    assert shape["high"] == [(1.0, 0)]
 
 
 def test_the_still_is_max_with_its_near_march_to_choose(js):
@@ -158,14 +191,16 @@ def test_the_still_is_max_with_its_near_march_to_choose(js):
 
 
 def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
-    """Each ratio the largest measured from one tier to the next in nine
-    views, rounded up; the gate climbs from DYCOMS's opening at Minimal
-    (6.5 ms) and stops at Low (15.1 ms, Medium predicted at 42). By
-    glimpse's ratios the same 6.5 ms would not climb (4.0 x 6.5 = 26 ms,
-    over the 25 ms gate): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 3.7, "low": 2.8, "medium": 2.5}
-    assert js["climbs"] == ["low", None, None, None]
-    assert js["glimpseClimb"] is None
+    """The table as constants.js says it was got. On DYCOMS's opening on an
+    RTX 5080 the gate climbs from Minimal (2.4 ms) and from Low (2.4 ms;
+    Medium predicted at 10.1, measured 9.7) and stops at Medium (High
+    predicted at 67, measured 66.6); from the integrated Radeon's Minimal
+    (19 ms) it does not climb. By glimpse's ratios 6 ms at Minimal would
+    climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
+    does not (42): the renderer drawing picks the table."""
+    assert js["ratios"] == {"minimal": 7.0, "low": 4.2, "medium": 6.9}
+    assert js["climbs"] == ["low", "medium", None, None, None, None]
+    assert js["glimpseClimb"] == "low"
 
 
 _FILL_JS = textwrap.dedent("""
@@ -375,6 +410,27 @@ _LEFT_JS = textwrap.dedent("""
     };
     out.cancelled = await still(3);
     out.finished = await still(10);
+    // A video from a flight at Minimal: no settings given, the tier's own.
+    const video = async () => {
+      const s = screen(2);
+      const r = Object.create(Renderer.prototype);
+      Object.assign(r, { _rendererKind: "witness", witness: s.w,
+        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        parkedSppOverride: null, _offline: null });
+      for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
+                          "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
+      Object.defineProperty(r, "lightBakePending", { value: false });
+      r.setQualityTier("minimal");
+      const flown = { ...s.w.settings };
+      let ended = null;
+      r.beginOffline("minimal").then(() => { ended = "ready"; },
+                                     (err) => { ended = err.stack; });
+      await step(s.log, 20);
+      const captured = { ...s.w.settings };
+      r.endOffline();
+      return { ended, flown, captured, back: { ...s.w.settings } };
+    };
+    out.video = await video();
     process.stdout.write(JSON.stringify(out));
 """)
 
@@ -541,3 +597,40 @@ def test_a_card_that_cannot_keep_the_plan_gets_no_slab_longer_than_a_job(wait):
         most = max(1, int(got["jobS"] / run["perPlane"]))
         assert run["biggest"] == (most if wait > 0 else 1), run
         assert run["grew"] <= 4.0, run
+
+
+def test_a_capture_is_marched_without_the_distance_step():
+    """Minimal flies with a distance step (lodDegrees). A video saved from
+    it, a capture that gives no settings of its own, is marched with the
+    tier's other settings and the same step at every distance, and the
+    flight has its own back afterwards; a still's settings are Max's, which
+    have none."""
+    src = _LEFT_JS.replace("SOAR", SOAR.as_posix())
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    video = json.loads(proc.stdout)["video"]
+    assert video["ended"] == "ready"
+    assert video["flown"]["lodDegrees"] == 1.8
+    assert video["captured"] == {**video["flown"], "lodDegrees": 0}
+    assert video["back"] == video["flown"]
+
+
+def test_a_card_on_the_beat_gets_the_still_it_asked_for(js):
+    """Whatever "Render scale, still" is set to, a card whose every frame is
+    on a 60 Hz beat (the least the hold's clock can read) climbs the whole
+    ladder: it settles at the scale asked for, sampled without a distance
+    step. So no rung may sharpen the picture and drop the step at once from
+    Minimal or Low; and a hold scale no sharper than the flight's leaves the
+    ladder at the flight alone."""
+    for tier in TIERS:
+        for case in js["sliders"][tier]:
+            rungs, where = case["ladder"], (tier, case["hold"])
+            if case["hold"] <= case["flight"]:
+                assert len(rungs) == 1, where
+                continue
+            for rung in rungs[1:]:
+                assert 1000 / 60 * rung["costRatio"] <= js["holdMax"], where
+            assert rungs[-1]["scale"] == case["hold"], where
+            assert rungs[-1]["witness"]["lodDegrees"] == 0, where

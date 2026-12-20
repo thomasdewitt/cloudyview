@@ -5,7 +5,7 @@
 //   node benchmarking/2026-12-18-witness-perf/band_flight.mjs \
 //       --demos DIR --demo dycoms --cdp 9334 [--web web] [--tiers minimal,low,high] \
 //       [--window 1920x1080] [--frames 4] [--still 640x360:2] [--out FILE.jsonl]
-//       [--renderer glimpse] [--set lodDegrees=1.2]
+//       [--renderer glimpse] [--set lodDegrees=1.2] [--views under,down30]
 //
 // Each frame is Renderer.drawFrame with waitForPipeline false (the live
 // loop's call: nothing waited for inside a frame) at the tier's render scale
@@ -21,7 +21,10 @@
 // still of so many samples through capture.js, the offline path.
 // --renderer glimpse draws glimpse's frames the same way (the frame a
 // visitor's card has to hold, whichever renderer), and --set gives witness
-// settings in place of the tier's.
+// settings in place of the tier's. --views flies the tiers again from each
+// named view of benchmarking/2026-12-17-browser-lighting/tier_views.json
+// (chrome_sample.mjs's), the camera put there and left; without it, the
+// view the page opens on, a row's view "opening".
 //
 // What this cannot see is a job's own time; the kernel can
 // (journalctl -k | grep 'ring gfx.*timeout').
@@ -52,6 +55,15 @@ const kind = option("--renderer", "witness");
 const set = Object.fromEntries(option("--set", "").split(",").filter(Boolean)
   .map((item) => { const [k, v] = item.split("="); return [k, Number(v)]; }));
 const out = option("--out", null);
+const viewNames = option("--views", "").split(",").filter(Boolean);
+const views = viewNames.length ? JSON.parse(readFileSync(join(repo,
+  "benchmarking/2026-12-17-browser-lighting/tier_views.json")))[demo]?.views : null;
+for (const name of viewNames) {
+  if (!views?.[name]) {
+    console.error(`tier_views.json has no view ${name} of ${demo}`);
+    process.exit(2);
+  }
+}
 if (!demosDir || !demo) {
   console.error("usage: band_flight.mjs --demos DIR --demo ID [--cdp 9334] " +
                 "[--tiers ...] [--window WxH] [--frames N] [--still WxH:FRAMES]");
@@ -106,7 +118,14 @@ try {
     window.__lost = null;
     s.device.lost.then((info) => { window.__lost = info.reason + ": " + info.message; });
     return true; })()`);
-  for (const tier of tiers) {
+  for (const viewName of viewNames.length ? viewNames : [null]) for (const tier of tiers) {
+    if (viewName) {
+      const v = views[viewName];
+      await tab.eval(`(() => { const c = window.soar.camera;
+        c.position[0] = ${v.position[0]}; c.position[1] = ${v.position[1]};
+        c.position[2] = ${v.position[2]};
+        c.azimuth = ${v.azimuth}; c.elevation = ${v.elevation}; return true; })()`);
+    }
     await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
     await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
     const row = await tab.eval(`(async () => {
@@ -148,7 +167,7 @@ try {
                seconds: (performance.now() - t0) / 1000, lost: window.__lost };
     })()`, 3600000);
     emit({ renderer: `${kind}-chrome`, pass: "band_flight", demo, window: [W, H],
-           adapter, ...row });
+           adapter, view: viewName ?? "opening", ...row });
     if (row.lost !== null) throw new Error(`the device is lost (${row.lost})`);
   }
   if (still) {

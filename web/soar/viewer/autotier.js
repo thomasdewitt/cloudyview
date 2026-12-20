@@ -73,8 +73,8 @@ export const autotier = {
       // drain-submit-drain GPU clock; "cadence" is rAF wall time.
       clock: null,
       overheadMs: 0,
-      // The tier climbed FROM into the current one, so the cadence clock can
-      // step back a rung when the tier it climbed to breaks the beat.
+      // The tier climbed FROM into the current one, so the probe can step
+      // back a rung when the tier it climbed to misses the rate.
       climbedFrom: null,
       // Median measured at each tier that finished sampling, so settling on
       // a stepped-back tier reports that tier's own number.
@@ -192,37 +192,31 @@ export const autotier = {
       this.renderer.setQualityTier(next, null, { holdGrid: true });
     };
 
-    if (probe.clock === "cadence") {
-      // The cadence clock cannot predict the next tier (it saturates at the
-      // vsync interval), only falsify the current one: frames arriving on
-      // the beat mean this tier is affordable, frames off it mean it is not.
-      // So: climb while the beat holds, and when the tier climbed TO breaks
-      // it, step back to the one that held. See AUTO_TIER_CADENCE_HOLD_MS.
-      const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
-      const at = order.indexOf(probe.tier);
-      const holds = measured <= K.AUTO_TIER_CADENCE_HOLD_MS;
-      if (holds && at < order.length - 1
-          && this._mayTry(order[at + 1], probe.tier, measured)) {
-        climb(order[at + 1]);
-        return;
-      }
-      let tier = probe.tier;
-      if (!holds && probe.climbedFrom) {
-        tier = probe.climbedFrom;
-        this.renderer.setQualityTier(tier, null, { holdGrid: true });
-      }
-      this._probe = null;
-      this._settleAutoTier(tier, probe.medians[tier] ?? measured, "cadence");
-      return;
-    }
-
-    const next = escalateQualityTier(probe.tier, measured, this._costRatios());
+    // The queue clock predicts the next tier. The cadence clock cannot (it
+    // saturates at the vsync interval), only falsify the current one: frames
+    // arriving on the beat mean this tier is affordable, frames off it mean
+    // it is not, so there the probe climbs while the beat holds. See
+    // AUTO_TIER_CADENCE_HOLD_MS.
+    const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
+    const holds = measured <= K.AUTO_TIER_CADENCE_HOLD_MS;
+    const next = probe.clock !== "cadence"
+      ? escalateQualityTier(probe.tier, measured, this._costRatios())
+      : holds ? order[order.indexOf(probe.tier) + 1] ?? null : null;
     if (next && this._mayTry(next, probe.tier, measured)) {
       climb(next);
       return;
     }
+    // On either clock a tier climbed TO that misses the rate is left for the
+    // one below, which held it. A prediction can be that wrong: its ratios
+    // are of the machines and fields that were measured. And nothing later
+    // would put it right: the governor only steps back from its own climbs.
+    let tier = probe.tier;
+    if (!holds && probe.climbedFrom) {
+      tier = probe.climbedFrom;
+      this.renderer.setQualityTier(tier, null, { holdGrid: true });
+    }
     this._probe = null;
-    this._settleAutoTier(probe.tier, measured, "queue");
+    this._settleAutoTier(tier, probe.medians[tier], probe.clock);
   },
 
   /**
@@ -334,6 +328,8 @@ export const autotier = {
     if (!this._autoTier) { this._governor = null; return; }
     this._governor = {
       frame: 0, samples: [], startedAt: 0,
+      // Frames in a row, up to now, that missed the rate badly.
+      badFrames: 0,
       // The rung climbed FROM into the current one. Non-null means the
       // current tier is on trial: breaking the beat steps back there.
       trialFrom: null,
@@ -345,6 +341,9 @@ export const autotier = {
       // cooldown for as long as the flight lasts.
       refusedUntil: {},
       refusals: {},
+      // Flight that missed the rate by too much under witness, ms, since the
+      // last window that did not (_witnessMisses).
+      missedMs: 0,
     };
   },
 
@@ -353,6 +352,7 @@ export const autotier = {
     if (!g) return;
     g.frame = 0;
     g.samples = [];
+    g.badFrames = 0;
   },
 
   _governorFrame(ms) {
@@ -373,12 +373,17 @@ export const autotier = {
     if (g.frame <= K.AUTO_TIER_WARMUP_FRAMES_CADENCE) return;
     if (g.samples.length === 0) g.startedAt = performance.now();
     g.samples.push(ms);
-    if (g.samples.length < K.GOVERNOR_MIN_FRAMES
-        || performance.now() - g.startedAt < K.GOVERNOR_MIN_SECONDS * 1000) {
-      return;
-    }
+    g.badFrames = ms > K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS
+      ? g.badFrames + 1 : 0;
+    const full = g.samples.length >= K.GOVERNOR_MIN_FRAMES
+      && performance.now() - g.startedAt >= K.GOVERNOR_MIN_SECONDS * 1000;
+    // A trial that misses badly ends at once, judged by the frames that say so.
+    const failed = g.trialFrom !== null && g.badFrames >= K.GOVERNOR_BAD_MISS_FRAMES;
+    if (failed) g.samples = g.samples.slice(-g.badFrames);
     const median = [...g.samples].sort((a, b) => a - b)[
       Math.floor(g.samples.length / 2)];
+    if (g.trialFrom === null && this._witnessMisses(median, full)) return;
+    if (!failed && !full) return;
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const at = order.indexOf(this.qualityTier);
     const holds = median <= K.AUTO_TIER_CADENCE_HOLD_MS;
@@ -414,6 +419,53 @@ export const autotier = {
       }
     }
     this._governorReset();
+  },
+
+  /**
+   * Under witness, leave a tier that has missed the rate by too much for
+   * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
+   * not tried again before the cooldown has passed; and at the cheapest
+   * tier, where the other renderer is the one way down, by refusing witness
+   * on this field (refuseWitness). Too much is any miss at the cheapest
+   * tier, and GOVERNOR_BAD_MISS times the limit above it. True where the
+   * tier was left.
+   *
+   * A step down is no strike: a tier that holds most of a flight is not lost
+   * to the field by two dips. Two failed trials are what refuses one.
+   *
+   * Asked at each frame of a window, with the window's median so far and
+   * whether the window is full. A frame counts for what it took and at most
+   * the median, so one slow frame, a sleep or a tab coming back adds no more
+   * than any other; and it is only what the governor hears, so neither does a held view, a
+   * pause or a capture. A stop is no flight that held the rate, and what was
+   * counted before it stays.
+   */
+  _witnessMisses(median, full) {
+    if (!this.renderer.witnessActive) return false;
+    const g = this._governor;
+    const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
+    const tier = this.qualityTier;
+    const at = order.indexOf(tier);
+    const limit = at === 0 ? K.WITNESS_HOLDS_RATE_MS
+                           : K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS;
+    const missed = median > limit
+      ? g.samples.reduce((sum, ms) => sum + Math.min(ms, median), g.missedMs) : 0;
+    if (full) g.missedMs = missed;
+    if (missed < K.WITNESS_MISSES_RATE_SECONDS * 1000
+        || g.samples.length < K.GOVERNOR_BAD_MISS_FRAMES) return false;
+    if (at > 0) {
+      g.refusedUntil[tier] = performance.now() + K.GOVERNOR_RETRY_COOLDOWN_MS;
+      this._governorSetTier(order[at - 1], tier, median, "stepped down",
+                            this._settledOn(order[at - 1]));
+    } else if (!this.tierMeasured.witnessRefused) {
+      this.refuseWitness(
+        `${median.toFixed(0)} ms a frame in flight at the cheapest tier`);
+    } else {
+      return false;
+    }
+    g.missedMs = 0;
+    this._governorReset();
+    return true;
   },
 
   _tierLabel(tier) {

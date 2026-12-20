@@ -276,7 +276,13 @@ struct LmParams {
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
 // lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
-@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 4>;
+// Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels, and
+// word LM_EVEN_WRITTEN, lm_even's that wrote their cell: the host holds each
+// total against the grid's, since a job the driver ends part-way is
+// reported to it as done.
+@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 8>;
+const LM_WRITTEN: u32 = 4u;
+const LM_EVEN_WRITTEN: u32 = 5u;
 // lm_up_fill's output, bound as lm_sky by the march.
 @group(2) @binding(16) var lm_up_out: texture_storage_2d<rgba16float, write>;
 
@@ -557,6 +563,7 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pitch = (tex.x + 127u) / 128u * 64u;
     lm_tau_out[(gid.z * tex.y + gid.y) * pitch + gid.x] = pack2x16float(pair);
+    atomicAdd(&lm_capped[LM_WRITTEN], 1u);
 }
 
 // --- the air -----------------------------------------------------------------------
@@ -961,13 +968,15 @@ fn lm_thin(ice: f32) -> vec3<f32> {
 // The flux the even term reads, per cell: the bake's, less the part of the
 // thinned beam that has scattered, E (exp(-c tau) - exp(-tau)), averaged
 // over the light_tau texels in the cell. One thread a cell, over (cz, cy)
-// and the cells along x.
+// and a slab of the cells along x from lm.row_base: the host sizes the
+// slabs so that no job is long (a driver ends one at 2 s).
 @compute @workgroup_size(8, 8, 1)
 fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let cells = vec3<u32>(gid.z, gid.y, gid.x);         // (x, y, z)
+    let cells = vec3<u32>(gid.z + lm.row_base, gid.y, gid.x);   // (x, y, z)
     if (any(cells >= lm.cell_dims)) {
         return;
     }
+    let texel = vec3<u32>(gid.x, gid.y, cells.x);
     let tex = vec3<i32>(textureDimensions(light_tau, 0));   // (z, y, x)
     let per = i32(lm.tau_per_cell);
     let first = vec3<i32>(cells) * per;
@@ -996,7 +1005,7 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    let raw = textureLoad(lm_flux, vec3<i32>(vec3<u32>(gid.x, gid.y, gid.z)), 0).rgb;
+    let raw = textureLoad(lm_flux, vec3<i32>(texel), 0).rgb;
     var centre = u.bmin.z + (f32(cells.z) + 0.5) * lm.cell_size.z;
     if (UNEVEN_LEVELS) {
         let k = i32(cells.z);
@@ -1006,7 +1015,8 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     let air = lm_air_sun(min(centre, u.bmax.z));
     let even = max(raw - lm.sun_irradiance * air / lm.flux_scale * beam
                    / max(count, 1.0), vec3<f32>(0.0));
-    textureStore(lm_even_out, gid, vec4<f32>(even, 0.0));
+    textureStore(lm_even_out, texel, vec4<f32>(even, 0.0));
+    atomicAdd(&lm_capped[LM_EVEN_WRITTEN], 1u);
 }
 
 // How far back along a step that ended with `left`, under extinction `k`,

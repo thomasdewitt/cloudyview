@@ -672,3 +672,65 @@ def test_a_picture_does_not_depend_on_its_tiles(device, monkeypatch):
     assert np.any(whole.depth > 0.5)
     assert np.array_equal(whole.radiance, tiled.radiance)
     assert np.array_equal(whole.depth, tiled.depth)
+
+
+def test_a_grid_with_a_slab_not_written_is_refused(device, monkeypatch):
+    """A job the driver ends part-way is reported as done, so lm_tau counts
+    the threads that wrote and the host holds the total against the grid's
+    (odd in z here, where the last thread of a row writes one texel). A
+    fill with one slab's job left out raises and gives no grid."""
+    from wgpu.backends.wgpu_native import GPUComputePassEncoder
+    sigma = np.full((40, 24, 17), 0.01, np.float32)
+    m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), False, 30.0, 40.0)
+    cz, cy, cx = m.tau_tex.size
+    assert cz % 2 == 1
+    counts = np.frombuffer(device.queue.read_buffer(m.capped_buf), np.uint32)
+    assert int(counts[lmh.WRITTEN_WORD]) == cx * cy * (cz + 1) // 2
+    assert not counts[:len(lmh.CAPPED)].any()
+
+    dispatch = GPUComputePassEncoder.dispatch_workgroups
+    calls = []
+
+    def all_but_the_second(self, *groups):
+        calls.append(groups)
+        if len(calls) != 2:
+            dispatch(self, *groups)
+
+    monkeypatch.setattr(GPUComputePassEncoder, "dispatch_workgroups",
+                        all_but_the_second)
+    with pytest.raises(RuntimeError, match="pairs of texels were written"):
+        m._sun_tau()
+    assert len(calls) >= 2
+
+
+def test_an_even_light_not_written_is_refused(device, monkeypatch):
+    """lm_even counts the cells it wrote, every slab adding its own, and the
+    host holds the total against the cells. With the first slab's job left
+    out, as a driver that ends it part-way leaves it, no marcher is made."""
+    from wgpu.backends.wgpu_native import GPUComputePassEncoder
+    sigma = np.full((40, 24, 17), 0.01, np.float32)
+    m, light = marcher(device, sigma, (50.0, 50.0, 50.0), False, 30.0, 40.0)
+    counts = np.frombuffer(device.queue.read_buffer(m.capped_buf), np.uint32)
+    assert int(counts[lmh.EVEN_WRITTEN_WORD]) == int(np.prod(m.baker.cell_dims))
+
+    dispatch = GPUComputePassEncoder.dispatch_workgroups
+    sun_tau = lmh.LightMarcher._sun_tau
+    after_the_grid = []
+
+    def grid_then_mark(self):
+        made = sun_tau(self)
+        after_the_grid.append(0)
+        return made
+
+    def all_but_the_even(self, *groups):
+        if after_the_grid:
+            after_the_grid[0] += 1
+            if after_the_grid[0] == 1:
+                return
+        dispatch(self, *groups)
+
+    monkeypatch.setattr(lmh.LightMarcher, "_sun_tau", grid_then_mark)
+    monkeypatch.setattr(GPUComputePassEncoder, "dispatch_workgroups",
+                        all_but_the_even)
+    with pytest.raises(RuntimeError, match="of its .* cells were written"):
+        lmh.LightMarcher(m.baker, light, liquid=scattering.liquid())

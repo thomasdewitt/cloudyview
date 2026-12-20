@@ -221,12 +221,13 @@ def tab(new_tab):
 def flights(new_tab, demos):
     """The flights a module shares, each loaded once: flights(demo, mode,
     query, lights), with the demo's ready-made lighting listed `lights` times
-    where that is given. At most one is open, as a visitor has one, so that
-    the card holds one field at a time."""
+    where that is given. `own` is the name of a flight that others do not get,
+    for a test that needs a fresh one or leaves it changed. At most one is
+    open, as a visitor has one, so that the card holds one field at a time."""
     held = {}
 
-    def get(demo, mode="research", query="", lights=None):
-        key = (demo, mode, query, lights)
+    def get(demo, mode="research", query="", lights=None, own=None):
+        key = (demo, mode, query, lights, own)
         if key not in held:
             for soar in held.values():
                 _close(soar)
