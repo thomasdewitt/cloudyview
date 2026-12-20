@@ -19,8 +19,12 @@ stub renderer and a stub GPU queue:
   the marching stage,
 - asking for no progress (the video path, which paces itself on a read-back
   per frame) never touches the device and never waits,
-- and a still's fractions give the march STILL_MARCH_SHARE of the bar, per
-  finished pass, with the read-back owning the rest.
+- a still's fractions give the march STILL_MARCH_SHARE of the bar, per
+  finished pass, with the read-back owning the rest,
+- within a pass the bar follows its samples and the rows of each, and never
+  says the pass is done before the card has finished it,
+- and a still cancelled stops at the next band, reads nothing back, and
+  gives the renderer back its live state.
 
 No GPU is needed to count callbacks, which is the point. Skips only without
 node.
@@ -81,13 +85,15 @@ _JS = textwrap.dedent("""
     const stubRenderer = (device) => ({
       device,
       passes: 0,
+      sppPerFrame: 1,
+      offline: 0,
       // A report must only happen after the sync for its pass has resolved.
       syncsAtReport: [],
       resetAccumulation() {},
       // renderStill's offline mode is the renderer's own (Renderer.
       // beginOffline / endOffline); nothing here depends on what it sets.
-      async beginOffline() {},
-      endOffline() {},
+      async beginOffline() { this.offline += 1; },
+      endOffline() { this.offline -= 1; },
       async drawFrame() { this.passes += 1; },
     });
 
@@ -96,11 +102,11 @@ _JS = textwrap.dedent("""
       const renderer = stubRenderer(device);
       const reports = [];
       await renderAccumulated(
-        renderer, {}, [8, 8], { frameIndex: 0 }, frames, null,
-        report ? (done, total) => {
-          reports.push([done, total]);
-          renderer.syncsAtReport.push(device.syncs);
-        } : null);
+        renderer, {}, [8, 8], { frameIndex: 0 }, frames, {
+          onProgress: report ? (done, total) => {
+            reports.push([done, total]);
+            renderer.syncsAtReport.push(device.syncs);
+          } : null });
       return { reports, passes: renderer.passes, syncs: device.syncs,
                syncsAtReport: renderer.syncsAtReport };
     };
@@ -113,7 +119,7 @@ _JS = textwrap.dedent("""
     // reach for renderer.device at all — pin that by omitting it.
     const bare = stubRenderer(undefined);
     await renderAccumulated(
-      bare, {}, [8, 8], { frameIndex: 0 }, 8, null, null);
+      bare, {}, [8, 8], { frameIndex: 0 }, 8);
     const silentNoDevice = { passes: bare.passes };
 
     // And the whole still, to pin the fractions the bar is given.
@@ -125,8 +131,59 @@ _JS = textwrap.dedent("""
       device, stubRenderer(device), { frameIndex: 0 }, [4, 3], "minimal",
       null, (fraction) => fractions.push(fraction));
 
+    // A renderer whose frames are two samples of four bands each, reported
+    // and stopped as drawFrame reports and stops them (renderer.js).
+    const banded = (device) => ({
+      ...stubRenderer(device), sppPerFrame: 2, bands: 0,
+      async drawFrame(target, format, size, view, { onBand, signal }) {
+        for (let s = 0; s < 2; s++) {
+          for (let b = 1; b <= 4; b++) {
+            signal?.throwIfAborted();
+            this.bands += 1;
+            await null;
+            onBand?.({ done: 2 * b, total: 8 });
+          }
+        }
+      },
+    });
+    const inBands = [];
+    {
+      const d = stubDevice();
+      await renderAccumulated(banded(d), {}, [8, 8], { frameIndex: 0 }, 2, {
+        onProgress: (done, total) => inBands.push([done, total, d.syncs]) });
+    }
+
+    // Cancelled in the third band of eight passes.
+    const reason = new Error("cancelled");
+    const abort = new AbortController();
+    const d = stubDevice();
+    let copies = 0;
+    d.queue.submit = () => { copies += 1; };
+    const r = banded(d);
+    let seen = 0;
+    const caught = await renderStill(
+      d, r, { frameIndex: 0 }, [4, 3], "minimal", null,
+      () => { if (++seen === 3) abort.abort(reason); },
+      { signal: abort.signal }).then(() => "finished", (err) => err);
+    const cancelled = { reason: caught === reason, bands: r.bands, seen,
+                        copies, offline: r.offline };
+
+    // And at the last moment: every pass drawn, nothing read back yet.
+    const late = new AbortController();
+    const d2 = stubDevice();
+    let copies2 = 0;
+    d2.queue.submit = () => { copies2 += 1; };
+    const r2 = stubRenderer(d2);
+    const caught2 = await renderStill(
+      d2, r2, { frameIndex: 0 }, [4, 3], "minimal", null,
+      () => { if (r2.passes === 8) late.abort(reason); },
+      { signal: late.signal }).then(() => "finished", (err) => err);
+    const cancelledLate = { reason: caught2 === reason, copies: copies2,
+                            offline: r2.offline };
+
     process.stdout.write(JSON.stringify(
-      { reported, silent, silentNoDevice, fractions }));
+      { reported, silent, silentNoDevice, fractions, inBands, cancelled,
+        cancelledLate }));
 """) % CAPTURE_JS.as_posix()
 
 
@@ -180,3 +237,24 @@ def test_a_still_reports_a_fraction_per_pass_and_then_the_read_back(result):
     # the rest, and the read-back is the one that actually waits on the GPU.
     assert fractions[-2] == pytest.approx(0.95)
     assert fractions[-1] == pytest.approx(0.95)
+
+
+def test_within_a_pass_the_bar_follows_the_bands(result):
+    """Two passes of two samples in four bands each: an eighth of a pass a
+    band, and the whole pass only once the card has finished it."""
+    done = [d for d, _, _ in result["inBands"]]
+    assert done == [i / 8 for i in range(1, 17)]
+    assert [s for _, _, s in result["inBands"]] == [0] * 7 + [1] * 8 + [2]
+
+
+def test_a_cancelled_still_stops_at_the_next_band(result):
+    c = result["cancelled"]
+    assert c["reason"], "it rejects with the signal's own reason"
+    assert c["bands"] == 3 and c["seen"] == 3
+    assert c["copies"] == 0, "nothing is read back"
+    assert c["offline"] == 0, "the renderer is given back"
+
+
+def test_a_still_cancelled_after_its_last_pass_is_not_read_back(result):
+    assert result["cancelledLate"] == {"reason": True, "copies": 0,
+                                       "offline": 0}

@@ -95,8 +95,10 @@
 #hint .sub { color: var(--ink-dim); font-size: 12px; margin-top: 4px; }
 /* Hidden while flying, and under an open menu — the menu states the
    controls and names the field itself, and a tall menu's bottom edge used
-   to collide with the hint strip behind it. */
+   to collide with the hint strip behind it. And while a still or a video
+   is made, when none of it is so. */
 #viewer.captured #hint,
+#viewer.capturing #hint,
 #viewer.menu-open #hint { display: none; }
 
 /* --- corner readouts --- */
@@ -798,7 +800,7 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 /* The pre-flight hint owns the same spot; while it shows, sit above it. */
 #viewer:not(.captured) #ice-readout { bottom: 92px; }
 
-/* --- progress while a field loads inside the viewer --- */
+/* --- how far a still or a video is, with its Cancel --- */
 
 #viewer-progress {
   left: 50%;
@@ -808,6 +810,8 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
   text-align: center;
 }
 #viewer-progress[hidden] { display: none; }
+#viewer-progress .item { width: auto; margin: 12px auto 0; }
+#viewer-progress .item .note { display: inline; margin: 0 0 0 8px; }
 #viewer-progress .bar {
   height: 3px;
   background: rgba(150, 175, 210, 0.16);

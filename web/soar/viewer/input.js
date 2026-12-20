@@ -32,7 +32,9 @@ export const input = {
     const { signal } = this._listeners;
 
     canvas.addEventListener("click", (e) => {
-      if (this.ui.isOpen) return;
+      // A click takes the mouse and flies on, and there is no flying while
+      // a still or a video has the renderer.
+      if (this.ui.isOpen || this._capture) return;
       if (this.minimapMode === "full" && !this.captured && this.minimap) {
         // The canvas backbuffer and its CSS box differ by the render scale;
         // the map rect lives in backbuffer pixels.
@@ -209,9 +211,10 @@ export const input = {
       // sequence read as close-then-open, which is the menu "popping right
       // back up". So: no repeats, and one Escape action per 350 ms whatever
       // the source.
-      // A video render owns the GPU for minutes. Escape is the way out of it,
-      // and must not also open the menu on top of the progress bar.
-      if (this._capturing) { this._videoAbort = true; return; }
+      // A still or a video can own the GPU for minutes. Escape is a way out
+      // of it, as its Cancel is, and must not also open the menu on top of
+      // the progress bar.
+      if (this._capturing) { this.cancelCapture(); return; }
       const now = performance.now();
       if (e.repeat) return;
       if (now - (this._lockLostAt ?? -1e9) < 400) return;
@@ -230,6 +233,12 @@ export const input = {
         this.endZen();
         this.pause();
       }
+      return;
+    }
+    // And but for F the only key then: the others fly, change what is drawn
+    // (I, K), or open the menu (P), where anything can be changed.
+    if (this._capture) {
+      if (key === "f") this.toggleFullscreen();
       return;
     }
     if (this.ui.isOpen) {
@@ -301,6 +310,7 @@ export const input = {
     const viewer = this.canvas.parentElement;
     viewer.classList.toggle("captured", this.captured);
     viewer.classList.toggle("menu-open", Boolean(this.ui?.isOpen));
+    viewer.classList.toggle("capturing", Boolean(this._capture));
   },
 
   pause(panel = "main") {

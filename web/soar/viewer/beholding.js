@@ -449,7 +449,7 @@ export const beholding = {
 };
 
 /** A duration that reads at its own size. */
-function timeLeft(seconds) {
+export function timeLeft(seconds) {
   if (seconds < 90) return `${Math.max(1, Math.round(seconds))} s`;
   if (seconds < 5400) return `${Math.round(seconds / 60)} min`;
   return `${(seconds / 3600).toFixed(1)} h`;

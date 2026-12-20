@@ -304,6 +304,9 @@ export class UI {
     this.progress.hidden = true;
     this.progress.innerHTML =
       '<div class="stage"></div><div class="bar"><span></span></div>';
+    // Esc is said on it: a still or a video has the keyboard meanwhile.
+    this.progressCancel = item("Cancel", "Esc", () => this._onProgressCancel());
+    this.progress.append(this.progressCancel);
 
     // #speed before #stats: viewer.css lifts the overlay off the chip with a
     // sibling selector, and a sibling selector only looks forwards.
@@ -352,11 +355,21 @@ export class UI {
     }, seconds * 1000);
   }
 
-  showProgress(stage, fraction) {
+  /** The panel over the picture that says what is being done and how far it
+   *  is, with a Cancel that calls `onCancel`. */
+  showProgress(stage, fraction, onCancel) {
     this.progress.hidden = false;
+    this._onProgressCancel = onCancel;
+    this.progressCancel.disabled = false;
     this.progress.querySelector(".stage").textContent = stage;
     this.progress.querySelector(".bar span").style.width =
       `${Math.max(0, Math.min(1, fraction ?? 0)) * 100}%`;
+  }
+
+  /** Cancel was asked for and what is being done has yet to stop. */
+  progressStopping() {
+    this.progress.querySelector(".stage").textContent = "Cancelling…";
+    this.progressCancel.disabled = true;
   }
 
   hideProgress() { this.progress.hidden = true; }

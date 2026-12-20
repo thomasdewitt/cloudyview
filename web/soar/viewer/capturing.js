@@ -11,12 +11,65 @@ import {
 } from "../track.js";
 import {
   renderStill, imageDataToPng, download, timestampedName, createOfflineTarget,
-  renderAccumulated, captureFrames, Readback,
+  renderAccumulated, captureFrames, Readback, STILL_MARCH_SHARE,
 } from "../capture.js";
 import { autoExposureTarget } from "./exposure.js";
+import { timeLeft } from "./beholding.js";
 import { mod360 } from "../spectral.js";
 
+// How long a still has to have been drawn before its time left is said (s):
+// the first samples' times are too rough to count on, and a still done by
+// then needs none.
+const TIME_LEFT_AFTER_S = 3;
+
 export const capturing = {
+  /**
+   * A still or a video takes the renderer, until _endCapture: the live loop
+   * waits, the menu closes, and the progress panel is up with its Cancel.
+   * Gives the signal its work is to heed at every wait. Cancelled, nothing
+   * of it is shown or saved.
+   */
+  _beginCapture(stage) {
+    const abort = new AbortController();
+    const capture = { abort };
+    capture.ended = new Promise((resolve) => { capture.end = resolve; });
+    this._capture = capture;
+    this._capturing = true;
+    this._wake("capture");
+    this.ui.close();
+    this._captureProgress(stage, 0);
+    return abort.signal;
+  },
+
+  /** How far the still or video is, under what is being done. */
+  _captureProgress(stage, fraction) {
+    if (this._capture.abort.signal.aborted) return;   // it says "Cancelling…"
+    this.ui.showProgress(stage, fraction, () => this.cancelCapture());
+  },
+
+  /** Stop the still or video being made: Esc, its Cancel, and the viewer
+   *  ending. It stops at the next band or sample, and says so once it has. */
+  cancelCapture() {
+    if (!this._capture || this._capture.abort.signal.aborted) return;
+    this._capture.abort.abort(new Error("cancelled"));
+    this.ui.progressStopping();
+  },
+
+  /** Give the renderer back to the live loop. */
+  _endCapture() {
+    const { end } = this._capture;
+    this._capture = null;
+    this._capturing = false;
+    this.ui.hideProgress();
+    this._syncChrome();
+    // The capture owned the renderer's quality state and its accumulation;
+    // whatever the live view was converging towards is gone, and the loop
+    // may have been asleep when the capture began.
+    this._wake("capture finished");
+    this._lastTime = performance.now();
+    end();
+  },
+
   /** The renderer a still from the capture panel is made with: the one
    *  chosen there, else the one flown, "glimpse" or "witness" ("behold"
    *  has its own run, viewer/beholding.js). */
@@ -264,17 +317,12 @@ export const capturing = {
                                  { periodic: this.renderer.periodic,
                                    linearPosition: Boolean(this.scene.city) });
 
-    this._capturing = true;
-    this._wake("capture");
-    this._videoAbort = false;
-    // The replay flies the flyer from the track's first pose, not from
-    // wherever the live flight left it.
-    this.flyer?.calm();
-    this.ui.close();
-    this.ui.showProgress("Choosing a codec…", 0);
-
     let writer = null, target = null, readback = null, offline = false;
+    const signal = this._beginCapture("Choosing a codec…");
     try {
+      // The replay flies the flyer from the track's first pose, not from
+      // wherever the live flight left it.
+      this.flyer?.calm();
       writer = new VideoWriter({
         width: size[0], height: size[1], fps: this.videoFps,
       });
@@ -303,7 +351,7 @@ export const capturing = {
 
       const t0 = performance.now();
       for (let i = 0; i < frames.length; i++) {
-        if (this._videoAbort) throw new Error("Cancelled.");
+        signal.throwIfAborted();
         const pose = this._trackPose(frames[i]);
         const overlays = this.captureOverlays
           ? this._offlineOverlays(pose, size, 1.0 / this.videoFps, look,
@@ -319,51 +367,46 @@ export const capturing = {
           { ...this._captureViewKwargs(look),
             camera: pose, frameIndex: i * 1024,
             sceneTime: frames[i].sceneTime },
-          framesPerVideoFrame, overlays, null,
-          lensWater
-            ? { dt: i > 0 ? frames[i].t - frames[i - 1].t : 0.0 } : null);
+          framesPerVideoFrame, {
+            overlays, signal,
+            lens: lensWater
+              ? { dt: i > 0 ? frames[i].t - frames[i - 1].t : 0.0 } : null,
+          });
         await writer.addFrame(await readback.read(target.texture), i);
 
         const done = (i + 1) / frames.length;
         const rate = (i + 1) / ((performance.now() - t0) / 1000);
         const eta = (frames.length - i - 1) / Math.max(rate, 1e-6);
-        this.ui.showProgress(
+        this._captureProgress(
           `Frame ${i + 1} of ${frames.length} · ${chosen.label} · ` +
-          `${eta > 90 ? `${(eta / 60).toFixed(1)} min` : `${eta.toFixed(0)} s`}` +
-          " left — Esc to cancel", done);
+          `${timeLeft(eta)} left`, done);
       }
 
-      this.ui.showProgress("Finishing the file…", 1);
+      this._captureProgress("Finishing the file…", 1);
       const blob = await writer.finish();
+      signal.throwIfAborted();
       download(blob, timestampedName("cloudyview_soar", writer.fileExtension));
       this.ui.say(
         `Saved ${frames.length} frames as ${writer.fileExtension} ` +
         `(${(blob.size / 1e6).toFixed(1)} MB, ${chosen.label}).`, 6);
     } catch (err) {
       await writer?.abort();
-      this.ui.say(this._videoAbort
+      this.ui.say(err === signal.reason
         ? "Video cancelled; nothing was saved."
         : `Could not make the video: ${err.message}`, 6);
     } finally {
-      target?.texture.destroy();
-      readback?.destroy();
-      // The renderer is gone when the session was disposed mid-render — the
-      // abort flag is what woke this loop up. There is then no state left to
-      // restore, and reaching for it would throw inside a finally.
-      if (offline && this.renderer) this.renderer.endOffline();
-      // The video stepped the lens along the track; the live flight resumes
-      // with a dry one rather than the replay's last drops.
-      this.renderer?.resetLens();
-      this.ui.hideProgress();
-      this._capturing = false;
-      // And back to the live flight, which the replay's last pose is not.
-      this.flyer?.calm();
-      // The capture owned the renderer's quality state and its accumulation;
-      // whatever the live view was converging towards is gone, and the loop
-      // may have been asleep when the capture began.
-      this._wake("capture finished");
-      this._videoAbort = false;
-      this._lastTime = performance.now();
+      try {
+        target?.texture.destroy();
+        readback?.destroy();
+        if (offline) this.renderer.endOffline();
+        // The video stepped the lens along the track; the live flight
+        // resumes with a dry one rather than the replay's last drops.
+        this.renderer.resetLens();
+        // And back to the live flight, which the replay's last pose is not.
+        this.flyer?.calm();
+      } finally {
+        this._endCapture();
+      }
     }
   },
 
@@ -485,12 +528,7 @@ export const capturing = {
       }
     }
     const flown = this.renderer.rendererKind;
-    this._capturing = true;
-    this._wake("capture");
     const size = this.captureDimensions();
-    this.ui.close();
-    this.ui.showProgress(
-      `Rendering a ${size[0]}x${size[1]} still…`, 0);
     // A still is rendered at the capture size, not the window's, so the
     // overlays are re-laid-out for it. The bird holds the pose it had when
     // the button was pressed rather than flying on through the accumulation.
@@ -511,11 +549,15 @@ export const capturing = {
       stillOverlays.push((enc, view, format) =>
         this.minimap.encodePass(enc, view, format));
     }
+    const stage = `Rendering a ${size[0]}x${size[1]} still…`;
+    const signal = this._beginCapture(stage);
     try {
       // The live accumulation is spent by the still anyway (endOffline).
       if (kind === "glimpse") await this._prepareGlimpseCache();
+      signal.throwIfAborted();
       if (kind !== flown) this.renderer.setRendererKind(kind);
       look.exposure = await this._meterCaptureExposure(look, size);
+      signal.throwIfAborted();
       if (flyerDrawn) {
         // After the metering, so the flyer is exposed like the picture.
         this.flyer.writeUniforms(this.camera, size, {
@@ -526,31 +568,46 @@ export const capturing = {
           contrast: this.contrast,
         });
       }
+      // The time left is counted from the first report on: before it are
+      // the pipelines and the stored light, which no later sample pays.
+      let first = null;
       const image = await renderStill(
         this.device, this.renderer,
         this._captureViewKwargs(look), size,
         look.preset, stillOverlays,
-        (fraction) => this.ui.showProgress(
-          `Rendering a ${size[0]}x${size[1]} still…`, fraction),
-        kind === "witness" ? { frames: look.rays, witness: this.witnessStillSettings() } : {});
-      this.ui.showProgress("Encoding…", 0.95);
+        (fraction) => {
+          const now = performance.now() / 1000;
+          first ??= { now, fraction };
+          const took = now - first.now;
+          const eta = took * (STILL_MARCH_SHARE - fraction) /
+                      (fraction - first.fraction);
+          this._captureProgress(
+            took > TIME_LEFT_AFTER_S ? `${stage} ${timeLeft(eta)} left` : stage,
+            fraction);
+        },
+        { signal,
+          ...(kind === "witness"
+            ? { frames: look.rays, witness: this.witnessStillSettings() } : {}) });
+      this._captureProgress("Encoding…", 0.95);
       const blob = await imageDataToPng(image, this.renderMetadata(size, look));
+      signal.throwIfAborted();
       download(blob, timestampedName("cloudyview_soar", ".png"));
       this.ui.say(`Saved a ${size[0]}x${size[1]} ${kind} still.`, 3);
     } catch (err) {
-      this.ui.say(`Could not save the still: ${err.message}`, 5);
+      this.ui.say(err === signal.reason
+        ? "Still cancelled; nothing was saved."
+        : `Could not save the still: ${err.message}`, 5);
     } finally {
-      if (this.renderer.rendererKind !== flown) this.renderer.setRendererKind(flown);
-      // A glimpse still taken from witness made the stored sun shadows
-      // again, finished or not: witness lets them go.
-      if (flown === "witness") this.renderer.releaseLightCache();
-      this.ui.hideProgress();
-      this._capturing = false;
-      // The capture owned the renderer's quality state and its accumulation;
-      // whatever the live view was converging towards is gone, and the loop
-      // may have been asleep when the capture began.
-      this._wake("capture finished");
-      this._lastTime = performance.now();
+      try {
+        if (this.renderer.rendererKind !== flown) {
+          this.renderer.setRendererKind(flown);
+        }
+        // A glimpse still taken from witness made the stored sun shadows
+        // again, finished or not: witness lets them go.
+        if (flown === "witness") this.renderer.releaseLightCache();
+      } finally {
+        this._endCapture();
+      }
     }
   },
 };

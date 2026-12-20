@@ -279,10 +279,11 @@ export class Viewer {
     this._probeClockVerdict = null;
     // When auto exposure last applied a step (exposure.js).
     this._aeLastApplyMs = null;
-    // A capture in progress, its cancel flag, and the lens setting the last
-    // track was recorded with (capturing.js).
+    // Whether a still, a video or behold has the renderer; the still or
+    // video being made (capturing.js _beginCapture), null with none; and the
+    // lens setting the last track was recorded with.
     this._capturing = false;
-    this._videoAbort = false;
+    this._capture = null;
     this._trackLensWater = null;
   }
 
