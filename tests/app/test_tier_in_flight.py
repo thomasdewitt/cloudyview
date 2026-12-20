@@ -1,6 +1,8 @@
 """The automatic quality tier where a tier turns out slower than expected
 (viewer/autotier.js): the start-up probe leaves one it climbed to that misses
-the rate."""
+the rate, and the governor says where witness misses it at the cheapest tier
+in flight, which in a mode that picks the renderer gives the field to glimpse
+(viewer/witnessing.js refuseWitness)."""
 
 import json
 import shutil
@@ -19,6 +21,7 @@ _JS = """
     globalThis.location = { search: "" };
     const K = await import("SOAR/constants.js");
     const { autotier } = await import("SOAR/viewer/autotier.js");
+    const { witnessing } = await import("SOAR/viewer/witnessing.js");
     console.info = () => {};
     const ORDER = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const RATE = K.AUTO_TIER_CADENCE_HOLD_MS;
@@ -56,6 +59,58 @@ _JS = """
         }
       }
     }
+
+    // A flight with the governor, as the loop feeds it: frames of `ms` each
+    // for `seconds`, in flight or not (a held view, a pause). When witness
+    // was refused, in seconds since the start, and how often.
+    const flight = (stretches, { kind = "witness", tier = "minimal", auto = true } = {}) => {
+      const v = viewer(kind, tier);
+      const refused = [];
+      v.refuseWitness = function (why) {
+        refused.push({ at: (now - from) / 1000, why });
+        return witnessing.refuseWitness.call(this, why);
+      };
+      const from = now;
+      v._autoTier = auto;
+      // The tier above refused already: what is flown is `tier`.
+      const arm = () => {
+        v._armGovernor();
+        if (v._governor) v._governor.refusedUntil[ORDER[ORDER.indexOf(tier) + 1]] = Infinity;
+      };
+      arm();
+      for (const { ms, seconds = 0, still = false, field = false } of stretches) {
+        if (field) { v.tierMeasured = {}; arm(); continue; }
+        const until = now + seconds * 1000;
+        do {
+          now += ms;
+          if (still) v._governorReset(); else v._governorFrame(ms);
+        } while (now < until);
+      }
+      const holds = Object.getOwnPropertyDescriptor(witnessing, "witnessHoldsRate").get.call(v);
+      return { refused, holds, flown: v.qualityTier };
+    };
+    const SLOW = 1.5 * K.WITNESS_HOLDS_RATE_MS, FINE = 0.8 * K.WITNESS_HOLDS_RATE_MS;
+    const many = (n, ...stretches) => Array.from({ length: n }, () => stretches).flat();
+    out.seconds = K.WITNESS_MISSES_RATE_SECONDS;
+    out.miss = {
+      steady: flight([{ ms: SLOW, seconds: 60 }]),
+      crawling: flight([{ ms: 8 * K.WITNESS_HOLDS_RATE_MS, seconds: 60 }]),
+      nextField: flight([{ ms: SLOW, seconds: 20 }, { field: true }, { ms: SLOW, seconds: 20 }]),
+      // 4 s at a time, with what comes between.
+      stops: flight(many(3, { ms: SLOW, seconds: 4 }, { ms: 300, seconds: 5, still: true })),
+      eased: flight(many(20, { ms: SLOW, seconds: 4 }, { ms: FINE, seconds: 4 })),
+      // Never long enough in flight.
+      once: flight([{ ms: SLOW, seconds: 4 }, { ms: FINE, seconds: 60 }]),
+      held: flight(many(50, { ms: FINE, seconds: 2 }, { ms: 400, seconds: 8, still: true })),
+      glances: flight(many(50, { ms: SLOW, seconds: 1 }, { ms: 30, seconds: 1, still: true })),
+      stall: flight(many(30, { ms: FINE, seconds: 4 }, { ms: 5000 })),
+      // Away for an hour in the middle of a slow window.
+      away: flight([{ ms: SLOW, seconds: 5 }, { ms: 3600e3 }, { ms: SLOW, seconds: 1.5 }]),
+      // Not the governor's to say.
+      glimpse: flight([{ ms: SLOW, seconds: 60 }], { kind: "glimpse" }),
+      above: flight([{ ms: SLOW, seconds: 60 }], { tier: "low" }),
+      byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
+    };
     console.log(JSON.stringify(out));
 """
 
@@ -85,3 +140,39 @@ def test_the_probe_leaves_a_tier_that_misses_the_rate(js, kind, clock, slow):
     assert got["flown"] == below
     assert got["measured"]["tier"] == below and got["measured"]["clock"] == clock
     assert got["measured"]["ms"] == pytest.approx(1 if clock == "queue" else 1000 / 60)
+
+
+def test_witness_that_stays_too_slow_is_refused_once(js):
+    """At the cheapest tier, after so many seconds of flight over the rate
+    (up to one window of it more, 3 s at the most here), and then not again
+    on the field: the answer stays no. The next field starts afresh."""
+    for flown in ("steady", "crawling"):
+        got = js["miss"][flown]
+        assert len(got["refused"]) == 1 and got["holds"] is False, flown
+    assert js["seconds"] <= js["miss"]["steady"]["refused"][0]["at"] <= js["seconds"] + 3
+    assert "ms a frame in flight" in js["miss"]["steady"]["refused"][0]["why"]
+    # 30 frames of a third of a second are a window of 10 s.
+    assert js["miss"]["crawling"]["refused"][0]["at"] <= 11
+    assert len(js["miss"]["nextField"]["refused"]) == 2
+
+
+def test_a_stop_does_not_excuse_a_slow_flight(js):
+    """What is flown over the rate adds up over the stops between, and the
+    stops themselves, whose frames climb the hold ladder and are long on
+    purpose, count for nothing. A window that held the rate wipes it out."""
+    assert len(js["miss"]["stops"]["refused"]) == 1
+    assert js["miss"]["eased"]["refused"] == []
+
+
+@pytest.mark.parametrize("flown", ["once", "held", "glances", "stall", "away"])
+def test_what_is_no_slow_flight_refuses_nothing(js, flown):
+    """One slow passage; held views; moves too short to judge; a frame of
+    5 s now and then; an hour away in the middle of a slow window."""
+    assert js["miss"][flown]["refused"] == []
+
+
+@pytest.mark.parametrize("flown", ["glimpse", "above", "byHand"])
+def test_only_witness_at_the_cheapest_tier_is_refused(js, flown):
+    """glimpse has nothing below it. A tier above the cheapest is not left by
+    this, and a tier picked by hand has no governor."""
+    assert js["miss"][flown]["refused"] == []

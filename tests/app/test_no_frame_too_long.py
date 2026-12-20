@@ -44,7 +44,7 @@ _JS = """
       const v = {
         ...autotier, _autoTier: true, qualityTier: "minimal", tierMeasured: {}, drawn,
         canvas: {}, _confirmed: true, _disposed: false, ui: { notice() {}, allows: () => true },
-        _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
+        _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {}, refuseWitness() {},
         renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: "minimal",
                     setQualityTier(t) { this.qualityTier = t; } },
       };

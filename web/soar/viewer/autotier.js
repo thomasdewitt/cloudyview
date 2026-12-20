@@ -339,6 +339,9 @@ export const autotier = {
       // cooldown for as long as the flight lasts.
       refusedUntil: {},
       refusals: {},
+      // Flight over the rate under witness at the cheapest tier, ms, since
+      // the last window that held it (_witnessMisses).
+      missedMs: 0,
     };
   },
 
@@ -376,6 +379,7 @@ export const autotier = {
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const at = order.indexOf(this.qualityTier);
     const holds = median <= K.AUTO_TIER_CADENCE_HOLD_MS;
+    this._witnessMisses(at === 0 ? median : 0, g.samples.length);
     if (!holds && g.trialFrom) {
       // The climbed-to tier failed its trial: back to the rung that held,
       // and this one is not retried until the cooldown passes — or at all,
@@ -408,6 +412,29 @@ export const autotier = {
       }
     }
     this._governorReset();
+  },
+
+  /**
+   * Count one window of flight, `frames` of `median` ms at the cheapest tier
+   * (0 at any other), toward witness being too slow on this field, and say
+   * so once it has missed the rate for long enough: the one way down from
+   * the cheapest tier is the other renderer. Whole windows only, each by its
+   * median, so one slow frame, a sleep or a tab coming back adds nothing;
+   * and only what the governor hears, so neither does a held view, a pause
+   * or a capture. A stop between two windows is no flight that held the
+   * rate, and what was counted stays.
+   */
+  _witnessMisses(median, frames) {
+    const g = this._governor;
+    if (!this.renderer.witnessActive || median <= K.WITNESS_HOLDS_RATE_MS) {
+      g.missedMs = 0;
+      return;
+    }
+    g.missedMs += median * frames;
+    if (g.missedMs < K.WITNESS_MISSES_RATE_SECONDS * 1000
+        || this.tierMeasured.witnessRefused) return;
+    this.refuseWitness(
+      `${median.toFixed(0)} ms a frame in flight at the cheapest tier`);
   },
 
   _tierLabel(tier) {

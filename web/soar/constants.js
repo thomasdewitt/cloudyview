@@ -1270,6 +1270,16 @@ export const GOVERNOR_MIN_SECONDS = 1.5;
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
 export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
+// How long witness may miss the rate (WITNESS_HOLDS_RATE_MS) at the cheapest
+// tier before the governor says so (viewer/witnessing.js refuseWitness): in a
+// mode that picks the renderer the rest of the field is then glimpse's. The
+// probe judged it at the opening view only, and another view of the same
+// field can cost two to three times that one. Counted in seconds of flight
+// over the rate, whole windows of it with none between them that held it. It
+// is longer than the one window a tier is judged by because it is answered
+// once for the field, and with a change of picture and a wait: four windows
+// at the rate's edge, two at 10 frames a second. Chosen, not measured.
+export const WITNESS_MISSES_RATE_SECONDS = 6.0;
 
 // Ceiling on the timestep the camera, bird and recorder integrate over, so a
 // stall (a tab in the background, a shader compile) does not fling the camera
