@@ -8,6 +8,7 @@ cost; and the held view's ladder reckons its rungs the same way.
 """
 
 import json
+import math
 import shutil
 import subprocess
 
@@ -16,6 +17,12 @@ import pytest
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
+
+# The Radeon 610M in Chrome, DYCOMS, the tiers as they are (Minimal at an
+# eighth with a distance step of 1.8 degrees, Low with 1.2): ms a frame
+# (benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
+STEPPED_MINIMAL = 19
+STEPPED_LOW = 133
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -97,28 +104,36 @@ _JS = """
     const ratios = () => Object.fromEntries(order.slice(1).map(
       (t, i) => [t, K.witnessTierCostAtMost(order[i], t)]));
     const out = { max: K.WITNESS_TRY_MAX_MS, holdMax: K.HOLD_MAX_FRAME_MS, order,
+                  saves: K.WITNESS_LOD_SAVES,
                   shipped: ratios(), shippedLadder: ladder("minimal") };
     const all = (kind, cost) => ({ queue: probe("queue", kind, cost),
                                    cadence: probe("cadence", kind, cost),
                                    governor: governor(kind, cost) });
-    // The Radeon 610M, Chrome, DYCOMS: ms a frame, Medium and High by the work.
+    // The tiers without a distance step, as they were until 2026-12-20, on
+    // the Radeon 610M in Chrome, DYCOMS: ms a frame, Medium and High by the
+    // work.
+    const shippedLod = Object.fromEntries(order.map(
+      (t) => [t, K.QUALITY_PRESETS[t].witness.lodDegrees]));
+    setLod({ minimal: 0, low: 0 });
+    out.plainLadder = ladder("minimal");
     const radeon = { minimal: 343, low: 1351, medium: 3970, high: 11000 };
     const fast = { minimal: 1, low: 2, medium: 3, high: 6 };
     out.radeon = all("witness", radeon);
-    out.fast = all("witness", fast);
     out.queued = Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map(
       (ahead) => [ahead, { radeon: queued(ahead, radeon), fast: queued(ahead, fast) }]));
-    // Minimal alone with the distance step: 35 ms, on the beat, below a Low
-    // that is still 1351.
-    setLod({ minimal: 1.2 });
-    const stepped = { ...radeon, minimal: 35 };
+    // Minimal alone with its distance step: STEPPED_MINIMAL ms, on the beat,
+    // below a Low that is still 1351.
+    setLod({ minimal: shippedLod.minimal });
+    const stepped = { ...radeon, minimal: STEPPED_MINIMAL };
     out.lonely = all("witness", stepped);
     out.lonelyLadder = ladder("minimal");
     // The same card and tiers under glimpse: no limit, as before.
     out.glimpse = probe("cadence", "glimpse", { ...stepped, low: 100 });
-    // Low with it too: 83 ms, tried, and stepped back from.
-    setLod({ low: 1.2 });
-    out.both = all("witness", { ...stepped, low: 83 });
+    // Low with its own too, the tiers as they are: STEPPED_LOW ms, tried,
+    // and stepped back from.
+    setLod(shippedLod);
+    out.both = all("witness", { ...stepped, low: STEPPED_LOW });
+    out.fast = all("witness", fast);
     setLod({ minimal: 0.45 });
     try { ratios(); } catch (err) { out.unmeasured = err.message; }
     console.log(JSON.stringify(out));
@@ -130,7 +145,10 @@ CLIMBS = ["queue", "cadence", "governor"]
 @pytest.fixture(scope="module")
 def js():
     run = subprocess.run(
-        ["node", "--input-type=module", "-e", _JS.replace("SOAR", SOAR.as_uri())],
+        ["node", "--input-type=module", "-e",
+         _JS.replace("SOAR", SOAR.as_uri())
+            .replace("STEPPED_MINIMAL", str(STEPPED_MINIMAL))
+            .replace("STEPPED_LOW", str(STEPPED_LOW))],
         capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
@@ -143,7 +161,8 @@ def test_a_weak_card_stays_at_the_bottom(js, climb):
 
 @pytest.mark.parametrize("climb", CLIMBS)
 def test_a_tier_on_the_beat_does_not_lead_to_one_near_the_limit(js, climb):
-    """Minimal holds 30 frames a second, and the Low above it is 1.35 s."""
+    """Minimal with its distance step holds the screen's rate, and a Low
+    above it without one is 1.35 s."""
     assert js["lonely"][climb]["drawn"] == ["minimal"]
     assert js["lonely"][climb]["settled"] == "minimal"
 
@@ -173,9 +192,12 @@ def test_glimpse_climbs_as_before(js):
     assert js["glimpse"] == {"drawn": ["minimal", "low"], "settled": "minimal", "ended": True}
 
 
-def test_the_tiers_as_they_are_never_stop_a_card_that_holds_60(js):
+def test_no_step_of_the_tiers_as_they_are_is_too_dear_for_every_card(js):
     """The cadence clock reads no less than the screen's interval: a step
-    between two tiers dearer than this would keep every card below it."""
+    between two tiers, or between two rungs of a held view, dearer than its
+    limit at that interval would be refused on every card. This says no
+    more than that: a card is held to its own measured frame, and a rung is
+    reckoned from the frame on the rung below it."""
     for tier, ratio in js["shipped"].items():
         assert 1000 / 60 * ratio <= js["max"], tier
     for ratio in js["shippedLadder"]:
@@ -183,10 +205,18 @@ def test_the_tiers_as_they_are_never_stop_a_card_that_holds_60(js):
 
 
 def test_a_held_view_counts_the_distance_step(js):
-    """Held, Minimal samples as High does: without the distance step."""
-    plain, stepped = js["shippedLadder"][-1], js["lonelyLadder"][-1]
-    assert stepped == pytest.approx(16.3 * plain)
-    assert 35 * stepped > js["holdMax"]
+    """Held, Minimal ends sampled as High is, without the distance step it
+    flew with, and the ladder counts what that step saved: its rungs
+    together are that many times the ladder of a Minimal that flew without
+    one. On the Radeon the last rung is past the cap from the rung below
+    it, at the most that rung can cost, so the held view settles there,
+    with the distance step."""
+    plain, stepped = js["plainLadder"], js["shippedLadder"]
+    assert len(plain) == 2 and len(stepped) == 3      # each begins at the flight
+    assert stepped == js["lonelyLadder"]
+    assert math.prod(stepped) == pytest.approx(js["saves"]["1.8"] * math.prod(plain))
+    assert STEPPED_MINIMAL * stepped[1] <= js["holdMax"]
+    assert STEPPED_MINIMAL * stepped[1] * stepped[2] > js["holdMax"]
 
 
 def test_an_angle_nobody_has_timed_is_refused(js):

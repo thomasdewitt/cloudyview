@@ -841,8 +841,16 @@ export class Renderer {
       // hold slider down to (or below) the flight scale must collapse the
       // ladder, and it would not if an intermediate rung were still allowed
       // to climb past the destination.
+      // Under witness a stone at the hold scale itself is on the way too
+      // where it keeps a distance step (lodDegrees) that the top rung
+      // drops: the top rung's march may then cost many times the stone's
+      // at the same scale, and a card that cannot afford it settles on the
+      // stone, sharper than it flew.
       ...K.QUALITY_PRESETS[this.qualityTier].holdRungs.filter(
-        (step) => step.scale < this._holdRenderScale),
+        (step) => step.scale < this._holdRenderScale
+          || (this.witnessActive && step.scale === this._holdRenderScale
+              && K.QUALITY_PRESETS[step.sampling]?.witness.lodDegrees
+                 > K.QUALITY_PRESETS.high.witness.lodDegrees)),
       // The top rung is the hold scale, sampled like High: whatever tier flew
       // you here, a settled picture is stepped and lit the same. A hold scale
       // at or below the flight scale simply drops it, which collapses the
@@ -852,8 +860,12 @@ export class Renderer {
     ];
     for (const step of steps) {
       const below = rungs[rungs.length - 1];
-      if (!(step.scale > below.scale)) continue;
       const sampling = K.QUALITY_PRESETS[step.sampling];
+      // A rung is sharper than the one below it, or under witness as sharp
+      // with a shorter distance step.
+      const finer = this.witnessActive && step.scale === below.scale
+        && sampling?.witness.lodDegrees < below.witness.lodDegrees;
+      if (!(step.scale > below.scale || finer)) continue;
       if (!sampling) {
         throw new Error(
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
@@ -2252,9 +2264,14 @@ export class Renderer {
     this.lightStepFactor = parked.lightStepFactor;
     // witness's march for the capture (a still's K.WITNESS_STILL) in place
     // of the tier's; endOffline's setQualityTier puts the tier's back.
+    // With none given (a video), the tier's without its distance step
+    // (lodDegrees): that is for a flight to hold its rate, and a saved
+    // picture is marched at the same step at every distance.
     if (witness) {
       this.witness.setSettings(witness);
       this._watchWitnessGrid();
+    } else if (this.witnessActive) {
+      this.witness.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0 });
     }
     // Most tiers read the sun-tau cache, and a capture must not race a
     // half-done bake: the frames before completion would light differently

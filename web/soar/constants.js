@@ -615,9 +615,18 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // is nearer the march all the way than 16 voxels before the half grid, and
 // cheaper), the angle a step far from the camera is at least as long as
 // (lodDegrees: a step at distance t is no shorter than t times its tangent,
-// glimpse's law with witness's own number; 0, the same step at every
-// distance, in every tier until benchmarking/2026-12-18-witness-perf has
-// measured edges), the share of its leg's light under which a ray in cloud
+// glimpse's law at glimpse's angles for the tier: 1.8 degrees in Minimal and
+// 1.2 in Low, which with Minimal's eighth of the window is what lets a weak
+// card fly them, and 0, the same step at every distance, from Medium up.
+// Such a step reads the cloud at two points (lightmarch.wgsl
+// LM_LONG_READS), and where cloud is does not move with it, but far cloud
+// is a little fainter in the mean and noisier: on congestus over five views
+// the cover falls by at most 0.003 of the picture at 1.8 degrees and 0.0012
+// at 1.2, the mean opacity by at most 0.015 and 0.009, and a far thin
+// cloud's summed depth by up to 1.4 % and 0.7 %
+// (benchmarking/2026-12-18-witness-perf/results.md, "The tier block"). A
+// still and a video are marched without it, and a held view drops it on
+// its last rung), the share of its leg's light under which a ray in cloud
 // is closed (closeAt; lightmarch.wgsl lm_ray: the rest of the ray is taken
 // as going on through cloud like the point it stopped at, so a larger share
 // is fewer steps and a coarser brightness deep in cloud; where cloud is
@@ -669,7 +678,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, grid: "half" },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -686,7 +695,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.2, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
@@ -881,6 +890,11 @@ export const RENDER_SCALE_SLIDER_STEP = 0.025;
 // a native still is far smaller than the difference between a settled picture
 // and one that never arrives.
 //
+// Under witness the stone at the hold scale itself is kept where it flies
+// with a distance step (Minimal and Low), and the top rung then only drops
+// that step: a card that cannot afford the top rung settles on the stone, so
+// at Minimal and Low a held picture may keep the distance step.
+//
 // Intermediate rungs keep the flight tier's sampling because they are meant to
 // be cheap stepping stones: their job is to put something settled on screen
 // while the expensive rung is still being paid for, not to be the answer.
@@ -1059,10 +1073,11 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
-// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low
-// (the same record, its table under 7ef1d3f). An angle a tier is to have
-// needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 5.2, 0.6: 8.1, 1.2: 16.3, 1.8: 21.5 };
+// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low,
+// a long step reading the cloud at two points (the same record, "The tier
+// block"); 0.3 degrees is from when it read one, not timed since, and so
+// still a most. An angle a tier is to have needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 5.2, 0.6: 6.1, 1.2: 10.2, 1.8: 13.5 };
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
