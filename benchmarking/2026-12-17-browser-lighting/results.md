@@ -1005,9 +1005,24 @@ on this field never refused for good, only for the minute: High 61 % of that
 flight, at the same 2 % under 24; and 300 s under the cloud goes from 4 to
 5 %, one try of 2 s a minute.
 
-The factor is 1 in the code since this was measured
-(`WITNESS_STEP_DOWN_MISS`); the trial's early end stays at 2. The tier that
-has held is still refused by two failed trials in that commit.
+Both are in the code since this was measured: the factor is 1
+(`WITNESS_STEP_DOWN_MISS`, the trial's early end still 2), and a tier of
+witness's that has held for a window on this field is not refused for good.
+Its wait doubles with each trial it fails, 1, 2, 4 and at most 8 minutes, and
+a window it holds puts the wait back to one (`_governorWait`). The doubling is
+for what the visitor sees: every trial writes two lines on the screen
+("testing High.", "set to Medium") besides its 2 s of slow flight. 20 s at the
+opening and then under the cloud, from High; moves of the tier, and time
+under 24 frames a second, at 1560 x 888 and 1920 x 1080:
+
+| under the cloud for | refused for good | a minute each time | doubling |
+|---|---|---|---|
+| 300 s | 5, 3 to 4 % | 9, 4 to 5 % | 7, 4 % |
+| 900 s | 5, 1 % | 29, 3 to 4 % | 9, 1 to 2 % |
+
+Back at the opening after 300 s under the cloud, High is flown again within
+200 s with the doubling (40 s with a minute each time), and after 900 s in
+about 80 s (40 to 60), by where the wait stood; refused for good it never is.
 
 **Where the automatic tier lands**, flying at the opening, the 5080's times a
 number, Chrome's queue clock, after 10 min:

@@ -338,9 +338,13 @@ export const autotier = {
       // Two strikes refuses the rung for the rest of this field: a rung that
       // failed twice, a minute apart, is not going to be saved by a third
       // look, and re-trying it forever means a sluggish stretch every
-      // cooldown for as long as the flight lasts.
+      // cooldown for as long as the flight lasts. Under witness that is for a
+      // rung that has never held here (`held`, _governorWait).
       refusedUntil: {},
       refusals: {},
+      // tier -> true where it has held the rate for a window here, under
+      // witness: such a tier is not refused for the field (_governorWait).
+      held: {},
       // Flight that missed the rate by too much under witness, ms, since the
       // last window that did not (_witnessMisses).
       missedMs: 0,
@@ -389,19 +393,20 @@ export const autotier = {
     const holds = median <= K.AUTO_TIER_CADENCE_HOLD_MS;
     if (!holds && g.trialFrom) {
       // The climbed-to tier failed its trial: back to the rung that held,
-      // and this one is not retried until the cooldown passes — or at all,
-      // after a second strike.
+      // and this one is not retried for a while, or at all (_governorWait).
       const refused = this.qualityTier;
       g.refusals[refused] = (g.refusals[refused] ?? 0) + 1;
-      g.refusedUntil[refused] = g.refusals[refused] >= 2
-        ? Infinity
-        : performance.now() + K.GOVERNOR_RETRY_COOLDOWN_MS;
+      g.refusedUntil[refused] = performance.now() + this._governorWait(refused);
       this._governorSetTier(g.trialFrom, refused, median, "stepped back",
                             this._settledOn(g.trialFrom));
       g.trialFrom = null;
     } else if (holds) {
       const wasTrial = g.trialFrom !== null;
       g.trialFrom = null;   // this tier is proven now, trial or not
+      if (this.renderer.witnessActive) {
+        g.held[this.qualityTier] = true;
+        g.refusals[this.qualityTier] = 0;
+      }
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
       if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
           && this._mayTry(next, this.qualityTier, median)) {
@@ -422,6 +427,24 @@ export const autotier = {
   },
 
   /**
+   * How long a tier that has just failed a trial is left alone, ms, by the
+   * trials it has failed (g.refusals): the cooldown, and after the second
+   * for the rest of the field. Under witness a tier that has held the rate
+   * here is left for longer each time instead, and never for good: a heavy
+   * view refutes it there, and it is wanted back where the view is light.
+   * The wait doubles, to WITNESS_RETRY_MAX_MS, because each trial is slow
+   * flight and two lines on the screen; a window it holds starts it over.
+   */
+  _governorWait(tier) {
+    const g = this._governor;
+    const failed = g.refusals[tier];
+    if (g.held[tier]) {
+      return Math.min(K.GOVERNOR_RETRY_COOLDOWN_MS * 2 ** (failed - 1), K.WITNESS_RETRY_MAX_MS);
+    }
+    return failed >= 2 ? Infinity : K.GOVERNOR_RETRY_COOLDOWN_MS;
+  },
+
+  /**
    * Under witness, leave a tier that has missed the rate for
    * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
    * not tried again before the cooldown has passed; and at the cheapest
@@ -431,7 +454,7 @@ export const autotier = {
    * tier was left.
    *
    * A step down is no strike: a tier that holds most of a flight is not lost
-   * to the field by two dips. Two failed trials are what refuses one.
+   * to the field by two dips. What failed trials cost it is _governorWait's.
    *
    * Asked at each frame of a window, with the window's median so far and
    * whether the window is full. A frame counts for what it took and at most

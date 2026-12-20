@@ -140,7 +140,21 @@ _JS = """
       passing: flight([{ ms: HEAVY, seconds: 5 }, { ms: LIGHT, seconds: 60 }], low),
       // Over the rate by less than a trial is ended early for.
       byLittle: flight([{ ms: { minimal: 17, low: 1.05 * RATE }, seconds: 20 }], low),
+      // Low held first, then refuted for as long as it is asked.
+      heldThenLasting: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 900 },
+                               { ms: LIGHT, seconds: 600 }], low),
+      heldThenHours: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 3600 }], low),
+      // Back for a while between two such views.
+      heldAgain: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 300 },
+                         { ms: LIGHT, seconds: 300 }, { ms: HEAVY, seconds: 200 }], low),
     };
+    // What a tier that has held is marked by, which lifts its refusal.
+    out.held = Object.fromEntries(["glimpse", "witness"].map((kind) => {
+      const v = viewer(kind, "low");
+      v._armGovernor();
+      for (let i = 0; i < 400; i++) { now += 30; v._governorFrame(30); }
+      return [kind, Object.keys(v._governor.held)];
+    }));
 
     // The same at Low through the page's own frame loop, which is what keeps
     // from the governor all that is no flight. What the loop needs besides is
@@ -307,9 +321,45 @@ def test_a_tier_is_left_at_the_limit_a_trial_must_hold(js):
     assert tier == "minimal" and left <= js["seconds"] + 3
 
 
+def waits(got, low="low"):
+    """Seconds from each time `low` was left to the next time it was tried."""
+    moves = got["tiers"][1:]
+    return [back - left for (left, down), (back, up) in zip(moves[::2], moves[1::2])
+            if up == low]
+
+
+def test_a_tier_that_held_waits_in_a_heavy_view_and_comes_back(js):
+    """After 20 s of holding the rate, 15 min of a view that Low is far from
+    the rate in: it is tried again after the cooldown, and then after 1, 2, 4
+    and 8 of them, each failed trial doubling the wait. The last finds the
+    view light again, and Low stays."""
+    got, wait = js["down"]["heldThenLasting"], js["cooldown"]
+    assert got["flown"] == "low" and not got["never"] and got["refused"] == []
+    assert waits(got) == pytest.approx([wait, wait, 2 * wait, 4 * wait, 8 * wait], abs=3)
+
+
+def test_the_wait_grows_to_eight_cooldowns_and_no_more(js):
+    got = waits(js["down"]["heldThenHours"])
+    assert len(got) >= 8
+    assert got[4:] == pytest.approx([8 * js["cooldown"]] * len(got[4:]), abs=3)
+
+
+def test_a_trial_that_holds_starts_the_waits_over(js):
+    """The second heavy view is met with the first wait, not with the one the
+    first view had come to."""
+    got = js["down"]["heldAgain"]
+    assert waits(got)[:4] == pytest.approx([js["cooldown"] * n for n in (1, 1, 2, 4)], abs=3)
+    assert waits(got)[4:6] == pytest.approx([js["cooldown"]] * 2, abs=3)
+
+
+def test_only_witness_marks_a_tier_as_held(js):
+    """glimpse never steps down, and refuses a tier by two failed trials."""
+    assert js["held"]["glimpse"] == [] and "low" in js["held"]["witness"]
+
+
 def test_a_heavy_view_that_lasts_ends_by_the_trials(js):
-    """Stepped down from once, then two trials that fail, and the tier is
-    refused for the field."""
+    """Where the tier has never held the rate on this field: stepped down
+    from once, then two trials that fail, and it is refused for the field."""
     got = js["down"]["lasting"]
     assert [tier for _, tier in got["tiers"]] == ["low"] + ["minimal", "low"] * 2 + ["minimal"]
     assert got["never"] and got["tiers"][-1][0] < 3 * js["cooldown"]

@@ -1290,8 +1290,9 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // At 1.25 times the limit nothing changes at 1560 x 888, where the heavy
 // views are 46 to 48 ms, and at 2 times nothing does on that card at all.
 //
-// A step down does not refuse a tier for good; a heavy view that lasts does,
-// by two failed trials.
+// A step down does not refuse a tier for good, and under witness neither do
+// failed trials where it has held the rate here before: in a heavy view that
+// lasts it waits longer after each (viewer/autotier.js _governorWait).
 //
 // The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a
@@ -1327,6 +1328,14 @@ export const WITNESS_STEP_DOWN_MISS = 1.0;
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
 export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
+// The longest wait for a tier of witness's that has held the rate on this
+// field, which each trial it fails doubles from the cooldown and a window it
+// holds puts back (viewer/autotier.js _governorWait): 1, 2, 4, 8 minutes.
+// Every trial is about 2 s of slow flight and two lines on the screen. Over
+// 15 min under congestus's cloud that is 4 of them where a minute each time
+// is 14; back at the opening view after 5 min of it, High is flown again
+// within 4 min, where two failed trials used to refuse it for the field.
+export const WITNESS_RETRY_MAX_MS = 8 * GOVERNOR_RETRY_COOLDOWN_MS;
 // How long witness may miss the rate in flight before its tier is left
 // (viewer/autotier.js _witnessMisses). The probe judged it at the opening view
 // only, and another view of the same field can cost several times that one.
