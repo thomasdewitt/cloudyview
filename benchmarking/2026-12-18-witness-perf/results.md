@@ -1174,3 +1174,67 @@ The Python march is one job a frame, so on the Radeon it loses the card on
 views that take over 2 s (`tier_error.py`'s fine reference at Medium's
 scale on congestus, view s4): references at that scale are taken on the
 5080.
+
+## Medium takes a small distance step (2026-12-20)
+
+With Minimal and Low at 1.8 and 1.2 degrees and Medium at none, the step
+from Low to Medium carried the whole cost of dropping the angle. Whole
+frames in Chrome, opening view, 1920 x 1080 (`band_flight.mjs`, ms):
+
+| Radeon 610M | Minimal | Low | Medium, no angle | Medium, 0.3 | High |
+|---|---|---|---|---|---|
+| DYCOMS | 19 | 134 | 3791 | 1008 | 8702 |
+| stratified | 28 | 182 | 2659 | 1058 | 7117 |
+| congestus | 30 | 124 | 711 | 615 | 1492 |
+| Utah | 54 | 322 | 3179 | 1606 | 7253 |
+
+Low to Medium was 28.2 / 14.6 / 5.7 / 9.9 and is 7.0 / 5.8 / 5.0 / 5.0;
+Medium to High was about 2.3 and is 8.6 / 6.7 / 2.4 / 4.5. No device lost,
+no ring timeout in these runs.
+
+| RTX 5080 | Minimal | Low | Medium, 0.3 | High |
+|---|---|---|---|---|
+| DYCOMS | 2.4 | 2.4 | 9.7 | 66.6 |
+| stratified | 2.4 | 3.4 | 14.3 | 82.3 |
+| congestus | 2.3 | 2.3 | 7.6 | 18.1 |
+| Utah | 2.8 | 4.5 | 14.3 | 53.8 |
+
+Low to Medium 4.0 / 4.2 / 3.3 / 3.2, Medium to High 6.9 / 5.8 / 2.4 / 3.8.
+
+The cliff is the field's and can only be shared out. What an angle saves,
+samples at Low's scale on the Radeon in Chrome over three views (time with
+no angle over time with it):
+
+| | 0.1 | 0.2 | 0.3 | 0.6 | 1.2 |
+|---|---|---|---|---|---|
+| DYCOMS | 1.8-2.0 | 2.5-3.0 | 3.1-3.9 | 4.7-6.5 | 7.2-11.1 |
+| stratified | 1.3-1.8 | 1.5-2.3 | 1.7-2.8 | 2.1-4.0 | 2.7-5.8 |
+| Utah | 1.1-1.3 | 1.1-1.6 | 1.2-1.9 | 1.4-2.6 | 1.7-3.4 |
+| congestus | 1.0-1.1 | 1.1-1.3 | 1.2-1.5 | 1.6-1.8 | 2.0-2.5 |
+
+`WITNESS_LOD_SAVES` takes the largest: 3.9, 6.5, 11.1 (6.1 and 10.2 in the
+earlier sitting).
+
+What it costs at Medium, congestus, 16 seeds, against step 0.5 with no
+angle, on the 5080 (`tier_error.py`; cover is the share of the picture in
+cloud):
+
+| view | cover, fine | no angle | 0.2 | 0.3 | opacity fine / 0.3 | summed depth, 0.3 |
+|---|---|---|---|---|---|---|
+| opening | 0.50711 | +0.00000 | +0.00000 | -0.00006 | 0.4367 / 0.4367 | 1.0000 |
+| under | 0.42951 | +0.00001 | -0.00009 | -0.00014 | 0.4103 / 0.4098 | 0.9997 |
+| down30 | 0.06767 | +0.00001 | -0.00007 | -0.00011 | 0.0642 / 0.0637 | 0.9988 |
+| s2 | 0.56723 | +0.00000 | -0.00003 | -0.00004 | 0.4757 / 0.4754 | 1.0000 |
+| s4 | 0.60539 | +0.00002 | -0.00010 | -0.00010 | 0.5367 / 0.5358 | 0.9999 |
+
+Decided by Marigold: Medium at 0.3, Low as it is, High and Max at none. A
+held view at Medium now climbs flight, the hold scale with the angle, then
+the angle dropped (2.78 and 3.9 times).
+
+`WITNESS_COST_RATIO_TO_NEXT` is now 7.0 / 4.2 / 6.9: the Radeon's largest
+for Minimal to Low, the 5080's largest for the other two; the reasons are
+beside it in constants.js.
+
+Checks: tests/app and tests/lint 606 passed, 1 skipped. No shader changed.
+Not checked: tests/ui; views other than the opening for whole frames;
+Medium's fade on a field other than congestus; the look, by eye.

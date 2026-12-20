@@ -30,7 +30,7 @@ TIERS = ["minimal", "low", "medium", "high", "max"]
 DECIDED = {
     "max": (1.0, 4, 0.5, 0.5, 0, "fit"),
     "high": (1.0, 1, 1.0, 4.0, 0, "fit"),
-    "medium": (0.6, 1, 1.0, 4.0, 0, "fit"),
+    "medium": (0.6, 1, 1.0, 4.0, 0.3, "fit"),
     "low": (0.35, 1, 1.0, 4.0, 1.2, "half"),
     "minimal": (0.125, 1, 1.5, 6.0, 1.8, "small"),
 }
@@ -81,16 +81,18 @@ _JS = textwrap.dedent("""
         (hold) => ({ hold, flight: K.QUALITY_PRESETS[t].witness.renderScale,
                      ladder: underWitness(t, hold).ladder }))])),
       climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
-      glimpseClimb: escalateQualityTier("minimal", 6.5),
+      glimpseClimb: escalateQualityTier("minimal", 6.0),
     }));
 """)
 
 
 @pytest.fixture(scope="module")
 def js():
-    # DYCOMS's opening view, the app's whole frame at 1920 x 1080 on an
-    # RTX 5080 (tier_frames.mjs, 2026-12-17): Minimal 6.5 ms, Low 15.1.
-    climbs = [["minimal", 6.5], ["low", 15.1], ["minimal", 7.6], ["high", 1.0]]
+    # DYCOMS's opening view, the whole frame at 1920 x 1080 (band_flight.mjs,
+    # 2026-12-20): Minimal, Low and Medium on an RTX 5080, Minimal on an
+    # integrated Radeon; then a frame glimpse's table climbs from, and High.
+    climbs = [["minimal", 2.4], ["low", 2.4], ["medium", 9.7], ["minimal", 19.0],
+              ["minimal", 6.0], ["high", 1.0]]
     src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
                  "renderer": (SOAR / "renderer.js").as_posix(),
                  "uniforms": (SOAR / "uniforms.js").as_posix(),
@@ -169,17 +171,17 @@ def test_a_held_view_keeps_the_tiers_grid(js):
 
 
 def test_a_held_view_drops_the_distance_step_last(js):
-    """Minimal and Low fly with a distance step, and the top rung, sampled
-    like High, has none. The ladder first sharpens to the hold scale with
+    """Minimal, Low and Medium fly with a distance step, and the top rung,
+    sampled like High, has none. The ladder first sharpens to the hold scale with
     the tier's own sampling and then drops the step at that scale, so a card
     that cannot afford the last rung settles on a picture sharper than it
-    flew, which keeps the distance step. The tiers that fly without one go
-    straight to the top."""
+    flew, which keeps the distance step. High, which flies without one, has
+    nothing to climb."""
     shape = {tier: [(r["scale"], r["witness"]["lodDegrees"])
                     for r in js["built"][tier]["ladder"]] for tier in TIERS}
     assert shape["minimal"] == [(0.125, 1.8), (0.25, 1.8), (0.25, 0)]
     assert shape["low"] == [(0.35, 1.2), (0.5, 1.2), (0.5, 0)]
-    assert shape["medium"] == [(0.6, 0), (1.0, 0)]
+    assert shape["medium"] == [(0.6, 0.3), (1.0, 0.3), (1.0, 0)]
     assert shape["high"] == [(1.0, 0)]
 
 
@@ -189,14 +191,16 @@ def test_the_still_is_max_with_its_near_march_to_choose(js):
 
 
 def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
-    """Each ratio the largest measured from one tier to the next in nine
-    views, rounded up; the gate climbs from DYCOMS's opening at Minimal
-    (6.5 ms) and stops at Low (15.1 ms, Medium predicted at 42). By
-    glimpse's ratios the same 6.5 ms would not climb (4.0 x 6.5 = 26 ms,
-    over the 25 ms gate): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 3.7, "low": 2.8, "medium": 2.5}
-    assert js["climbs"] == ["low", None, None, None]
-    assert js["glimpseClimb"] is None
+    """The table as constants.js says it was got. On DYCOMS's opening on an
+    RTX 5080 the gate climbs from Minimal (2.4 ms) and from Low (2.4 ms;
+    Medium predicted at 10.1, measured 9.7) and stops at Medium (High
+    predicted at 67, measured 66.6); from the integrated Radeon's Minimal
+    (19 ms) it does not climb. By glimpse's ratios 6 ms at Minimal would
+    climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
+    does not (42): the renderer drawing picks the table."""
+    assert js["ratios"] == {"minimal": 7.0, "low": 4.2, "medium": 6.9}
+    assert js["climbs"] == ["low", "medium", None, None, None, None]
+    assert js["glimpseClimb"] == "low"
 
 
 _FILL_JS = textwrap.dedent("""
