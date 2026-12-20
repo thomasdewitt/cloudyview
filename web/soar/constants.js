@@ -1030,8 +1030,8 @@ export const AUTO_TIER_TARGET_MS = 1000.0 / 30.0;
 //     raised to the measured 6-8, which would hold machines a tier lower
 //     than they fly today. What it means for the ordering rule above: a
 //     climb can land on a tier up to about twice its predicted cost, which
-//     is a sluggish settle the governor then corrects, and not a frozen
-//     machine.
+//     the probe then steps back from where it misses the rate, and not a
+//     frozen machine.
 export const AUTO_TIER_COST_RATIO_TO_NEXT = {
   minimal: 4.0,
   low: 4.6,

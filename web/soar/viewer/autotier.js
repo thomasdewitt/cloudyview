@@ -73,8 +73,8 @@ export const autotier = {
       // drain-submit-drain GPU clock; "cadence" is rAF wall time.
       clock: null,
       overheadMs: 0,
-      // The tier climbed FROM into the current one, so the cadence clock can
-      // step back a rung when the tier it climbed to breaks the beat.
+      // The tier climbed FROM into the current one, so the probe can step
+      // back a rung when the tier it climbed to misses the rate.
       climbedFrom: null,
       // Median measured at each tier that finished sampling, so settling on
       // a stepped-back tier reports that tier's own number.
@@ -192,37 +192,31 @@ export const autotier = {
       this.renderer.setQualityTier(next, null, { holdGrid: true });
     };
 
-    if (probe.clock === "cadence") {
-      // The cadence clock cannot predict the next tier (it saturates at the
-      // vsync interval), only falsify the current one: frames arriving on
-      // the beat mean this tier is affordable, frames off it mean it is not.
-      // So: climb while the beat holds, and when the tier climbed TO breaks
-      // it, step back to the one that held. See AUTO_TIER_CADENCE_HOLD_MS.
-      const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
-      const at = order.indexOf(probe.tier);
-      const holds = measured <= K.AUTO_TIER_CADENCE_HOLD_MS;
-      if (holds && at < order.length - 1
-          && this._mayTry(order[at + 1], probe.tier, measured)) {
-        climb(order[at + 1]);
-        return;
-      }
-      let tier = probe.tier;
-      if (!holds && probe.climbedFrom) {
-        tier = probe.climbedFrom;
-        this.renderer.setQualityTier(tier, null, { holdGrid: true });
-      }
-      this._probe = null;
-      this._settleAutoTier(tier, probe.medians[tier] ?? measured, "cadence");
-      return;
-    }
-
-    const next = escalateQualityTier(probe.tier, measured, this._costRatios());
+    // The queue clock predicts the next tier. The cadence clock cannot (it
+    // saturates at the vsync interval), only falsify the current one: frames
+    // arriving on the beat mean this tier is affordable, frames off it mean
+    // it is not, so there the probe climbs while the beat holds. See
+    // AUTO_TIER_CADENCE_HOLD_MS.
+    const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
+    const holds = measured <= K.AUTO_TIER_CADENCE_HOLD_MS;
+    const next = probe.clock !== "cadence"
+      ? escalateQualityTier(probe.tier, measured, this._costRatios())
+      : holds ? order[order.indexOf(probe.tier) + 1] ?? null : null;
     if (next && this._mayTry(next, probe.tier, measured)) {
       climb(next);
       return;
     }
+    // On either clock a tier climbed TO that misses the rate is left for the
+    // one below, which held it. A prediction can be that wrong: its ratios
+    // are of the machines and fields that were measured. And nothing later
+    // would put it right: the governor only steps back from its own climbs.
+    let tier = probe.tier;
+    if (!holds && probe.climbedFrom) {
+      tier = probe.climbedFrom;
+      this.renderer.setQualityTier(tier, null, { holdGrid: true });
+    }
     this._probe = null;
-    this._settleAutoTier(probe.tier, measured, "queue");
+    this._settleAutoTier(tier, probe.medians[tier], probe.clock);
   },
 
   /**
