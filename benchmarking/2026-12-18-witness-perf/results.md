@@ -812,6 +812,134 @@ asks only whether a fill is under way).
   were in the middle, and the last 25 were written.
 - The even term after the fill is one job: 0.12 to 0.16 s here.
 
+## The step by angle in Chrome on the Radeon, four fields (2026-12-19)
+
+`chrome_sample.mjs --sweep`, screen pass, 1920 x 1080 window, each tier's own
+march with only `lodDegrees` changed, 10 M-photon lights. Milliseconds a
+sample, views opening / under / down30 (congestus also the side views s2 and
+s4). Run to run this card moves 8 to 15 %. No job was ended by the driver.
+
+| field, tier | 0 | 0.3 | 0.6 | 1.2 | 1.8 degrees |
+|---|---|---|---|---|---|
+| DYCOMS, Minimal 384 x 216 | 347/346/255 | 102/130/90 | 59/69/60 | 34/38/36 | 25/29/28 |
+| DYCOMS, Low 672 x 378 | 1354-1475/1339-1373/1061-1077 | 276/316/318 | 167/175/187 | 94/103/107 | 73/77/81 |
+| stratified, Minimal | 316/398/246 | 126/159/157 | 90/114/129 | 66/86/102 | 57/76/91 |
+| stratified, Low | | 345/445/504 | 245/324/392 | 178/242/304 | 156/214/271 |
+| congestus, Minimal (grid /4) | 122/320/232/270/336 | 98/198/172/188/200 | 74/153/148/147/138 | 55/111/125/110/95 | 47/91/110/93/79 |
+| congestus, Low (grid /2) | | 180/741/881/829/688 | 136/681/725/636/504 | 107/499/584/480/384 | 93/433/506/347/333 |
+| Utah, Minimal (grid /4) | | 216/297/343 | 163/252/296 | 128/183/247 | 112/158/212 |
+| Utah, Low (grid /2) | | 528/647/768 | 394/486/622 | 311/379/486 | 273/330/421 |
+
+The largest saving over angle 0 is DYCOMS's at Low: 5.4, 8.8, 15.6 and 20.1
+times at the four angles. On the three bricked fields it is 2 to 4 times at
+1.8 degrees. `closeAt` 0.01 in place of 3e-3 with the step on is within 5 %
+of these everywhere, so the closing share stays 3e-3 in every tier.
+
+### What a ray's steps are at Minimal and 1.8 degrees
+
+`tier_profile.py --variant count_cam` and `count_on`, mean steps a ray,
+camera's leg plus the ray on from the sea, three views:
+
+| field | in cloud | clear, in a cell with cloud | hops | air |
+|---|---|---|---|---|
+| DYCOMS | 6.4 to 10.7 | 0.7 to 1.0 | 2.6 to 3.5 | 18 to 20 |
+| stratified (bricked) | 2.0 to 4.3 | 1.2 to 2.1 | 13 to 14 | 81 to 84 |
+| congestus (bricked) | 1.8 to 3.9 | 1.3 to 1.9 | 21 to 27 | 34 to 45 |
+
+On the bricked fields what is left is the air between clouds, not the cloud.
+`air_dtau` 0.2 in place of 0.05 takes 15 % of stratified's air steps (81 to
+69) and none of congestus's in the opening view, for 0.04 to 0.08 levels rms
+of the picture; 0.4 takes no more. `air_dz` 1000 m in place of 250 costs
+0.07 to 0.38 levels rms (not timed). So the air's steps are bound mostly by
+where the hops end and by `air_dz`, not by the optical depth. Not done:
+which, and whether a stretch of several hops can be one air segment.
+
+The count variants on Utah lost the device twice (02:08, a compute march in
+one submit over 2 s). That is the profiling tool: the page's compute march
+(`lightmarch.js` `render`) is called by the parity tools only, and a still
+in the app is the screen pass in bands.
+
+## A long step's far cloud is fainter in the mean, and its depth lower
+
+Two measures fell with the angle: `depth_sum`, by 0.03 to 0.4 %, and the
+mean opacity (the mean over frames of 1 - exp(-depth)), by up to 0.035 at
+1.8 degrees on congestus. They are one thing.
+
+A ray's depth is counted to where the ray is closed, and what a frame shows
+through a step is exp of minus the step's depth. With one read of the cloud
+for a step hundreds of metres long, a frame's far cloud is all there or all
+gone. The mean over frames of the depth is right, but the mean of the depth
+capped at the closing point is less than the cap of the mean, and the mean
+of exp(-depth) is more than exp of minus the mean. Both are the same
+inequality, and both grow with the step.
+
+What shows it (`tier_error.py`, Minimal, against 0.5-voxel steps):
+
+- Closed at 1e-6 in place of 3e-3, `depth_sum` does not fall: stratified
+  down30 at 0.6 / 1.2 / 1.8 degrees is 0.9998 / 0.9975 / 0.9961 at 3e-3 and
+  1.0028 / 1.0032 / 1.0033 at 1e-6.
+- By class of the reference's depth (32 seeds, 1.8 degrees, the arm's summed
+  depth over the reference's): congestus opening 1.012 / 1.005 / 1.002 /
+  1.002 / 0.997 in the classes under 0.05, to 0.5, to 2, to 5 and over 5;
+  congestus down30, whose cloud is all far and behind much air, 0.53 / 0.61
+  / 0.56 / 0.58 / 0.95; stratified down30 0.90 / 0.95 / 0.96 / 0.94 / 0.97;
+  DYCOMS down30 0.44 / 0.75 / 0.80 / 0.98 / 1.000. In the down30 views the
+  classes under 5 are 0.2 to 2 % of the picture each and 93 to 96 % of it is
+  clear.
+- The arms closed at 1e-6 read high at the horizon of the two tiled fields
+  (DYCOMS down30, the rows at the horizon: 11.7 against the reference's
+  9.1). Not explained; the suspicion is the reference's own end thousands of
+  km out (`lm_ray`'s float32 break), not shown.
+
+No edge moves: the mean depth where the ray is not closed is the
+reference's, and `cover` (the mean depth over 0.05) moves by what a skewed
+mean of 32 frames moves it.
+
+Glimpse has the same law and one point a step, so it has the same fade at
+the same angle; it has no read-out in the Python host to put a number on.
+
+### A cure tried, not committed: a long step reads the cloud at several points
+
+A step by the angle at least twice the near step reads the cloud at up to 4
+points spread evenly over it, each `jitter` of the way along its own part,
+and uses their mean; the light is read once, where it was. It reads the
+field more and infers nothing. With the angle 0 no step is long and the
+code path is the old read.
+
+Congestus, Minimal, 32 seeds, mean opacity:
+
+| view | reference | 1.2, one read | 1.2, four | 1.8, one read | 1.8, four |
+|---|---|---|---|---|---|
+| opening | 0.4367 | 0.4271 | 0.4350 | 0.4180 | 0.4321 |
+| down30 | 0.0642 | 0.0604 | 0.0615 | 0.0591 | 0.0603 |
+| s4 | 0.5368 | 0.5154 | 0.5279 | 0.5018 | 0.5207 |
+
+The picture's rms against the reference, in 8-bit levels, goes from up to
+1.81 (1.2 degrees) and 2.83 (1.8) to 0.45-0.97 and 0.58-1.61. down30's far
+cloud gains least: there a step is many times four near steps.
+
+Chrome on the Radeon, Minimal, ms a sample with one read and with four,
+runs alternated: DYCOMS 26-29 to 44-61 at 1.8 degrees (1.5 to 2.1 times);
+stratified 1.02 to 1.06 times; congestus 0.92 to 1.10; Utah 0.88 to 1.00
+(a frame that always meets the cloud closes its rays sooner). With two
+reads DYCOMS is 33 / 37 / 33 ms at 1.8 degrees, one run, 1.25 times. Not
+done: the fade with two reads; the 5080; the tests and the page's parity
+with the change in.
+
+## dc302ea and the hosts' last places on the 5080
+
+Since dc302ea `test_a_light_from_a_file_is_drawn_the_same` failed for the
+tiled case on the RTX 5080: 15 to 20 % of its pixels differ between Chrome
+and Python in their last places where 1.7 % did, by at most 2.9e-6 of the
+largest value, 3 pixels of a view over the test's 1e-6. Neither of that
+case's views sets a step by angle; the one view that does, in another case,
+differs by 3.1e-8. Three rewrites gave the identical numbers: the hop's
+steps counted in products with no log or exp, the hop's count taken out of
+its sum, and the step left as the near one at angle 0. On the Radeon, both
+hosts on that card, the case passes at 1e-6 before and after. So it is how
+one compiler builds the changed loop; which expression was not found. The
+case has its own limit of 1e-5 (6cce869), written there with this.
+
 ## The sea's dark pixels in a single frame
 
 In one frame at Minimal (DYCOMS, opening view) 1443 pixels of the sea are
