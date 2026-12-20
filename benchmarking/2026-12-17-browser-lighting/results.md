@@ -822,3 +822,50 @@ round.
 
 Not measured: a card weaker than the Radeon (simulated down to a tenth of
 it, no batch over 1 s), and the path tracer on the Radeon.
+
+## 2026-12-20 (Opus 5.5) — witness steps down a tier in flight: replayed with the app's own governor
+
+Under witness the governor now leaves a tier whose frames have been over 83 ms
+(`GOVERNOR_BAD_MISS` times the rate's limit) for 6 s of flight
+(`WITNESS_MISSES_RATE_SECONDS`), for the tier below. The tier left is tried
+again once the cooldown of a minute has passed; two failed trials refuse it
+for the field, a step down does not. At the cheapest tier, where any miss of
+the rate counts, witness is refused for the field instead, and Basic goes back
+to glimpse. glimpse itself still only climbs.
+
+`governor_flights.mjs` flies `web/soar/viewer/autotier.js` itself over a list
+of frame times, where `governor_replay.py` (the 12-17 section) has a copy of
+the governor of that day. `--soar` gives it another checkout's, here 98ac47e
+for "before". Nothing is drawn.
+
+**The flights timed on 12-17 (RTX 5080, congestus, from High), at 1560 x 888
+and 1920 x 1080: no move.** Opening, water and cruise, and the two sequences of
+all three, stay 100 % at High, as before: the dearest view is 73 ms. The
+step-down at 50 ms tried then made 3 moves in 150 s and left High 3 to 23 % of
+the time.
+
+**The Radeon 610M's congestus, and cards some times faster.** Not flown: its
+times are from the samples of `benchmarking/2026-12-18-witness-perf`, whole
+frames of 30 ms at Minimal and 124 at Low at the opening, 46 and 51 at
+Minimal, 523 and 599 at Low, under the cloud and looking down.
+
+| card, flight | before: moves, under 24 fps | after |
+|---|---|---|
+| Radeon: opening 30 s, under the cloud 60, opening 30, looking down 60, opening 60 | 4, 53 % | 4 and the refusal (36 s), 51 % |
+| Radeon: under the cloud 300 s | 0, 100 % | the refusal (6 s), 100 % |
+| 3.5 times as fast: the same four views | 0, 50 % | 4, 7 % |
+| 3.5 times: opening 90 s, under 12, opening 90, under 12, opening 90 | 0, 8 % | 4, 5 % |
+| 3.5 times: under the cloud 300 s | 0, 100 % | 5, 3 % |
+
+The Radeon starts at Minimal and the faster card at Low, where the probe leaves
+them at the opening. The Radeon's "after" is with the renderer kept, as in Research. In Basic the
+flight is glimpse's from the refusal on. A card 3 to 6 times the Radeon's
+speed climbs to Low at the opening and is where the step-down acts; at 2 to
+2.5 times Low fails its trial, and at 8 times Low is under 83 ms everywhere.
+
+**Tried first and dropped: a step down as a strike**, like a failed trial. In
+the flight with two 12 s dips, Low holds the rate for 92 % of the time and was
+refused for the field at the second dip.
+
+The rule's two numbers are chosen, not measured, and the dear views' times are
+of a still camera.

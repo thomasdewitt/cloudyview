@@ -341,8 +341,8 @@ export const autotier = {
       // cooldown for as long as the flight lasts.
       refusedUntil: {},
       refusals: {},
-      // Flight over the rate under witness at the cheapest tier, ms, since
-      // the last window that held it (_witnessMisses).
+      // Flight that missed the rate by too much under witness, ms, since the
+      // last window that did not (_witnessMisses).
       missedMs: 0,
     };
   },
@@ -375,19 +375,18 @@ export const autotier = {
     g.samples.push(ms);
     g.badFrames = ms > K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS
       ? g.badFrames + 1 : 0;
+    const full = g.samples.length >= K.GOVERNOR_MIN_FRAMES
+      && performance.now() - g.startedAt >= K.GOVERNOR_MIN_SECONDS * 1000;
     // A trial that misses badly ends at once, judged by the frames that say so.
-    if (g.trialFrom && g.badFrames >= K.GOVERNOR_BAD_MISS_FRAMES) {
-      g.samples = g.samples.slice(-g.badFrames);
-    } else if (g.samples.length < K.GOVERNOR_MIN_FRAMES
-        || performance.now() - g.startedAt < K.GOVERNOR_MIN_SECONDS * 1000) {
-      return;
-    }
+    const failed = g.trialFrom !== null && g.badFrames >= K.GOVERNOR_BAD_MISS_FRAMES;
+    if (failed) g.samples = g.samples.slice(-g.badFrames);
     const median = [...g.samples].sort((a, b) => a - b)[
       Math.floor(g.samples.length / 2)];
+    if (g.trialFrom === null && this._witnessMisses(median, full)) return;
+    if (!failed && !full) return;
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const at = order.indexOf(this.qualityTier);
     const holds = median <= K.AUTO_TIER_CADENCE_HOLD_MS;
-    this._witnessMisses(at === 0 ? median : 0, g.samples.length);
     if (!holds && g.trialFrom) {
       // The climbed-to tier failed its trial: back to the rung that held,
       // and this one is not retried until the cooldown passes — or at all,
@@ -423,26 +422,50 @@ export const autotier = {
   },
 
   /**
-   * Count one window of flight, `frames` of `median` ms at the cheapest tier
-   * (0 at any other), toward witness being too slow on this field, and say
-   * so once it has missed the rate for long enough: the one way down from
-   * the cheapest tier is the other renderer. Whole windows only, each by its
-   * median, so one slow frame, a sleep or a tab coming back adds nothing;
-   * and only what the governor hears, so neither does a held view, a pause
-   * or a capture. A stop between two windows is no flight that held the
-   * rate, and what was counted stays.
+   * Under witness, leave a tier that has missed the rate by too much for
+   * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
+   * not tried again before the cooldown has passed; and at the cheapest
+   * tier, where the other renderer is the one way down, by refusing witness
+   * on this field (refuseWitness). Too much is any miss at the cheapest
+   * tier, and GOVERNOR_BAD_MISS times the limit above it. True where the
+   * tier was left.
+   *
+   * A step down is no strike: a tier that holds most of a flight is not lost
+   * to the field by two dips. Two failed trials are what refuses one.
+   *
+   * Asked at each frame of a window, with the window's median so far and
+   * whether the window is full. A frame counts for what it took and at most
+   * the median, so one slow frame, a sleep or a tab coming back adds no more
+   * than any other; and it is only what the governor hears, so neither does a held view, a
+   * pause or a capture. A stop is no flight that held the rate, and what was
+   * counted before it stays.
    */
-  _witnessMisses(median, frames) {
+  _witnessMisses(median, full) {
+    if (!this.renderer.witnessActive) return false;
     const g = this._governor;
-    if (!this.renderer.witnessActive || median <= K.WITNESS_HOLDS_RATE_MS) {
-      g.missedMs = 0;
-      return;
+    const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
+    const tier = this.qualityTier;
+    const at = order.indexOf(tier);
+    const limit = at === 0 ? K.WITNESS_HOLDS_RATE_MS
+                           : K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS;
+    const missed = median > limit
+      ? g.samples.reduce((sum, ms) => sum + Math.min(ms, median), g.missedMs) : 0;
+    if (full) g.missedMs = missed;
+    if (missed < K.WITNESS_MISSES_RATE_SECONDS * 1000
+        || g.samples.length < K.GOVERNOR_BAD_MISS_FRAMES) return false;
+    if (at > 0) {
+      g.refusedUntil[tier] = performance.now() + K.GOVERNOR_RETRY_COOLDOWN_MS;
+      this._governorSetTier(order[at - 1], tier, median, "stepped down",
+                            this._settledOn(order[at - 1]));
+    } else if (!this.tierMeasured.witnessRefused) {
+      this.refuseWitness(
+        `${median.toFixed(0)} ms a frame in flight at the cheapest tier`);
+    } else {
+      return false;
     }
-    g.missedMs += median * frames;
-    if (g.missedMs < K.WITNESS_MISSES_RATE_SECONDS * 1000
-        || this.tierMeasured.witnessRefused) return;
-    this.refuseWitness(
-      `${median.toFixed(0)} ms a frame in flight at the cheapest tier`);
+    g.missedMs = 0;
+    this._governorReset();
+    return true;
   },
 
   _tierLabel(tier) {

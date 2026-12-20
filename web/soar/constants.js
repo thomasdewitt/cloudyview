@@ -1244,10 +1244,31 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // ever steps to a tier adjacent to one that just measured affordable, and
 // Max is unreachable (it is not in QUALITY_TIERS_CHEAPEST_FIRST).
 //
-// Climb-only, apart from the trial step-back. A tier that held its trial
-// and later hits a heavy region is left alone: automatic downshift invites
-// tier-bouncing at regime boundaries, and an over-tiered stretch is
-// sluggish, not broken. The user's hand always wins — a tier picked in the
+// Under glimpse climb-only, apart from the trial step-back, as decided on
+// 2026-08-19: a tier that held its trial and later hits a heavy region is
+// left alone, since automatic downshift invites tier-bouncing at regime
+// boundaries, and an over-tiered stretch is sluggish, not broken.
+//
+// Under witness, from 2026-12-20, a bad miss steps down too: flight at over
+// GOVERNOR_BAD_MISS times the limit for WITNESS_MISSES_RATE_SECONDS. There
+// the second half of that reason fails: witness's Low on a Radeon 610M is
+// 121 ms a sample at congestus's opening view and 520 to 596 in others, so a
+// card that holds Low at the opening can be at 6 frames a second under the
+// cloud, in a mode with no control over it. And the cooldown answers the
+// first half: the tier left is not tried again for GOVERNOR_RETRY_COOLDOWN_MS,
+// so there is at most one move down and one up a minute, each dip costing
+// about 6 s of slow flight. A step down does not refuse the tier for good;
+// a heavy view that lasts does, by two failed trials. Replayed on timed
+// frames (benchmarking/2026-12-17-browser-lighting, governor_flights.mjs),
+// for a card 3.5 times that Radeon's speed on congestus:
+//
+//                                     moves    under 24 frames a second
+//     four views, 4 min              0 -> 4        50 % ->  7 %
+//     two dips of 12 s in 5 min      0 -> 4         8 % ->  5 %
+//     under the cloud for 5 min      0 -> 5       100 % ->  3 %
+//     a 5080, the flights of 12-17   0 -> 0       the same
+//
+// The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a
 // hand-set render scale pauses the governor rather than being stomped by a
 // climb.
@@ -1270,23 +1291,24 @@ export const GOVERNOR_MIN_SECONDS = 1.5;
 // over so many times the rate's limit (AUTO_TIER_CADENCE_HOLD_MS): 30 of them
 // prove no more than 8 and cost the visitor seconds. witness at Low on an
 // integrated Radeon 610M is 124 to 183 ms where it is tried, which was 4 to
-// 6 s a trial and is 1.2 to 1.8. Both numbers proposed (2026-12-20), not
-// measured.
+// 6 s a trial and is 1.2 to 1.8. The factor is also what witness steps down
+// at in flight. Both numbers proposed (2026-12-20), not measured.
 export const GOVERNOR_BAD_MISS = 2.0;
 export const GOVERNOR_BAD_MISS_FRAMES = 8;
 // A rung that failed its trial is not retried before this. Long enough to
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
 export const GOVERNOR_RETRY_COOLDOWN_MS = 60000.0;
-// How long witness may miss the rate (WITNESS_HOLDS_RATE_MS) at the cheapest
-// tier before the governor says so (viewer/witnessing.js refuseWitness): in a
-// mode that picks the renderer the rest of the field is then glimpse's. The
-// probe judged it at the opening view only, and another view of the same
-// field can cost two to three times that one. Counted in seconds of flight
-// over the rate, whole windows of it with none between them that held it. It
-// is longer than the one window a tier is judged by because it is answered
-// once for the field, and with a change of picture and a wait: four windows
-// at the rate's edge, two at 10 frames a second. Chosen, not measured.
+// How long witness may miss the rate in flight before its tier is left
+// (viewer/autotier.js _witnessMisses). The probe judged it at the opening view
+// only, and another view of the same field can cost several times that one.
+// Above the cheapest tier it is a bad miss (GOVERNOR_BAD_MISS) that counts,
+// and the tier below is flown. At the cheapest any miss does
+// (WITNESS_HOLDS_RATE_MS), and the governor says so (viewer/witnessing.js
+// refuseWitness): in a mode that picks the renderer the rest of the field is
+// then glimpse's. In seconds of flight, with no window between that was
+// good enough. Longer than the one window a tier is judged by on trial,
+// because it changes a picture that was settled. Chosen, not measured.
 export const WITNESS_MISSES_RATE_SECONDS = 6.0;
 
 // Ceiling on the timestep the camera, bird and recorder integrate over, so a
