@@ -33,6 +33,30 @@ demos at a plain relative `./demos` — no hostname is compiled in, so the same
 folder works from a local `http.server` and from the site without a build-time
 substitution.
 
+## The demo set
+
+A demo is a folder of `web/soar/demos`, and `meta.json` names every file in
+it: the cloud field (`volume.bin.gz`, or `bricks.bin.gz` with
+`brick-index.bin.gz` where less than half of its bricks hold cloud), the
+ice's share of the extinction per block (`ice.bin.gz`), the minimap, the
+still, and witness's ready-made lightings. `tools/prebake_demos.py` makes all
+but the lightings from the model output in `data/demos`.
+
+A lighting is one file per sun, named under `"lights"`:
+
+    uv run python tools/demo_light.py web/soar/demos/ID --sun AZ EL --out SCRATCH/ID
+
+makes it at 100 million photons and prints the block to append to `"lights"`;
+the file is then copied beside the demo's others. The tool writes nowhere
+else, by design. A lighting names its demo's field and ice files by size and
+checksum and is refused when either has changed, so it is made last and made
+again after a re-bake.
+
+Since 2026-12-20 every demo has one lighting, at the sun the app opens it
+with: its own sun, raised to 30 degrees where that is lower (`scene.js`
+`startSun`). On the Fedora box `web/soar/demos` is a folder of its own that
+holds this set; the site repo's copy there is an older one.
+
 ## Why fingerprinted filenames
 
 Every module, overlay shader and stylesheet is emitted as `name.<hash8>.ext`,

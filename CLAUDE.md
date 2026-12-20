@@ -54,9 +54,10 @@ Brightness and colour are approximations tuned by eye, and are fair game.
 python3 tools/dev_server.py        # http://localhost:8765/soar/
 ```
 
-The demo set (`web/soar/demos`) is not in this repository; it is a symlink
-into the website's working tree. Without it the app still opens a file you
-drop on it.
+The demo set (`web/soar/demos`) is not in this repository: it is git-ignored,
+a folder of its own on the Fedora box and elsewhere a symlink into the
+website's working tree. Without it the app still opens a file you drop on it.
+`docs/deploy.md` says what a demo holds and how its lighting is made.
 
 ## Checking a change
 

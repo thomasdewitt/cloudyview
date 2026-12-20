@@ -25,7 +25,7 @@
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { fromHalf, toHalves } from "./half.js";
-import { thinnest } from "./levels.js";
+import { thinnest, uneven } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
@@ -628,8 +628,11 @@ export function requireField(light, field) {
     return;
   }
   const same = (a, b) => a.length === b.length && a.every((x, k) => x === b[k]);
+  // A field on the device keeps its levels' heights only where they are
+  // uneven (FieldOnDevice); a light file has the heights its demo names,
+  // even ones too. Even heights are the box's own, compared here by the box.
   const z = field.zLevels ? Array.from(field.zLevels) : null;
-  const zl = light.zLevels ? Array.from(light.zLevels) : null;
+  const zl = uneven(light.zLevels) ? Array.from(light.zLevels) : null;
   if (!same(light.shape, field.shape) || !same(light.bmin, field.bmin) ||
       !same(light.bmax, field.bmax) || light.periodic !== field.periodic ||
       light.hasIce !== (field.iceView !== null) ||
