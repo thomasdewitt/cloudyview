@@ -339,7 +339,7 @@ export const capturing = {
       // frame, their freed memory outran the driver's reclaiming on long
       // videos (capture.js Readback).
       readback = new Readback(this.device, size);
-      await this.renderer.beginOffline(look.preset);
+      await this.renderer.beginOffline(look.preset, { signal });
       offline = true;
       const framesPerVideoFrame = captureFrames(look.preset);
       // A video's lens starts dry and steps by the resampled track's own

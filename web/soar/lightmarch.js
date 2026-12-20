@@ -958,9 +958,11 @@ export class LightMarcher {
    * put both in their place at once, and let the old go. Until then the
    * marcher is as it was, so a frame drawn meanwhile reads one grid with
    * its own divisor. Resolves whether anything changed. A failure (out of
-   * memory, say) leaves the marcher as it was, and throws.
+   * memory, say) leaves the marcher as it was, and throws. onProgress(share)
+   * after every slab of the depth; what it throws ends the fill, as a
+   * failure does.
    */
-  async setTauDivisor(tauDivisor) {
+  async setTauDivisor(tauDivisor, { onProgress = null } = {}) {
     if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
         this.geom.cellVoxels % tauDivisor) {
       throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
@@ -969,7 +971,7 @@ export class LightMarcher {
     if (tauDivisor === this.tauDivisor) return false;
     const t0 = performance.now();
     const tau = await this._sunTau(tauDivisor, { slabS: GRID_FILL_SLAB_S,
-                                                 planS: GRID_FILL_PLAN_S });
+                                                 planS: GRID_FILL_PLAN_S, onProgress });
     let even;
     try {
       const t1 = performance.now();

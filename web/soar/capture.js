@@ -24,15 +24,16 @@ const STILL_FORMAT = "rgba8unorm";
  * untouched, which also means the accumulation the viewer had built up is
  * spent — the caller resets it.
  *
- * `signal` (an AbortSignal) aborted rejects with its reason, at the next
- * sample or band of the march; nothing is read back then.
+ * `signal` (an AbortSignal) aborted rejects with its reason: at once while
+ * witness's grid is filled for the still, and at the next sample or band of
+ * the march; nothing is read back then.
  */
 export async function renderStill(device, renderer, view, size, tier,
                                   overlays = null, onProgress = null,
                                   { frames = null, witness = null,
                                     signal = null } = {}) {
   const target = createOfflineTarget(device, size, "soar-still");
-  await renderer.beginOffline(tier, { witness });
+  await renderer.beginOffline(tier, { witness, signal });
   try {
     await renderAccumulated(
       renderer, target.view, size, view, frames ?? captureFrames(tier), {

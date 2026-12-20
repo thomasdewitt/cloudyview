@@ -278,6 +278,19 @@ function stageFormats(entry) {
   return SURFACE_FORMAT;
 }
 
+/** What `promise` gives, or `signal`'s reason thrown as soon as it is
+ *  aborted: what is being waited for is then left to end by itself. */
+function unlessAborted(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(resolve, reject).finally(
+      () => signal.removeEventListener("abort", stop));
+  });
+}
+
 export class Renderer {
   /**
    * `scene` supplies the resident GPU resources and the field geometry:
@@ -2209,8 +2222,13 @@ export class Renderer {
    * (the tier's holdRenderScale). Those caps are interactivity
    * concessions — a frame someone is waiting to fly out of — and a capture
    * has no frame to protect.
+   *
+   * `signal` aborted throws its reason with the live state back: at once
+   * while witness's grid is being filled for the capture, which then ends at
+   * its next slab unless the live tier asks for the same (WitnessScreen
+   * _wantGrid).
    */
-  async beginOffline(tier = "high", { witness = null } = {}) {
+  async beginOffline(tier = "high", { witness = null, signal = null } = {}) {
     if (this._offline) {
       throw new Error("beginOffline: an offline render is already running.");
     }
@@ -2233,8 +2251,7 @@ export class Renderer {
     this.stepFactor = parked.stepFactor;
     this.lightStepFactor = parked.lightStepFactor;
     // witness's march for the capture (a still's K.WITNESS_STILL) in place
-    // of the tier's, on the grid its rule asks of the field (waited for
-    // below); endOffline's setQualityTier puts the tier's back.
+    // of the tier's; endOffline's setQualityTier puts the tier's back.
     if (witness) {
       this.witness.setSettings(witness);
       this._watchWitnessGrid();
@@ -2247,17 +2264,20 @@ export class Renderer {
     // the event loop, so it is awaited rather than spun on; a failed compile
     // throws, and the session is put back the way it was before rethrowing.
     try {
-      if (witness) {
-        await this.witness.gridReady;
-        // A still is drawn on the grid its rule asks of the field, or not at
-        // all: its metadata says which.
-        const want = K.witnessGridDivisor(witness.grid, this.witness.voxels);
+      if (this.witnessActive) {
+        await unlessAborted(this.witness.gridReady, signal);
+        // A capture is drawn on the grid its march's rule asks of the field,
+        // from its first frame, or not at all: a still's metadata says
+        // which, and a video's would change under it.
+        const { grid } = witness ?? K.QUALITY_PRESETS[tier].witness;
+        const want = K.witnessGridDivisor(grid, this.witness.voxels);
         if (this.witness.tauDivisor !== want) {
           throw new Error(`witness's grid of the depth toward the sun could not be ` +
-                          `filled at ${K.witnessGridName(want)} for the still`);
+                          `filled at ${K.witnessGridName(want)} for this`);
         }
       }
       await this.finishLightBake();
+      signal?.throwIfAborted();
     } catch (err) {
       this.endOffline();
       throw err;

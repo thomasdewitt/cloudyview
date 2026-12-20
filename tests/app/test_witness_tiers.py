@@ -242,6 +242,169 @@ def test_a_grid_that_fails_to_fill_is_kept_and_not_tried_again():
     assert got["released"] == [1, None, [1]]
 
 
+_LEFT_JS = textwrap.dedent("""
+    import { WitnessScreen } from "SOAR/witnessscreen.js";
+    import { LightMarcher } from "SOAR/lightmarch.js";
+    import { Renderer } from "SOAR/renderer.js";
+    import { QUALITY_PRESETS, WITNESS_STILL } from "SOAR/constants.js";
+
+    // The real marcher's setTauDivisor over a stand-in for its slabs: ten,
+    // each waiting for a step of the test's. `grids` are those made and not
+    // given back, `drawn` the one in use.
+    function screen(divisor) {
+      const marcher = Object.create(LightMarcher.prototype);
+      const log = { slabs: [], grids: new Set(), steps: [] };
+      const grid = (d) => {
+        const g = { divisor: d, destroy() { log.grids.delete(g); } };
+        log.grids.add(g);
+        return g;
+      };
+      const none = () => ({ destroy() {} });
+      Object.assign(marcher, {
+        device: { queue: { onSubmittedWorkDone: async () => {} } },
+        geom: { cellVoxels: 4 }, tauDivisor: divisor,
+        tauTex: grid(divisor), evenTex: none(),
+        async _sunTau(d, { onProgress }) {
+          const g = grid(d);
+          for (let x = 1; x <= 10; x++) {
+            await new Promise((resolve) => log.steps.push(resolve));
+            log.slabs.push(d);
+            try { onProgress(x / 10); } catch (err) { g.destroy(); throw err; }
+          }
+          return g;
+        },
+        async _evenLight() { return none(); },
+      });
+      const w = Object.create(WitnessScreen.prototype);
+      w._bindGrid = () => { w.drawn = marcher.tauTex; };
+      w._bindGrid();
+      Object.assign(w, { marcher, voxels: 640 * 640 * 200, field: { shape: [640, 640, 200] },
+                         _gridWanted: divisor, _gridAsked: divisor, _gridRun: null,
+                         _gridFailed: null, _destroyed: false });
+      return { w, log };
+    }
+    const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const step = async (log, n = 1) => {
+      for (let i = 0; i < n; i++) { await turn(); log.steps.shift()?.(); await turn(); }
+    };
+    const state = ({ w, log }) => ({
+      slabs: log.slabs.length, divisors: [...new Set(log.slabs)],
+      drawn: w.drawn.divisor, inUse: w.marcher.tauTex === w.drawn && log.grids.has(w.drawn),
+      held: log.grids.size, filling: w.gridFilling, failed: w._gridFailed });
+    const out = {};
+
+    { // The grid in hand wanted again after three slabs of another.
+      const s = screen(2);
+      s.w._wantGrid(1);
+      await step(s.log, 3);
+      s.w._wantGrid(2);
+      await step(s.log, 3);
+      out.back = state(s);
+    }
+    { // A third one wanted: it is filled next, the second never finished.
+      const s = screen(2);
+      const run = s.w._wantGrid(1);
+      await step(s.log, 3);
+      s.w._wantGrid(4);
+      await step(s.log, 20);
+      await run;
+      out.third = state(s);
+    }
+    { // Let go and asked for again between two slabs: the fill goes on.
+      const s = screen(2);
+      s.w._wantGrid(1);
+      await step(s.log, 3);
+      s.w._wantGrid(2);
+      s.w._wantGrid(1);
+      await step(s.log, 20);
+      out.again = state(s);
+    }
+    { // Left, and the same asked for later: from the beginning.
+      const s = screen(2);
+      s.w._wantGrid(1);
+      await step(s.log, 3);
+      s.w._wantGrid(2);
+      await step(s.log, 1);
+      s.w._wantGrid(1);
+      await step(s.log, 20);
+      out.later = state(s);
+    }
+    { // The app's own tiers, down and up again in a fill (the governor, the
+      // camera moving): they hold the grid, and the fill goes on.
+      const s = screen(2);
+      const { medium, low } = QUALITY_PRESETS;
+      s.w.setSettings(medium.witness);
+      await step(s.log, 3);
+      for (const tier of [low, medium, low, medium]) {
+        s.w.setSettings(tier.witness, { fillGrid: false });
+        await step(s.log, 1);
+      }
+      await step(s.log, 20);
+      out.governed = state(s);
+    }
+
+    // A still from a flight at Minimal, whose grid is the half: cancelled in
+    // the fill of the full one.
+    const still = async (cancelAfter) => {
+      const s = screen(2);
+      const r = Object.create(Renderer.prototype);
+      Object.assign(r, { _rendererKind: "witness", witness: s.w,
+        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        parkedSppOverride: null, _offline: null });
+      for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
+                          "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
+      Object.defineProperty(r, "lightBakePending", { value: false });
+      r.setQualityTier("minimal");
+      const before = { tier: r.qualityTier, scale: r.flightRenderScale,
+                       key: s.w.settingsKey };
+      const abort = new AbortController();
+      let ended = null;
+      const reason = new Error("cancelled");
+      r.beginOffline("high", { witness: WITNESS_STILL, signal: abort.signal }).then(
+        () => { ended = "ready"; }, (err) => { ended = err === reason ? "cancelled" : err.stack; });
+      await step(s.log, cancelAfter);
+      if (cancelAfter < 10) {
+        abort.abort(reason);
+        await turn();
+      }
+      const at = { ended, slabs: s.log.slabs.length, offline: r._offline !== null,
+                   live: r.qualityTier === before.tier && r.flightRenderScale === before.scale
+                         && s.w.settingsKey === before.key };
+      await step(s.log, 20);
+      return { at, after: state(s) };
+    };
+    out.cancelled = await still(3);
+    out.finished = await still(10);
+    process.stdout.write(JSON.stringify(out));
+""")
+
+
+def test_a_grid_no_longer_wanted_is_left_at_its_next_slab():
+    """The grid's fill is ten slabs here. The one in use is never touched by
+    a fill that is left, and the half-filled one is given back. A tier the
+    app picks holds the grid, so it never starts a fill over."""
+    src = _LEFT_JS.replace("SOAR", SOAR.as_posix())
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    kept = {"drawn": 2, "inUse": True, "held": 1, "filling": False, "failed": None}
+    assert got["back"] == {"slabs": 4, "divisors": [1], **kept}
+    assert got["third"] == {**kept, "slabs": 14, "divisors": [1, 4], "drawn": 4}
+    assert got["again"] == {**kept, "slabs": 10, "divisors": [1], "drawn": 1}
+    assert got["later"] == {**kept, "slabs": 14, "divisors": [1], "drawn": 1}
+    assert got["governed"] == {**kept, "slabs": 10, "divisors": [1], "drawn": 1}
+    # The still ends at the Cancel, not at the slab, with the flight's own
+    # settings back; the fill ends with the slab in flight.
+    assert got["cancelled"]["at"] == {"ended": "cancelled", "slabs": 3,
+                                      "offline": False, "live": True}
+    assert got["cancelled"]["after"] == {"slabs": 4, "divisors": [1], **kept}
+    assert got["finished"]["at"]["ended"] == "ready"
+    assert got["finished"]["after"] == {**kept, "slabs": 10, "divisors": [1],
+                                        "drawn": 1}
+
+
 _HELD_JS = textwrap.dedent("""
     import { Renderer } from "%s";
 
