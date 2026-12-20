@@ -64,6 +64,7 @@ _JS = _DOM + """
     // The frame witness must be under at the cheapest tier to be given.
     const GIVEN = K.WITNESS_GIVEN_UNDER_SHARE * K.WITNESS_HOLDS_RATE_MS;
     out.given = { share: K.WITNESS_GIVEN_UNDER_SHARE, ms: GIVEN, line: K.WITNESS_HOLDS_RATE_MS };
+    out.tried = K.WITNESS_TRIED_UNDER_GLIMPSE_MS;
     for (const lighting of [true, false]) {
       for (const holdsRate of [true, false, null]) {
         out.rule[`${lighting} ${holdsRate}`] = rendererFor({ lighting, holdsRate });
@@ -74,7 +75,11 @@ _JS = _DOM + """
       witnessing, "witnessHoldsRate").get.call({ tierMeasured });
     out.holds = {
       nothing: [holds(undefined), holds({})],
-      glimpse: [["low", 30], ["minimal", 42], ["minimal", 66], ["minimal", 67]].map(
+      // Above the cheapest tier whatever the frame; at it, by the line
+      // witness must hold in flight (K.WITNESS_TRIED_UNDER_GLIMPSE_MS).
+      glimpse: [["low", 90], ["minimal", 30], ["minimal", 0.99 * K.WITNESS_HOLDS_RATE_MS],
+                ["minimal", 1.01 * K.WITNESS_HOLDS_RATE_MS], ["minimal", 55],
+                ["minimal", 66]].map(
         ([tier, ms]) => holds({ glimpse: { tier, ms } })),
       // The last two are above the cheapest tier, or the rate's own line.
       witness: [["minimal", 19], ["minimal", 33.4], ["minimal", 0.99 * GIVEN],
@@ -259,12 +264,16 @@ def test_the_rule(out):
 def test_the_rate_is_what_the_tier_probe_found(out):
     """Nothing measured is not a yes. With glimpse alone measured, witness
     is worth trying where glimpse settled above its cheapest tier or holds
-    15 frames a second there (the Radeon's 42 ms on DYCOMS, where witness
-    takes 19). Once witness has been flown its own measurement is the
+    the rate there itself, by the line witness must hold in flight (a
+    Radeon 610M's 55 ms on the largest demo is not tried: witness takes 45
+    there). Once witness has been flown its own measurement is the
     answer: above the cheapest tier, or with room under 24 frames a second
     there, whatever glimpse was measured at."""
     assert out["holds"]["nothing"] == [None, None]
-    assert out["holds"]["glimpse"] == [True, True, True, False]
+    # Tried where glimpse's own start-up frame holds the rate, and no
+    # slower: at 55 and 66 ms (once tried, to twice the target) it is not.
+    assert out["tried"] == out["given"]["line"]
+    assert out["holds"]["glimpse"] == [True, True, True, False, False, False]
     assert out["holds"]["witness"] == [True, True, True, False, False, False, True, True]
     assert out["holds"]["both"] == [False, True]
 

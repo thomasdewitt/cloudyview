@@ -1835,3 +1835,37 @@ What a visitor on this card sees on Utah is then: glimpse for 47 s,
 witness for 25 s (the last 23 of them while glimpse's shadows are made,
 at reduced frames), and glimpse from 72 s on. The lighting's 40 s of
 preparation is spent for those 25 s.
+
+### Witness is tried where glimpse holds the rate (2026-12-20, on core 4509408)
+
+`WITNESS_TRIED_UNDER_GLIMPSE_MS` was twice the target, 66.7 ms; it is now
+`WITNESS_HOLDS_RATE_MS`, 41.7, written as that relation (Marigold's
+ruling). At 66.7 Utah on the Radeon (glimpse 55 ms) was tried, its
+lighting made ready for 40 s, and witness then not kept at 44.6 ms.
+
+Radeon, Basic, paced, 1920 x 1080, a Chrome started for each load:
+
+| | glimpse's probe, ms | witness's probe, ms | outcome |
+|---|---|---|---|
+| Utah, three loads | 55.3, 55.2, 56.1 | not tried | glimpse throughout; the page says nothing of the lighting and fetches none; 1527 MB of the card where witness took 3.7 GB |
+| DYCOMS | 15.2 | 13.1 | witness at 4 s, kept |
+| stratified | 26.8 | 23.5 | witness at 8 s, kept |
+| congestus | 20.9 | 21.5 | witness at 19 s, kept |
+
+Congestus's glimpse reading is 20.9 here and was 21.5 in the other fresh
+Chrome of tonight; the 32.0 to 32.3 of the earlier tables were in the
+Chrome that had been up for hours. So its ratio of witness to glimpse,
+fresh, is 1.0 and not the 0.64 that was first worked from (20.5 over 32,
+one of each Chrome). With the fresh pairs (0.86 / 0.88 / 1.03 / 0.81)
+witness would be kept under 35.4 ms up to a glimpse reading of 41.2 / 40.2
+/ 34.4 / 43.7 ms: the new line gives up a card only between 41.7 and 43.7
+on a field like Utah. By the mixed pair it would have been up to 55.3.
+Arithmetic from one card either way.
+
+Tests: tests/app/test_renderer_by_mode.py, the glimpse cases of
+`test_the_rate_is_what_the_tier_probe_found`: Minimal at 42, 66 and 67
+replaced by Minimal at 30, at 0.99 and 1.01 of the line, at 55 and at 66,
+with Low at 90 for the tier above (yes, yes, yes, no, no, no), and the
+constant held equal to the line. Nothing in tests/ui has a glimpse
+reading between the two levels. tests/app and tests/lint: 667 passed, 2
+skipped. tests/ui not run by me.
