@@ -1713,6 +1713,11 @@ highlight could pass 3.4 and the held 4.0 would then be over.
 
 ## What a weak card gets, start to end (2026-12-20, core 0c34835)
 
+**Utah's row and the Utah flight here are superseded** by the section
+after this one ("Why Utah on the Radeon moves between sittings"): they
+were taken in a Chrome that had been up for hours, and in a fresh one
+witness on Utah is refused. The other three rows stand.
+
 Basic mode, the four demos, Chrome headless on the Radeon 610M at 1920 x
 1080, the page as a visitor opens it. The frame loop is paced to the card
 by hand (`requestAnimationFrame` made to wait for the queue's work), which
