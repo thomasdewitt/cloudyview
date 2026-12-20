@@ -1319,3 +1319,51 @@ before against after on the Radeon: every value the same. Radeon:
 lightmarch, air, browser parity, app and lint 709 passed; tint_check 633,
 0 failed. Not checked: the 5080; the pass's whole time in slabs (it adds a
 wait a slab); a tab hidden during it.
+
+## The brick atlas is slow to sample in Chrome: the texture's usage (2026-12-20)
+
+Kestrel found High on the 5080 in Chrome 2.5 times dearer on congestus
+stored as bricks than stored whole, in views that look across the field,
+with every march commit since 12-17 alike. High's march, whole / bricks, ms:
+
+| | opening | water | cruise |
+|---|---|---|---|
+| 5080, Python, 1560 x 888 | 7.7 / 8.2 | 31.6 / 32.9 | 24.4 / 25.6 |
+| Radeon, Python, 390 x 222 | 99.6 / 98.1 | 269 / 198 | 272 / 222 |
+| 5080, Chrome, 1560 x 888 | 12.7 / 13.8 | 38.1 / 94.8 | 32.7 / 62.2 |
+| Radeon, Chrome, 384 x 216 | 158 / 125 | 280 / 388 | 340 / 415 |
+
+(water: 0, 0, 300 m, azimuth 90, 30 down; cruise: the field's middle at
+1500 m, azimuth 190, level.) Python does not have it, so the 12-17 brick
+trial, timed there, never saw it.
+
+Ruled out on the 5080 in Chrome at the water view, the pictures of the two
+arms the same to five digits: the empty-space grid (the same 25.4 M cells
+and reach in both arms); the index read (read twice, or once more far
+away: no change); the atlas sample at the same place twice (no change);
+the branch on an empty brick; `textureDimensions`; Dawn's robustness
+(`--enable-dawn-features=disable_robustness`: no change); the atlas's
+layout (the demo file's index is Python's `pack` entry for entry). One
+more atlas sample far away costs 20 to 75 ms a frame: the cost is atlas
+reads that miss the card's texture cache.
+
+The cause: `web/soar/volumetexture.js` makes the texture with
+`RENDER_ATTACHMENT` (so that Dawn's D3D12 backend zero-fills it by a
+render-target clear and not from a staging buffer the size of the whole
+texture, which a large field put over D3D12's 2 GiB cap). wgpu's has
+`TEXTURE_BINDING | COPY_DST` only. With that usage alone removed, bricks:
+
+| | opening | water | cruise |
+|---|---|---|---|
+| 5080, as it is | 13.8 | 94.8 | 62.2 |
+| 5080, without | 13.8 | 41.2 | 35.9 |
+| Radeon, as it is | 126 | 379 | 406 |
+| Radeon, without | 97 | 300 | 317 |
+
+The field stored whole is not slowed by it on the 5080 (38.1 / 32.7 with,
+40.1 / 33.9 without). On the Radeon it is 1.3 times in every view, so
+every Chrome time in this record from the Radeon carries it.
+
+Not fixed here: the usage guards loading on Windows, not testable on this
+box. Not checked: D3D12, Metal, the other demos, glimpse, whole frames
+without the usage, why the whole field is spared.
