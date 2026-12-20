@@ -1805,3 +1805,33 @@ the kernel's 2 s job limit (two ring timeouts tonight, at 01:10 and
 What follows for other machines is not known: the card's own memory is a
 setting of the board (often 512 MB on a laptop), and a field that fits in
 2 GB here may not fit there.
+
+### Basic with room under the line: ten loads on the Radeon (2026-12-20, core 33de19a)
+
+`WITNESS_GIVEN_UNDER_SHARE` 0.85: in Basic witness at the cheapest tier is
+kept only where its probe's frame is under 35.4 ms. Stratified and Utah,
+five loads each, a Chrome started for each load (the card's own memory 18
+MB before each), paced loop, 1920 x 1080, W held from the opening view.
+
+Stratified, all five alike: glimpse settled at 3 s (26.6 to 26.9 ms),
+"drawn by witness" at 8 s, witness's probe 23.5, 23.6, 23.6, 23.6, 24.0
+ms, kept; in flight 24 ms a frame at Minimal, Low tried once and stepped
+back. Witness every load.
+
+Utah, all five alike: glimpse settled at 6.4 s (55.3 to 56.2 ms), "drawn
+by witness" at 47.4 to 48.5 s, witness's probe 44.4, 44.6, 44.6, 44.7,
+44.7 ms, not kept: "Preparing glimpse's stored sun shadows…" a second or
+two after witness appears, "This mode is drawn by glimpse." at 72.4 to
+72.6 s, glimpse at Minimal 11 to 12 ms by its probe (17 ms a frame in
+flight; Low tried and stepped back). Glimpse every load.
+
+So no outcome differs between loads on either. On a Chrome's first load
+Utah's probe is 44.4 to 44.7 each time; the 40.5 to 41.0 of the section
+above were second and later loads in one Chrome, so even a restarted
+browser's first load and its later ones differ, and the margin covers
+both.
+
+What a visitor on this card sees on Utah is then: glimpse for 47 s,
+witness for 25 s (the last 23 of them while glimpse's shadows are made,
+at reduced frames), and glimpse from 72 s on. The lighting's 40 s of
+preparation is spent for those 25 s.
