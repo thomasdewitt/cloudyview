@@ -2557,6 +2557,10 @@ export class Renderer {
         const count = Math.min(pairs, order.length - from);
         const runs = bandRuns(order, from, count, h);
         const own = this.device.createCommandEncoder();
+        // Settings changed and changed back between two bands have the
+        // same key and nothing written (the screen forgets its block at
+        // any change): written again here, which is nothing where it is.
+        witness.prepare({ ...view, renderSize: [w, h] });
         this._encodeWitness(own, targets, witness, pipeline, guide, { runs });
         const t0 = performance.now();
         this.device.queue.submit([own.finish()]);

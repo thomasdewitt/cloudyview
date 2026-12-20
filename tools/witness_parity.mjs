@@ -58,43 +58,86 @@ async (input) => {
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
     return x.length === y.length && x.every((v, i) => v === y[i]);
   };
-  // The grid's fill again with the second slab's job left out, as a driver
-  // that ends a job part-way leaves it (the page is told the job is done):
-  // what the fill threw, the jobs it made, and whether the marcher still has
-  // the grid it had.
+  // What the marcher holds: a change of grid that fails must leave all of it.
+  const held = (march) => [march.tauTex, march.evenTex, march.tauDivisor];
+  const same = (a, b) => a.every((x, n) => x === b[n]);
+  const otherDivisor = (march) => (march.tauDivisor === 1 ? 2 : 1);
+
+  // The grid changed to another divisor (setTauDivisor, the app's way) with
+  // the first slab's job left out: what it threw, how many jobs the fill
+  // had asked for by then, and whether the marcher kept what it had.
   async function fillWithASlabLeftOut(march) {
     const proto = GPUComputePassEncoder.prototype;
     const dispatch = proto.dispatchWorkgroups;
-    const had = march.tauTex;
+    const had = held(march);
     let jobs = 0;
     let threw = null;
     proto.dispatchWorkgroups = function (...groups) {
       jobs += 1;
-      if (jobs !== 2) dispatch.apply(this, groups);
+      if (jobs !== 1) dispatch.apply(this, groups);
     };
     try {
-      (await march._sunTau()).destroy();
+      await march.setTauDivisor(otherDivisor(march));
     } catch (err) {
       threw = err.message;
     } finally {
       proto.dispatchWorkgroups = dispatch;
     }
-    return { threw, jobs, kept: march.tauTex === had };
+    return { threw, jobs, kept: same(had, held(march)) };
   }
 
-  // The even term's light again with its jobs left out: what it threw.
+  // The even term's light again: the jobs it is made in, and with them left
+  // out, what it threw.
   async function evenWithItsJobLeftOut(march) {
     const proto = GPUComputePassEncoder.prototype;
     const dispatch = proto.dispatchWorkgroups;
-    proto.dispatchWorkgroups = function () {};
+    let jobs = 0;
+    proto.dispatchWorkgroups = function (...groups) {
+      jobs += 1;
+      dispatch.apply(this, groups);
+    };
     try {
       (await march._evenLight(march.tauTex)).destroy();
-      return null;
-    } catch (err) {
-      return err.message;
     } finally {
       proto.dispatchWorkgroups = dispatch;
     }
+    let threw = null;
+    proto.dispatchWorkgroups = function () {};
+    try {
+      (await march._evenLight(march.tauTex)).destroy();
+    } catch (err) {
+      threw = err.message;
+    } finally {
+      proto.dispatchWorkgroups = dispatch;
+    }
+    return { threw, jobs };
+  }
+
+  // The grid changed to another divisor and cancelled (onProgress throwing,
+  // as the app's Cancel does) once the even term's pass has begun: what was
+  // thrown, and whether the marcher kept what it had.
+  async function cancelDuringTheEvenPass(march) {
+    const had = held(march);
+    const even = march._evenLight;
+    let inEven = false;
+    let heard = 0;
+    march._evenLight = function (...args) {
+      inEven = true;
+      return even.apply(this, args);
+    };
+    let threw = null;
+    try {
+      await march.setTauDivisor(otherDivisor(march), { onProgress: () => {
+        if (!inEven) return;
+        heard += 1;
+        throw new Error("cancelled in the even pass");
+      } });
+    } catch (err) {
+      threw = err.message;
+    } finally {
+      delete march._evenLight;
+    }
+    return { threw, heard, kept: same(had, held(march)) };
   }
 
   const draw = async (march, views) => {
@@ -251,6 +294,7 @@ async (input) => {
       r.bands = await inBands(march, c.views);
       r.shortFill = await fillWithASlabLeftOut(march);
       r.shortEven = await evenWithItsJobLeftOut(march);
+      r.evenCancel = await cancelDuringTheEvenPass(march);
       march.destroy();
       if (c.lightFile) {
         const raw = await new Response(new Blob([b64(c.lightFile)]).stream()

@@ -817,6 +817,11 @@ export const DEFAULT_QUALITY_TIER = "high";
 // card's memory, so the budgets are fixed: DYCOMS, stratified and TWP-ICE
 // take the full grid in the top three tiers, congestus and Utah the half,
 // and Minimal a quarter on congestus and Utah only.
+// A known limit: Chrome on Windows first fills the grid from one buffer of
+// its size with the rows padded to 256 bytes, which Direct3D 12 caps at
+// 2 GiB, and a full grid inside the first budget comes to as much as
+// 1.98 GiB (a dropped field of about 2048 x 2032 x 129 voxels), so that
+// budget cannot be raised without counting the padding (docs/deploy.md).
 export const WITNESS_GRID_RULES = Object.freeze(["fit", "half", "small"]);
 export const WITNESS_FULL_GRID_MAX_BYTES = 2 ** 30;
 export const WITNESS_SMALL_GRID_MAX_BYTES = 2 ** 28;
@@ -1041,27 +1046,30 @@ export const AUTO_TIER_COST_RATIO_TO_NEXT = {
 // 1.8, 1.2 and 0.3 degrees in Minimal, Low and Medium): the whole frame in
 // Chrome at 1920 x 1080 and 100 degrees, the opening view of DYCOMS,
 // stratified, congestus and Utah, each tier's frame over the one below it
-// (benchmarking/2026-12-18-witness-perf/band_flight.mjs, the median of 2
-// to 5 frames; results.md, "Medium takes a small distance step"):
+// (benchmarking/2026-12-18-witness-perf/band_flight.mjs, the median of 3
+// to 7 frames; results.md, "The cost table with the usage gone", timed
+// again once the volume textures lost a usage that slowed every read):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.0 to 1.6        4.1 to 6.9
-//     low -> medium      3.2 to 4.2        5.0 to 7.0
-//     medium -> high     2.4 to 6.9        2.4 to 8.6
+//     minimal -> low     1.0 to 1.9        5.5 to 6.9
+//     low -> medium      2.9 to 4.5        3.5 to 7.1
+//     medium -> high     2.6 to 6.8        2.8 to 9.6
 //
 // The spread within a card is the field's: a distance step saves about ten
 // times on a flat layer seen to the horizon (DYCOMS) and about two on a
 // tower (congestus), so the step up to a tier with a smaller angle costs
 // that much more on the one than on the other, and no setting evens it.
 // On the 5080 Minimal and Low are mostly what does not shrink with the
-// march (2.3 to 4.5 ms whatever the field), so its first ratio says
-// nothing of a card that has to decide there.
+// march (2.2 to 4.5 ms whatever the field), so its first ratio says
+// nothing of a card that has to decide there, and its second is as loose
+// as that floor (DYCOMS: 4.0 in one sitting, 4.5 in the next, Low's frame
+// 2.4 and 2.2 ms).
 //
 // The table: minimal -> low the Radeon's largest, since a card deciding at
-// Minimal is a slow one; the other two the 5080's largest, the card whose
-// frames at those tiers are near the target. A slower card on a flat layer
-// can so land on a Medium 1.7 times dearer than predicted, or a High 1.3
-// times; the probe steps back from a tier it climbed to that misses.
+// Minimal is a slow one; the other two the 5080's, the card whose frames
+// at those tiers are near the target. A slower card on a flat layer can so
+// land on a Medium 1.7 times dearer than predicted, or a High 1.4 times;
+// the probe steps back from a tier it climbed to that misses.
 export const WITNESS_COST_RATIO_TO_NEXT = {
   minimal: 7.0,
   low: 4.2,
@@ -1090,7 +1098,8 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low,
 // a long step reading the cloud at two points (the same record, "The tier
 // block"; 0.3, 0.6 and 1.2 as timed again on 2026-12-20, "Medium takes a
-// small distance step", the larger of the two sittings kept). An angle a
+// small distance step", the larger of the two sittings kept; a third
+// sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
 export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
 

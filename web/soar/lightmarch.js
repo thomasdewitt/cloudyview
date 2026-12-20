@@ -929,7 +929,7 @@ export class LightMarcher {
 
   /** The even term's light by cell (lm_even), from the flux and the grid
    *  of the depth toward the sun `tauTex` at `tauDivisor`. */
-  async _evenLight(tauTex, tauDivisor = this.tauDivisor) {
+  async _evenLight(tauTex, tauDivisor = this.tauDivisor, { onProgress = null } = {}) {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = this.geom.cellDims;
@@ -979,6 +979,12 @@ export class LightMarcher {
                                elapsedS: (tDone - t0) / 1000, slabS: BUDGET_S,
                                planS: null });
       roundStart = tDone;
+      try {
+        onProgress?.(1);
+      } catch (err) {
+        retireAfterSubmittedWork(d, tex);
+        throw err;
+      }
     }
     try {
       await this._checkCapped("the even term's light",
@@ -1013,7 +1019,7 @@ export class LightMarcher {
     let even;
     try {
       const t1 = performance.now();
-      even = await this._evenLight(tau, tauDivisor);
+      even = await this._evenLight(tau, tauDivisor, { onProgress });
       this.evenSeconds = (performance.now() - t1) / 1000;
     } catch (err) {
       retireAfterSubmittedWork(this.device, tau);

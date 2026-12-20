@@ -384,10 +384,11 @@ def test_a_light_from_a_file_is_drawn_the_same(both, label):
 def test_the_page_refuses_a_grid_with_a_slab_not_written(both, label):
     """A job the driver ends part-way is reported to the page as done (its
     slabs once left 612 of 640 planes unwritten with no error). With the
-    second slab's job left out, the fill throws by lm_tau's count of what it
-    wrote, and the marcher keeps the grid it had."""
+    first slab's job left out of a change of grid (setTauDivisor), the fill
+    throws by lm_tau's count of what it wrote, and the marcher keeps the
+    grid, the even light and the divisor it had."""
     short = both[label][2]["shortFill"]
-    assert short["jobs"] >= 2
+    assert short["jobs"] >= 1
     assert "pairs of texels were written" in short["threw"]
     assert short["kept"] is True
 
@@ -395,7 +396,20 @@ def test_the_page_refuses_a_grid_with_a_slab_not_written(both, label):
 @pytest.mark.parametrize("label", [c["label"] for c in cases() if c.get("views")])
 def test_the_page_refuses_an_even_light_not_written(both, label):
     """With the even term's jobs left out the page throws by lm_even's
-    count of the cells it wrote."""
-    assert "0 of its" in both[label][2]["shortEven"]
-    assert "cells were written" in both[label][2]["shortEven"]
+    count of the cells it wrote. The pass is in more than one job, none of
+    them the whole of it (on a weak card the whole was most of a second)."""
+    short = both[label][2]["shortEven"]
+    assert short["jobs"] >= 2
+    assert "0 of its" in short["threw"]
+    assert "cells were written" in short["threw"]
 
+
+@pytest.mark.parametrize("label", [c["label"] for c in cases() if c.get("views")])
+def test_a_change_of_grid_is_cancelled_during_the_even_pass(both, label):
+    """Cancel is heard between the even pass's jobs as between the fill's
+    slabs (on Utah on an integrated card the pass is over a second), and
+    the marcher keeps the grid, the even light and the divisor it had."""
+    cancel = both[label][2]["evenCancel"]
+    assert cancel["threw"] == "cancelled in the even pass"
+    assert cancel["heard"] == 1
+    assert cancel["kept"] is True
