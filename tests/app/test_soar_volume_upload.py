@@ -322,16 +322,21 @@ def test_the_render_target_usage_is_by_the_clear_s_staging_bytes(tmp_path):
     would otherwise stage more than the line, which is under D3D12's 2 GiB
     cap with a quarter to spare. At the line: 2048 x 2048 r16float planes
     stage 8 MiB each, so 192 planes are the line itself (not over it) and
-    193 are over; and rows are counted as Dawn aligns them, to 256 bytes."""
+    193 are over; rows are counted as Dawn aligns them, to 256 bytes; and
+    a texel by its format's bytes."""
     got = volume_textures(tmp_path, [[[192, 2048, 2048], "r16float"],
                                      [[193, 2048, 2048], "r16float"],
                                      [[100, 100, 100], "r16float"],
-                                     [[100, 100, 129], "r16float"]])
+                                     [[100, 100, 129], "r16float"],
+                                     [[384, 2048, 2048], "r8unorm"],
+                                     [[385, 2048, 2048], "r8unorm"]])
     assert got["line"] == 1.5 * 2 ** 30 <= 0.75 * 2 ** 31
     assert got["staging"][:2] == [got["line"], got["line"] + 2048 * 2048 * 2]
-    assert got["staging"][2:] == [256 * 100 * 100, 512 * 100 * 100]
+    assert got["staging"][2:4] == [256 * 100 * 100, 512 * 100 * 100]
+    # The ice share's texel is one byte: twice the planes reach the line.
+    assert got["staging"][4:] == [got["line"], got["line"] + 2048 * 2048]
     with_usage = [bool(d["usage"] & RENDER_ATTACHMENT) for d in got["made"]]
-    assert with_usage == [False, True, False, False]
+    assert with_usage == [False, True, False, False, False, True]
 
 
 DEMO_SETS = [Path(os.environ["SOAR_DEMOS"])] if os.environ.get("SOAR_DEMOS") else [
@@ -342,9 +347,9 @@ def test_the_demos_bricks_are_read_without_the_render_target_usage(tmp_path):
     """Every demo stored as bricks stays under the line, so its atlas is
     made without the usage that slows its reads; the nearest is named with
     its margin, so that a demo that grows toward the line is seen. A demo
-    stored whole may be over it (congestus whole is 3.2 GB): it then keeps
-    the usage, which did not slow the field stored whole where that was
-    measured. Reads the demo set in SOAR_DEMOS, or the site's."""
+    stored whole may be over it (congestus whole would stage 3.2 GB): it
+    then keeps the usage and its cost. Reads the demo set in SOAR_DEMOS, or
+    the site's."""
     metas = sorted(p for root in DEMO_SETS for p in root.glob("*/meta.json"))
     if not metas:
         pytest.skip("no demo set here: name one in SOAR_DEMOS")

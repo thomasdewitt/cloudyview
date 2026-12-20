@@ -30,12 +30,14 @@ export const VOLUME_TEXEL_BYTES = { r16float: 2, r8unorm: 1 };
 // 5060, 2026-09-13; the same field loads on Metal). RENDER_ATTACHMENT on the
 // texture selects the render-target clear, with no staging at all.
 //
-// It is not free. A texture made with it is slower to read in a march that
-// looks across the field: the atlas of congestus's bricks (714 texels a
-// side) on an RTX 5080 in Chrome over Vulkan made witness's High 94.8 ms
-// where it is 41.2 without the usage, and on an integrated Radeon 610M 1.3
-// times in every view (benchmarking/2026-12-18-witness-perf/results.md,
-// "The brick atlas is slow to sample in Chrome"). So the usage is asked for
+// It is not free. A texture made with it is slower to read, in Chrome over
+// Vulkan, the one backend timed: on an RTX 5080 the atlas of congestus's
+// bricks (714 texels a side) made witness's High 94.8 ms in a view across
+// the field where it is 41.2 without the usage; on an integrated Radeon
+// 610M whole frames were 1.2 to 1.9 times slower under witness and up to 5
+// times under glimpse, a field stored whole (DYCOMS) the most
+// (benchmarking/2026-12-18-witness-perf/results.md, "The brick atlas is
+// slow to sample in Chrome"). So the usage is asked for
 // only where the staging buffer would be large: over this many bytes, under
 // D3D12's cap with a quarter of it to spare. Below it a texture is made as
 // every one was before the fix, when fields under the cap loaded on Windows.
