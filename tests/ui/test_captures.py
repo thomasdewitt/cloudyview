@@ -165,7 +165,10 @@ def test_the_track_is_saved(tab):
 def coarse(shared, demos):
     """A flight under witness at Minimal, on the half grid of the depth toward
     the sun, where a still and High take the full one."""
-    tab = shared(demos.lit, query="&quality=minimal").draw_with("witness").resume()
+    tab = shared(demos.lit, own="coarse").draw_with("witness")
+    tab.open("quality", "quality").button("Minimal").click()
+    tab.resume()
+    assert tab.js("[soar.qualityTier, soar._autoTier]") == ["minimal", False]
     tab.until(HALF_GRID, "Minimal's grid", WORK_S)
     return tab
 
