@@ -60,6 +60,10 @@ export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // thousand voxels it runs for seconds and can lose the device
 // (lightmarch.py SUN_MARCH_MAX_VOXELS, sunPathVoxels).
 export const SUN_MARCH_MAX_VOXELS = 2000;
+// lm_capped (lightmarch.wgsl): CAPPED's counts, then word WRITTEN_WORD, the
+// threads of lm_tau that wrote.
+export const CAPPED_NBYTES = 32;
+export const WRITTEN_WORD = 4;
 export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
                        "through the air", "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
@@ -763,7 +767,7 @@ export class LightMarcher {
       label: "lightmarch-params", size: PARAMS_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     m.cappedBuf = d.createBuffer({
-      label: "lightmarch-capped", size: 16,
+      label: "lightmarch-capped", size: CAPPED_NBYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
 
     m.fluxScale = dot3(light.sunIrradiance, LUM);
@@ -1023,7 +1027,7 @@ export class LightMarcher {
                            cx * cy * cz * TAU_TEXEL_BYTES, [tex, stage]);
     const p = this.params([1, 1], { sub: 1, tauDivisor });
     const ints = new Uint32Array(p.buffer);
-    d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
+    d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(WRITTEN_WORD + 1));
     let planes = 1;
     let x0 = 0;
     let slabs = 0;
@@ -1066,7 +1070,13 @@ export class LightMarcher {
     this.tauSeconds = (performance.now() - t0) / 1000;
     this.tauSlabs = slabs;
     retireAfterSubmittedWork(d, stage);
-    await this._checkCapped("the grid of the optical depth toward the sun");
+    try {
+      await this._checkCapped("the grid of the optical depth toward the sun",
+                              { written: Math.ceil(cz / 2) * cy * cx });
+    } catch (err) {
+      retireAfterSubmittedWork(d, tex);
+      throw err;
+    }
     return tex;
   }
 
@@ -1084,8 +1094,18 @@ export class LightMarcher {
     return copy;
   }
 
-  async _checkCapped(what) {
+  /** Throw where a capped loop reached its cap since the counts were last
+   *  cleared, or, with `written`, where lm_tau's threads did not write that
+   *  many pairs of texels: a job the driver ended part-way comes back as
+   *  done (onSubmittedWorkDone resolves), and a grid with a part missing
+   *  must not be drawn from. */
+  async _checkCapped(what, { written = null } = {}) {
     const counts = new Uint32Array(await this._read(this.cappedBuf));
+    if (written !== null && counts[WRITTEN_WORD] !== written) {
+      throw new Error(`${what}: ${counts[WRITTEN_WORD]} of its ${written} pairs of ` +
+                      "texels were written; a job on the card did not run to its " +
+                      "end, and the result is void");
+    }
     const hit = CAPPED.map((name, k) => (counts[k] ? `${counts[k]} x ${name}` : null))
       .filter(Boolean);
     if (hit.length) {

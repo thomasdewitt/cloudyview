@@ -276,7 +276,11 @@ struct LmParams {
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
 // lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
-@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 4>;
+// Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels: the
+// host holds the total against the grid's, since a job the driver ends
+// part-way is reported to it as done.
+@group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 8>;
+const LM_WRITTEN: u32 = 4u;
 // lm_up_fill's output, bound as lm_sky by the march.
 @group(2) @binding(16) var lm_up_out: texture_storage_2d<rgba16float, write>;
 
@@ -557,6 +561,7 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pitch = (tex.x + 127u) / 128u * 64u;
     lm_tau_out[(gid.z * tex.y + gid.y) * pitch + gid.x] = pack2x16float(pair);
+    atomicAdd(&lm_capped[LM_WRITTEN], 1u);
 }
 
 // --- the air -----------------------------------------------------------------------

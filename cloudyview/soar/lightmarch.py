@@ -63,6 +63,10 @@ PERIODIC_MAX_RANGE_M = 4.0e5
 # voxels) ran for seconds a thread and lost the device twice (NVRM Xid 109,
 # CTX SWITCH TIMEOUT, 2026-12-17); Utah's (690) ran at 1920 x 963 on 12-16.
 SUN_MARCH_MAX_VOXELS = 2000
+# lm_capped (lightmarch.wgsl): CAPPED's counts, then word WRITTEN_WORD, the
+# threads of lm_tau that wrote.
+CAPPED_NBYTES = 32
+WRITTEN_WORD = 4
 # The loops the shader counts when they reach their caps (lm_capped).
 CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
           "the air", "lm_ray's along the view ray", "lm_up_fill's through "
@@ -417,7 +421,7 @@ class LightMarcher:
             size=PARAMS_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.capped_buf = d.create_buffer(
-            size=16, usage=(wgpu.BufferUsage.STORAGE
+            size=CAPPED_NBYTES, usage=(wgpu.BufferUsage.STORAGE
                             | wgpu.BufferUsage.COPY_SRC
                             | wgpu.BufferUsage.COPY_DST))
 
@@ -589,7 +593,7 @@ class LightMarcher:
             {"binding": 11, "resource": self.air_tex.create_view()},
             {"binding": 12, "resource": self.air_sampler},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
-                                         "offset": 0, "size": 16}},
+                                         "offset": 0, "size": CAPPED_NBYTES}},
             {"binding": 16, "resource": tex.create_view()}]))
         cp.dispatch_workgroups(math.ceil(UP_ROWS * J_PHI_NODES / 64))
         cp.end()
@@ -631,9 +635,9 @@ class LightMarcher:
             {"binding": 9, "resource": {"buffer": stage, "offset": 0,
                                         "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
-                                         "offset": 0, "size": 16}}])
+                                         "offset": 0, "size": CAPPED_NBYTES}}])
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
-        d.queue.write_buffer(self.capped_buf, 0, bytes(16))
+        d.queue.write_buffer(self.capped_buf, 0, bytes(4 * (WRITTEN_WORD + 1)))
         t0 = time.perf_counter()
         planes, x0 = 1, 0
         while x0 < cx:
@@ -662,14 +666,23 @@ class LightMarcher:
                              1024))
         seconds = time.perf_counter() - t0
         stage.destroy()
-        self._check_capped("the grid of the optical depth toward the sun")
+        self._check_capped("the grid of the optical depth toward the sun",
+                           written=-(-cz // 2) * cy * cx)
         return tex, seconds
 
-    def _check_capped(self, what: str):
+    def _check_capped(self, what: str, written: Optional[int] = None):
         """Raise if any of the shader's capped loops reached its cap
-        (lm_capped) since the counts were last cleared."""
+        (lm_capped) since the counts were last cleared, or, with `written`,
+        if lm_tau's threads did not write that many pairs of texels: a job
+        the driver ends part-way is not reported as failed, and a grid with
+        a part missing must not be drawn from."""
         counts = np.frombuffer(self.device.queue.read_buffer(self.capped_buf),
                                np.uint32)
+        if written is not None and int(counts[WRITTEN_WORD]) != written:
+            raise RuntimeError(
+                f"{what}: {int(counts[WRITTEN_WORD])} of its {written} pairs "
+                "of texels were written; a job on the card did not run to "
+                "its end, and the result is void")
         hit = [f"{int(c)} x {name}" for c, name in zip(counts, CAPPED) if c]
         if hit:
             raise RuntimeError(f"{what}: loops reached their caps ("
@@ -807,7 +820,7 @@ class LightMarcher:
             {"binding": 13, "resource": self.grid_tex.create_view()},
             {"binding": 14, "resource": self.grid_sampler},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
-                                         "offset": 0, "size": 16}},
+                                         "offset": 0, "size": CAPPED_NBYTES}},
         ])
 
     def render(self, view: ViewState, *, sub: int = SUB,

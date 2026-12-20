@@ -1150,3 +1150,27 @@ minute apart, 4 to 6 s each at 5 to 8 frames a second, on DYCOMS, stratified
 and congestus, because Minimal is on the beat there; and on a 50 Hz screen
 Minimal's held view never drops the step (20 ms x 20.25 > 400 ms), for the
 same reason of the gate's clock.
+
+### The grid's fill is held to a count of what it wrote (2026-12-20)
+
+A job the driver ends at 2 s is reported to the host as done, so a grid of
+the optical depth toward the sun with a slab missing would be drawn from
+with no sign of it. `lm_tau` now adds one to a word of `lm_capped`
+(`LM_WRITTEN`, the buffer grown from 4 words to 8) for each thread that
+writes its pair of texels, every slab adding its own, and both hosts hold
+the total against the grid's, ceil(nz / 2) x ny x nx, when the fill ends:
+a short count raises (Python) or throws and gives the texture back (the
+page). Test: `test_a_grid_with_a_slab_not_written_is_refused` leaves one
+slab's job out. Radeon: lightmarch, air, browser parity, app and lint 700
+passed before the test was added, the test passes; tint_check 633, 0
+failed. Not checked: the page's throw with a slab left out (only that a
+whole fill passes, by the parity tests); the 5080; a time for the fill
+(one atomic add a thread). Not done: the bake. Its walk is already driven
+by a count read back from the card (a round runs until `finished` reaches
+its photons), but the pass that folds a round's counters into the sums
+(`lb_fold`) and the even pass are single jobs with no count.
+
+The Python march is one job a frame, so on the Radeon it loses the card on
+views that take over 2 s (`tier_error.py`'s fine reference at Medium's
+scale on congestus, view s4): references at that scale are taken on the
+5080.

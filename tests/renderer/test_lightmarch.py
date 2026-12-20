@@ -672,3 +672,32 @@ def test_a_picture_does_not_depend_on_its_tiles(device, monkeypatch):
     assert np.any(whole.depth > 0.5)
     assert np.array_equal(whole.radiance, tiled.radiance)
     assert np.array_equal(whole.depth, tiled.depth)
+
+
+def test_a_grid_with_a_slab_not_written_is_refused(device, monkeypatch):
+    """A job the driver ends part-way is reported as done, so lm_tau counts
+    the threads that wrote and the host holds the total against the grid's
+    (odd in z here, where the last thread of a row writes one texel). A
+    fill with one slab's job left out raises and gives no grid."""
+    from wgpu.backends.wgpu_native import GPUComputePassEncoder
+    sigma = np.full((40, 24, 17), 0.01, np.float32)
+    m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), False, 30.0, 40.0)
+    cz, cy, cx = m.tau_tex.size
+    assert cz % 2 == 1
+    counts = np.frombuffer(device.queue.read_buffer(m.capped_buf), np.uint32)
+    assert int(counts[lmh.WRITTEN_WORD]) == cx * cy * (cz + 1) // 2
+    assert not counts[:len(lmh.CAPPED)].any()
+
+    dispatch = GPUComputePassEncoder.dispatch_workgroups
+    calls = []
+
+    def all_but_the_second(self, *groups):
+        calls.append(groups)
+        if len(calls) != 2:
+            dispatch(self, *groups)
+
+    monkeypatch.setattr(GPUComputePassEncoder, "dispatch_workgroups",
+                        all_but_the_second)
+    with pytest.raises(RuntimeError, match="pairs of texels were written"):
+        m._sun_tau()
+    assert len(calls) >= 2
