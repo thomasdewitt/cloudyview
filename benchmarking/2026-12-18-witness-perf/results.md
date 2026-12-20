@@ -1755,3 +1755,48 @@ night and the unpaced one 70 to 77 s in between; the machine's load
 average was under 2 at the end of these flights, so what moves it from
 sitting to sitting is not known, and neither is how much of the 32 s is
 the sitting.
+
+### Why Utah on the Radeon moves between sittings: the age of the Chrome (2026-12-20)
+
+Utah's numbers on the Radeon moved through the night with the machine
+idle (to witness in 51.5 s, then 64 to 66, 70 to 77; the change to glimpse
+23.7 s and 32 s). It is the Chrome they were taken in, and it changes
+Utah's row of the table above.
+
+The integrated card has 2048 MB it calls its own (`mem_info_vram_total`;
+the board's setting) and takes the rest from the machine's memory (GTT).
+The Chrome on port 9334 had been up 6.6 hours and held 1072 MB of the
+card's own memory with every tab closed. Utah in the page takes about 3.7
+GB of the card. Same page (core 0c34835), same paced loop, W held from the
+opening view:
+
+| Chrome | card's own / GTT with Utah loaded, MB | "drawn by witness" at, s | witness's probe, ms | then |
+|---|---|---|---|---|
+| up 6.6 h, 1072 MB held idle | 1833 / 2896 | 63.5 | 32.1 | witness at Minimal held from the opening |
+| started fresh, 5 loads | 1976 to 2034 / 1586 to 1687 | 47.4 to 51.5 | 40.5, 40.6, 41.0, 44.6 | refused |
+
+In the fresh Chrome the load is a quarter shorter and the frame a third
+longer. The probe is at the line that says witness holds the rate (41.7
+ms): three of the four readings passed under it, and in flight from the
+opening view the governor then refused witness 8 s later; the fourth
+(44.6) put the page back on glimpse without a flight. The change to
+glimpse took 23 s each time, and glimpse then settled at Minimal, 17 to 18
+ms. A visitor's browser is the fresh one.
+
+The other three demos, in the same fresh Chrome, are as they were:
+witness's probe 13.3 / 23.7 / 20.5 ms (DYCOMS, stratified, congestus), at
+7 / 9 / 20 s. They fit in the card's own 2 GB; Utah does not.
+
+Not shown, only fitting: that the longer frame is the kernel moving
+Utah's textures in and out of the card's full 2 GB each frame, which the
+old Chrome escaped because 1 GB of it was already taken and more of Utah
+was put in GTT from the start. Seeing it needs the driver's eviction
+counts, which need root. Ruled out: temperature (card 38 C, CPU 41 C
+idle), the clock's governor (performance), the machine's memory (86 GB
+free), other load (load average 1 to 4, nothing over 3 % of a core), and
+the kernel's 2 s job limit (two ring timeouts tonight, at 01:10 and
+02:03, none since).
+
+What follows for other machines is not known: the card's own memory is a
+setting of the board (often 512 MB on a laptop), and a field that fits in
+2 GB here may not fit there.
