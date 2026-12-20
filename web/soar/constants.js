@@ -1256,17 +1256,20 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // card that holds Low at the opening can be at 6 frames a second under the
 // cloud, in a mode with no control over it. And the cooldown answers the
 // first half: the tier left is not tried again for GOVERNOR_RETRY_COOLDOWN_MS,
-// so there is at most one move down and one up a minute, each dip costing
+// so a tier is come back to and left at most once a minute, each dip costing
 // about 6 s of slow flight. A step down does not refuse the tier for good;
 // a heavy view that lasts does, by two failed trials. Replayed on timed
-// frames (benchmarking/2026-12-17-browser-lighting, governor_flights.mjs),
-// for a card 3.5 times that Radeon's speed on congestus:
+// frames of congestus (benchmarking/2026-12-17-browser-lighting,
+// governor_flights.mjs), without and with the bad miss, on a card 3.5 times
+// that Radeon's speed and on an RTX 5080 at 1560 x 888 from High:
 //
-//                                     moves    under 24 frames a second
-//     four views, 4 min              0 -> 4        50 % ->  7 %
-//     two dips of 12 s in 5 min      0 -> 4         8 % ->  5 %
-//     under the cloud for 5 min      0 -> 5       100 % ->  3 %
-//     a 5080, the flights of 12-17   0 -> 0       the same
+//                                       moves     under 24 frames a second
+//     3.5 x: four views, 4 min         4 -> 8         55 % ->  7 %
+//       two dips of 12 s in 5 min      4 -> 8         12 % ->  6 %
+//       under the cloud for 5 min      0 -> 5        100 % ->  3 %
+//     5080: level over the water       0 -> 1        100 % -> 24 %
+//       at the opening, 30 s           0 -> 0          0 % ->  0 %
+//       all three views, 2.5 min       0 -> 5         59 % ->  6 %
 //
 // The user's hand always wins — a tier picked in the
 // Quality panel disables auto-tiering entirely (setQualityTier), and a

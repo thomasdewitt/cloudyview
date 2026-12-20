@@ -10,7 +10,9 @@
 //
 //   node flight_frames.mjs DEMO OUT.json [WxH]
 //
-// Needs a Chrome with --remote-debugging-port=9333 and the card to itself.
+// The demo set is the folder in SOAR_DEMOS, or temp/witness-demos; only read.
+// Needs a Chrome with --remote-debugging-port=9333 (or CDP_PORT's) and the card
+// to itself.
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { openTab, requireHardwareAdapter, serveTree } from "../../tools/soar_cdp.mjs";
@@ -19,7 +21,7 @@ const REPO = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "")
 const [demo, out, sizeArg] = process.argv.slice(2);
 const [W, H] = (sizeArg ?? "1560x888").split("x").map(Number);
 const FOV = 100;
-const TIERS = ["high", "medium", "low"];
+const TIERS = ["high", "medium", "low", "minimal"];
 const FLIGHT_S = 30;
 const SPACING_M = 30;
 // Starts (m, degrees): witness_flight's (the demo's opening view);
@@ -32,8 +34,8 @@ const FLIGHTS = {
   cruise: { position: [10235, 10235, 1500], azimuth: 190, elevation: 0 },
 };
 
-const server = await serveTree(`${REPO}/web`, { mounts: { "/soar/demos": `${REPO}/temp/witness-demos` } });
-const tab = await openTab("9333");
+const server = await serveTree(`${REPO}/web`, { mounts: { "/soar/demos": process.env.SOAR_DEMOS ?? `${REPO}/temp/witness-demos` } });
+const tab = await openTab(process.env.CDP_PORT ?? "9333");
 const result = { demo, size: [W, H], fov: FOV, spacing_m: SPACING_M, flights: {} };
 try {
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });

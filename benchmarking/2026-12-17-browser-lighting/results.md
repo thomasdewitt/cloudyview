@@ -869,3 +869,76 @@ refused for the field at the second dip.
 
 The rule's two numbers are chosen, not measured, and the dear views' times are
 of a still camera.
+
+### On the final tiers, and the field as it is stored now (the same day)
+
+Medium has a 0.3 degree distance step since e486c39, and congestus is stored
+as bricks since 12-18. The three flights timed again (`flight_frames.mjs`, the
+draft demos, headless Chrome, RTX 5080 alone, 1501 points each), median ms:
+
+| flight, size | High 12-17 | High | Medium | Low | Minimal |
+|---|---|---|---|---|---|
+| opening, 1560 x 888 | 12.9 | 11.8 | 5.4 | 2.2 | 2.2 |
+| water | 51.9 | 96.1 | 22.2 | 5.4 | 2.2 |
+| cruise | 40.2 | 57.1 | 17.1 | 5.4 | 2.2 |
+| opening, 1920 x 1080 | 17.0 | 15.9 | 7.5 | 2.2 | 2.2 |
+| water | 67.7 | 136.5 | 29.8 | 7.5 | 2.2 |
+| cruise | 51.8 | 79.2 | 31.9 | 6.5 | 2.2 |
+
+**High looking far costs up to 2.5 times what it did, and it is the bricks.**
+One code (the march of e486c39), 1560 x 888, 61 points a flight, each arm twice in turn:
+
+| High, median ms | stored whole | as bricks |
+|---|---|---|
+| opening | 11.7, 11.7 | 12.7, 12.8 |
+| water | 39.9, 40.1 | 98.6, 99.3 |
+| cruise | 34.0, 34.0 | 64.5, 64.4 |
+
+On the water, 80f460c gives 51.9 to 52.8 on the field stored whole and nine
+commits from 2e28d54 to 7a2347f give 96 to 101 on bricks, so no change of the
+march is in it; stored whole, the march is faster than on 12-17. "Whole" is
+the site's volume file with the new ice file and the light of 12-17, the
+lighting's check of its files switched off in a scratch copy. Not looked at:
+other cards, other demos, the other tiers, the Python host on these views.
+
+So **the step-down now does act on the 5080**, from High, by the two
+governors (before: e486c39's):
+
+| flight | 1560 x 888: moves, under 24 fps | 1920 x 1080 |
+|---|---|---|
+| opening, 30 s | 0, 0 % -> 0, 0 % | 0, 0 % -> 0, 0 % |
+| water, 30 s | 0, 100 % -> 1, 24 % | 0, 100 % -> 1, 22 % |
+| cruise, 30 s | 0, 78 % -> 0, 78 % | 0, 88 % -> 1, 41 % |
+| water, opening, cruise, ... 150 s | 0, 59 % -> 5, 6 % | 0, 61 % -> 5, 6 % |
+| opening, water, opening, cruise, ... 140 s | 0, 41 % -> 3, 6 % | 0, 41 % -> 3, 10 % |
+
+The cruise at the smaller size is a median of 57 ms, under the 83, and stays
+at High. In the 150 s sequence High ends refused for the field by its trials:
+it holds the rate at the opening only.
+
+The card 3.5 times the Radeon's speed, from Low, its Medium now 5 times its
+Low: the four views 4 moves and 55 % -> 8 and 7 %; the two dips 4 and 12 % ->
+8 and 6 %; under the cloud 0 and 100 % -> 5 and 3 %. Four of the eight moves
+are Medium tried and left.
+
+### Where the automatic tier lands, flying at the opening
+
+The probe and governor themselves over the whole frames of
+`benchmarking/2026-12-18-witness-perf` ("Medium takes a small distance step"),
+the 5080's times a number, Chrome's queue clock; where each ends after 10 min.
+"Before" is the tiers and the automatic tier of 7a2347f.
+
+| 5080 times | DYCOMS | congestus | Utah | stratified |
+|---|---|---|---|---|
+| 1 | Medium 31 ms -> Medium 10 | High 18 -> High 18 | Medium 26 -> Medium 14 | Medium 14 |
+| 1.5 | Low 18 -> Medium 15 | High 27 -> High 27 | Medium 39 -> Medium 21 | Medium 21 |
+| 2 | Low 24 -> Medium 19 | High 36 -> High 36 | Low 26 -> Medium 29 | Medium 29 |
+| 3 | Low 35 -> Medium 29 | Medium 27 -> Medium 23 | Low 39 -> Low 14 | Low 10 |
+| 5 | Minimal 28 -> Low 12 | Low 28 -> Medium 38 | Minimal 28 -> Low 23 | Low 17 |
+
+None misses the rate. A tier above is tried twice on the way, 2 to 5 s in all
+of frames over the rate. **The 5080 on congestus reaches High**: the probe
+stops at Medium (7.6 ms times 6.9 is over its 25 ms), and the governor climbs
+after its first window of flight, 1.6 s later; 1.8 s from the first frame. A
+ratio of 3 in place of 6.9 lets the probe do it at 0.2 s and changes none of
+the other three demos there.
