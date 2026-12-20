@@ -263,6 +263,63 @@ def test_a_long_step_counts_a_thin_far_cloud_at_its_depth(device):
         assert abs(depth.mean() / exact.mean() - 1.0) < tolerance, lod
 
 
+def with_long_reads(monkeypatch, reads):
+    """The march's shader with LM_LONG_READS set to `reads`, for the
+    marchers made from here on in this test."""
+    from cloudyview.soar import shader
+    line = "const LM_LONG_READS: f32 = "
+    whole = shader.assemble_transport
+
+    def assembled(program):
+        source = whole(program)
+        if program != "lightmarch.wgsl":
+            return source
+        at = source.index(line)
+        end = source.index(";", at)
+        return source[:at] + f"{line}{float(reads)}" + source[end:]
+    monkeypatch.setattr(shader, "assemble_transport", assembled)
+
+
+@gpu
+def test_a_long_step_reads_a_thin_cloud_at_several_points(device, monkeypatch):
+    """The sheet of test_a_long_step_counts_a_thin_far_cloud_at_its_depth,
+    40 m of cloud in a step of some 100 m with lod_degrees 1.8, at each
+    number of reads a long step may take (LM_LONG_READS). The depth the
+    rays count is the sheet's at each, within 1 %: a step is taken when any
+    of its reads is in cloud, and no hop passes a read. One frame's depth
+    is spread over the rays by 0.56 of the sheet's with one read (a ray
+    met the sheet with its one point or missed it), 0.18 with two and 0.10
+    with four; the shader as it stands is held to under 0.3, which one
+    read does not meet."""
+    sigma = np.zeros((400, 32, 32), np.float32)
+    sigma[300:304] = 0.01
+    size = (128, 128)
+    v = view((-200.0, 640.0, 640.0), 90.0, 0.0, 4.0, size, 30.0, 60.0)
+    ys, xs = np.mgrid[0:size[1], 0:size[0]] + 0.5
+    exact = 0.01 * 40.0 / ray_directions(v, np.stack([xs, ys], axis=-1))[..., 0]
+    seeds = 16
+
+    def mean_and_spread(reads):
+        if reads is not None:
+            with_long_reads(monkeypatch, reads)
+        m, _ = marcher(device, sigma, (10.0, 40.0, 40.0), False, 30.0, 60.0)
+        frames = [m.render(v, seed=s, lod_degrees=1.8).depth.astype(np.float64)
+                  for s in range(seeds)]
+        return (np.mean(frames) / exact.mean(),
+                np.mean([f.std() for f in frames]) / exact.mean())
+
+    mean, spread = mean_and_spread(None)
+    assert abs(mean - 1.0) < 0.01
+    assert spread < 0.3
+    spreads = {}
+    for reads in (1, 2, 4):
+        mean, spreads[reads] = mean_and_spread(reads)
+        assert abs(mean - 1.0) < 0.01, reads
+    assert spreads[1] > 0.45
+    assert spreads[2] < 0.5 * spreads[1]
+    assert spreads[4] < 0.75 * spreads[2]
+
+
 def thin_cloud(name):
     """A field with a little thin cloud far from a camera, by name: what
     marcher() and view() take. Two shapes of box: a long one, 4 km of 10 m

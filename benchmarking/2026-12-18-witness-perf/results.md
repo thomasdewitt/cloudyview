@@ -898,33 +898,84 @@ mean of 32 frames moves it.
 Glimpse has the same law and one point a step, so it has the same fade at
 the same angle; it has no read-out in the Python host to put a number on.
 
-### A cure tried, not committed: a long step reads the cloud at several points
+### The cure: a long step reads the cloud at two points
 
-A step by the angle at least twice the near step reads the cloud at up to 4
-points spread evenly over it, each `jitter` of the way along its own part,
-and uses their mean; the light is read once, where it was. It reads the
-field more and infers nothing. With the angle 0 no step is long and the
-code path is the old read.
+A step by the angle at least twice the near step reads the cloud at up to
+`LM_LONG_READS` points (2), each 1 / reads of the step on from the last and
+wrapped within the step, and uses their mean; the light is read once, at
+the first read in cloud. It reads the field more and infers nothing.
 
-Congestus, Minimal, 32 seeds, mean opacity:
+The first form of it was wrong, and the tests that hold thin cloud's depth
+said so (11 failed). It took a step only when the step's own point was in
+cloud and hopped otherwise, so the reads of a hopped step that lay in cloud
+were never taken, while the steps taken averaged in their empty part. On
+the 40 m sheet 3 km off, exact depth 0.4, at 1.8 degrees: 0.4000 with one
+read, 0.3889 with two, 0.3519 with four. The numbers for that form are
+withdrawn. As committed, a step is taken if any of its reads is in cloud,
+and a hop is shorter by the furthest a read lies from a step's first, for
+the longest step it passes, so no hopped step has a read outside the cells
+known empty; a read inside cells already found empty is not made. The
+sheet then reads 0.3996 with two and 0.4000 with four, and one frame's
+spread over the rays, as a share of the sheet's depth, is 0.56 / 0.18 /
+0.10 with one / two / four reads
+(`test_a_long_step_reads_a_thin_cloud_at_several_points`, which holds the
+depth at 1, 2 and 4 reads and fails with the reads taken out).
 
-| view | reference | 1.2, one read | 1.2, four | 1.8, one read | 1.8, four |
-|---|---|---|---|---|---|
-| opening | 0.4367 | 0.4271 | 0.4350 | 0.4180 | 0.4321 |
-| down30 | 0.0642 | 0.0604 | 0.0615 | 0.0591 | 0.0603 |
-| s4 | 0.5368 | 0.5154 | 0.5279 | 0.5018 | 0.5207 |
+Congestus, Minimal, 32 seeds, against 0.5-voxel steps. Mean opacity:
 
-The picture's rms against the reference, in 8-bit levels, goes from up to
-1.81 (1.2 degrees) and 2.83 (1.8) to 0.45-0.97 and 0.58-1.61. down30's far
-cloud gains least: there a step is many times four near steps.
+| view | reference | 1.2, one | 1.2, two | 1.2, four | 1.8, one | 1.8, two | 1.8, four |
+|---|---|---|---|---|---|---|---|
+| opening | 0.4367 | 0.4271 | 0.4345 | 0.4363 | 0.4180 | 0.4314 | 0.4356 |
+| down30 | 0.0642 | 0.0604 | 0.0621 | 0.0631 | 0.0591 | 0.0613 | 0.0626 |
+| s4 | 0.5368 | 0.5154 | 0.5284 | 0.5338 | 0.5018 | 0.5222 | 0.5313 |
 
-Chrome on the Radeon, Minimal, ms a sample with one read and with four,
-runs alternated: DYCOMS 26-29 to 44-61 at 1.8 degrees (1.5 to 2.1 times);
-stratified 1.02 to 1.06 times; congestus 0.92 to 1.10; Utah 0.88 to 1.00
-(a frame that always meets the cloud closes its rays sooner). With two
-reads DYCOMS is 33 / 37 / 33 ms at 1.8 degrees, one run, 1.25 times. Not
-done: the fade with two reads; the 5080; the tests and the page's parity
-with the change in.
+With two reads `depth_sum` is 0.9997 to 0.9998 (opening), 0.9984 to 0.9989
+(s4) and 0.987 to 0.991 (down30); `cover` is 0.5133 against 0.5141
+(opening, 1.8), 0.6140 against 0.6168 (s4) and 0.0682 against 0.0692
+(down30). The rms against the reference is 0.45 to 0.83 levels at 1.2
+degrees and 0.55 to 1.34 at 1.8.
+
+Chrome on the Radeon, Minimal, ms a sample, three frozen trees one after
+another in one sitting, two reads and four over one read, the range over
+opening / under / down30 at 1.2 and 1.8 degrees:
+
+| field | two | four | one read, 1.8 | two reads, 1.8 |
+|---|---|---|---|---|
+| DYCOMS | 1.26 to 1.43 | 1.65 to 2.29 | 26 / 29 / 28 | 36 / 39 / 35 |
+| stratified | 0.96 to 0.99 | 1.05 to 1.16 | 57 / 76 / 90 | 55 / 73 / 87 |
+| congestus | 1.03 to 1.22 | 1.13 to 1.45 | 47 / 93 / 109 | 56 / 98 / 112 |
+| Utah | 0.99 to 1.05 | 1.09 to 1.20 | 101 / 143 / 164 | 103 / 147 / 162 |
+
+DYCOMS pays because its rays spend their steps in cloud; the others spend
+them in hops and air. On the 5080 the page's sample at Minimal is at its
+2 ms floor with either; congestus at Low, under, is 5.4 against 9.4 ms at
+1.2 degrees and 4.3 against 6.4 at 1.8.
+
+With the angle 0 no step is long. Held against the old shader in raw float
+(`tier_error.py --save`, the tier's own settings, Minimal and Low, three
+views, 2 seeds): DYCOMS is the same to the bit; on congestus, stratified
+and Utah up to 0.3 %, 1.2 % and 0.35 % of the values differ, by at most
+5e-4 of the value, on the Radeon and on the 5080 alike. The same values
+differ, by the same amounts, under a shader whose path at angle 0 is the
+old one statement for statement (the reads in a branch of their own that
+angle 0 never enters), and under five other arrangements; the old shader
+gives its own bits again when run twice, and with smaller edits (the
+sample point a variable, the density read moved, a branch on the angle).
+So it is the compilation, of a march that hops, and not a different
+computation; which expression is not found. One arrangement of the test
+for the box's end moved DYCOMS too and is not the one kept.
+
+Checked with two reads: `tests/renderer/test_lightmarch.py`,
+`test_lightmarch_air.py` and `test_witness_browser.py` with a Chrome
+required, 94 passed on the Radeon and 94 on the 5080; `tint_check` 633
+modules on both; `tests/app` and `tests/lint` 602 passed, 1 skipped. No
+`ring gfx` timeout in the kernel log over any of it. Not run: the rest of
+`tests/renderer`, `tests/ui`.
+
+A sitting's absolute times are its own: the first sitting after the
+Chrome was restarted had congestus under / down30 at 132 / 145 ms where
+the one before and the one after had 91 / 110 and 93 / 109, on the old
+tree too.
 
 ## dc302ea and the hosts' last places on the 5080
 

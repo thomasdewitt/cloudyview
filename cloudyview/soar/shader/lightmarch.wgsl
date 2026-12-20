@@ -288,6 +288,8 @@ const LM_TAU_CAP: f32 = 256.0;
 // air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
 const LM_VIEW_STEPS: u32 = 1000000u;
 const LM_AIR_STEPS: u32 = 100000u;
+// The most points a long step reads the cloud at (lm_ray).
+const LM_LONG_READS: f32 = 2.0;
 // lm_up_fill's steps, this many times finer than the march's through clear
 // air; and the transmittance at which it ends a ray.
 const LM_UP_FINE: f32 = 16.0;
@@ -1091,6 +1093,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         // place in each the same, and with lm.lod_tan a hop over empty
         // cells ends on that tiling too (lm_hop_end).
         var a = t0;
+        // Along the ray, the stretch of cells last found empty (none yet).
+        var clear_from = 1.0;
+        var clear_to = 0.0;
         for (var n = 0u; going && n <= LM_VIEW_STEPS; n = n + 1u) {
             if (n == LM_VIEW_STEPS) {
                 atomicAdd(&lm_capped[2], 1u);
@@ -1107,16 +1112,81 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 break;
             }
             let t = a + jitter * dt;
-            if (t >= t1) {
-                break;
+            // A step by lm.lod_tan at least twice the near one reads the
+            // cloud at up to LM_LONG_READS points, each 1 / reads of the
+            // step on from the last and wrapped within the step, and takes
+            // their mean: one point for a long step makes a frame's far
+            // cloud all there or all gone, and the mean over frames of what
+            // comes through such a step is more than what comes through its
+            // mean cloud (benchmarking/2026-12-18-witness-perf/results.md).
+            // The step is taken if any of its reads is in cloud, and the
+            // light is read once, at the first that is. A step taken only
+            // when its first read was in cloud would count a cloud thinner
+            // than a step too shallow, by the reads that fell in the empty
+            // part of the steps taken.
+            var reads = 1.0;
+            if (lm.lod_tan > 0.0) {
+                reads = clamp(floor(dt / near), 1.0, LM_LONG_READS);
             }
-            let p = origin + dir * t;
-            let run = lm_empty_run(p, dir);
+            // The march through the box ends at the first step with no read
+            // inside it. (Written so that a step of one read is tested as
+            // it was before there were several: its pixels are the same to
+            // the bit.)
+            if (t >= t1) {
+                if (reads < 2.0
+                    || a + fract(jitter * reads) / reads * dt >= t1) {
+                    break;
+                }
+            }
+            var p = origin + dir * t;
+            var run = 0.0;
+            var sigma = 0.0;
+            if (t < t1) {
+                run = lm_empty_run(p, dir);
+                if (run <= 0.0) {
+                    sigma = sample_sigma(p);
+                }
+            } else {
+                // p is past the box: the light is read at the first read.
+                p = origin + dir * (a + fract(jitter * reads) / reads * dt);
+            }
+            var lit = sigma > 0.0;
+            for (var i = 1.0; i < reads; i = i + 1.0) {
+                let ti = a + fract(jitter + i / reads) * dt;
+                // Not past the box, and not where the cells are known
+                // empty: this step's run from p, or the last hop's.
+                if (ti >= t1 || (run > 0.0 && ti >= t && ti <= t + run)
+                    || (ti >= clear_from && ti <= clear_to)) {
+                    continue;
+                }
+                let pi = origin + dir * ti;
+                let here = sample_sigma(pi);
+                if (here > 0.0 && !lit) {
+                    p = pi;
+                    lit = true;
+                }
+                sigma = sigma + here;
+            }
+            sigma = sigma / reads;
             if (run > 0.0) {
+                if (t > clear_to) {
+                    clear_from = t;
+                }
+                clear_to = t + run;
+            }
+            if (run > 0.0 && sigma <= 0.0) {
                 // Past the empty cells, to the first step beyond them.
                 var b = a + dt * max(1.0, ceil(run / dt));
                 if (lm.lod_tan > 0.0) {
-                    b = lm_hop_end(a, before + a, near, jitter, run);
+                    // No step hopped over may have a read past the empty
+                    // cells: the hop is shorter by the furthest a read lies
+                    // on from a step's first, for the longest step in it.
+                    let kept = run - (1.0 - 1.0 / LM_LONG_READS)
+                             * (before + t + run) * lm.lod_tan;
+                    b = a + dt;
+                    if (kept > 0.0) {
+                        b = lm_hop_end(a, before + a, near, jitter, kept);
+                    }
                 }
                 t_done = min(b, t1);
                 if (air) {
@@ -1128,7 +1198,6 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             }
             a = a + dt;
             t_done = a;
-            let sigma = sample_sigma(p);
             var k_air = vec3<f32>(0.0);
             var air_light = vec3<f32>(0.0);
             var sun_air = vec3<f32>(1.0);
