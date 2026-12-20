@@ -1117,6 +1117,55 @@ the facet again on a rejection and weight the ray by the chance of
 acceptance, which depends on the view's angle and the roughness only. Not
 done; the sea's draw is `transport.wgsl`'s.
 
+Done on 2026-12-20, in the march alone (`lm_meet_sea`; `transport.wgsl`
+as it was): in air four facets are drawn (`LM_SEA_DRAWS`) and one of those
+that give a way on is taken, each as likely, with their share of the four
+as its weight. That is the mean of four of the tracer's draws with one ray
+on. Without air the one draw as before, so the tests against the tracer
+run the same code.
+
+Radeon, Python host, Minimal (240 x 135 rays), 1024 frames each; the sea's
+pixels are the cloud-free ones the change touches; the error is the
+scatter of the per-pixel differences over root N (pixels draw
+independently). One frame's pixels under a fifth / under a twentieth of
+their own 1024-frame mean, and the change of the sea's mean:
+
+| | sea pixels | under a fifth | under a twentieth | mean, after - before |
+|---|---|---|---|---|
+| DYCOMS, opening | 11119 | 568 -> 17 | 517 -> 1 | -0.004 % +- 0.013 |
+| DYCOMS, down 30 | 29981 | 0 -> 0 | 0 -> 0 | -0.007 % +- 0.005 |
+| congestus, down 30 | 29936 | 0 -> 0 | 0 -> 0 | -0.001 % +- 0.005 |
+| stratified (sun 4.5 deg), opening | 6533 | 442 -> 224 | 232 -> 3 | +0.000 % +- 0.018 |
+| stratified, down 30 | 29981 | 0 -> 0 | 0 -> 0 | +0.003 % +- 0.013 |
+
+Congestus's opening view has no cloud-free sea. At the low sun half of
+the pixels under a fifth remain; they are not the lost reflection (those
+are the ones under a twentieth) and were not looked into.
+
+A lean found on the way and taken out. With the share simply multiplied
+into the ray's weight the sea was darker: DYCOMS -0.024 % +- 0.013 at the
+opening and -0.019 % +- 0.005 looking down (a control, the new code with
+one draw: +0.003 and -0.001). In the air a ray is given up when its weight
+times its transmittance is under `lm.cutoff`, an absolute level, so a ray
+of weight 1/4 to 3/4 was given up sooner. The share is now carried apart
+(`LmCarry.share`) and left out of that one test, by Marigold's ruling; the
+ray on goes as far as the old shader's did. Against the run with the share
+counted, same random numbers: +0.0201 % +- 0.0002 and +0.0126 % +- 0.0001,
+which is the lean.
+
+The frame, witness at Minimal, 1920 x 1080, Radeon, Python host, ms,
+before -> after, two sittings alike to 0.4 ms: DYCOMS 8.02 -> 8.19 and
+8.53 -> 8.70 (opening, down 30); stratified 17.00 -> 17.21 and 25.36 ->
+25.73; congestus 14.1 to 14.5 -> 14.1 to 14.4 and 25.8 to 26.1 -> 26.2.
+So 1 to 2 %, the three more draws; leaving the share out of the test
+costs nothing that shows (the version with it counted: 8.18, 8.70).
+
+Checked on the Radeon: tests/renderer/test_lightmarch.py 65 passed;
+test_witness_browser.py (the page against Python) 30 passed; tests/app and
+tests/lint 663 passed, 1 skipped. Not checked: the 5080; Utah; the goldens
+(the soar set already differs on this branch); other tiers than Minimal,
+which draw the same code with more rays.
+
 ## Notes for the automatic tier and the visitor's flight
 
 - witness's automatic tier only climbs and re-tests on every switch. On this
