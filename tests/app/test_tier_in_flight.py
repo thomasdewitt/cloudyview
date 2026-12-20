@@ -1,6 +1,7 @@
 """The automatic quality tier where a tier turns out slower than expected
 (viewer/autotier.js): the start-up probe leaves one it climbed to that misses
-the rate, and the governor says where witness misses it at the cheapest tier
+the rate, the governor ends a trial that misses it badly within a few frames,
+and it says where witness misses it at the cheapest tier
 in flight, which in a mode that picks the renderer gives the field to glimpse
 (viewer/witnessing.js refuseWitness)."""
 
@@ -111,6 +112,36 @@ _JS = """
       above: flight([{ ms: SLOW, seconds: 60 }], { tier: "low" }),
       byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
     };
+
+    // Low on trial from Minimal, its frames as given, the last one again for
+    // as long as it takes: the frames to the verdict, and the verdict.
+    const trial = (kind, frames) => {
+      const v = viewer(kind, "low");
+      v._armGovernor();
+      v._governor.trialFrom = "minimal";
+      let n = 0;
+      while (v._governor.trialFrom && n < 1000) {
+        const ms = frames[Math.min(n, frames.length - 1)];
+        n += 1;
+        now += ms;
+        v._governorFrame(ms);
+      }
+      return { n, flown: v.qualityTier, strikes: v._governor.refusals.low ?? 0 };
+    };
+    const BAD = K.GOVERNOR_BAD_MISS * RATE;
+    out.bad = { frames: K.GOVERNOR_BAD_MISS_FRAMES, warmup: K.AUTO_TIER_WARMUP_FRAMES_CADENCE,
+                full: K.GOVERNOR_MIN_FRAMES };
+    out.trial = {};
+    for (const kind of ["glimpse", "witness"]) {
+      out.trial[kind] = {
+        badly: trial(kind, [1.1 * BAD]),
+        byLittle: trial(kind, [0.9 * BAD]),
+        // Good for a while, then bad.
+        turned: trial(kind, [...Array(20).fill(30), 1.1 * BAD]),
+        // One frame short of enough, then good ones.
+        hitch: trial(kind, [30, 30, ...Array(K.GOVERNOR_BAD_MISS_FRAMES - 1).fill(1.1 * BAD), 30]),
+      };
+    }
     console.log(JSON.stringify(out));
 """
 
@@ -176,3 +207,22 @@ def test_only_witness_at_the_cheapest_tier_is_refused(js, flown):
     """glimpse has nothing below it. A tier above the cheapest is not left by
     this, and a tier picked by hand has no governor."""
     assert js["miss"][flown]["refused"] == []
+
+
+@pytest.mark.parametrize("kind", ["glimpse", "witness"])
+def test_a_trial_that_misses_badly_ends_early(js, kind):
+    """So many frames in a row each far over the rate's limit are answer
+    enough; a tier that misses by less is flown the whole window, as before.
+    Either way it is stepped back from, with a strike."""
+    bad, got = js["bad"], js["trial"][kind]
+    back = {"flown": "minimal", "strikes": 1}
+    assert got["badly"] == {"n": bad["warmup"] + bad["frames"], **back}
+    assert got["byLittle"] == {"n": bad["warmup"] + bad["full"], **back}
+    assert got["turned"] == {"n": 20 + bad["frames"], **back}
+
+
+@pytest.mark.parametrize("kind", ["glimpse", "witness"])
+def test_a_hitch_does_not_end_a_trial(js, kind):
+    """A few bad frames among good ones: Low has held, and the climb goes on."""
+    assert js["trial"][kind]["hitch"]["strikes"] == 0
+    assert js["trial"][kind]["hitch"]["flown"] == "high"

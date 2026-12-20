@@ -328,6 +328,8 @@ export const autotier = {
     if (!this._autoTier) { this._governor = null; return; }
     this._governor = {
       frame: 0, samples: [], startedAt: 0,
+      // Frames in a row, up to now, that missed the rate badly.
+      badFrames: 0,
       // The rung climbed FROM into the current one. Non-null means the
       // current tier is on trial: breaking the beat steps back there.
       trialFrom: null,
@@ -350,6 +352,7 @@ export const autotier = {
     if (!g) return;
     g.frame = 0;
     g.samples = [];
+    g.badFrames = 0;
   },
 
   _governorFrame(ms) {
@@ -370,7 +373,12 @@ export const autotier = {
     if (g.frame <= K.AUTO_TIER_WARMUP_FRAMES_CADENCE) return;
     if (g.samples.length === 0) g.startedAt = performance.now();
     g.samples.push(ms);
-    if (g.samples.length < K.GOVERNOR_MIN_FRAMES
+    g.badFrames = ms > K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS
+      ? g.badFrames + 1 : 0;
+    // A trial that misses badly ends at once, judged by the frames that say so.
+    if (g.trialFrom && g.badFrames >= K.GOVERNOR_BAD_MISS_FRAMES) {
+      g.samples = g.samples.slice(-g.badFrames);
+    } else if (g.samples.length < K.GOVERNOR_MIN_FRAMES
         || performance.now() - g.startedAt < K.GOVERNOR_MIN_SECONDS * 1000) {
       return;
     }

@@ -1262,10 +1262,18 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 //
 // Which of the two is waited for depends on the frame rate. Above 20 fps
 // the seconds are, so a tier that holds the beat is tested for 1.5 s. Below
-// it the frame count is, so a tier failing its trial at 100 ms a frame is
-// flown for 3 s before the step back.
+// it the frame count is, so a tier failing its trial at 80 ms a frame is
+// flown for 2.4 s before the step back.
 export const GOVERNOR_MIN_FRAMES = 30;
 export const GOVERNOR_MIN_SECONDS = 1.5;
+// A trial that misses badly is ended sooner, at so many frames in a row each
+// over so many times the rate's limit (AUTO_TIER_CADENCE_HOLD_MS): 30 of them
+// prove no more than 8 and cost the visitor seconds. witness at Low on an
+// integrated Radeon 610M is 124 to 183 ms where it is tried, which was 4 to
+// 6 s a trial and is 1.2 to 1.8. Both numbers proposed (2026-12-20), not
+// measured.
+export const GOVERNOR_BAD_MISS = 2.0;
+export const GOVERNOR_BAD_MISS_FRAMES = 8;
 // A rung that failed its trial is not retried before this. Long enough to
 // outlive the regime that refused it (a thick view flown through), short
 // enough that a machine that was merely still warming up gets another look.
