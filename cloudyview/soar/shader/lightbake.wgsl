@@ -295,7 +295,8 @@ struct LbStatus {
     // last round, as lb_fold found it (the host keeps it under a quarter of
     // the counters' range by its choice of lb.unit). Stretches of air whose
     // tally needed more than LB_PROFILE_PIECES pieces (must stay 0: the host
-    // raises). A spare.
+    // raises). The cells lb_fold folded this round (the host raises unless
+    // it is every cell: a job the driver ends part-way is reported done).
     next: atomic<u32>,
     done: atomic<u32>,
     finished: atomic<u32>,
@@ -307,7 +308,7 @@ struct LbStatus {
     cut: atomic<u32>,
     largest: atomic<u32>,
     capped: atomic<u32>,
-    spare2: u32,
+    folded: atomic<u32>,
 };
 
 @group(2) @binding(0) var<uniform> lb: LbParams;
@@ -1316,12 +1317,14 @@ fn lb_pack(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Add each cell's counters, in weight metres, to the running sums, and clear
 // them; and the round's largest counter to lb_status.largest.
 var<workgroup> lb_wg_largest: atomic<u32>;
+var<workgroup> lb_wg_folded: atomic<u32>;
 
 @compute @workgroup_size(64)
 fn lb_fold(@builtin(global_invocation_id) gid: vec3<u32>,
            @builtin(local_invocation_index) li: u32) {
     if (li == 0u) {
         atomicStore(&lb_wg_largest, 0u);
+        atomicStore(&lb_wg_folded, 0u);
     }
     workgroupBarrier();
     let i = gid.x + gid.y * LB_ROW;
@@ -1339,10 +1342,12 @@ fn lb_fold(@builtin(global_invocation_id) gid: vec3<u32>,
         lb_sum_b[i] = lb_sum_b[i] + v.z;
         let lum = dot(v, LB_LUM);
         lb_sum_sq[i] = lb_sum_sq[i] + lum * lum;
+        atomicAdd(&lb_wg_folded, 1u);
     }
     atomicMax(&lb_wg_largest, most);
     workgroupBarrier();
     if (li == 0u) {
         atomicMax(&lb_status.largest, atomicLoad(&lb_wg_largest));
+        atomicAdd(&lb_status.folded, atomicLoad(&lb_wg_folded));
     }
 }

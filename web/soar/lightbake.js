@@ -77,7 +77,7 @@ export const DEFAULT_ROUNDS = 8;
 // The status words (lightbake.wgsl LbStatus).
 const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
       S_PACKED = 5, S_EVENTS_LOW = 6, S_EVENTS_HIGH = 7, S_CUT = 8,
-      S_LARGEST = 9, S_CAPPED = 10;
+      S_LARGEST = 9, S_CAPPED = 10, S_FOLDED = 11;
 
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
@@ -1164,6 +1164,12 @@ export class LightBaker {
         enc.copyBufferToBuffer(levelBuf, 0, levelRead, 0, levelBytes);
         d.queue.submit([enc.finish()]);
         const words = await readStatus();
+        if (words[S_FOLDED] !== this.cells) {
+          // A job the driver ends part-way is reported done.
+          throw new Error(`${words[S_FOLDED]} of the ${this.cells} cells were folded ` +
+                          `in round ${r} of the photon density (lightbake.wgsl ` +
+                          "lb_fold); the result is void");
+        }
         if (words[S_OVERFLOW]) {
           throw new Error(`${words[S_OVERFLOW]} tally counters wrapped in round ` +
                           `${r} of the photon density (unit ${unit.toPrecision(4)}); ` +

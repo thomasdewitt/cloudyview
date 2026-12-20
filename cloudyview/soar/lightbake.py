@@ -1225,6 +1225,13 @@ class LightBaker:
                     self._per_cell(enc, "lb_fold", fold_group, scene)
                     d.queue.submit([enc.finish()])
                     words = self._read(status, np.uint32)
+                    if words[11] != self.cells:
+                        # A job the driver ends part-way is reported done.
+                        raise RuntimeError(
+                            f"{int(words[11])} of the {self.cells} cells "
+                            f"were folded in round {r} of the {source}'s "
+                            f"bake (lightbake.wgsl lb_fold); the result is "
+                            f"void")
                     if words[3]:
                         raise RuntimeError(
                             f"{int(words[3])} tally counters wrapped in "

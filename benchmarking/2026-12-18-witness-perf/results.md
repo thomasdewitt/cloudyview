@@ -1509,3 +1509,68 @@ changed back between two bands (a held view's rung taken and left) pass it
 with nothing written. The probe now writes the block before every band
 (`tests/app/test_witness_bands.py`, which fails without it). That this was
 the path taken in the page is inferred, not shown.
+
+The governor's miss at the floor, seen in a page (2026-12-20). Not in a
+window: this desktop is driven by the 5080, a windowed Chrome on the
+Radeon cannot make a swap chain on it (`vkCreateSwapchainKHR` failed), and
+one composited by the 5080 with WebGPU forced to the Radeon
+(`--use-webgpu-power-preference=force-low-power`) ran its animation frames
+and never finished a frame of the page's. So the headless page, with its
+`requestAnimationFrame` made to wait for the card to finish what was
+submitted (`onSubmittedWorkDone`), which is what a window's swap chain
+does to the loop and is not the same thing. One flight, Utah in Basic,
+1920 x 1080, s from opening the address:
+
+- 51.5 "This mode is drawn by witness." (probe 31.5 ms);
+- 53.5 the camera put under the cloud looking down, forward held; the
+  governor reads 50 ms a frame;
+- 60.5 witness refused by the governor itself ("51 ms a frame in flight at
+  the cheapest tier"), 7 s after the flight began; "Preparing glimpse's
+  stored sun shadows…";
+- 75.5 "This mode is drawn by glimpse.", 15 s later. No frame reached the
+  governor in those 15 s; by Kestrel's reading of the loop the picture
+  stands still through them (I read the renderer's kind, not the picture);
+- glimpse at Low, 17 ms a frame in flight; "Auto quality: testing Medium."
+  at 79.5 (50 ms) and back to Low a second later; again at 140.6 after the
+  minute's cooldown, and back; after two refusals not again.
+
+### The fold of a round is held to a count (2026-12-20)
+
+`lb_fold` counts the cells it folds (a workgroup's count added once to
+`lb_status.folded`, the status block's spare word, which is cleared with
+the rest each round), and both hosts raise unless a round's count is every
+cell. The job is 0.05 s at most on the Radeon (Utah), far from the
+driver's 2 s, so this is a guard and not a cure. Tests: the Python bake
+with half the fold's rows left out, and the page's bake with the fold's
+jobs left out, each raising in round 0. Radeon: the three bake test files
+37 passed; the page's parity tests 30 passed; tint_check 633 / 0 failed.
+Not timed: the fold with the count against without (one workgroup atomic
+a cell, one status atomic a workgroup).
+
+### What keeping glimpse's sun cache under witness would cost (2026-12-20)
+
+Numbers only; nothing is changed. The cache is rg16float at half the
+field's resolution a side (`LIGHT_CACHE_DIVISOR` 2), so half a byte a
+voxel whatever the field's storage; it is let go when witness takes over
+and made again on the way back (15 to 16 s on Utah on the Radeon). On the
+card, GB, the draft set, by the sizes in the code and not read from a
+card: the field (the atlas where bricked), the ice share, the sun cache,
+and witness's own textures and buffers (the sun-depth grid at the
+tier's divisor, the even light, the majorants, the flux), at Minimal and
+at the top tiers:
+
+| demo | field | ice | sun cache | witness, Minimal | witness, top |
+|---|---|---|---|---|---|
+| utah-convection | 1.41 | 0.26 | 1.04 | 1.24 | 1.69 |
+| congestus | 0.73 | 0.20 | 0.81 | 0.97 | 1.32 |
+| twpice | 0.43 | 0.03 | 0.11 | 0.18 | 0.55 |
+| stratified | 0.27 | 0.04 | 0.16 | 0.26 | 0.81 |
+| marine-congestus-coarse | 0.15 | 0.03 | 0.10 | 0.17 | 0.52 |
+| dycoms | 0.11 | 0.00 | 0.03 | 0.05 | 0.15 |
+| the four smaller | <= 0.06 | 0.00 | <= 0.02 | <= 0.03 | <= 0.08 |
+
+Utah under witness at Minimal is so about 2.9 GB without the cache and
+3.9 GB with it; congestus 1.9 and 2.7; every other demo under 1 GB either
+way. The cache is not small beside a bricked field because it is of the
+whole box, empty air included. The two demos where the wait is long are
+the two where keeping it costs most.
