@@ -1546,3 +1546,31 @@ jobs left out, each raising in round 0. Radeon: the three bake test files
 37 passed; the page's parity tests 30 passed; tint_check 633 / 0 failed.
 Not timed: the fold with the count against without (one workgroup atomic
 a cell, one status atomic a workgroup).
+
+### What keeping glimpse's sun cache under witness would cost (2026-12-20)
+
+Numbers only; nothing is changed. The cache is rg16float at half the
+field's resolution a side (`LIGHT_CACHE_DIVISOR` 2), so half a byte a
+voxel whatever the field's storage; it is let go when witness takes over
+and made again on the way back (15 to 16 s on Utah on the Radeon). On the
+card, GB, the draft set, by the sizes in the code and not read from a
+card: the field (the atlas where bricked), the ice share, the sun cache,
+and witness's own textures and buffers (the sun-depth grid at the
+tier's divisor, the even light, the majorants, the flux), at Minimal and
+at the top tiers:
+
+| demo | field | ice | sun cache | witness, Minimal | witness, top |
+|---|---|---|---|---|---|
+| utah-convection | 1.41 | 0.26 | 1.04 | 1.24 | 1.69 |
+| congestus | 0.73 | 0.20 | 0.81 | 0.97 | 1.32 |
+| twpice | 0.43 | 0.03 | 0.11 | 0.18 | 0.55 |
+| stratified | 0.27 | 0.04 | 0.16 | 0.26 | 0.81 |
+| marine-congestus-coarse | 0.15 | 0.03 | 0.10 | 0.17 | 0.52 |
+| dycoms | 0.11 | 0.00 | 0.03 | 0.05 | 0.15 |
+| the four smaller | <= 0.06 | 0.00 | <= 0.02 | <= 0.03 | <= 0.08 |
+
+Utah under witness at Minimal is so about 2.9 GB without the cache and
+3.9 GB with it; congestus 1.9 and 2.7; every other demo under 1 GB either
+way. The cache is not small beside a bricked field because it is of the
+whole box, empty air included. The two demos where the wait is long are
+the two where keeping it costs most.
