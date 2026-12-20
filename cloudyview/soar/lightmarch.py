@@ -64,9 +64,10 @@ PERIODIC_MAX_RANGE_M = 4.0e5
 # CTX SWITCH TIMEOUT, 2026-12-17); Utah's (690) ran at 1920 x 963 on 12-16.
 SUN_MARCH_MAX_VOXELS = 2000
 # lm_capped (lightmarch.wgsl): CAPPED's counts, then word WRITTEN_WORD, the
-# threads of lm_tau that wrote.
+# threads of lm_tau that wrote, and word EVEN_WRITTEN_WORD, lm_even's.
 CAPPED_NBYTES = 32
 WRITTEN_WORD = 4
+EVEN_WRITTEN_WORD = 5
 # The loops the shader counts when they reach their caps (lm_capped).
 CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
           "the air", "lm_ray's along the view ray", "lm_up_fill's through "
@@ -412,6 +413,7 @@ class LightMarcher:
             {"binding": 8, "visibility": vis, "storage_texture": {
                 "access": "write-only", "format": "rgba16float",
                 "view_dimension": "3d"}},
+            {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
         self.even_pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
@@ -530,6 +532,7 @@ class LightMarcher:
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
         d.queue.write_buffer(self.params_buf, 0, self._params(
             (1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0).tobytes())
+        d.queue.write_buffer(self.capped_buf, 4 * EVEN_WRITTEN_WORD, bytes(4))
         enc = d.create_command_encoder()
         cp = enc.begin_compute_pass()
         cp.set_pipeline(self.even_pipeline)
@@ -541,11 +544,16 @@ class LightMarcher:
                                             "offset": 0,
                                             "size": PARAMS_NBYTES}},
                 {"binding": 1, "resource": self.flux_tex.create_view()},
-                {"binding": 8, "resource": self.even_tex.create_view()}]))
+                {"binding": 8, "resource": self.even_tex.create_view()},
+                {"binding": 15, "resource": {"buffer": self.capped_buf,
+                                             "offset": 0,
+                                             "size": CAPPED_NBYTES}}]))
         cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), cx)
         cp.end()
         d.queue.submit([enc.finish()])
         baker._wait()
+        self._check_capped("the even term's light", written=cx * cy * cz,
+                           word=EVEN_WRITTEN_WORD)
         self.even_seconds = time.perf_counter() - t0
         self.up_seconds = 0.0
         if light.air is not None:
@@ -670,19 +678,22 @@ class LightMarcher:
                            written=-(-cz // 2) * cy * cx)
         return tex, seconds
 
-    def _check_capped(self, what: str, written: Optional[int] = None):
+    def _check_capped(self, what: str, written: Optional[int] = None,
+                      word: int = WRITTEN_WORD):
         """Raise if any of the shader's capped loops reached its cap
         (lm_capped) since the counts were last cleared, or, with `written`,
-        if lm_tau's threads did not write that many pairs of texels: a job
-        the driver ends part-way is not reported as failed, and a grid with
-        a part missing must not be drawn from."""
+        if the threads counted in `word` (lm_tau's, a pair of texels each;
+        lm_even's, a cell each) did not write that many: a job the driver
+        ends part-way is not reported as failed, and a grid with a part
+        missing must not be drawn from."""
         counts = np.frombuffer(self.device.queue.read_buffer(self.capped_buf),
                                np.uint32)
-        if written is not None and int(counts[WRITTEN_WORD]) != written:
+        if written is not None and int(counts[word]) != written:
+            unit = "pairs of texels" if word == WRITTEN_WORD else "cells"
             raise RuntimeError(
-                f"{what}: {int(counts[WRITTEN_WORD])} of its {written} pairs "
-                "of texels were written; a job on the card did not run to "
-                "its end, and the result is void")
+                f"{what}: {int(counts[word])} of its {written} {unit} "
+                "were written; a job on the card did not run to its end, "
+                "and the result is void")
         hit = [f"{int(c)} x {name}" for c, name in zip(counts, CAPPED) if c]
         if hit:
             raise RuntimeError(f"{what}: loops reached their caps ("

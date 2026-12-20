@@ -276,11 +276,13 @@ struct LmParams {
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
 // lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
-// Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels: the
-// host holds the total against the grid's, since a job the driver ends
-// part-way is reported to it as done.
+// Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels, and
+// word LM_EVEN_WRITTEN, lm_even's that wrote their cell: the host holds each
+// total against the grid's, since a job the driver ends part-way is
+// reported to it as done.
 @group(2) @binding(15) var<storage, read_write> lm_capped: array<atomic<u32>, 8>;
 const LM_WRITTEN: u32 = 4u;
+const LM_EVEN_WRITTEN: u32 = 5u;
 // lm_up_fill's output, bound as lm_sky by the march.
 @group(2) @binding(16) var lm_up_out: texture_storage_2d<rgba16float, write>;
 
@@ -1012,6 +1014,7 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     let even = max(raw - lm.sun_irradiance * air / lm.flux_scale * beam
                    / max(count, 1.0), vec3<f32>(0.0));
     textureStore(lm_even_out, gid, vec4<f32>(even, 0.0));
+    atomicAdd(&lm_capped[LM_EVEN_WRITTEN], 1u);
 }
 
 // How far back along a step that ended with `left`, under extinction `k`,

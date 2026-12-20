@@ -61,9 +61,10 @@ export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // (lightmarch.py SUN_MARCH_MAX_VOXELS, sunPathVoxels).
 export const SUN_MARCH_MAX_VOXELS = 2000;
 // lm_capped (lightmarch.wgsl): CAPPED's counts, then word WRITTEN_WORD, the
-// threads of lm_tau that wrote.
+// threads of lm_tau that wrote, and word EVEN_WRITTEN_WORD, lm_even's.
 export const CAPPED_NBYTES = 32;
 export const WRITTEN_WORD = 4;
+export const EVEN_WRITTEN_WORD = 5;
 export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
                        "through the air", "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
@@ -734,7 +735,7 @@ export class LightMarcher {
       entry(6, samp), entry(7, rw), entry(10, ro), entry(11, tex3d),
       entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)] });
     m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
-      entry(0, uni), entry(1, tex3d), entry(8, store)] });
+      entry(0, uni), entry(1, tex3d), entry(8, store), entry(15, rw)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
       entry(0, uni), entry(4, ro), entry(9, rw), entry(15, rw)] });
     m.upLayout = d.createBindGroupLayout({ label: "lm_up_fill", entries: [
@@ -939,6 +940,7 @@ export class LightMarcher {
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
     f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
     d.queue.writeBuffer(this.paramsBuf, 0, this.params([1, 1], { sub: 1, tauDivisor }));
+    d.queue.writeBuffer(this.cappedBuf, 4 * EVEN_WRITTEN_WORD, new Uint32Array(1));
     const enc = d.createCommandEncoder({ label: "lm_even" });
     const cp = enc.beginComputePass();
     cp.setPipeline(this.evenPipeline);
@@ -947,12 +949,20 @@ export class LightMarcher {
     cp.setBindGroup(2, d.createBindGroup({ layout: this.evenLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
       { binding: 1, resource: this.fluxTex.createView() },
-      { binding: 8, resource: tex.createView() }] }));
+      { binding: 8, resource: tex.createView() },
+      { binding: 15, resource: { buffer: this.cappedBuf } }] }));
     cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
     cp.end();
     d.queue.submit([enc.finish()]);
     await closeAllocations(d, "witness's even light", cx * cy * cz * 8, tex);
     await d.queue.onSubmittedWorkDone();
+    try {
+      await this._checkCapped("the even term's light",
+                              { written: cx * cy * cz, word: EVEN_WRITTEN_WORD });
+    } catch (err) {
+      retireAfterSubmittedWork(d, tex);
+      throw err;
+    }
     return tex;
   }
 
@@ -1095,16 +1105,18 @@ export class LightMarcher {
   }
 
   /** Throw where a capped loop reached its cap since the counts were last
-   *  cleared, or, with `written`, where lm_tau's threads did not write that
-   *  many pairs of texels: a job the driver ended part-way comes back as
+   *  cleared, or, with `written`, where the threads counted in `word`
+   *  (lm_tau's, a pair of texels each; lm_even's, a cell each) did not
+   *  write that many: a job the driver ended part-way comes back as
    *  done (onSubmittedWorkDone resolves), and a grid with a part missing
    *  must not be drawn from. */
-  async _checkCapped(what, { written = null } = {}) {
+  async _checkCapped(what, { written = null, word = WRITTEN_WORD } = {}) {
     const counts = new Uint32Array(await this._read(this.cappedBuf));
-    if (written !== null && counts[WRITTEN_WORD] !== written) {
-      throw new Error(`${what}: ${counts[WRITTEN_WORD]} of its ${written} pairs of ` +
-                      "texels were written; a job on the card did not run to its " +
-                      "end, and the result is void");
+    if (written !== null && counts[word] !== written) {
+      const unit = word === WRITTEN_WORD ? "pairs of texels" : "cells";
+      throw new Error(`${what}: ${counts[word]} of its ${written} ${unit} were ` +
+                      "written; a job on the card did not run to its end, and " +
+                      "the result is void");
     }
     const hit = CAPPED.map((name, k) => (counts[k] ? `${counts[k]} x ${name}` : null))
       .filter(Boolean);

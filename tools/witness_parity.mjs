@@ -82,6 +82,21 @@ async (input) => {
     return { threw, jobs, kept: march.tauTex === had };
   }
 
+  // The even term's light again with its one job left out: what it threw.
+  async function evenWithItsJobLeftOut(march) {
+    const proto = GPUComputePassEncoder.prototype;
+    const dispatch = proto.dispatchWorkgroups;
+    proto.dispatchWorkgroups = function () {};
+    try {
+      (await march._evenLight(march.tauTex)).destroy();
+      return null;
+    } catch (err) {
+      return err.message;
+    } finally {
+      proto.dispatchWorkgroups = dispatch;
+    }
+  }
+
   const draw = async (march, views) => {
     const out = [];
     for (const v of views) {
@@ -235,6 +250,7 @@ async (input) => {
       r.views = await draw(march, c.views);
       r.bands = await inBands(march, c.views);
       r.shortFill = await fillWithASlabLeftOut(march);
+      r.shortEven = await evenWithItsJobLeftOut(march);
       march.destroy();
       if (c.lightFile) {
         const raw = await new Response(new Blob([b64(c.lightFile)]).stream()

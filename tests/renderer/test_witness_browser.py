@@ -391,3 +391,11 @@ def test_the_page_refuses_a_grid_with_a_slab_not_written(both, label):
     assert "pairs of texels were written" in short["threw"]
     assert short["kept"] is True
 
+
+@pytest.mark.parametrize("label", [c["label"] for c in cases() if c.get("views")])
+def test_the_page_refuses_an_even_light_not_written(both, label):
+    """The even term's light is one job; with it left out the page throws by
+    lm_even's count of the cells it wrote."""
+    assert "0 of its" in both[label][2]["shortEven"]
+    assert "cells were written" in both[label][2]["shortEven"]
+

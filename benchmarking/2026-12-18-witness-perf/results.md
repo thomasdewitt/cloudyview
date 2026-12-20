@@ -1271,3 +1271,19 @@ Witness at Minimal is within 41.7 ms (`WITNESS_HOLDS_RATE_MS`) in every
 view of DYCOMS and stratified, at congestus's opening view only (54 and 59
 under the cloud and looking down), and nowhere on Utah. The largest frame
 at Low is 551 ms, in three bands: no tier's flight comes near the 2 s.
+
+### The even term's light is held to a count too (2026-12-20)
+
+The bake's two single jobs timed alone on the Radeon (Python, full grid):
+`lb_fold` 0.0015 / 0.007 / 0.038 / 0.051 s on DYCOMS / stratified /
+congestus / Utah; the even pass (`lm_even`) 0.12 / 0.73 / 0.13 / 0.16 s.
+The even pass on stratified is a third of the way to the 2 s on the weakest
+card expected, so `lm_even` now counts the cells it wrote in word
+`LM_EVEN_WRITTEN` of `lm_capped`, and both hosts refuse an even light whose
+count is short (Python raises; the page throws and gives the texture
+back). It refuses; it does not let a slower card finish, which needs the
+pass in slabs like the grid's fill (not done). `lb_fold` has no count yet.
+Tests: `test_an_even_light_not_written_is_refused` (Python) and
+`test_the_page_refuses_an_even_light_not_written` (Chrome), the job left
+out. Radeon: lightmarch, air, browser parity, app and lint 709 passed;
+tint_check 633, 0 failed. Not checked: the 5080.
