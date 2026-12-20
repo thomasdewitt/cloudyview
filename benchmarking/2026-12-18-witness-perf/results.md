@@ -1287,3 +1287,22 @@ Tests: `test_an_even_light_not_written_is_refused` (Python) and
 `test_the_page_refuses_an_even_light_not_written` (Chrome), the job left
 out. Radeon: lightmarch, air, browser parity, app and lint 709 passed;
 tint_check 633, 0 failed. Not checked: the 5080.
+
+### What the angle costs at Minimal's eighth (2026-12-20)
+
+The tier block's costs were taken with Minimal at a fifth of the window.
+Again at its eighth (240 x 135), congestus, 64 seeds, against step 0.5 with
+no angle, Radeon (`tier_error.py`; "none" is the tier without its angle):
+
+| view | cover, fine | none | tier (1.8) | opacity fine / tier | summed depth |
+|---|---|---|---|---|---|
+| opening | 0.52204 | +0.00000 | -0.00037 | 0.4367 / 0.4313 | 0.9998 |
+| under | 0.43744 | -0.00006 | -0.00179 | 0.4103 / 0.4046 | 0.9980 |
+| down30 | 0.07111 | -0.00009 | -0.00164 | 0.0642 / 0.0613 | 0.9938 |
+| s2 | 0.57966 | -0.00028 | -0.00093 | 0.4756 / 0.4696 | 0.9997 |
+| s4 | 0.62864 | -0.00009 | -0.00194 | 0.5368 / 0.5223 | 0.9987 |
+
+Inside what constants.js says of 1.8 degrees (cover 0.003, opacity 0.015,
+depth 1.4 %). Low at 1.2 in the same run, four views (the fifth lost the
+card: the fine reference at Low's scale is over 2 s in the unbanded Python
+march): cover down by at most 0.00057, opacity by 0.0033, depth 0.63 %.
