@@ -1166,6 +1166,21 @@ tests/lint 663 passed, 1 skipped. Not checked: the 5080; Utah; the goldens
 (the soar set already differs on this branch); other tiers than Minimal,
 which draw the same code with more rays.
 
+Open, and nobody has looked: what the 224 pixels under a fifth that remain
+at stratified's low sun are. Not measured: Utah, and the frame's cost in
+the page (the 1 to 2 % is the Python host's).
+
+A test holds the picture (`test_the_sea_in_air_has_no_dark_pixels_in_a_
+frame`): a small empty field in air, 3 degrees down toward the sun's side,
+one frame at one ray a pixel, the sea's pixels under a fifth of their mean
+(under a twentieth this scene shows none either way: its reflected sky is
+a smaller part of the pixel than under DYCOMS's deck). Over 8 frames: 0 in
+each with four draws against a bound of 4; 19 to 31 of 1792 with one draw,
+which fails it. The mean is held by this record, not by a test.
+
+`node tools/tint_check.mjs` in the Radeon's Chrome with the change: 633
+modules, 0 failed.
+
 ## Notes for the automatic tier and the visitor's flight
 
 - witness's automatic tier only climbs and re-tests on every switch. On this
