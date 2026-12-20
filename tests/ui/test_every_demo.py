@@ -4,7 +4,7 @@ ice where it has any, and the page throws and logs nothing on the way."""
 import pytest
 
 from tests.ui.conftest import ice_is_read
-from tests.ui.soar import ROWS
+from tests.ui.soar import ROWS, WORK_S
 
 
 @pytest.mark.parametrize("mode", ["basic", "research"])
@@ -24,7 +24,17 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
                 "witness computes it first" if meta.get("lights") else
                 "has no light for this field yet")
         assert what in tab.row("lightingModel").inner_text()
-    assert tab.resume().drawn_by == "glimpse"
+    if mode == "basic":
+        # The page picks: witness where the case is lit and this machine holds
+        # the rate with it, which it has then tried.
+        tab.until("""soar.tierMeasured[soar.renderer.rendererKind]
+                     && soar.renderer.rendererKind === soar.rendererPicked""",
+                  "the page's choice to have settled", WORK_S)
+        assert tab.drawn_by == ("witness" if meta.get("lights") and
+                                tab.js("soar.witnessHoldsRate") else "glimpse")
+        tab.resume()
+    else:
+        assert tab.resume().drawn_by == "glimpse"
 
     if mode == "research" and ice_is_read(meta):
         tab.ice_on()
