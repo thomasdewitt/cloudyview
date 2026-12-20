@@ -31,6 +31,8 @@ Needs node. No GPU: this is arithmetic over a recorded call list.
 """
 
 import json
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import textwrap
@@ -256,7 +258,8 @@ def test_a_refused_write_names_the_field_not_a_bug(tmp_path):
 
 
 _USAGE_JS = textwrap.dedent("""
-    import { createVolumeTexture } from "%s";
+    import { createVolumeTexture, clearStagingBytes, VOLUME_CLEAR_STAGING_MAX_BYTES }
+      from "%s";
     globalThis.GPUTextureUsage = {
       COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8,
       RENDER_ATTACHMENT: 16,
@@ -267,14 +270,34 @@ _USAGE_JS = textwrap.dedent("""
       pushErrorScope() {}, popErrorScope() { return Promise.resolve(null); },
       createTexture(desc) { made.push(desc); return { destroy() {} }; },
     };
-    await createVolumeTexture(device, [512, 2048, 2048], "t");
-    await createVolumeTexture(device, [512, 2048, 2048], "t", "r8unorm");
-    process.stdout.write(JSON.stringify(made));
+    const input = JSON.parse(process.argv[2]);
+    for (const [shape, format] of input) {
+      await createVolumeTexture(device, shape, "t", format);
+    }
+    process.stdout.write(JSON.stringify({
+      made, line: VOLUME_CLEAR_STAGING_MAX_BYTES,
+      staging: input.map(([shape, format]) =>
+        clearStagingBytes(shape, format === "r8unorm" ? 1 : 2)) }));
 """) % UPLOAD_JS.as_posix()
 
+RENDER_ATTACHMENT = 16
 
-def test_volume_textures_allow_the_render_target_clear(tmp_path):
-    """Both volume textures carry RENDER_ATTACHMENT, which nothing draws to.
+
+def volume_textures(tmp_path, wanted):
+    """createVolumeTexture's descriptors for (shape, format) pairs, the
+    line, and each one's staging bytes."""
+    script = tmp_path / "usage.mjs"
+    script.write_text(_USAGE_JS)
+    out = subprocess.run(
+        ["node", str(script), json.dumps(wanted)], capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"})
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_large_volume_textures_allow_the_render_target_clear(tmp_path):
+    """A large volume texture carries RENDER_ATTACHMENT, which nothing draws
+    to.
 
     It selects Dawn's D3D12 clear path: a render-target clear over the depth
     slices instead of a staging copy sized for the whole texture, which is
@@ -282,16 +305,67 @@ def test_volume_textures_allow_the_render_target_clear(tmp_path):
     buffer cap. Pinned so a tidy-up of the usage flags cannot bring the
     Windows failure back without a test naming why the flag is there.
     """
-    script = tmp_path / "usage.mjs"
-    script.write_text(_USAGE_JS)
-    out = subprocess.run(
-        ["node", str(script)], capture_output=True, text=True,
-        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"})
-    assert out.returncode == 0, out.stderr
-    made = json.loads(out.stdout)
-    assert [d["format"] for d in made] == ["r16float", "r8unorm"]
-    for desc in made:
+    got = volume_textures(tmp_path, [[[512, 2048, 2048], "r16float"],
+                                     [[512, 2048, 2048], "r8unorm"]])
+    assert [d["format"] for d in got["made"]] == ["r16float", "r8unorm"]
+    assert got["staging"] == [4294967296, 2147483648]
+    for desc in got["made"]:
         assert desc["dimension"] == "3d"
         assert desc["size"] == [2048, 2048, 512]
-        assert desc["usage"] & 16, "RENDER_ATTACHMENT missing"
+        assert desc["usage"] & RENDER_ATTACHMENT, "RENDER_ATTACHMENT missing"
         assert desc["usage"] & 4 and desc["usage"] & 2
+
+
+def test_the_render_target_usage_is_by_the_clear_s_staging_bytes(tmp_path):
+    """The usage slows a march's reads of the texture (2.3 times on an RTX
+    5080 for congestus's atlas), so it is asked for only where the zero-fill
+    would otherwise stage more than the line, which is under D3D12's 2 GiB
+    cap with a quarter to spare. At the line: 2048 x 2048 r16float planes
+    stage 8 MiB each, so 192 planes are the line itself (not over it) and
+    193 are over; rows are counted as Dawn aligns them, to 256 bytes; and
+    a texel by its format's bytes."""
+    got = volume_textures(tmp_path, [[[192, 2048, 2048], "r16float"],
+                                     [[193, 2048, 2048], "r16float"],
+                                     [[100, 100, 100], "r16float"],
+                                     [[100, 100, 129], "r16float"],
+                                     [[384, 2048, 2048], "r8unorm"],
+                                     [[385, 2048, 2048], "r8unorm"]])
+    assert got["line"] == 1.5 * 2 ** 30 <= 0.75 * 2 ** 31
+    assert got["staging"][:2] == [got["line"], got["line"] + 2048 * 2048 * 2]
+    assert got["staging"][2:4] == [256 * 100 * 100, 512 * 100 * 100]
+    # The ice share's texel is one byte: twice the planes reach the line.
+    assert got["staging"][4:] == [got["line"], got["line"] + 2048 * 2048]
+    with_usage = [bool(d["usage"] & RENDER_ATTACHMENT) for d in got["made"]]
+    assert with_usage == [False, True, False, False, False, True]
+
+
+DEMO_SETS = [Path(os.environ["SOAR_DEMOS"])] if os.environ.get("SOAR_DEMOS") else [
+    REPO / "web" / "soar" / "demos"]
+
+
+def test_the_demos_bricks_are_read_without_the_render_target_usage(tmp_path):
+    """Every demo stored as bricks stays under the line, so its atlas is
+    made without the usage that slows its reads; the nearest is named with
+    its margin, so that a demo that grows toward the line is seen. A demo
+    stored whole may be over it (congestus whole would stage 3.2 GB): it
+    then keeps the usage and its cost. Reads the demo set in SOAR_DEMOS, or
+    the site's."""
+    metas = sorted(p for root in DEMO_SETS for p in root.glob("*/meta.json"))
+    if not metas:
+        pytest.skip("no demo set here: name one in SOAR_DEMOS")
+    atlases = {}
+    for path in metas:
+        bricks = json.loads(path.read_text())["volume"].get("bricks")
+        if bricks:
+            atlases[path.parent.name] = bricks["atlas_shape_xyz"]
+    if not atlases:
+        pytest.skip("no demo of this set is stored as bricks")
+    got = volume_textures(tmp_path, [[shape, "r16float"]
+                                     for shape in atlases.values()])
+    share = {name: staging / got["line"]
+             for name, staging in zip(atlases, got["staging"])}
+    worst = max(share, key=share.get)
+    assert share[worst] <= 0.95, (
+        f"{worst}'s atlas stages {share[worst]:.0%} of the line")
+    for name, desc in zip(atlases, got["made"]):
+        assert not desc["usage"] & RENDER_ATTACHMENT, name
