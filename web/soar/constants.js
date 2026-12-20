@@ -1107,6 +1107,27 @@ export function witnessTierCostAtMost(from, to) {
   const flown = ({ witness }) => ({ scale: witness.renderScale, witness });
   return witnessCostAtMost(flown(QUALITY_PRESETS[from]), flown(QUALITY_PRESETS[to]));
 }
+// Whether a machine flies witness "fast enough" for a visitor who is not
+// offered the choice (viewer/witnessing.js witnessHoldsRate; Thomas,
+// 2026-12-18: "Basic mode gets witness if it is performant enough,
+// otherwise glimpse"). He has given no number; these two are proposed
+// (2026-12-20) and his to change.
+//
+// The verdict is witness's own: where the tier probe, run under witness,
+// settled above the cheapest tier, or at it with a frame no longer than
+// this, the rate the governor counts as held (AUTO_TIER_CADENCE_HOLD_MS, 24
+// frames a second).
+export const WITNESS_HOLDS_RATE_MS = AUTO_TIER_TARGET_MS * 1.25;
+// Until witness has been flown there is only glimpse's frame to go by, and
+// it says little: on an integrated Radeon 610M witness's Minimal frame was
+// 0.45 to 3.1 times glimpse's over the four demos (19 / 28 / 30 / 49 ms
+// against 42 / 9 / 18 / 30; benchmarking/2026-12-18-witness-perf/results.md,
+// "The tier block"). So witness is tried, once a field, wherever glimpse
+// settled above its cheapest tier or its frame there is no longer than
+// this, twice the target: a machine on which witness would hold the rate is
+// not kept from it by a slow glimpse, and one this slow under glimpse is
+// not put through the lighting's download to find witness slower still.
+export const WITNESS_TRIED_UNDER_GLIMPSE_MS = AUTO_TIER_TARGET_MS * 2.0;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
 // settled, before being announced — walking upward from the tier already

@@ -63,9 +63,32 @@ _JS = _DOM + """
         out.rule[`${lighting} ${holdsRate}`] = rendererFor({ lighting, holdsRate });
       }
     }
-    // As the code stands: nothing measures the rate.
-    out.measured = Object.getOwnPropertyDescriptor(witnessing, "witnessHoldsRate")
-      .get.call({});
+    // What the tier probe found on this field, and the answer from it.
+    const holds = (tierMeasured) => Object.getOwnPropertyDescriptor(
+      witnessing, "witnessHoldsRate").get.call({ tierMeasured });
+    out.holds = {
+      nothing: [holds(undefined), holds({})],
+      glimpse: [["low", 30], ["minimal", 42], ["minimal", 66], ["minimal", 67]].map(
+        ([tier, ms]) => holds({ glimpse: { tier, ms } })),
+      witness: [["low", 30], ["minimal", 19], ["minimal", 41], ["minimal", 49]].map(
+        ([tier, ms]) => holds({ witness: { tier, ms } })),
+      // witness's own measurement is the answer, whatever glimpse's was.
+      both: [holds({ glimpse: { tier: "high", ms: 5 }, witness: { tier: "minimal", ms: 49 } }),
+             holds({ glimpse: { tier: "minimal", ms: 90 }, witness: { tier: "minimal", ms: 30 } })],
+    };
+    // Refused by something other than the probe: kept for the field.
+    {
+      const flown = [];
+      const v = { tierMeasured: { witness: { tier: "high", ms: 5 } },
+                  flyRendererPicked() { flown.push(holds(this.tierMeasured)); } };
+      const info = console.info;
+      console.info = () => {};
+      witnessing.refuseWitness.call(v, "under the rate at the cheapest tier");
+      console.info = info;
+      let unsaid = null;
+      try { witnessing.refuseWitness.call(v, ""); } catch (err) { unsaid = err.message; }
+      out.refused = { flown, after: holds(v.tierMeasured), nextField: holds({}), unsaid };
+    }
     const picked = (mode, over, search = "") => {
       globalThis.location = { search };
       const got = viewer(mode, over).v.rendererPicked;
@@ -188,10 +211,29 @@ def test_the_rule(out):
     assert set(out["rule"].values()) == {"glimpse", "witness"}
 
 
-def test_the_rate_is_not_measured_yet(out):
-    """The rule waits for what witness's tiers cost: when something answers
-    witnessHoldsRate, this test goes with the line that says it is null."""
-    assert out["measured"] is None
+def test_the_rate_is_what_the_tier_probe_found(out):
+    """Nothing measured is not a yes. With glimpse alone measured, witness
+    is worth trying where glimpse settled above its cheapest tier or holds
+    15 frames a second there (the Radeon's 42 ms on DYCOMS, where witness
+    takes 19). Once witness has been flown its own measurement is the
+    answer: above the cheapest tier, or 24 frames a second there (the
+    Radeon's 19 ms on DYCOMS holds, its 49 ms on Utah does not), whatever
+    glimpse was measured at."""
+    assert out["holds"]["nothing"] == [None, None]
+    assert out["holds"]["glimpse"] == [True, True, True, False]
+    assert out["holds"]["witness"] == [True, True, True, False]
+    assert out["holds"]["both"] == [False, True]
+
+
+def test_witness_can_be_refused_for_a_field(out):
+    """What the probe cannot see (a flight under the rate at the cheapest
+    tier) refuses witness by refuseWitness: the answer is no from then on,
+    the renderer is picked again at once, and the next field starts with
+    nothing measured."""
+    assert out["refused"]["flown"] == [False]
+    assert out["refused"]["after"] is False
+    assert out["refused"]["nextField"] is None
+    assert "say why" in out["refused"]["unsaid"]
 
 
 def test_a_mode_without_the_row_is_picked_for(out):
