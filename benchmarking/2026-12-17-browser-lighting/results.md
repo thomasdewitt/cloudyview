@@ -1044,3 +1044,31 @@ whatever the ratio says, so long as the next frame is under a second. 2 to
 Not looked at: the frames of a page on a display, whose loop is held to the
 card as headless Chrome's is not; other demos' flights; Utah away from its
 opening.
+
+## 2026-12-20 (Opus 5.5) — the change to glimpse with the picture moving
+
+Since 17 December glimpse's stored sun shadows are let go under witness and
+made again on the way back with the frames held off. That is 0.4 to 0.6 s on
+the 5080, and 15 s of Utah on the integrated Radeon 610M, with no frame in
+them (Pika's flight, `../2026-12-18-witness-perf`, "The governor's miss at
+the floor"). Now witness goes on drawing, the planes are filled between its
+frames (`renderer.js` `shareLightBake`), and the line "Preparing glimpse's
+stored sun shadows…" stays up with its percentage until they are done.
+
+How much of the card the shadows take decides how long it lasts. Utah in
+Basic, 1920 x 1080, on that Radeon, in Pika's headless page whose animation
+frames wait for the card (`onSubmittedWorkDone`); the camera put at
+`tier_views.json`'s "down30" with forward held, where the governor refuses
+witness at 50 ms a frame. Each lot of planes is sized to take so many times
+as long as a frame:
+
+| times a frame | the change takes | frames a second in it | median between frames |
+|---|---|---|---|
+| frames held (before) | 15 s | 0 | |
+| 1 | 35.5 s | 12.0 | 81 ms |
+| 2 (in the code, `LIGHT_CACHE_SHARE`) | 23.7 s | 7.7 | 130 ms |
+| 4 | 19.3 s | 4.6 | 224 ms |
+
+The longest time between two frames is 245 to 252 ms in all three. One
+flight each; the frames are the renderer's draws, counted with the camera
+moving through them, and the pictures were not looked at.

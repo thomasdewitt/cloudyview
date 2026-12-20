@@ -507,6 +507,16 @@ export const LIGHT_CACHE_DIVISOR = 2;
 // along at a handful of ms a frame and a 512-plane cache lands in a couple
 // of seconds without ever risking a watchdog-length pass.
 export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
+// The cache made again under witness, on the way back to glimpse, goes on
+// between witness's frames (renderer.js shareLightBake), for this many times
+// as long as a frame takes. Measured at 1, 2 and 4 (2026-12-20,
+// benchmarking/2026-12-17-browser-lighting) on Utah on an integrated Radeon
+// 610M, witness at 50 ms a frame and the work itself 15 s: the change takes
+// 35.5 s at 12 frames a second, 23.7 s at 7.7, and 19.3 s at 4.6. One flight
+// each, in a headless page whose animation frames wait for the card; frames
+// counted, pictures not looked at. 2 was picked from those, and is Thomas's
+// to change.
+export const LIGHT_CACHE_SHARE = 2;
 
 // --- quality ------------------------------------------------------------
 

@@ -174,14 +174,20 @@ _JS = """
         _aeTick() {}, _iceTick() {} };
       v.ui.drawStats = () => {};
       Object.assign(v.renderer, { witness: {}, setCameraMoving() {}, holdTick() {},
-                                  presentLast() {}, drawFrame: async () => true });
+                                  presentLast() {},
+                                  stepLightBake() { out.shadows.stepped += 1; },
+                                  drawFrame: async () => {
+                                    if (v._preparingGlimpse) out.shadows.drawn += 1;
+                                    return true; } });
       v._armGovernor();
       v._governor.refusedUntil.medium = Infinity;
       v._startLoop();
       const drawn = ["low"];
-      for (const { ms, seconds = 0, still = false, capturing = false, filling = false } of stretches) {
-        Object.assign(v, { still, _capturing: capturing });
+      for (const { ms, seconds = 0, still = false, capturing = false, filling = false,
+                   shadows = false } of stretches) {
+        Object.assign(v, { still, _capturing: capturing, _preparingGlimpse: shadows ? {} : null });
         v.renderer.witness.gridFilling = filling;
+        v.renderer.lightBakePending = shadows;
         const until = now + seconds * 1000;
         do {
           now += ms[v.qualityTier] ?? ms;
@@ -191,10 +197,12 @@ _JS = """
       }
       return drawn;
     };
+    out.shadows = { drawn: 0, stepped: 0 };
     out.looped = {
       flown: await looped([{ ms: HEAVY, seconds: 20 }]),
       held: await looped(many(5, { ms: LIGHT, seconds: 2 }, { ms: HEAVY, seconds: 12, still: true })),
       filling: await looped([{ ms: HEAVY, seconds: 20, filling: true }]),
+      shadows: await looped([{ ms: HEAVY, seconds: 20, shadows: true }]),
       capture: await looped([{ ms: LIGHT, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
                              { ms: LIGHT, seconds: 4 }]),
       captureInHeavy: await looped([{ ms: HEAVY, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
@@ -381,10 +389,18 @@ def test_a_heavy_view_flown_through_leaves_no_tier(js):
     assert js["down"]["passing"]["tiers"] == [[0, "low"]]
 
 
-@pytest.mark.parametrize("what", ["held", "filling", "capture", "captureInHeavy", "away"])
+def test_witness_draws_while_glimpse_s_shadows_are_made(js):
+    """Every frame of the 20 s, at 150 ms each. The loop steps no planes of
+    them itself: what asked for them does, by the card's time."""
+    assert js["shadows"]["drawn"] >= 100
+    assert js["shadows"]["stepped"] == 0
+
+
+@pytest.mark.parametrize("what", ["held", "filling", "shadows", "capture", "captureInHeavy", "away"])
 def test_what_is_no_flight_leaves_no_tier(js, what):
     """A held view, whose ladder's frames are long on purpose; frames that
-    share the card with witness's grid being filled; a capture a minute long,
+    share the card with witness's grid being filled, or with glimpse's shadows
+    being made for the change to it; a capture a minute long,
     from a light view and in the middle of a heavy one; and an hour away from
     the tab in a heavy view. The same frames flown are left."""
     assert js["looped"]["flown"] == ["low", "minimal"]

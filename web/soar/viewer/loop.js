@@ -159,9 +159,7 @@ export const loop = {
     // So does the sun screen's photon density while it is computed
     // (viewer/sunscreen.js): a preview frame between its batches only slows
     // it (on congestus, 53 s with glimpse drawing against 22 s without).
-    // And while glimpse's stored sun shadows are made again at once, on the
-    // way back from witness (viewer/witnessing.js _prepareGlimpseCache).
-    if (this._capturing || this._sunScreen?.computing || this._preparingGlimpse) {
+    if (this._capturing || this._sunScreen?.computing) {
       this._raf = requestAnimationFrame(() => this._frame(generation));
       return;
     }
@@ -261,7 +259,9 @@ export const loop = {
     // pipeline that failed to compile throws here, and that must stop the
     // renderer loudly like any other pipeline failure, not end the loop
     // without a word.
-    if (this.renderer.lightBakePending && !this._probe) {
+    // glimpse's shadows made again under witness are stepped by what asked
+    // for them (viewer/witnessing.js _prepareGlimpseCache).
+    if (this.renderer.lightBakePending && !this._probe && !this._preparingGlimpse) {
       try {
         if (this.renderer.stepLightBake()) this._marchPending = true;
       } catch (err) {
@@ -388,11 +388,13 @@ export const loop = {
     // has already torn down.
     if (!this._loopAlive(generation)) return;
     // A frame drawn while witness's grid of the depth toward the sun is
-    // being filled (a tier that asks for another divisor) shares the card
-    // with the fill: no tier's cost, so neither the probe nor the governor
-    // hears of it. The probe's warm-up starts again after.
-    const gridFilling = this.renderer.witnessActive && this.renderer.witness.gridFilling;
-    if (gridFilling) {
+    // being filled (a tier that asks for another divisor), or glimpse's stored
+    // sun shadows under it, shares the card with the fill: no tier's cost, so
+    // neither the probe nor the governor hears of it. The probe's warm-up
+    // starts again after.
+    const sharing = this.renderer.witnessActive &&
+      (this.renderer.witness.gridFilling || Boolean(this._preparingGlimpse));
+    if (sharing) {
       if (this._probe) {
         this._probe.frame = 0;
         this._probe.samples = [];

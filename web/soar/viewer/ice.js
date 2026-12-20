@@ -122,7 +122,7 @@ export const ice = {
     const lent = this.renderer.witnessActive;
     if (lent) {
       try {
-        await this._showGlimpse();
+        await this._showGlimpse(() => request === this._iceRequest);
       } catch (err) {
         this.ui.say(`Ice detection stays off: glimpse could not draw (${err.message}).`, 8);
         return;
