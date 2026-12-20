@@ -37,7 +37,7 @@ substitution.
 
 A demo is a folder of `web/soar/demos`, and `meta.json` names every file in
 it: the cloud field (`volume.bin.gz`, or `bricks.bin.gz` with
-`brick-index.bin.gz` where less than half of its bricks hold cloud), the
+`brick-index.bin.gz` where at most half of its bricks hold cloud), the
 ice's share of the extinction per block (`ice.bin.gz`), the minimap, the
 still, and witness's ready-made lightings. `tools/prebake_demos.py` makes all
 but the lightings from the model output in `data/demos`.
