@@ -50,6 +50,7 @@ _JS = _DOM + """
         renderer: { rendererKind: kind, witnessActive: kind === "witness", periodic,
                     witness: kind === "witness"
                       ? { periodic, lightingIndex: held } : null },
+        async _holdWitness() {},
         async setRenderer(to) {
           log.push(`draw ${to}`);
           this.renderer.rendererKind = to;
@@ -149,6 +150,20 @@ _JS = _DOM + """
                  glimpseFast: await come({ rate: true }),
                  iceLent: await come({}, true),
                  iceLentFast: await come({ rate: true }, true) };
+    // Something happens while witness's lighting loads for basic.
+    const meanwhile = async (act) => {
+      const { v, ui, log } = viewer("research", { rate: true });
+      let loaded;
+      v._holdWitness = () => new Promise((resolve) => { loaded = resolve; });
+      ui.setMode("basic");
+      act(v, ui);
+      loaded();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return { kind: v.renderer.rendererKind, log };
+    };
+    out.meanwhile = { nothing: await meanwhile(() => {}),
+                      back: await meanwhile((v, ui) => ui.setMode("research")),
+                      field: await meanwhile((v) => { v.scene = {}; }) };
 
     // The Time of day row.
     const row = (mode, over) => {
@@ -254,6 +269,14 @@ def test_coming_to_basic_in_flight(out):
     # Ice detection goes off with the mode, and gives back only what is flown.
     assert come["iceLent"] == {"kind": "glimpse", "log": []}
     assert come["iceLentFast"]["kind"] == "witness"
+
+
+def test_a_visitor_gone_before_witness_has_loaded_is_not_moved(out):
+    """Back in research, where the choice is theirs, or on another field."""
+    assert out["meanwhile"]["nothing"] == {
+        "kind": "witness", "log": ["draw witness", "say This mode is drawn by witness."]}
+    for gone in ("back", "field"):
+        assert out["meanwhile"][gone] == {"kind": "glimpse", "log": []}, gone
 
 
 def test_time_of_day_in_basic(out):

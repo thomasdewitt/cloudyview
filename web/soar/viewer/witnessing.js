@@ -303,12 +303,19 @@ export const witnessing = {
 
   /** On coming to a mode without the choice, in flight, and when the tier
    *  probe has settled in one: draw with the renderer picked for it, and say
-   *  so where that is another. */
+   *  so where that is another. witness's lighting takes a while to load, and
+   *  what is picked is asked again after it: a visitor back in a mode with
+   *  the choice by then keeps what they fly there. */
   async flyRendererPicked() {
+    const { scene } = this;
     const kind = this.rendererPicked;
-    if (!this.scene || kind === null || kind === this.renderer.rendererKind) return;
+    if (!scene || kind === null || kind === this.renderer.rendererKind) return;
     try {
-      await this.setRenderer(kind, (message, share) => this._sayShare(message, share));
+      if (kind === "witness") {
+        await this._holdWitness((message, share) => this._sayShare(message, share));
+        if (this.scene !== scene || this.rendererPicked !== kind) return;
+      }
+      await this.setRenderer(kind);
       this.ui.say(`This mode is drawn by ${kind}.`, 4);
     } catch (err) {
       console.error(err);
