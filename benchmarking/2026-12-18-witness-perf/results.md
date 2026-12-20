@@ -1291,7 +1291,9 @@ cloud):
 | s2 | 0.56723 | +0.00000 | -0.00003 | -0.00004 | 0.4757 / 0.4754 | 1.0000 |
 | s4 | 0.60539 | +0.00002 | -0.00010 | -0.00010 | 0.5367 / 0.5358 | 0.9999 |
 
-Decided by Marigold: Medium at 0.3, Low as it is, High and Max at none. A
+Decided by Marigold: Medium at 0.3, Low as it is, High and Max at none. Confirmed by
+Thomas on 2026-12-20 ("Yes on q1. Very worth it."), and the held view on a
+weak card keeping the step with it ("Same for two, good choices."). A
 held view at Medium now climbs flight, the hold scale with the angle, then
 the angle dropped (2.78 and 3.9 times).
 
