@@ -1074,8 +1074,10 @@ flight each; the frames are the renderer's draws, counted with the camera
 moving through them, and the pictures were not looked at.
 
 **The pictures, on the RTX 5080**: Utah, the same view with forward held,
-1280 x 720, the animation frames waiting for the card, the change asked for
-by script, every frame copied off the canvas's texture. 17 frames in 767 ms;
+1280 x 720, the animation frames waiting for the card, every frame copied off
+the canvas's texture. The script called the viewer's `toggleRenderer()`
+directly, in flight; no key does that (G went in df6bc0e), and the menu's
+Lighting model row, which calls it too, is on a paused view. 17 frames in 767 ms;
 each of the 16 that have one before them differs from it. In the five looked
 at the sea moves under the flyer while the percentage goes from 2 to 96.
 glimpse's first frame has its cloud shadows in place.
@@ -1086,3 +1088,44 @@ yet; it was not followed to its end. The reading, not tested: headless Chrome
 submits frames faster than the card draws them, and each lot of planes waits
 behind that queue, which could not grow while the frames were held. A window
 should hold the loop to the card. Nobody has watched this change in a window.
+
+**By hand** (95d3a06, RTX 5080, headless, 1280 x 720, the animation frames
+waiting for the card; keys and clicks sent to the page as a visitor's). Two
+routes in Research, on a field with a ready-made lighting:
+
+- In flight: I, ice detection. It is glimpse's to draw, so under witness the
+  same change runs, and the flight is not paused. The field needs its ice
+  fraction too: congestus, stratified and Utah of the demos.
+- Esc, the Lighting model row. The view is paused, and on Utah the change is
+  over 0.64 s after the click with the menu still up: the line counts up, then
+  "glimpse draws.", and nothing moves.
+
+I pressed with forward held, on Utah at "down30" and on stratified from its
+opening view:
+
+| | Utah | stratified |
+|---|---|---|
+| first I: from the key to glimpse's first frame | 0.77 s | 0.17 s |
+| frames by witness in it, each unlike the one before | 15 of 15 | 7 of 7 |
+| longest time between two of them | 70 ms | 34 ms |
+| the line's percentages | 2 to 91 | 4 to 61 |
+| second I: witness's first frame | 0.03 s | 0.03 s |
+| third I: to glimpse's first frame | 0.72 s | 0.16 s |
+| frames by witness in it, each unlike the one before | 30 of 30 | 7 of 7 |
+
+glimpse comes at Minimal in the ice colours, its cloud shadows in place, and
+is at High 0.2 s later. Witness comes back at Minimal, its sea coarse, and in
+flight climbs to Medium in 4.3 s, tries High at 6 and is at Medium again at
+7.6, on both fields; the probe stops at Minimal there (4.2 ms times the ratio
+of 6.9 is over its 25 ms) and the governor does the climbing.
+
+The steps, as tried:
+
+1. Open Utah in Research. (The run set the mode in the page's storage; the
+   menu's own switch was not used.)
+2. Esc, Lighting model, witness. When witness draws, Esc back to the flight.
+3. Hold W and press I: the line "Preparing glimpse's stored sun shadows…"
+   counts up for about 0.7 s while the sea goes on moving, then the ice
+   colours. (The run put the camera under the cloud by script.)
+4. Press I again: witness is back at once, coarse for a few seconds. Each
+   further I shows the change again.
