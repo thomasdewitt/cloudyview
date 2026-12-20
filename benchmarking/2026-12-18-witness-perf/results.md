@@ -1574,3 +1574,75 @@ Utah under witness at Minimal is so about 2.9 GB without the cache and
 way. The cache is not small beside a bricked field because it is of the
 whole box, empty air included. The two demos where the wait is long are
 the two where keeping it costs most.
+
+### The probe and the sun cache (2026-12-20)
+
+At load glimpse's start-up probe times glimpse marching its shadows live.
+The sun cache's bake is started and then held off for as long as a probe
+runs (`lightBakePending && !this._probe` in viewer/loop.js; there since
+the cache came in, 92cdae6 of 2026-08-19, when the cache was a toggle that
+was off, with no reason stated anywhere), and every frame after the bake
+reads the cache. Nothing of witness's loads under the probe.
+
+A rule was written and tested, "the probe times the method that will be
+flown": a probe of a tier that reads the cache counts no frame while the
+cache is baked, and the bake goes on under it. Radeon, Basic, headless,
+1920 x 1080, one sitting, before -> after:
+
+| | glimpse's probe, ms (tier) | its verdict at, s | "drawn by witness" at, s |
+|---|---|---|---|
+| DYCOMS | 15.1 -> 15.2 (Minimal both) | 3.5 -> 4.2 | 5.8 -> 6.4 |
+| stratified | 27.9 -> 7.9 (Minimal both) | 4.0 -> 10.5 | 8.8 -> 10.8 |
+| congestus | 32.0 -> 17.4 (Minimal both) | 7.6 -> 16.7 | 22.7 -> 27.4 |
+| Utah | 49 to 52 -> 14.3 (Minimal both) | 14.5 -> 32.4 | 70 to 72 -> 77.1 |
+
+witness's own probe is the same either way (13 / 24 / 24 / 30 ms) and
+Basic's outcome is witness on all four either way. The sitting was a busy
+one: Utah's unchanged tree reached witness at 70 s where it had taken 51
+to 55 earlier the same night (the older tree run again gave 70 too, so it
+is the sitting and not the commits between).
+
+Held back, by Marigold's ruling: on this card the rule moves no tier and
+no outcome, and makes glimpse's verdict later by the bake (up to 18 s) and
+witness's arrival by up to 7 s. It is on the local branch
+`mc-probe-cached` (b9ddbec), with its tests; Kestrel's later work touches
+the same two lines of loop.js. The line `WITNESS_TRIED_UNDER_GLIMPSE_MS`
+is so read in the live march's units, which its comment now says.
+
+Withdrawn: that Utah on the Radeon settles at Low with the cache, and so
+that weak cards settle a tier low. That came from a probe taken from under
+the cloud looking down (8 to 11 ms at Low), a far cheaper view than the
+opening, where the cached reading is 14 ms at Minimal and Low is not
+tried.
+
+Seen by the way: in Basic on a card that gets witness, glimpse's cache is
+baked (18 s of the card on Utah) and let go a minute later when witness
+takes over; and the lighting is fetched only after glimpse's verdict. Both
+are the order of loading, for the performance pass.
+
+Not measured: the 5080; any card on which a tier does move.
+
+### Exposure under witness at Minimal (2026-12-20)
+
+Minimal has `autoExposure` false, and a card in Basic that gets witness at
+Minimal has never metered: the page holds `DEFAULT_EXPOSURE`, 4.0, which
+is also the top of the automatic range. What the meter would set
+(`meterLuminance` under witness, then `autoExposureTarget`), Radeon,
+Chrome, 1920 x 1080, the opening / under / down30 views of DYCOMS,
+stratified, congestus and Utah: 4.0 in eleven of the twelve, and 3.61 at
+stratified's opening (0.15 of a stop under, inside the 0.25 the meter
+leaves alone once settled). The brightest thing in view is under the
+level that would pull the exposure down everywhere else (highlight 0.14
+to 2.1 against 3.4). So the picture at Minimal is exposed as the
+automatic exposure would expose it, in these views at these suns.
+
+One metering under witness at Minimal is 2.4 to 4.8 ms on the Radeon (64
+x 36 rays in one job, the page's loop held off; a first pass with the
+loop running read up to 135 ms and was the loop's own frames in the
+queue). Against frames of 12 to 36 ms that is a tenth to a third of a
+frame for each reading, so it stays off at Minimal. At Low the meter was
+not timed on the bricked fields (the tier's change of grid was filling
+under it); DYCOMS at Low 2.3 to 7.6 ms.
+
+Not checked: a low sun or a view into the sun's glint, where the
+highlight could pass 3.4 and the held 4.0 would then be over.
