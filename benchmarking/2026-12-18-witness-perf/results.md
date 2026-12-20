@@ -1306,3 +1306,16 @@ Inside what constants.js says of 1.8 degrees (cover 0.003, opacity 0.015,
 depth 1.4 %). Low at 1.2 in the same run, four views (the fifth lost the
 card: the fine reference at Low's scale is over 2 s in the unbanded Python
 march): cover down by at most 0.00057, opacity by 0.0033, depth 0.63 %.
+
+### The even term's light in slabs (2026-12-20)
+
+`lm_even` now takes a slab of the cells along x from `lm.row_base`, and
+both hosts size the slabs from the last one's time (Python to
+SUBMIT_BUDGET_S, the page by `tauSlabPlanes` to its BUDGET_S), as the
+grid's fill does; the count is the sum over the slabs. So the pass that
+was one job of 0.73 s on the Radeon on stratified is no longer one a slower
+card can lose. Pictures: congestus at Minimal, three views, raw float,
+before against after on the Radeon: every value the same. Radeon:
+lightmarch, air, browser parity, app and lint 709 passed; tint_check 633,
+0 failed. Not checked: the 5080; the pass's whole time in slabs (it adds a
+wait a slab); a tab hidden during it.

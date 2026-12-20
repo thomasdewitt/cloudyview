@@ -704,8 +704,8 @@ def test_a_grid_with_a_slab_not_written_is_refused(device, monkeypatch):
 
 
 def test_an_even_light_not_written_is_refused(device, monkeypatch):
-    """The even term's light is one job; lm_even counts the cells it wrote
-    and the host holds the count against the cells. With that job left
+    """lm_even counts the cells it wrote, every slab adding its own, and the
+    host holds the total against the cells. With the first slab's job left
     out, as a driver that ends it part-way leaves it, no marcher is made."""
     from wgpu.backends.wgpu_native import GPUComputePassEncoder
     sigma = np.full((40, 24, 17), 0.01, np.float32)
@@ -732,5 +732,5 @@ def test_an_even_light_not_written_is_refused(device, monkeypatch):
     monkeypatch.setattr(lmh.LightMarcher, "_sun_tau", grid_then_mark)
     monkeypatch.setattr(GPUComputePassEncoder, "dispatch_workgroups",
                         all_but_the_even)
-    with pytest.raises(RuntimeError, match="0 of its .* cells were written"):
+    with pytest.raises(RuntimeError, match="of its .* cells were written"):
         lmh.LightMarcher(m.baker, light, liquid=scattering.liquid())

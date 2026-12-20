@@ -530,15 +530,10 @@ class LightMarcher:
             usage=(wgpu.TextureUsage.STORAGE_BINDING
                    | wgpu.TextureUsage.TEXTURE_BINDING))
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
-        d.queue.write_buffer(self.params_buf, 0, self._params(
-            (1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0).tobytes())
+        p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
         d.queue.write_buffer(self.capped_buf, 4 * EVEN_WRITTEN_WORD, bytes(4))
-        enc = d.create_command_encoder()
-        cp = enc.begin_compute_pass()
-        cp.set_pipeline(self.even_pipeline)
-        cp.set_bind_group(0, f.scene_group(light_tau=self.tau_tex))
-        cp.set_bind_group(1, f.empty_group)
-        cp.set_bind_group(2, d.create_bind_group(
+        even_scene = f.scene_group(light_tau=self.tau_tex)
+        even_group = d.create_bind_group(
             layout=self.even_layout, entries=[
                 {"binding": 0, "resource": {"buffer": self.params_buf,
                                             "offset": 0,
@@ -547,11 +542,29 @@ class LightMarcher:
                 {"binding": 8, "resource": self.even_tex.create_view()},
                 {"binding": 15, "resource": {"buffer": self.capped_buf,
                                              "offset": 0,
-                                             "size": CAPPED_NBYTES}}]))
-        cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), cx)
-        cp.end()
-        d.queue.submit([enc.finish()])
-        baker._wait()
+                                             "size": CAPPED_NBYTES}}])
+        # A slab of the cells along x a job, sized to SUBMIT_BUDGET_S from
+        # the last one's time, as the grid's fill is.
+        planes, x0 = 1, 0
+        while x0 < cx:
+            n = min(planes, cx - x0)
+            p.view(np.uint32)[2] = x0
+            d.queue.write_buffer(self.params_buf, 0, p.tobytes())
+            t1 = time.perf_counter()
+            enc = d.create_command_encoder()
+            cp = enc.begin_compute_pass()
+            cp.set_pipeline(self.even_pipeline)
+            cp.set_bind_group(0, even_scene)
+            cp.set_bind_group(1, f.empty_group)
+            cp.set_bind_group(2, even_group)
+            cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
+            cp.end()
+            d.queue.submit([enc.finish()])
+            baker._wait()
+            took = time.perf_counter() - t1
+            x0 += n
+            planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
+                             1024))
         self._check_capped("the even term's light", written=cx * cy * cz,
                            word=EVEN_WRITTEN_WORD)
         self.even_seconds = time.perf_counter() - t0

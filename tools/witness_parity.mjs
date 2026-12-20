@@ -82,7 +82,7 @@ async (input) => {
     return { threw, jobs, kept: march.tauTex === had };
   }
 
-  // The even term's light again with its one job left out: what it threw.
+  // The even term's light again with its jobs left out: what it threw.
   async function evenWithItsJobLeftOut(march) {
     const proto = GPUComputePassEncoder.prototype;
     const dispatch = proto.dispatchWorkgroups;

@@ -939,23 +939,47 @@ export class LightMarcher {
       format: "rgba16float",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
     f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
-    d.queue.writeBuffer(this.paramsBuf, 0, this.params([1, 1], { sub: 1, tauDivisor }));
+    const p = this.params([1, 1], { sub: 1, tauDivisor });
+    const ints = new Uint32Array(p.buffer);
     d.queue.writeBuffer(this.cappedBuf, 4 * EVEN_WRITTEN_WORD, new Uint32Array(1));
-    const enc = d.createCommandEncoder({ label: "lm_even" });
-    const cp = enc.beginComputePass();
-    cp.setPipeline(this.evenPipeline);
-    cp.setBindGroup(0, f.sceneGroup(tauTex.createView()));
-    cp.setBindGroup(1, f.layouts.emptyGroup);
-    cp.setBindGroup(2, d.createBindGroup({ layout: this.evenLayout, entries: [
+    const scene = f.sceneGroup(tauTex.createView());
+    const group = d.createBindGroup({ layout: this.evenLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
       { binding: 1, resource: this.fluxTex.createView() },
       { binding: 8, resource: tex.createView() },
-      { binding: 15, resource: { buffer: this.cappedBuf } }] }));
-    cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), cx);
-    cp.end();
-    d.queue.submit([enc.finish()]);
+      { binding: 15, resource: { buffer: this.cappedBuf } }] });
     await closeAllocations(d, "witness's even light", cx * cy * cz * 8, tex);
-    await d.queue.onSubmittedWorkDone();
+    // A slab of the cells along x a job, each sized to BUDGET_S of its own
+    // time on the card from the last one's, as the grid's fill is: on a
+    // weak card the whole pass is most of a second, and a driver ends a
+    // job at 2 s.
+    const t0 = performance.now();
+    let planes = 1;
+    let x0 = 0;
+    let roundStart = t0;
+    while (x0 < cx) {
+      const n = Math.min(planes, cx - x0);
+      ints[2] = x0;
+      d.queue.writeBuffer(this.paramsBuf, 0, p);
+      const enc = d.createCommandEncoder({ label: "lm_even" });
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.evenPipeline);
+      cp.setBindGroup(0, scene);
+      cp.setBindGroup(1, f.layouts.emptyGroup);
+      cp.setBindGroup(2, group);
+      cp.dispatchWorkgroups(Math.ceil(cz / 8), Math.ceil(cy / 8), n);
+      cp.end();
+      const ahead = d.queue.onSubmittedWorkDone().then(() => performance.now());
+      d.queue.submit([enc.finish()]);
+      const done = d.queue.onSubmittedWorkDone().then(() => performance.now());
+      const [tAhead, tDone] = await Promise.all([ahead, done]);
+      x0 += n;
+      planes = tauSlabPlanes({ n, ownS: (tDone - tAhead) / 1000,
+                               waitS: (tAhead - roundStart) / 1000, rest: cx - x0,
+                               elapsedS: (tDone - t0) / 1000, slabS: BUDGET_S,
+                               planS: null });
+      roundStart = tDone;
+    }
     try {
       await this._checkCapped("the even term's light",
                               { written: cx * cy * cz, word: EVEN_WRITTEN_WORD });
