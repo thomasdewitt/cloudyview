@@ -1161,6 +1161,17 @@ export const WITNESS_HOLDS_RATE_MS = AUTO_TIER_TARGET_MS * 1.25;
 // this, twice the target: a machine on which witness would hold the rate is
 // not kept from it by a slow glimpse, and one this slow under glimpse is
 // not put through the lighting's download to find witness slower still.
+//
+// The reading it is compared with is the start-up probe's, and at load
+// that is of glimpse marching its shadows live: the sun cache's bake is
+// held off while the probe runs (viewer/loop.js), and every frame after
+// the bake reads the cache. The live march is up to 3.5 times the cached
+// frame (Utah on that Radeon: 50 ms read, 14 with the cache; stratified 28
+// and 8; congestus 32 and 17; DYCOMS 15 and 15), so the line is in those
+// units and not in the frames a visitor then flies. Having the probe wait
+// for the bake was written and measured on 2026-12-20 and held back
+// (branch mc-probe-cached; the same record, "The probe and the sun
+// cache"): it moved no tier on that card and made both verdicts later.
 export const WITNESS_TRIED_UNDER_GLIMPSE_MS = AUTO_TIER_TARGET_MS * 2.0;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it

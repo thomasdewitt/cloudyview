@@ -1574,3 +1574,50 @@ Utah under witness at Minimal is so about 2.9 GB without the cache and
 way. The cache is not small beside a bricked field because it is of the
 whole box, empty air included. The two demos where the wait is long are
 the two where keeping it costs most.
+
+### The probe and the sun cache (2026-12-20)
+
+At load glimpse's start-up probe times glimpse marching its shadows live.
+The sun cache's bake is started and then held off for as long as a probe
+runs (`lightBakePending && !this._probe` in viewer/loop.js; there since
+the cache came in, 92cdae6 of 2026-08-19, when the cache was a toggle that
+was off, with no reason stated anywhere), and every frame after the bake
+reads the cache. Nothing of witness's loads under the probe.
+
+A rule was written and tested, "the probe times the method that will be
+flown": a probe of a tier that reads the cache counts no frame while the
+cache is baked, and the bake goes on under it. Radeon, Basic, headless,
+1920 x 1080, one sitting, before -> after:
+
+| | glimpse's probe, ms (tier) | its verdict at, s | "drawn by witness" at, s |
+|---|---|---|---|
+| DYCOMS | 15.1 -> 15.2 (Minimal both) | 3.5 -> 4.2 | 5.8 -> 6.4 |
+| stratified | 27.9 -> 7.9 (Minimal both) | 4.0 -> 10.5 | 8.8 -> 10.8 |
+| congestus | 32.0 -> 17.4 (Minimal both) | 7.6 -> 16.7 | 22.7 -> 27.4 |
+| Utah | 49 to 52 -> 14.3 (Minimal both) | 14.5 -> 32.4 | 70 to 72 -> 77.1 |
+
+witness's own probe is the same either way (13 / 24 / 24 / 30 ms) and
+Basic's outcome is witness on all four either way. The sitting was a busy
+one: Utah's unchanged tree reached witness at 70 s where it had taken 51
+to 55 earlier the same night (the older tree run again gave 70 too, so it
+is the sitting and not the commits between).
+
+Held back, by Marigold's ruling: on this card the rule moves no tier and
+no outcome, and makes glimpse's verdict later by the bake (up to 18 s) and
+witness's arrival by up to 7 s. It is on the local branch
+`mc-probe-cached` (b9ddbec), with its tests; Kestrel's later work touches
+the same two lines of loop.js. The line `WITNESS_TRIED_UNDER_GLIMPSE_MS`
+is so read in the live march's units, which its comment now says.
+
+Withdrawn: that Utah on the Radeon settles at Low with the cache, and so
+that weak cards settle a tier low. That came from a probe taken from under
+the cloud looking down (8 to 11 ms at Low), a far cheaper view than the
+opening, where the cached reading is 14 ms at Minimal and Low is not
+tried.
+
+Seen by the way: in Basic on a card that gets witness, glimpse's cache is
+baked (18 s of the card on Utah) and let go a minute later when witness
+takes over; and the lighting is fetched only after glimpse's verdict. Both
+are the order of loading, for the performance pass.
+
+Not measured: the 5080; any card on which a tier does move.
