@@ -289,9 +289,12 @@ export const witnessing = {
    *  while nothing has been measured on this field. It is asked when a
    *  field loads, on coming to basic, and each time the tier probe settles,
    *  when tierMeasured has what it found. Once witness has been flown the
-   *  answer is its own measurement and nothing else (K.WITNESS_HOLDS_RATE_MS),
-   *  whatever glimpse was measured at, or the two renderers would take
-   *  turns: a witness found too slow is not tried again on this field.
+   *  answer is its own measurement and nothing else, whatever glimpse was
+   *  measured at, or the two renderers would take turns: a witness found too
+   *  slow is not tried again on this field. At the cheapest tier it needs
+   *  room under the line the governor refuses it at in flight
+   *  (K.WITNESS_GIVEN_UNDER_SHARE of K.WITNESS_HOLDS_RATE_MS), or a machine
+   *  on the line is given it and has it taken away.
    *  Before that it is whether glimpse's measurement makes witness worth
    *  trying (K.WITNESS_TRIED_UNDER_GLIMPSE_MS). Anything else that finds
    *  witness too slow on this field says so through refuseWitness, and that
@@ -300,7 +303,10 @@ export const witnessing = {
     const { witness, glimpse, witnessRefused } = this.tierMeasured ?? {};
     const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
     if (witnessRefused) return false;
-    if (witness) return witness.tier !== floor || witness.ms <= K.WITNESS_HOLDS_RATE_MS;
+    if (witness) {
+      return witness.tier !== floor
+        || witness.ms <= K.WITNESS_GIVEN_UNDER_SHARE * K.WITNESS_HOLDS_RATE_MS;
+    }
     if (glimpse) return glimpse.tier !== floor || glimpse.ms <= K.WITNESS_TRIED_UNDER_GLIMPSE_MS;
     return null;
   },

@@ -1129,3 +1129,82 @@ The steps, as tried:
    colours. (The run put the camera under the cloud by script.)
 4. Press I again: witness is back at once, coarse for a few seconds. Each
    further I shows the change again.
+
+## 2026-12-20 (Opus 5.5) — witness given with room under the line it is refused at
+
+In Basic, Utah on the integrated Radeon 610M came up with one renderer or the
+other by the load. In a fresh Chrome the probe's frame of witness at Minimal
+is 40.5, 40.6, 41.0 and 44.6 ms over four loads (Pika's,
+`../2026-12-18-witness-perf`, "Why Utah on the Radeon moves between
+sittings"). 41.7 ms (`WITNESS_HOLDS_RATE_MS`) was the line for giving witness
+and for taking it away in flight, so three of the four flew it, had it refused
+after 8 s from the opening view, and took 23 s to change back.
+
+Now the probe's frame at the cheapest tier must be under 0.85 of that line,
+35.4 ms, for the page to keep witness (`WITNESS_GIVEN_UNDER_SHARE`, proposed
+by Marigold, Thomas's to change). The refusal stays at the line. Research and
+`?renderer=witness` do not ask it. Against the readings there are, all on that
+card, none taken again with the rule in:
+
+| field, Chrome | probe's frame, ms | before | now |
+|---|---|---|---|
+| Utah, fresh | 40.5, 40.6, 41.0 | witness, then refused | glimpse |
+| Utah, fresh | 44.6 | glimpse | glimpse |
+| Utah, up for hours | 31.5, 32.1, 32.6, 33.2 | witness | witness |
+| DYCOMS / congestus / stratified, fresh | 13.3 / 20.5 / 23.7 | witness | witness |
+
+The room covers the spread over loads (a reading of 35.4 ms can be 39 on
+another), not another view: from 31.5 to 33.2 ms at the opening, Utah's frame
+looking down was 50 to 53 ms, and witness was refused there.
+
+**Glimpse's line, 66.7 ms** (`WITNESS_TRIED_UNDER_GLIMPSE_MS`), has no such
+fault: it says only whether witness is tried, and nothing is taken away at it.
+A glimpse reading close to it can still have witness tried on one load and not
+on the next. **The probe's own step back** holds a tier at 41.7 ms and is asked
+once, so it cannot go to and fro either.
+
+**The governor's tiers above the cheapest do have it, not fixed here.** A tier
+holds at 41.7 ms and is stepped down from over 41.7, and a window that holds
+puts the doubled wait back to a minute (`_governorWait`, this record, above).
+Replayed with `governor_flights.mjs`: the 5080's congestus cruise at 1920 x
+1080, from Medium, every time scaled by one factor so that High's median is as
+given. "Tried": a step down within a minute of the climb counts as a failed
+trial, and only a tier that has stayed up longer gets its wait put back.
+
+| High's median, ms | moves in 10 min, now / tried | in 30 min | under 24 fps in 30 min |
+|---|---|---|---|
+| 38, 39 | 1 / 1 | 1 / 1 | 15, 20 % / the same |
+| 40 | 12 / 11 | 36 / 30 | 14 / 12 % |
+| 41 | 14 / 8 | 40 / 12 | 15 / 5 % |
+| 42, 43 | 18 / 8 | 52 / 12 | 7, 8 / 2, 1 % |
+| 45 | 18 / 8 | 52 / 12 | 8 / 2 % |
+
+Fifteen of this record's flights (five sequences; 1560 x 888, 1920 x 1080 and
+the latter's times three) come out the same either way. Each move is a line on
+the screen and a change of sharpness, not of renderer.
+
+### Which Chrome the Radeon's figures here came from
+
+Utah does not fit in that card's own 2 GB, and its times depend on how long the
+Chrome has been up. Every figure of this record on the Radeon from 20 December
+is from one long-lived Chrome, Pika's on port 9334, started 19 December 22:34
+and closed by 05:12; the samples' files are from 00:40 to 03:12. None is from a
+fresh one:
+
+- **The change to glimpse at shares 1, 2 and 4** (35.5, 23.7, 19.3 s; witness
+  at 50 ms a frame before it): my flights, 04:04 to 04:08, that Chrome up 5.5
+  hours. How much of the card it held then was not read. Pika has 23.7 and 32 s
+  for share 2 in it, so its spread is wider than the step from 2 to 4; in a
+  fresh one 23 s each time, at share 2 only.
+- **Utah at 33 ms in "Where the automatic tier lands"**, and the 15 s with the
+  frames held: Pika's samples and flight, the same Chrome. In a fresh one the
+  probe reads 40.5 to 44.6, and Basic flies glimpse.
+- **Congestus at 30, 46 and 51 ms** ("cards some times faster"): the same
+  Chrome, and from before the storage usage came off the fields' textures. It
+  has been 20, 31 and 36 since, under the line in all three views, so the two
+  Radeon rows of that table no longer hold: nothing there refuses witness.
+  Congestus fits in the card's own memory, and reads the same in either Chrome.
+
+The batch times of 19 December (DYCOMS and stratified, the photon density
+computed on the card) are older than that Chrome; which one they ran in is not
+recorded. Both fields fit.

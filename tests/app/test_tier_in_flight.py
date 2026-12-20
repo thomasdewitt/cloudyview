@@ -112,6 +112,9 @@ _JS = """
       held: flight(many(50, { ms: FINE, seconds: 2 }, { ms: 400, seconds: 8, still: true })),
       glances: flight(many(50, { ms: SLOW, seconds: 1 }, { ms: 30, seconds: 1, still: true })),
       stall: flight(many(30, { ms: FINE, seconds: 4 }, { ms: 5000 })),
+      // Over what the probe's frame must be under for witness to be given,
+      // and under the line it is refused at.
+      between: flight([{ ms: 0.98 * K.WITNESS_HOLDS_RATE_MS, seconds: 60 }]),
       // Away for an hour in the middle of a slow window.
       away: flight([{ ms: SLOW, seconds: 5 }, { ms: 3600e3 }, { ms: SLOW, seconds: 1.5 }]),
       // Not the governor's to say.
@@ -292,10 +295,11 @@ def test_a_stop_does_not_excuse_a_slow_flight(js):
     assert js["miss"]["eased"]["refused"] == []
 
 
-@pytest.mark.parametrize("flown", ["once", "held", "glances", "stall", "away"])
+@pytest.mark.parametrize("flown", ["once", "held", "glances", "stall", "between", "away"])
 def test_what_is_no_slow_flight_refuses_nothing(js, flown):
     """One slow passage; held views; moves too short to judge; a frame of
-    5 s now and then; an hour away in the middle of a slow window."""
+    5 s now and then; a flight just inside the rate, which witness would not
+    be given for; an hour away in the middle of a slow window."""
     assert js["miss"][flown]["refused"] == []
 
 

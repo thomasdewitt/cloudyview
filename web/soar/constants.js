@@ -513,9 +513,10 @@ export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // benchmarking/2026-12-17-browser-lighting) on Utah on an integrated Radeon
 // 610M, witness at 50 ms a frame and the work itself 15 s: the change takes
 // 35.5 s at 12 frames a second, 23.7 s at 7.7, and 19.3 s at 4.6. One flight
-// each, in a headless page whose animation frames wait for the card; frames
-// counted, pictures not looked at. 2 was picked from those, and is Thomas's
-// to change.
+// each, in a headless page whose animation frames wait for the card, in a
+// Chrome up for hours (Utah's times there depend on that: the record's "Which
+// Chrome"); frames counted, pictures not looked at. 2 was picked from those,
+// and is Thomas's to change.
 export const LIGHT_CACHE_SHARE = 2;
 
 // --- quality ------------------------------------------------------------
@@ -1144,14 +1145,29 @@ export function witnessTierCostAtMost(from, to) {
 // Whether a machine flies witness "fast enough" for a visitor who is not
 // offered the choice (viewer/witnessing.js witnessHoldsRate; Thomas,
 // 2026-12-18: "Basic mode gets witness if it is performant enough,
-// otherwise glimpse"). He has given no number; these two are proposed
+// otherwise glimpse"). He has given no number; these three are proposed
 // (2026-12-20) and his to change.
 //
 // The verdict is witness's own: where the tier probe, run under witness,
-// settled above the cheapest tier, or at it with a frame no longer than
+// settled above the cheapest tier, or at it with a frame that has room under
 // this, the rate the governor counts as held (AUTO_TIER_CADENCE_HOLD_MS, 24
-// frames a second).
+// frames a second) and refuses witness for missing in flight
+// (viewer/autotier.js _witnessMisses).
 export const WITNESS_HOLDS_RATE_MS = AUTO_TIER_TARGET_MS * 1.25;
+// The room: the share of WITNESS_HOLDS_RATE_MS that the probe's frame at the
+// cheapest tier must be under, 35.4 ms. Given at the line it is refused at,
+// witness came and went by the load: Utah on that Radeon in a fresh Chrome
+// read 40.5, 40.6, 41.0 and 44.6 ms, so three loads of four flew witness, had
+// it refused 8 s into flight from the opening view and took 23 s to change
+// back, and the fourth stayed with glimpse. The other three demos there read
+// 13.3, 23.7 and 20.5 (DYCOMS, stratified, congestus; benchmarking/
+// 2026-12-18-witness-perf/results.md, "Why Utah on the Radeon moves"). The
+// room has to cover the readings' spread over loads, 10 % there, and to let
+// through the 33.3 ms that a screen's beat makes of 30 frames a second. It
+// does not cover another view: two others of congestus there take 1.5 and
+// 1.8 times the opening's frame, which is the governor's to see. Asked only
+// at the cheapest tier: from one above there is a tier to step down to.
+export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
 // Until witness has been flown there is only glimpse's frame to go by, and
 // it says little: on an integrated Radeon 610M witness's Minimal frame was
 // 0.45 to 3.1 times glimpse's over the four demos (19 / 28 / 30 / 49 ms
