@@ -101,7 +101,8 @@
 // so is as near as when the body takes a ray of its own on four demos, and
 // nearer looking 85 degrees down on congestus (luminance 0.880 of the
 // tracer's against 0.853), with a third less noise (2026-12-17). Then the
-// ray goes on off a facet drawn among those it sees (mc_sea_onward); without
+// ray goes on off a facet drawn among those it sees (mc_sea_onward; in air
+// one of LM_SEA_DRAWS such draws, lm_meet_sea); without
 // air, as the tracer's path does, either so or out of the water's body, with
 // the tracer's chances. That one ray is marched through the air and the
 // cloud like a camera ray, in steps of lm.on_step, but without the sun's
@@ -113,7 +114,9 @@
 // lm.close_at, as the camera's ray is (the facet's weight does not count
 // toward that: lm_ray), and in the air it stops when the weight times its
 // transmittance is below lm.cutoff (a higher cutoff for it alone darkened
-// the sea by 0.3 to 6 % at 3 times, 2026-12-17, and was left out).
+// the sea by 0.3 to 6 % at 3 times, 2026-12-17, and was left out); the
+// share of the draws that gave a way is not counted in that weight
+// (LmCarry.share).
 // Each of a pixel's rays draws its own facet: the march's rays per pixel
 // are the jitter over the slopes. The sea is seen as the sky behind a cloud
 // is, through the similarity-scaled cloud.
@@ -761,13 +764,17 @@ fn lm_air_at(z: f32, ray: LmRayAir, held: ptr<function, LmAirLevels>) -> LmAirAt
 // times the air's); and, with MOTION_GUIDE, the motion guide of what the
 // camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
 // GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
-// floor's.
+// floor's. `share` is the part of its transmittances that is no measure of
+// how far the ray is worth following: 1, but for the way on from the sea
+// in air, where it is the share of the facets drawn that gave a way
+// (lm_meet_sea).
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
     thinned: vec3<f32>,
     exact: vec3<f32>,
     guide: vec3<f32>,
+    share: f32,
 };
 
 // The air's light per unit length at height z toward the camera, along a
@@ -842,7 +849,10 @@ fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
         (*carry).exact = (*carry).exact * through;
         t = t + h;
         let left = max((*carry).scaled, (*carry).exact);
-        if (max(max(left.x, left.y), left.z) < lm.cutoff) {
+        // The facets' share does not count: the way on goes as far as
+        // one of full weight would. Counted, the sea was 0.02 % darker
+        // (2026-12-20).
+        if (max(max(left.x, left.y), left.z) < lm.cutoff * (*carry).share) {
             return false;
         }
     }
@@ -1363,6 +1373,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     return vec2<f32>(depth, t_sea);
 }
 
+// The facets drawn for the way on from the sea in air (lm_meet_sea).
+const LM_SEA_DRAWS: u32 = 4u;
+
 // A ray along `dir` meets the sea at `at_sea` carrying `carry`: the sun's
 // light off the sea added (the head of the file), and the way on drawn.
 // Returns the way on, zero when the ray ends there. In air, the water's
@@ -1386,17 +1399,44 @@ fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
     }
     (*carry).radiance = (*carry).radiance + (*carry).scaled * lm.sun_irradiance
         * lm_air_sun(at_sea.z) * exp(-c * lm_tau_from_outside(at_sea)) * lit;
-    var share = MC_SEA_REFLECT_SHARE;
+    let share = MC_SEA_REFLECT_SHARE;
     if (lm.air_on != 0u) {
         let body = u.water_reflectance
             * (1.0 - mc_fresnel(max(toward.z, 0.0), MC_WATER_N))
             / ((1.0 - MC_SEA_F0) * MC_PI);
         (*carry).radiance = (*carry).radiance + (*carry).scaled * body
             * lm.sea_down * lm_air_grid_ratio(at_sea, lm_air_profile(at_sea.z));
-        share = 1.0;
     }
-    let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
+    var on = McSeaOnward(vec3<f32>(0.0), vec3<f32>(1.0));
+    if (lm.air_on != 0u) {
+        // The way on is off a facet, and a facet whose reflection goes
+        // below the mean plane or the horizon gives none: one draw leaves
+        // about one pixel of the sea in twenty without its reflected sky
+        // in a frame, a fifth as bright as its mean or less. So
+        // LM_SEA_DRAWS facets are drawn and one of those that give a way
+        // on is taken, each as likely, with their share of the draws as
+        // its weight: the mean of that many of the tracer's draws, with
+        // one ray on. Dark now only when every draw fails.
+        var found = 0u;
+        for (var k = 0u; k < LM_SEA_DRAWS; k = k + 1u) {
+            let one = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
+                                    vec3<f32>(1.0), 1.0, rng);
+            let pick = mc_rand(rng);
+            if (any(one.dir != vec3<f32>(0.0))) {
+                found = found + 1u;
+                if (pick * f32(found) < 1.0) {
+                    on = one;
+                }
+            }
+        }
+        let part = f32(found) / f32(LM_SEA_DRAWS);
+        on.thr = on.thr * part;
+        // Zero only for a ray that ends here.
+        (*carry).share = part;
+    } else {
+        on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
                            vec3<f32>(1.0), share, rng);
+    }
     (*carry).scaled = (*carry).scaled * on.thr;
     (*carry).thinned = (*carry).thinned * on.thr;
     (*carry).exact = (*carry).exact * on.thr;
@@ -1425,7 +1465,7 @@ struct LmSample {
 
 fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
     var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                        vec3<f32>(1.0), vec3<f32>(0.0));
+                        vec3<f32>(1.0), vec3<f32>(0.0), 1.0);
     var depth = 0.0;
     var origin = u.cam_origin;
     var d = dir;
