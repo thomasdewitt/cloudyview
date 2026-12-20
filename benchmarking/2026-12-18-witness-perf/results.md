@@ -1367,3 +1367,49 @@ every Chrome time in this record from the Radeon carries it.
 Not fixed here: the usage guards loading on Windows, not testable on this
 box. Not checked: D3D12, Metal, the other demos, glimpse, whole frames
 without the usage, why the whole field is spared.
+
+### The usage by the texture's size (2026-12-20)
+
+Decided by Marigold: `RENDER_ATTACHMENT` only where the zero-fill would
+otherwise stage more than `VOLUME_CLEAR_STAGING_MAX_BYTES`, 1.5 GiB (three
+quarters of D3D12's cap), for every volume texture the page makes. Staging
+bytes of the draft set's atlases: Utah 1.455 GB (90 % of the line),
+congestus 0.783, stratified 0.266, marine-congestus-coarse 0.185; the
+fields stored whole at their own size (DYCOMS 0.21 GB: under). The line is
+1.5 and not 1 GiB because of Utah.
+
+Whole frames in Chrome on the Radeon, 1920 x 1080, median of 5, ms, before
+-> after (`band_flight.mjs --views`; the same sitting as the table above
+for "before"):
+
+| field, view | witness Minimal | glimpse Minimal | witness Low | glimpse Low |
+|---|---|---|---|---|
+| DYCOMS opening | 21 -> 12 | 43 -> 13 | 141 -> 74 | 257 -> 52 |
+| DYCOMS under | 23 -> 13 | 38 -> 12 | 160 -> 81 | 233 -> 45 |
+| DYCOMS down30 | 19 -> 13 | 10 -> 6 | 151 -> 92 | 54 -> 18 |
+| stratified opening | 28 -> 22 | 9 -> 6 | 183 -> 151 | 52 -> 31 |
+| stratified under | 35 -> 29 | 12 -> 8 | 249 -> 216 | 66 -> 38 |
+| stratified down30 | 38 -> 33 | 5 -> 4 | 298 -> 254 | 15 -> 13 |
+| congestus opening | 30 -> 20 | 18 -> 12 | 125 -> 107 | 94 -> 51 |
+| congestus under | 54 -> 31 | 19 -> 12 | 508 -> 276 | 122 -> 64 |
+| congestus down30 | 59 -> 36 | 7 -> 7 | 551 -> 311 | 31 -> 24 |
+| Utah opening | 52 -> 38 | 31 -> 22 | 324 -> 240 | 186 -> 116 |
+| Utah under | 70 -> 44 | 23 -> 17 | 366 -> 287 | 148 -> 95 |
+| Utah down30 | 79 -> 60 | 5 -> 4 | 391 -> 328 | 14 -> 13 |
+
+A field stored whole is slowed by the usage on the Radeon too, and more
+than a bricked one: DYCOMS (whole) is 1.5 to 1.9 times faster under witness
+and up to 5 times under glimpse without it. No device lost, no ring
+timeout. Witness at Minimal is now inside 41.7 ms in every view of DYCOMS,
+stratified and congestus, and at Utah's opening (38); Utah under the cloud
+is 44 and looking down 60.
+
+So every Chrome time from the Radeon earlier in this record, and the
+ratios and saves in constants.js taken from them, carry the usage:
+`WITNESS_LOD_SAVES` and `WITNESS_COST_RATIO_TO_NEXT` are not re-measured
+in this change. Minimal to Low at the opening views is now 6.2 / 6.9 /
+5.4 / 6.3 (was 6.9 / 6.5 / 4.1 / 6.0; the table's 7.0 still the largest).
+
+Not run on Windows (docs/deploy.md, "Before this ships"). Not known:
+whether D3D12 or Metal has the reading cost at all. Not checked: the 5080's
+whole frames with the rule; Medium and High; tests/ui.

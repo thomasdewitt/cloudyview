@@ -15,7 +15,63 @@ import { guardAllocation, volumeFits } from "./gpu.js";
 // field flown as a demo and the same field opened from disk agree.
 export const VOLUME_TEXEL_BYTES = { r16float: 2, r8unorm: 1 };
 
-/** A zero-initialized volume texture for an (nx, ny, nz) field. */
+// When a volume texture is made able to be a render target, which nothing
+// ever draws to.
+//
+// The first write into a texture that does not cover the whole of it makes
+// Chrome zero-fill the texture. Dawn's D3D12 backend (TextureD3D12.cpp,
+// ClearTexture) does that by a render-target clear where the texture allows
+// one, and otherwise by a copy from a staging buffer it allocates for the
+// WHOLE texture at once: 256-aligned rows x height x depth, in one
+// Dawn_DynamicUploaderStaging buffer (clearStagingBytes). The first 64 MB
+// slab written into a 2048x2048x512 fp16 field therefore asked Windows for a
+// 4294967296-byte buffer, twice D3D12's 2147483648 cap, and the upload died
+// with "Buffer size exceeds the max buffer size limit" (reported on an RTX
+// 5060, 2026-09-13; the same field loads on Metal). RENDER_ATTACHMENT on the
+// texture selects the render-target clear, with no staging at all.
+//
+// It is not free. A texture made with it is slower to read in a march that
+// looks across the field: the atlas of congestus's bricks (714 texels a
+// side) on an RTX 5080 in Chrome over Vulkan made witness's High 94.8 ms
+// where it is 41.2 without the usage, and on an integrated Radeon 610M 1.3
+// times in every view (benchmarking/2026-12-18-witness-perf/results.md,
+// "The brick atlas is slow to sample in Chrome"). So the usage is asked for
+// only where the staging buffer would be large: over this many bytes, under
+// D3D12's cap with a quarter of it to spare. Below it a texture is made as
+// every one was before the fix, when fields under the cap loaded on Windows.
+//
+// The line is where it is for utah-convection, the heaviest demo, whose
+// atlas stages 1.46 GB: at 1 GiB it alone would keep the usage and its cost.
+//
+// NOT RUN ON WINDOWS since this line was drawn (2026-12-20), and no bricked
+// Utah has ever been loaded there without the usage: before the site ships,
+// load utah-convection once in Chrome on a Windows machine and look for the
+// upload dying, the tab lost, or a stall of many seconds (docs/deploy.md,
+// "Before this ships"). If it fails, 1 GiB here puts the usage back on Utah
+// alone. Whether D3D12 or Metal has the reading cost at all is not known.
+export const VOLUME_CLEAR_STAGING_MAX_BYTES = 1.5 * 2 ** 30;
+
+/** The bytes of the staging buffer Dawn's D3D12 backend zero-fills a volume
+ *  texture of `shape` (nx, ny, nz) from, where it cannot clear it as a
+ *  render target: rows of nz texels aligned to 256 bytes, ny of them a
+ *  plane, nx planes. */
+export function clearStagingBytes(shape, texelBytes) {
+  const [nx, ny, nz] = shape;
+  return Math.ceil(nz * texelBytes / 256) * 256 * ny * nx;
+}
+
+/** The usage of a volume texture of `shape`: read, written and copied from,
+ *  and a render target only where its zero-fill would otherwise need a
+ *  staging buffer over VOLUME_CLEAR_STAGING_MAX_BYTES. */
+export function volumeTextureUsage(shape, texelBytes) {
+  const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+              | GPUTextureUsage.COPY_SRC;
+  return clearStagingBytes(shape, texelBytes) > VOLUME_CLEAR_STAGING_MAX_BYTES
+    ? usage | GPUTextureUsage.RENDER_ATTACHMENT : usage;
+}
+
+/** A zero-initialized volume texture for an (nx, ny, nz) field: the field
+ *  whole, the atlas of its bricks, or its ice share. */
 export async function createVolumeTexture(device, shape, label,
                                           format = "r16float") {
   const texelBytes = VOLUME_TEXEL_BYTES[format];
@@ -37,22 +93,7 @@ export async function createVolumeTexture(device, shape, label,
       size: [nz, ny, nx],           // width=nz, height=ny, depth=nx
       dimension: "3d",
       format,
-      // RENDER_ATTACHMENT is never drawn into. It is here for how Chrome
-      // zero-fills a texture the first time a partial write touches it.
-      // Dawn's D3D12 backend (TextureD3D12.cpp, ClearTexture) has two ways
-      // to do that: a render-target clear when the resource allows one, and
-      // otherwise a copy from a staging buffer it allocates for the WHOLE
-      // texture at once — 256-aligned rows x height x depth, in one
-      // Dawn_DynamicUploaderStaging buffer. The first 64 MB slab written
-      // into a 2048x2048x512 fp16 field therefore asked Windows for a
-      // 4294967296-byte staging buffer, twice D3D12's 2147483648 cap, and
-      // the upload died with "Buffer size exceeds the max buffer size
-      // limit" (reported on an RTX 5060; the same field loads on
-      // Metal, whose buffers are allowed to be that large). Allowing the
-      // render-target path costs nothing and makes the clear a
-      // ClearRenderTargetView over the depth slices, no staging at all.
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-           | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: volumeTextureUsage(shape, texelBytes),
     }));
 }
 
