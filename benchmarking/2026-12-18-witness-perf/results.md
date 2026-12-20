@@ -1128,3 +1128,25 @@ done; the sea's draw is `transport.wgsl`'s.
 - "Soft and grey at low tiers": Minimal and Low draw 0.2 and 0.35 of the
   window. The distance step is what could pay for more pixels: at 0.6
   degrees Minimal's frame in Chrome is a sixth of today's.
+
+### The held view when "Render scale, still" is raised (2026-12-20)
+
+Found by Kestrel on 34b5616: with the hold scale above the preset's at
+Minimal or Low, the stone stayed at the preset's scale, so the top rung
+sharpened the picture and dropped the distance step at once (up to 81
+times) and the hold's gate, whose clock is the time between frames and
+never under 16.7 ms at 60 Hz, refused it on every card: asking for a
+sharper still gave a worse one than the preset. Kestrel's fix, taken as
+written: the stone is the hold scale at the tier's own sampling, whatever
+the hold scale is, so the last rung only ever drops the step (20.25 times
+at Minimal, 10.2 at Low), and the ladder is the flight alone where the hold
+scale is no sharper than the flight's. Test:
+`test_a_card_on_the_beat_gets_the_still_it_asked_for`, eleven slider
+settings at each tier.
+
+Known and not changed here (Kestrel's simulation with the real probe and
+governor on the whole frames above): the Radeon tries Low twice about a
+minute apart, 4 to 6 s each at 5 to 8 frames a second, on DYCOMS, stratified
+and congestus, because Minimal is on the beat there; and on a 50 Hz screen
+Minimal's held view never drops the step (20 ms x 20.25 > 400 ms), for the
+same reason of the gate's clock.

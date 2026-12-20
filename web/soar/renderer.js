@@ -841,16 +841,17 @@ export class Renderer {
       // hold slider down to (or below) the flight scale must collapse the
       // ladder, and it would not if an intermediate rung were still allowed
       // to climb past the destination.
-      // Under witness a stone at the hold scale itself is on the way too
-      // where it keeps a distance step (lodDegrees) that the top rung
-      // drops: the top rung's march may then cost many times the stone's
-      // at the same scale, and a card that cannot afford it settles on the
-      // stone, sharper than it flew.
-      ...K.QUALITY_PRESETS[this.qualityTier].holdRungs.filter(
-        (step) => step.scale < this._holdRenderScale
-          || (this.witnessActive && step.scale === this._holdRenderScale
-              && K.QUALITY_PRESETS[step.sampling]?.witness.lodDegrees
-                 > K.QUALITY_PRESETS.high.witness.lodDegrees)),
+      ...preset.holdRungs.filter((step) => step.scale < this._holdRenderScale),
+      // Under witness, where the tier flies with a distance step (lodDegrees)
+      // that the top rung drops: the hold scale at the tier's own sampling,
+      // whatever the hold scale is set to. The top rung then only drops the
+      // step, which may cost many times the stone at the same scale, and a
+      // card that cannot afford it settles on the stone, as sharp as was
+      // asked for. Without the stone the top rung would sharpen and drop
+      // the step at once, and be refused on every card.
+      ...(this.witnessActive && this._holdRenderScale > this._flightRenderScale
+          && preset.witness.lodDegrees > K.QUALITY_PRESETS.high.witness.lodDegrees
+        ? [{ scale: this._holdRenderScale, sampling: this.qualityTier }] : []),
       // The top rung is the hold scale, sampled like High: whatever tier flew
       // you here, a settled picture is stepped and lit the same. A hold scale
       // at or below the flight scale simply drops it, which collapses the
@@ -864,6 +865,7 @@ export class Renderer {
       // A rung is sharper than the one below it, or under witness as sharp
       // with a shorter distance step.
       const finer = this.witnessActive && step.scale === below.scale
+        && this._holdRenderScale > this._flightRenderScale
         && sampling?.witness.lodDegrees < below.witness.lodDegrees;
       if (!(step.scale > below.scale || finer)) continue;
       if (!sampling) {

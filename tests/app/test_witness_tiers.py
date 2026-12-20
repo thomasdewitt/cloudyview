@@ -34,6 +34,8 @@ DECIDED = {
     "low": (0.35, 1, 1.0, 4.0, 1.2, "half"),
     "minimal": (0.125, 1, 1.5, 6.0, 1.8, "small"),
 }
+# Settings of "Render scale, still" (the hold scale) a ladder is built for.
+HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
 # The demos' fields (voxels a side, as their meta.json gives them).
 FIELDS = {
     "DYCOMS": (640, 640, 140),
@@ -51,12 +53,12 @@ _JS = textwrap.dedent("""
 
     const INPUT = %(input)s;
     // The real builder under witness: no device, no screen.
-    function underWitness(tier) {
+    function underWitness(tier, hold = K.QUALITY_PRESETS[tier].holdRenderScale) {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
-      r._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;
+      r._holdRenderScale = hold;
       r._buildHoldLadder();
       return { scale: r._flightRenderScale, spp: r.sppPerFrame, ladder: r._holdLadder };
     }
@@ -74,6 +76,10 @@ _JS = textwrap.dedent("""
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
       ratios: K.WITNESS_COST_RATIO_TO_NEXT, saves: K.WITNESS_LOD_SAVES,
+      holdMax: K.HOLD_MAX_FRAME_MS,
+      sliders: Object.fromEntries(INPUT.tiers.map((t) => [t, INPUT.holds.map(
+        (hold) => ({ hold, flight: K.QUALITY_PRESETS[t].witness.renderScale,
+                     ladder: underWitness(t, hold).ladder }))])),
       climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
       glimpseClimb: escalateQualityTier("minimal", 6.5),
     }));
@@ -89,7 +95,8 @@ def js():
                  "renderer": (SOAR / "renderer.js").as_posix(),
                  "uniforms": (SOAR / "uniforms.js").as_posix(),
                  "lightmarch": (SOAR / "lightmarch.js").as_posix(),
-                 "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs})}
+                 "input": json.dumps({"tiers": TIERS, "fields": FIELDS, "climbs": climbs,
+                                      "holds": HOLDS})}
     proc = subprocess.run(["node", "--input-type=module", "-e", src],
                           capture_output=True, text=True, cwd=REPO, env={**os.environ})
     if proc.returncode != 0:
@@ -605,3 +612,21 @@ def test_a_capture_is_marched_without_the_distance_step():
     assert video["captured"] == {**video["flown"], "lodDegrees": 0}
     assert video["back"] == video["flown"]
 
+
+def test_a_card_on_the_beat_gets_the_still_it_asked_for(js):
+    """Whatever "Render scale, still" is set to, a card whose every frame is
+    on a 60 Hz beat (the least the hold's clock can read) climbs the whole
+    ladder: it settles at the scale asked for, sampled without a distance
+    step. So no rung may sharpen the picture and drop the step at once from
+    Minimal or Low; and a hold scale no sharper than the flight's leaves the
+    ladder at the flight alone."""
+    for tier in TIERS:
+        for case in js["sliders"][tier]:
+            rungs, where = case["ladder"], (tier, case["hold"])
+            if case["hold"] <= case["flight"]:
+                assert len(rungs) == 1, where
+                continue
+            for rung in rungs[1:]:
+                assert 1000 / 60 * rung["costRatio"] <= js["holdMax"], where
+            assert rungs[-1]["scale"] == case["hold"], where
+            assert rungs[-1]["witness"]["lodDegrees"] == 0, where

@@ -109,20 +109,25 @@ _JS = """
     const all = (kind, cost) => ({ queue: probe("queue", kind, cost),
                                    cadence: probe("cadence", kind, cost),
                                    governor: governor(kind, cost) });
-    // The tiers without a distance step, as they were until 2026-12-20, on
-    // the Radeon 610M in Chrome, DYCOMS: ms a frame, Medium and High by the
-    // work.
+    // The tiers without a distance step and Minimal at a fifth, as they were
+    // until 2026-12-20, on the Radeon 610M in Chrome, DYCOMS: ms a frame,
+    // Medium and High by the work.
     const shippedLod = Object.fromEntries(order.map(
       (t) => [t, K.QUALITY_PRESETS[t].witness.lodDegrees]));
+    const shippedScale = K.QUALITY_PRESETS.minimal.witness.renderScale;
     setLod({ minimal: 0, low: 0 });
     out.plainLadder = ladder("minimal");
+    out.lowLadder = (setLod(shippedLod), ladder("low"));
+    setLod({ minimal: 0, low: 0 });
+    K.QUALITY_PRESETS.minimal.witness.renderScale = 0.2;
     const radeon = { minimal: 343, low: 1351, medium: 3970, high: 11000 };
     const fast = { minimal: 1, low: 2, medium: 3, high: 6 };
     out.radeon = all("witness", radeon);
     out.queued = Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map(
       (ahead) => [ahead, { radeon: queued(ahead, radeon), fast: queued(ahead, fast) }]));
-    // Minimal alone with its distance step: STEPPED_MINIMAL ms, on the beat,
-    // below a Low that is still 1351.
+    // Minimal alone with its distance step and at its eighth:
+    // STEPPED_MINIMAL ms, under the target, below a Low that is still 1351.
+    K.QUALITY_PRESETS.minimal.witness.renderScale = shippedScale;
     setLod({ minimal: shippedLod.minimal });
     const stepped = { ...radeon, minimal: STEPPED_MINIMAL };
     out.lonely = all("witness", stepped);
@@ -161,8 +166,8 @@ def test_a_weak_card_stays_at_the_bottom(js, climb):
 
 @pytest.mark.parametrize("climb", CLIMBS)
 def test_a_tier_on_the_beat_does_not_lead_to_one_near_the_limit(js, climb):
-    """Minimal with its distance step holds the screen's rate, and a Low
-    above it without one is 1.35 s."""
+    """Minimal with its distance step is under the target (19 ms, 52 frames
+    a second), and a Low above it without one is 1.35 s."""
     assert js["lonely"][climb]["drawn"] == ["minimal"]
     assert js["lonely"][climb]["settled"] == "minimal"
 
@@ -200,7 +205,7 @@ def test_no_step_of_the_tiers_as_they_are_is_too_dear_for_every_card(js):
     reckoned from the frame on the rung below it."""
     for tier, ratio in js["shipped"].items():
         assert 1000 / 60 * ratio <= js["max"], tier
-    for ratio in js["shippedLadder"]:
+    for ratio in js["shippedLadder"] + js["lowLadder"]:
         assert 1000 / 60 * ratio <= js["holdMax"]
 
 
