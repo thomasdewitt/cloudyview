@@ -1533,3 +1533,16 @@ does to the loop and is not the same thing. One flight, Utah in Basic,
 - glimpse at Low, 17 ms a frame in flight; "Auto quality: testing Medium."
   at 79.5 (50 ms) and back to Low a second later; again at 140.6 after the
   minute's cooldown, and back; after two refusals not again.
+
+### The fold of a round is held to a count (2026-12-20)
+
+`lb_fold` counts the cells it folds (a workgroup's count added once to
+`lb_status.folded`, the status block's spare word, which is cleared with
+the rest each round), and both hosts raise unless a round's count is every
+cell. The job is 0.05 s at most on the Radeon (Utah), far from the
+driver's 2 s, so this is a guard and not a cure. Tests: the Python bake
+with half the fold's rows left out, and the page's bake with the fold's
+jobs left out, each raising in round 0. Radeon: the three bake test files
+37 passed; the page's parity tests 30 passed; tint_check 633 / 0 failed.
+Not timed: the fold with the count against without (one workgroup atomic
+a cell, one status atomic a workgroup).

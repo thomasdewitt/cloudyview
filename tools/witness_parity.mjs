@@ -310,6 +310,32 @@ async (input) => {
         fromFile.destroy();
       }
     }
+    r.shortFold = null;
+    // The bake again (last: a bake that ends part-way leaves the baker's
+    // sums as they fell) with lb_fold's jobs left out, as a driver that ends
+    // one part-way leaves it (the page is told the job is done): what it
+    // threw.
+    {
+      const proto = GPUComputePassEncoder.prototype;
+      const { setPipeline, dispatchWorkgroups } = proto;
+      let folding = false;
+      proto.setPipeline = function (p) {
+        folding = p === baker.pipelines.lb_fold;
+        return setPipeline.call(this, p);
+      };
+      proto.dispatchWorkgroups = function (...groups) {
+        if (!folding) dispatchWorkgroups.apply(this, groups);
+      };
+      try {
+        await baker.bake({
+          ...bakeOpts, air: LB.witnessAir({ hazeDry, relativeHumidity }), phase });
+      } catch (err) {
+        r.shortFold = err.message;
+      } finally {
+        proto.setPipeline = setPipeline;
+        proto.dispatchWorkgroups = dispatchWorkgroups;
+      }
+    }
     out[c.label] = r;
     baker.destroy();
     field.destroy();

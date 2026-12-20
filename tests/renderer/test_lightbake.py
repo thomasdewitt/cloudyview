@@ -230,6 +230,30 @@ def test_the_tally_does_not_depend_on_the_lanes(device, cloud):
 
 
 @gpu
+def test_a_round_not_wholly_folded_voids_the_bake(device, cloud, monkeypatch):
+    """lb_fold counts the cells it folds and the host holds each round's
+    count against the cells: a job the driver ends part-way is reported
+    done, and its cells' tallies would be left for the next round or lost.
+    With half the fold's rows left out, the bake raises in its first
+    round."""
+    def half_the_fold(self, enc, name, group, scene_group):
+        cp = enc.begin_compute_pass()
+        cp.set_pipeline(self.pipelines[name])
+        cp.set_bind_group(0, scene_group)
+        cp.set_bind_group(1, self.field.empty_group)
+        cp.set_bind_group(2, group)
+        rows = math.ceil(self.cells / lbk.ROW)
+        cp.dispatch_workgroups(
+            math.ceil(min(self.cells, lbk.ROW) / lbk.WORKGROUP),
+            rows // 2 if name == "lb_fold" else rows, 1)
+        cp.end()
+
+    monkeypatch.setattr(lbk.LightBaker, "_per_cell", half_the_fold)
+    with pytest.raises(RuntimeError, match="cells were folded in round 0"):
+        bake_cloud(device, cloud, 1 << 15)
+
+
+@gpu
 def test_a_counter_that_wraps_voids_the_bake(device, cloud, monkeypatch):
     monkeypatch.setattr(lbk, "UNIT_TARGET", 2.0 ** 40)
     with pytest.raises(RuntimeError, match="wrapped"):
