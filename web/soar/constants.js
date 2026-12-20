@@ -1168,15 +1168,32 @@ export const WITNESS_HOLDS_RATE_MS = AUTO_TIER_TARGET_MS * 1.25;
 // 1.8 times the opening's frame, which is the governor's to see. Asked only
 // at the cheapest tier: from one above there is a tier to step down to.
 export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
-// Until witness has been flown there is only glimpse's frame to go by, and
-// it says little: on an integrated Radeon 610M witness's Minimal frame was
-// 0.45 to 3.1 times glimpse's over the four demos (19 / 28 / 30 / 49 ms
-// against 42 / 9 / 18 / 30; benchmarking/2026-12-18-witness-perf/results.md,
-// "The tier block"). So witness is tried, once a field, wherever glimpse
-// settled above its cheapest tier or its frame there is no longer than
-// this, twice the target: a machine on which witness would hold the rate is
-// not kept from it by a slow glimpse, and one this slow under glimpse is
-// not put through the lighting's download to find witness slower still.
+// Until witness has been flown there is only glimpse's frame to go by. So
+// witness is tried, once a field, wherever glimpse settled above its
+// cheapest tier or its start-up frame there holds the rate: no longer than
+// the line witness itself must hold in flight. On an integrated Radeon
+// 610M, each in a Chrome just started, witness's probe at Minimal over
+// glimpse's was 0.86 / 0.88 / 1.03 / 0.81 on the four demos (13.1 over
+// 15.2, 23.5 over 26.8, 21.5 over 20.9, 44.6 over 55.3 ms; 2026-12-20,
+// benchmarking/2026-12-18-witness-perf/results.md, "Witness is tried where
+// glimpse holds the rate"), and witness is kept only under
+// WITNESS_GIVEN_UNDER_SHARE of that line. At twice the target, where this
+// stood, a glimpse of 42 to 67 ms was tried and then all but surely not
+// kept: on the largest demo 40 s of the card making the lighting ready
+// for 25 s of witness, 23 of them the slow change back.
+// What it gives up: by those ratios witness is kept up to a glimpse
+// reading of 41.2 / 40.2 / 34.4 / 43.7 ms, so only on a field like the
+// last, and only between 41.7 and 43.7, is a card not tried that would
+// have kept witness. That is arithmetic from one card's ratios; no other
+// card was measured. (In a Chrome up for hours the third demo's glimpse
+// read 32 where it reads 21 fresh, a ratio of 0.64 and a loss up to 55
+// ms; a visitor's is the fresh one.) That largest demo reads 55.3 to 56.2
+// on that Radeon, so any line under 55 would spare it; this one was taken
+// as a relation and not as a number fitted between.
+// And a reading right at the line is tried on one load and not on the
+// next, where witness might have been kept: a Chrome's first loads spread
+// by 1 to 2 % and a later load in the same Chrome moved one reading by 10
+// %. No margin is taken for it. Proposed (2026-12-20), from one card.
 //
 // The reading it is compared with is the start-up probe's, and at load
 // that is of glimpse marching its shadows live: the sun cache's bake is
@@ -1188,7 +1205,7 @@ export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
 // for the bake was written and measured on 2026-12-20 and held back
 // (branch mc-probe-cached; the same record, "The probe and the sun
 // cache"): it moved no tier on that card and made both verdicts later.
-export const WITNESS_TRIED_UNDER_GLIMPSE_MS = AUTO_TIER_TARGET_MS * 2.0;
+export const WITNESS_TRIED_UNDER_GLIMPSE_MS = WITNESS_HOLDS_RATE_MS;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
 // settled, before being announced — walking upward from the tier already

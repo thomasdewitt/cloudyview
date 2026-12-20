@@ -1158,7 +1158,10 @@ The room covers the spread over loads (a reading of 35.4 ms can be 39 on
 another), not another view: from 31.5 to 33.2 ms at the opening, Utah's frame
 looking down was 50 to 53 ms, and witness was refused there.
 
-**Glimpse's line, 66.7 ms** (`WITNESS_TRIED_UNDER_GLIMPSE_MS`), has no such
+**Glimpse's line, 66.7 ms** (`WITNESS_TRIED_UNDER_GLIMPSE_MS`; since moved
+to 41.7 ms, the line witness holds in flight:
+benchmarking/2026-12-18-witness-perf/results.md, "Witness is tried where
+glimpse holds the rate"), has no such
 fault: it says only whether witness is tried, and nothing is taken away at it.
 A glimpse reading close to it can still have witness tried on one load and not
 on the next. **The probe's own step back** holds a tier at 41.7 ms and is asked
