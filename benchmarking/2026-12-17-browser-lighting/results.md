@@ -901,6 +901,16 @@ the site's volume file with the new ice file and the light of 12-17, the
 lighting's check of its files switched off in a scratch copy. Not looked at:
 other cards, other demos, the other tiers, the Python host on these views.
 
+The cause was found afterwards, and it is not the bricks by themselves:
+the page makes the field's texture with a usage (`RENDER_ATTACHMENT`, for
+loading on Windows) with which Chrome is slow to read the bricks, and the
+Python host has neither the usage nor the cost (`../2026-12-18-witness-perf`,
+"The brick atlas is slow to sample in Chrome"). Without it High's march on
+bricks is 41 ms in that record's view over the water, where it was 95, and
+the opening is as it was. So in this section every time on the water and
+the cruise, and the step-down's moves below, hold for the page as it is
+now, and are to be taken again if that usage goes.
+
 So **the step-down now does act on the 5080**, from High, by the two
 governors (before: e486c39's):
 
