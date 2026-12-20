@@ -290,6 +290,10 @@ export async function computeLighting(device, scene, recipe,
   }
 }
 
+// What a fill of the grid is ended with where its divisor is no longer the
+// one wanted (_wantGrid).
+const NOT_WANTED = new Error("this grid is no longer wanted");
+
 export class WitnessScreen {
   /**
    * witness on `scene` (a Scene) lit by `light` (lightfile.js parseLight's,
@@ -401,12 +405,14 @@ export class WitnessScreen {
   get gridFilling() { return this._gridRun !== null; }
 
   /**
-   * Fill the grid at `divisor` where it is not, after any fill under way:
+   * Fill the grid at `divisor` where it is not, in the background:
    * the frames go on with the grid they have until the new one is in its
    * place (LightMarcher.setTauDivisor). Returns the fill's promise, or
-   * null when there is nothing to do. A divisor whose fill failed is not
-   * tried again on this screen: it keeps the grid it has (which the menu
-   * shows), rather than failing again at every rung of a hold.
+   * null when there is nothing to do. A fill under way at another divisor
+   * is left at its next slab, its grid given back unread; asked for again
+   * before then, it goes on. A divisor whose fill failed is not tried again
+   * on this screen: it keeps the grid it has (which the menu shows), rather
+   * than failing again at every rung of a hold.
    */
   _wantGrid(divisor) {
     this._gridWanted = divisor;
@@ -416,10 +422,14 @@ export class WitnessScreen {
       try {
         while (!this._destroyed && this.marcher.tauDivisor !== this._gridWanted
                && this._gridWanted !== this._gridFailed) {
+          const divisor = this._gridWanted;
           try {
-            await this.marcher.setTauDivisor(this._gridWanted);
+            await this.marcher.setTauDivisor(divisor, { onProgress: () => {
+              if (this._destroyed || this._gridWanted !== divisor) throw NOT_WANTED;
+            } });
           } catch (err) {
-            this._gridFailed = this._gridWanted;
+            if (err === NOT_WANTED) continue;
+            this._gridFailed = divisor;
             throw err;
           }
           if (!this._destroyed) this._bindGrid();
@@ -535,8 +545,8 @@ export class WitnessScreen {
       .filter(([, n]) => n > 0));
   }
 
-  /** Let go of the screen; a grid being filled is let finish first, since
-   *  its passes write the marcher's buffers. */
+  /** Let go of the screen, after the slab in flight where a grid is being
+   *  filled: its passes write the marcher's buffers. */
   destroy() {
     this._destroyed = true;
     const go = () => {

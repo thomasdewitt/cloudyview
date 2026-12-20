@@ -5,7 +5,9 @@ import re
 import struct
 import time
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from tests.ui.soar import WORK_S
 
@@ -155,3 +157,83 @@ def test_the_track_is_saved(tab):
     assert len(track["samples"]) == count >= 2
     time.sleep(0.1)
     assert tab.panel == "main"
+
+
+# Last, on a flight of their own: the module holds one open at a time.
+
+@pytest.fixture
+def coarse(shared, demos):
+    """A flight under witness at Minimal, on the half grid of the depth toward
+    the sun, where a still and High take the full one."""
+    tab = shared(demos.lit, query="&quality=minimal").draw_with("witness").resume()
+    tab.until(HALF_GRID, "Minimal's grid", WORK_S)
+    return tab
+
+
+HALF_GRID = """!soar.renderer.witness.gridFilling
+               && soar.renderer.witness.tauDivisor === 2"""
+
+
+def test_a_still_cancelled_before_its_first_sample(coarse):
+    """While witness's grid is filled for it. It ends there and then, the
+    flight keeps its own grid, and the next still is the one made before it,
+    as two with nothing between them are: nothing is drawn from what the fill
+    had got to."""
+    tab = coarse
+    tab.js("soar.captureOverlays = false")      # the bird flies on in between
+
+    tab.press("p")
+    tab.pick("witness")
+    tab.pick("1280 x 720")
+    tab.pick("64")
+
+    def whole():
+        with tab.page.expect_download(timeout=WORK_S * 1000) as download:
+            # The samples' seeds follow the flight's count of frames.
+            tab.js("() => { soar.frameIndex = 0; soar.saveScreenshot(); }")
+        picture = np.asarray(Image.open(download.value.path()))
+        tab.hear("Saved a 1280x720 witness still.", 30)
+        tab.until(HALF_GRID, "the flight's grid again", WORK_S)
+        tab.mark()
+        return picture
+
+    before = whole()
+    assert before.std() > 1, "a picture of one colour proves nothing"
+    np.testing.assert_array_equal(whole(), before, "two stills of one view")
+    ended = tab.js("""async () => {
+        const w = soar.renderer.witness;
+        const still = soar.saveScreenshot();
+        while (!w.gridFilling) await new Promise((r) => setTimeout(r, 0));
+        const wanted = w.grid.wanted;
+        soar.cancelCapture();
+        await still;
+        return { wanted, grid: w.tauDivisor, capture: soar._capture };
+    }""")
+    assert ended == {"wanted": 1, "grid": 2, "capture": None}
+    tab.hear("Still cancelled; nothing was saved.")
+    tab.until(HALF_GRID, "the fill to be left", WORK_S)
+    after = whole()
+    tab.js("soar.captureOverlays = true")
+    np.testing.assert_array_equal(after, before, "a still after a cancelled one")
+
+
+def test_a_witness_video_is_drawn_on_its_own_tiers_grid(coarse):
+    """High's, from its first frame, where the flight's is Minimal's."""
+    tab = coarse
+    record(tab)
+    tab.slide("Frame rate", 12)
+    tab.pick("1280 x 720")
+    tab.pick("High")
+    tab.js("""() => {
+        const r = soar.renderer, draw = r.drawFrame;
+        window.__grids = [];
+        r.drawFrame = async function (...args) {
+          const drawn = await draw.apply(this, args);
+          if (this._offline) window.__grids.push(this.witness.tauDivisor);
+          return drawn;
+        };
+    }""")
+    save(tab, "Render it to video")
+    tab.js("delete soar.renderer.drawFrame")
+    grids = tab.js("window.__grids")
+    assert grids and set(grids) == {1}, f"frames on the flight's grid: {grids.count(2)}"
