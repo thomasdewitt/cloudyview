@@ -1621,3 +1621,28 @@ takes over; and the lighting is fetched only after glimpse's verdict. Both
 are the order of loading, for the performance pass.
 
 Not measured: the 5080; any card on which a tier does move.
+
+### Exposure under witness at Minimal (2026-12-20)
+
+Minimal has `autoExposure` false, and a card in Basic that gets witness at
+Minimal has never metered: the page holds `DEFAULT_EXPOSURE`, 4.0, which
+is also the top of the automatic range. What the meter would set
+(`meterLuminance` under witness, then `autoExposureTarget`), Radeon,
+Chrome, 1920 x 1080, the opening / under / down30 views of DYCOMS,
+stratified, congestus and Utah: 4.0 in eleven of the twelve, and 3.61 at
+stratified's opening (0.15 of a stop under, inside the 0.25 the meter
+leaves alone once settled). The brightest thing in view is under the
+level that would pull the exposure down everywhere else (highlight 0.14
+to 2.1 against 3.4). So the picture at Minimal is exposed as the
+automatic exposure would expose it, in these views at these suns.
+
+One metering under witness at Minimal is 2.4 to 4.8 ms on the Radeon (64
+x 36 rays in one job, the page's loop held off; a first pass with the
+loop running read up to 135 ms and was the loop's own frames in the
+queue). Against frames of 12 to 36 ms that is a tenth to a third of a
+frame for each reading, so it stays off at Minimal. At Low the meter was
+not timed on the bricked fields (the tier's change of grid was filling
+under it); DYCOMS at Low 2.3 to 7.6 ms.
+
+Not checked: a low sun or a view into the sun's glint, where the
+highlight could pass 3.4 and the held 4.0 would then be over.
