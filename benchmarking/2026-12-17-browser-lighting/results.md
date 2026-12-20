@@ -1187,7 +1187,10 @@ fresh one:
   Chrome, and from before the storage usage came off the fields' textures. It
   has been 20, 31 and 36 since, under the line in all three views, so the two
   Radeon rows of that table no longer hold: nothing there refuses witness.
-  Congestus fits in the card's own memory, and reads the same in either Chrome.
+  In the old Chrome witness's probe there read 24 ms in one busy sitting, and
+  20.5 and 21.5 in fresh ones. glimpse's start-up frame does move with it: 32 ms
+  in that sitting, 20.9 and 21.5 fresh (Pika's, "Witness is tried where glimpse
+  holds the rate" in that record). No figure here uses the 32.
 
 The batch times of 19 December (DYCOMS and stratified, the photon density
 computed on the card) are older than that Chrome; which one they ran in is not
