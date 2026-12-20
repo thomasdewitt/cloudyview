@@ -413,3 +413,11 @@ def test_a_change_of_grid_is_cancelled_during_the_even_pass(both, label):
     assert cancel["threw"] == "cancelled in the even pass"
     assert cancel["heard"] == 1
     assert cancel["kept"] is True
+
+
+@pytest.mark.parametrize("label", [c["label"] for c in cases()])
+def test_the_page_refuses_a_round_not_folded(both, label):
+    """With lb_fold's jobs left out the page's bake throws by the fold's
+    count of the cells it folded, in its first round."""
+    short = both[label][2]["shortFold"]
+    assert "0 of the" in short and "cells were folded in round 0" in short
