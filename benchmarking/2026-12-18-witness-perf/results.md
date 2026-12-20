@@ -1413,3 +1413,59 @@ in this change. Minimal to Low at the opening views is now 6.2 / 6.9 /
 Not run on Windows (docs/deploy.md, "Before this ships"). Not known:
 whether D3D12 or Metal has the reading cost at all. Not checked: the 5080's
 whole frames with the rule; Medium and High; tests/ui.
+
+### The cost table with the usage gone (2026-12-20)
+
+Whole frames in Chrome at the opening views, 1920 x 1080, ms, with the
+usage rule in. Radeon (median of 3), Minimal / Low / Medium / High:
+DYCOMS 12 / 74 / 525 / 5055; stratified 24 / 151 / 771 / 4667; congestus
+20 / 107 / 375 / 1036; Utah 33 / 230 / 1021 / 4300 (with the usage: 19 /
+145 / 1008 / 8702; 28 / 184 / 1058 / 7117; 30 / 123 / 615 / 1492; 54 /
+322 / 1606 / 7253). No device lost, no ring timeout.
+
+The 5080 (median of 7), opening / under / down30:
+
+| field | Minimal | Low | Medium | High |
+|---|---|---|---|---|
+| DYCOMS | 2.3 / 2.2 / 2.3 | 2.2 / 2.3 / 2.2 | 9.8 / 10.8 / 9.8 | 66.6 / 71.9 / 70.9 |
+| stratified | 2.4 / 2.4 / 2.3 | 3.3 / 4.5 / 4.4 | 14.0 / 18.2 / 18.5 | 82.4 / 114 / 87.7 |
+| congestus | 2.3 / 2.2 / 2.3 | 2.3 / 5.4 / 5.5 | 6.6 / 18.3 / 19.1 | 17.2 / 61.4 / 61.6 |
+| Utah | 2.4 / 2.3 / 2.3 | 4.5 / 5.5 / 6.6 | 14.1 / 19.3 / 22.4 | 53.3 / 68.8 / 66.7 |
+
+Its opening views are where they were with the usage (DYCOMS 2.4 / 2.4 /
+9.7 / 66.6, Utah 2.8 / 4.5 / 14.3 / 53.8): on that card the usage cost
+only in views across a bricked field. The under and down30 views of
+Medium and High were not timed with the usage, so there is no before.
+
+Each tier over the one below, DYCOMS / stratified / congestus / Utah:
+
+| | Radeon | 5080 | table |
+|---|---|---|---|
+| minimal -> low | 6.2 / 6.4 / 5.5 / 6.9 | 1.0 / 1.4 / 1.0 / 1.9 | 7.0 |
+| low -> medium | 7.1 / 5.1 / 3.5 / 4.4 | 4.5 / 4.2 / 2.9 / 3.1 | 4.2 |
+| medium -> high | 9.6 / 6.0 / 2.8 / 4.2 | 6.8 / 5.9 / 2.6 / 3.8 | 6.9 |
+
+`WITNESS_COST_RATIO_TO_NEXT` is left as it is. The one number over it on
+the card it was taken from is the 5080's DYCOMS low -> medium at 4.5,
+with Low's frame at 2.2 ms, the fence's floor (4.0 in the earlier sitting
+at 2.4 ms).
+
+What a distance step saves, Low's whole frame on the Radeon at 0 / 0.3 /
+0.6 / 1.2 / 1.8 degrees: DYCOMS 743 / 191 / 115 / 74 / 58 ms, so 3.9, 6.5,
+10.0 and 12.7 times; stratified 746 / 294 / 216 / 151 / 129, so 2.5, 3.5,
+4.9 and 5.8. `WITNESS_LOD_SAVES` (3.9, 6.5, 11.1, 13.5) is a most and
+stands.
+
+Low is not a flight on the Radeon on any of the four (74 to 230 ms), and
+by the table it is not tried from Minimal there: 12 ms x 7.0 is 84 against
+the gate's 25.
+
+Basic in a page on the Radeon, headless, 1920 x 1080, from the address
+being opened (s): glimpse first drawn / glimpse's probe settled / "This
+mode is drawn by witness." / witness's probe settled, and its frame:
+DYCOMS 0.6 / 3.4 / 5.7 / 9.7, 13.2 ms; stratified 1.0 / 4.0 / 8.3 / 12.5,
+23.7 ms; congestus 2.2 / 7.4 / 23.3 / 27.4, 20.6 ms; Utah 4.2 / 12.0 /
+54.0 / 58.0, 34.2 ms. The demos are served from this machine, so no
+download is in these times. On Utah the 42 s between the probe and
+witness are the ice share (10 s) and "Preparing the lighting…" (32 s),
+glimpse flying meanwhile.
