@@ -1185,11 +1185,9 @@ export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
 // reading of 41.2 / 40.2 / 34.4 / 43.7 ms, so only on a field like the
 // last, and only between 41.7 and 43.7, is a card not tried that would
 // have kept witness. That is arithmetic from one card's ratios; no other
-// card was measured. (In a Chrome up for hours the third demo's glimpse
-// read 32 where it reads 21 fresh, a ratio of 0.64 and a loss up to 55
-// ms; a visitor's is the fresh one.) That largest demo reads 55.3 to 56.2
-// on that Radeon, so any line under 55 would spare it; this one was taken
-// as a relation and not as a number fitted between.
+// card was measured. That largest demo reads 55.3 to 56.2 on that Radeon,
+// so any line under 55 would spare it; this one was taken as a relation
+// and not as a number fitted between.
 // And a reading right at the line is tried on one load and not on the
 // next, where witness might have been kept: a Chrome's first loads spread
 // by 1 to 2 % and a later load in the same Chrome moved one reading by 10
