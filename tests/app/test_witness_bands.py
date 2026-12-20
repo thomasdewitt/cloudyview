@@ -329,6 +329,31 @@ _JS = textwrap.dedent("""
       taken();
     }
 
+    // Settings changed and changed back while the cost is being found (a
+    // held view's rung taken and left): the key is the same, but the screen
+    // has forgotten the block it wrote, as the real one does at any change,
+    // and refuses to draw without it. The probe writes it again and ends
+    // with a cost; no frame throws.
+    {
+      const r = stub();
+      let written = false;
+      const encode = r.witness.encode;
+      r.witness.prepare = () => { written = true; };
+      r.witness.encode = (...args) => {
+        if (!written) throw new Error("witness's parameters are not written: prepare first");
+        return encode(...args);
+      };
+      pixelS = SLOW;
+      await live(r, 0);
+      written = false;
+      await probed(r);
+      out.thereAndBackCost = cost(r) !== null;
+      try { out.thereAndBackNext = await live(r, 1); }
+      catch (err) { out.thereAndBackNext = err.message; }
+      await probed(r);
+      taken();
+    }
+
     // The card fails while the cost is being found: the next frame says so,
     // once, and the one after starts again.
     {
@@ -491,6 +516,13 @@ def test_settings_changed_under_the_probe_leave_nothing_measured(frames):
     assert frames["changedCost"] is None
     assert frames["changedNext"] is False
     assert frames["changedKey"] == "t|1"
+
+
+def test_settings_changed_and_back_under_the_probe_do_not_stop_the_page(frames):
+    """Seen once in five loads of Utah on an integrated Radeon: "Rendering
+    stopped. witness's parameters are not written: prepare first"."""
+    assert frames["thereAndBackCost"] is True
+    assert frames["thereAndBackNext"] is True
 
 
 def test_a_probe_that_failed_is_thrown_by_the_next_frame_once(frames):
