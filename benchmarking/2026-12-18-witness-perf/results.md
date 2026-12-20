@@ -1869,3 +1869,11 @@ with Low at 90 for the tier above (yes, yes, yes, no, no, no), and the
 constant held equal to the line. Nothing in tests/ui has a glimpse
 reading between the two levels. tests/app and tests/lint: 667 passed, 2
 skipped. tests/ui not run by me.
+
+Utah's glimpse tier on the Radeon, with witness no longer tried: glimpse's
+start-up probe reads the live shadow march (55 ms at Minimal) and settles
+at Minimal. In a fresh Chrome it was Minimal after the round trip through
+witness too (probe 11 to 12 ms with the cache, and Low tried in flight and
+stepped back at a median of 74 ms a frame), so the try line costs it no
+tier. The Low it settled at earlier in the night (probe 8.9 ms) was in the
+Chrome that had been up for hours. Not flown again.
