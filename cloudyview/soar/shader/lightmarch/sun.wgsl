@@ -93,16 +93,14 @@ fn lm_tau_sun(p: vec3<f32>) -> f32 {
 // The cloud's part of the beam at a point of clear air (the head of the
 // file): in the box as the march's beam is, by lm_tau_sun; outside it the
 // exact beam, its optical depth read from lm_tau's grid where the ray toward
-// the sun meets the box.
+// the sun meets the box. There is no cloud at the point to say how much of the
+// cloud on the way is ice, so it is thinned as droplets are; as crystals it
+// would be the same to 2e-6 (both albedos are 1 to within that, lm_thin).
 fn lm_cloud_beam(p: vec3<f32>, in_box: bool) -> vec3<f32> {
     if (in_box) {
         let tau = lm_tau_sun(p);
         if (lm.beam_thinned != 0u) {
-            var ice = 0.0;
-            if (lm.has_ice != 0u) {
-                ice = clamp(ice_fraction_at(p), 0.0, 1.0);
-            }
-            return exp(-lm_thin(ice) * tau);
+            return exp(-lm_thin(0.0) * tau);
         }
         return vec3<f32>(exp(-tau));
     }

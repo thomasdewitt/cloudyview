@@ -68,11 +68,17 @@
 //     level the scale goes to 1, and above it the profile is taken as it
 //     is.
 // The air dims everything behind it by its optical depth, exactly in every
-// transmittance (the air has no peak to thin). Clear air is crossed in
-// steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
-// is left behind at the top of the profile, past which its light is taken
-// in closed form, the beam and J as at the top, over the rest of the air's
-// optical depth. Nothing comes from beyond the air.
+// transmittance (the air has no peak to thin). Its light is taken a cell of
+// the ray at a time (LmAirCell): a cell is at most lm.air_dtau in optical
+// depth and lm.air_dz in height, wherever the cloud is and however the march
+// steps through it, and the light, which reads four textures, is read once a
+// cell, at a point drawn along it in proportion to what the point's light
+// counts for at the camera. The cell's mean is its integral at any length; the
+// length is noise against time, and most of the noise is the cloud's shadows,
+// which a cell's one point is either in or out of. The air is left behind at
+// the top of the profile, past which its light is taken in closed form, the
+// beam and J as at the top, over the rest of the air's optical depth. Nothing
+// comes from beyond the air.
 //
 // Above the grid's top the air is the same in every column, and the cloud
 // shades none of it (the ray toward the sun from there leaves the box
@@ -293,10 +299,15 @@ const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
 // c >= 1 - omega f >= 1/2 is below 1e-55), and the march toward it stops.
 const LM_TAU_CAP: f32 = 256.0;
-// The most steps of a view ray's march, and of one stretch of it through the
-// air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
+// The most turns of a ray's march (lm_ray), and steps of lm_up_fill's through
+// the air: far more than a ray to PERIODIC_MAX_RANGE_M needs.
 const LM_VIEW_STEPS: u32 = 1000000u;
 const LM_AIR_STEPS: u32 = 100000u;
+// What a ray's march is at (lm_ray): finding its next step in cloud, taking
+// that step, or on its last stretch of air.
+const LM_SEEK: u32 = 0u;
+const LM_STEP: u32 = 1u;
+const LM_LAST: u32 = 2u;
 // The most points a long step reads the cloud at (lm_ray).
 const LM_LONG_READS: f32 = 2.0;
 // How many times its length near the cloud's face a step may grow to as the

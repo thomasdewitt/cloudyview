@@ -182,12 +182,21 @@ struct LmAirCell {
     place: f32,
 };
 
-// The next cell of a ray at height z, from `t` on.
+// The next cell of a ray at height z, from `t` on. Over the top of the
+// profile a rising ray's cell is all of the air that is left.
 fn lm_air_open(z: f32, mu: f32, t: f32, cell: ptr<function, LmAirCell>) {
     let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
     let most = max(max(k.x, k.y), k.z);
-    (*cell).end = t + min(lm.air_dtau / max(most, 1e-12),
-                          lm.air_dz / max(abs(mu), 1e-6));
+    var length = min(lm.air_dtau / max(most, 1e-12),
+                     lm.air_dz / max(abs(mu), 1e-6));
+    if (mu >= 0.0) {
+        // (Within a metre of the top is over it: a step that short may be
+        // lost in t's rounding.)
+        let below = u.surface_z + lm.level_dz * f32(lm.levels) - 1.0 - z;
+        length = select(min(length, (below + 1.0) / max(mu, 1e-30)), MC_FAR,
+                        below <= 0.0);
+    }
+    (*cell).end = t + length;
     (*cell).weight = vec3<f32>(0.0);
     (*cell).at = t;
     (*cell).place = fract((*cell).place + 0.61803399);
@@ -234,82 +243,38 @@ fn lm_air_close(origin: vec3<f32>, dir: vec3<f32>, box: vec2<f32>,
     (*cell).weight = vec3<f32>(0.0);
 }
 
-// Clear air over [ta, tb] along the ray: its light gathered (LmAirCell), and
-// every transmittance dimmed by its optical depth. Above the profile's top
-// the rest of the air is taken in closed form. Returns false when the ray is
-// spent (below lm.cutoff) or out of the air.
-fn lm_air_segment(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
-                  box: vec2<f32>, ray: LmRayAir,
+// The clear air over [ta, tb] along the ray, within the open cell: gathered,
+// and every transmittance dimmed by its optical depth. Returns tb.
+fn lm_air_stretch(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
                   cell: ptr<function, LmAirCell>,
-                  carry: ptr<function, LmCarry>) -> bool {
-    let top = u.surface_z + lm.level_dz * f32(lm.levels);
-    var t = ta;
-    for (var n = 0u; n <= LM_AIR_STEPS; n = n + 1u) {
-        if (t >= tb) {
-            return true;
-        }
-        if (n == LM_AIR_STEPS) {
-            atomicAdd(&lm_capped[1], 1u);
-            return false;
-        }
-        let z = origin.z + dir.z * t;
-        if (z >= top && dir.z >= 0.0) {
-            // The rest of the air, in closed form: its light per unit of
-            // its extinction as at z, over its optical depth to space.
-            lm_air_close(origin, dir, box, ray, cell, carry);
-            let rest = exp(-lm_air_tau(z, dir.z, MC_FAR));
-            let density = lm_air_density(z);
-            let light = lm_air_light(z, density, ray,
-                                     lm.sun_irradiance * lm_air_sun(z),
-                                     vec3<f32>(1.0))
-                      / lm_air_extinction(density);
-            (*carry).radiance = (*carry).radiance
-                              + (*carry).scaled * (1.0 - rest) * light;
-            (*carry).scaled = (*carry).scaled * rest;
-            (*carry).thinned = (*carry).thinned * rest;
-            (*carry).exact = (*carry).exact * rest;
-            return false;
-        }
-        if (t >= (*cell).end) {
-            lm_air_close(origin, dir, box, ray, cell, carry);
-            let left = (*carry).scaled;
-            // The facets' share does not count: the way on goes as far as
-            // one of full weight would. Counted, the sea was 0.02 % darker
-            // (2026-12-20).
-            if (max(max(left.x, left.y), left.z) < lm.cutoff * (*carry).share) {
-                return false;
-            }
-            lm_air_open(z, dir.z, t, cell);
-        }
-        let to = min((*cell).end, tb);
-        let h = to - t;
-        let tau = lm_air_tau(z, dir.z, h);
-        let through = exp(-tau);
-        // Where along the stretch: the weight falls (or, down a clear ray,
-        // rises) along it by the transmittance and by the densities, taken as
-        // one exponential of `fall` over the stretch.
-        var place = (*cell).place;
-        let k = lm_air_density(z) * vec2<f32>(lm.rayleigh.y, lm.haze);
-        let fall = tau.y + h * dir.z
-            * dot(k, 1.0 / vec2<f32>(lm.rayleigh_height, lm.haze_height))
-            / max(k.x + k.y, 1e-30);
-        if (abs(fall) > 0.02) {
-            // @domain: 1 - place (1 - exp(-fall)) is between 1 and exp(-fall)
-            place = clamp(-log(max(1.0 - place * (1.0 - exp(-fall)), 1e-30))
-                          / fall, 0.0, 1.0);
-        }
-        lm_air_gather((*carry).scaled * (1.0 - through), t + place * h, cell);
-        (*carry).scaled = (*carry).scaled * through;
-        (*carry).thinned = (*carry).thinned * through;
-        (*carry).exact = (*carry).exact * through;
-        t = to;
+                  carry: ptr<function, LmCarry>) -> f32 {
+    let z = origin.z + dir.z * ta;
+    let h = tb - ta;
+    let tau = lm_air_tau(z, dir.z, h);
+    let through = exp(-tau);
+    // Where along the stretch: the weight falls (or, down a clear ray, rises)
+    // along it by the transmittance and by the densities, taken as one
+    // exponential of `fall` over the stretch.
+    var place = (*cell).place;
+    let k = lm_air_density(z) * vec2<f32>(lm.rayleigh.y, lm.haze);
+    let fall = tau.y + h * dir.z
+        * dot(k, 1.0 / vec2<f32>(lm.rayleigh_height, lm.haze_height))
+        / max(k.x + k.y, 1e-30);
+    if (abs(fall) > 0.02) {
+        // @domain: 1 - place (1 - exp(-fall)) is between 1 and exp(-fall)
+        place = clamp(-log(max(1.0 - place * (1.0 - exp(-fall)), 1e-30))
+                      / fall, 0.0, 1.0);
     }
-    return true;
+    lm_air_gather((*carry).scaled * (1.0 - through), ta + place * h, cell);
+    (*carry).scaled = (*carry).scaled * through;
+    (*carry).thinned = (*carry).thinned * through;
+    (*carry).exact = (*carry).exact * through;
+    return tb;
 }
 
 // What a ray rising through the grid's top meets from there on (the head
 // of the file), from lm_up_fill's table in lm_sky: the air's light added
-// through the scaled transmittance, as lm_air_segment adds it, and every
+// through the scaled transmittance, as the march adds it, and every
 // transmittance dimmed by the air's optical depth to space.
 fn lm_up_light(dir: vec3<f32>, carry: ptr<function, LmCarry>) {
     let dims = vec2<f32>(textureDimensions(lm_sky, 0));
