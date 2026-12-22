@@ -4,13 +4,17 @@ bricks that hold cloud.
 A cloud field is mostly clear air. Cut into bricks of BRICK_VOXELS voxels a
 side, a field of scattered cumulus has cloud in a fifth to a third of its
 bricks, and the rest need not be stored. shader/fieldbricks.wgsl says how a
-stored brick lies in the atlas and how it is read; this module makes the atlas and the index from a field, chooses
-between the two forms by one rule (store_as_bricks), and holds the result on
-a device (FieldStore) for the hosts: bindings 1 and 11 of group 0, and row
-21 of the uniform block.
+stored brick lies in the atlas and how it is read; this module makes the
+atlas and the index from a field, chooses between the two forms by one rule
+(store_as_bricks), and holds the result on a device (FieldStore) for the
+hosts: bindings 1 and 11 of group 0, and row 21 of the uniform block.
 
 web/soar/fieldbricks.js is the browser's twin.
 """
+import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 # Voxels along a brick's side: fieldbricks.wgsl FIELD_BRICK_VOXELS.
@@ -54,13 +58,29 @@ def _layer(sigma: np.ndarray, bx: int) -> np.ndarray:
     _, by, bz = brick_counts(sigma.shape)
     b = BRICK_VOXELS
     ix = np.arange(bx * b, bx * b + b + 1) % nx
-    iy = np.arange(by * b + 1) % ny
-    iz = np.minimum(np.arange(bz * b + 1), nz - 1)
-    if ix[-1] > ix[0]:
-        slab = sigma[ix[0]:ix[-1] + 1]
-    else:
-        slab = sigma[ix]
-    return np.asarray(slab[:, iy][:, :, iz], np.float16)
+    own = min(b + 1, nx - bx * b)
+    layer = np.empty((b + 1, by * b + 1, bz * b + 1), np.float16)
+    layer[:own, :ny, :nz] = sigma[bx * b:bx * b + own]
+    if own < b + 1:
+        layer[own:, :ny, :nz] = sigma[ix[own:]]
+    layer[:, :, nz:] = layer[:, :, nz - 1:nz]
+    layer[:, ny:] = layer[:, np.arange(ny, by * b + 1) % ny]
+    return layer
+
+
+def _in_order(work, items):
+    """work(item) of each of `items`, made on several threads and given in
+    their order, a few ahead of the caller. (NumPy lets go of the interpreter
+    while it copies and compares.)"""
+    threads = min(8, os.cpu_count() or 1)
+    with ThreadPoolExecutor(threads) as pool:
+        ahead = deque()
+        for item in items:
+            ahead.append(pool.submit(work, item))
+            if len(ahead) > threads:
+                yield ahead.popleft().result()
+        while ahead:
+            yield ahead.popleft().result()
 
 
 def _windows(layer: np.ndarray) -> np.ndarray:
@@ -82,11 +102,14 @@ def occupancy(sigma: np.ndarray, on_slab=None) -> np.ndarray:
     counts = brick_counts(sigma.shape)
     used = np.zeros(counts, bool)
     b = BRICK_VOXELS
-    for bx in range(counts[0]):
+
+    def one(bx):
         layer = _layer(sigma, bx)
+        return layer, (_windows(layer) > 0).any(axis=(2, 3, 4))
+    for bx, (layer, holds) in enumerate(_in_order(one, range(counts[0]))):
         if on_slab is not None:
             on_slab(layer[:min(b, nx - bx * b), :ny, :nz])
-        used[bx] = (_windows(layer) > 0).any(axis=(2, 3, 4))
+        used[bx] = holds
     return used
 
 
@@ -121,10 +144,9 @@ def pack(sigma: np.ndarray, used: np.ndarray, texture_limit: int = 2048):
             f"{texture_limit} on an axis")
     atlas = np.zeros((ax * side, ay * side, az * side), np.float16)
     slot = 0
-    for bx in range(used.shape[0]):
-        if not used[bx].any():
-            continue
-        for brick in _windows(_layer(sigma, bx))[used[bx]]:
+    rows = np.flatnonzero(used.any(axis=(1, 2)))
+    for bx, layer in zip(rows, _in_order(lambda bx: _layer(sigma, bx), rows)):
+        for brick in _windows(layer)[used[bx]]:
             x, y, z = slot // (ay * az), (slot // az) % ay, slot % az
             atlas[x * side:(x + 1) * side, y * side:(y + 1) * side,
                   z * side:(z + 1) * side] = brick
