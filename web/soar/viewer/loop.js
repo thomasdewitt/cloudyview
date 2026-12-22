@@ -154,6 +154,15 @@ export const loop = {
     return this.renderer.cardShared || Boolean(this._preparingGlimpse);
   },
 
+  /** Count the frame just submitted among those the card has not finished
+   *  (_framesOut). A wait that is refused counts as over: there is nothing to
+   *  wait by then, and a device that is lost ends the flight elsewhere. */
+  _countFrameOut() {
+    this._framesOut += 1;
+    const over = () => { this._framesOut -= 1; };
+    this.device.queue.onSubmittedWorkDone().then(over, over);
+  },
+
   /** Whether the frame that is asking is still the one that should be running. */
   _loopAlive(generation) {
     return !this.stop && !this._disposed
@@ -169,6 +178,14 @@ export const loop = {
     // (viewer/sunscreen.js): a preview frame between its batches only slows
     // it (on congestus, 53 s with glimpse drawing against 22 s without).
     if (this._capturing || this._sunScreen?.computing) {
+      this._raf = requestAnimationFrame(() => this._frame(generation));
+      return;
+    }
+    // The card is behind: it gets no more until it has finished one of these.
+    // The screen's beat goes on whatever is waiting there, and a frame drawn
+    // at each would be seen after all of those before it. `elapsed` below then
+    // runs from the last frame drawn, so it is what a frame costs.
+    if (this._framesOut >= K.LIVE_FRAMES_OUT_MAX) {
       this._raf = requestAnimationFrame(() => this._frame(generation));
       return;
     }
@@ -341,6 +358,7 @@ export const loop = {
     // anything. See _awaitQueueIdle, which also demotes the clock.
     let measuring = probing && this._probe?.clock !== null;
     let submittedAt = 0;
+    let drawn = true;
     try {
       if (queueClock && measuring) {
         // Start the clock on an idle queue. Without this the measurement
@@ -373,6 +391,7 @@ export const loop = {
           this._marchPending = true;
           march = false;
           measuring = false;
+          drawn = false;
         }
       } else {
         this.renderer.presentLast(
@@ -381,6 +400,7 @@ export const loop = {
           this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
           { sceneTime: this.sceneTime });
       }
+      if (drawn) this._countFrameOut();
       if (queueClock && measuring) {
         // Close of the window the drain above opened: what sits between the
         // two clocks is this frame's GPU work and nothing else. Serializing

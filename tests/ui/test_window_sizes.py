@@ -66,6 +66,10 @@ def test_what_lies_over_the_flight_lies_apart(flown, size):
     if flown.panel:
         flown.js("soar.resume({ capture: false })")
     flown.until(f"innerWidth === {width} && soar.canvas.clientWidth === {width}", "the window")
+    # The message goes above the hint by its height, which the page hears of at its next picture.
+    flown.until("""(() => { const hint = document.getElementById("hint");
+      return getComputedStyle(hint).getPropertyValue("--hint-height") === `${hint.offsetHeight}px`; })()""",
+                "the hint's new height")
     flown.js("soar.ui.say('A message of some length, as the app says them, to see where it lies.', 5)")
     flown.until("document.getElementById('toast').getAnimations().length === 0", "it to rest")
     assert apart(box(flown, "#toast"), box(flown, "#hint")), "the message lies over the hint"

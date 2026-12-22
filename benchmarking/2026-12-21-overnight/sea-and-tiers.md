@@ -362,7 +362,8 @@ would hold it: at 3.6 times Medium's 8.5 it would not (30.6). On automatic, by l
 In flight the governor climbs where the whole rate, 33 ms, holds the next tier, so it goes up
 to High within 2 to 3 s of flight in most loads (three of four flown for 2 s, two of three flown for
 20 s; the third went from Low to Medium). Whether High at 30 ms flies well there was not seen: without a window
-the frames come in faster than that and pile up.
+the frames come in faster than that and pile up. (They no longer do: interface.md, "Frames waiting
+on the card".)
 
 Not explained: the probe reads some 1 to 2 ms more than the frames cost here (Low 5.2 to 6.5
 for 3.2, Medium 9.2 to 10.8 for 8.5), on the old march as well. By it Low sometimes misses

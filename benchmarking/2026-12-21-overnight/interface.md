@@ -194,11 +194,33 @@ What it found:
 - Leaving a flight while its light was being made logged an error.
 - "Depth toward the sun: 0.00 GiB" for a small file: in MiB now.
 
+## Frames waiting on the card
+
+The flight gave the card a frame at every beat of the screen, whatever still waited there. Lou found it as the app's
+"The graphics card does not answer." over a card that was at work: its question waited behind the frames. In flight in
+Chrome without a window, W held, before and with a limit of two unfinished frames (`LIVE_FRAMES_OUT_MAX`, viewer/loop.js):
+
+| | the last frame was finished after | with the limit |
+|---|---|---|
+| Radeon, DYCOMS, High picked by hand, 14 s, 1440 x 820 | 35 s, with the false message | 0.5 s, no message |
+| Radeon, DYCOMS, automatic (Low), 18 s, 1920 x 1080 | 7.2 s | at once |
+| 5080, RCE (CM1), automatic (High), 12 s, 1920 x 1080 | 7.6 s | at once |
+
+- *The card's work is the same.* DYCOMS at High on the Radeon, its grid filled first: 40 frames finished in 10 s with no
+  limit and with one, two and three. RCE at High on the 5080 at 1440 x 820: 318 in 6 s without and 303 with, 5 % fewer.
+  A frame that holds the beat (5080 DYCOMS; Radeon DYCOMS at Low, 1440 x 820) is as it was.
+- Without the limit a grid asked for by a new tier had not been filled on the Radeon after a minute; with it, in 21 s.
+- Firefox holds its own frames back: the same with the limit and without.
+- The frame's time by the screen's beat is what the frame costs now, also without a window. On automatic the tiers flown
+  were the same with and without over DYCOMS and congestus on the Radeon and RCE, stratified and congestus on the 5080,
+  reached up to three seconds apart.
+- *Not known:* how far a visible Chrome fell behind, which may hold frames back by itself. All of this is without a window.
+
 ## Left
 
 - **The graphics card was lost once with Glimpse by day drawn by Witness's march**: `test_every_demo` on the large Utah
   field, research mode, RTX 5080, 22:57. LIGHT found what hangs it, and its fix is a9d0445 (`quick-light.md`, "What hung
-  the card"). `test_every_demo` has not been run whole since: 5 of its 20 cases ran then, and 3 passed.
+  the card"). `test_every_demo` has been run whole since, with the rest of `tests/ui`, and passed.
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
   for a visitor's own nested file, which Glimpse's old march draws.

@@ -46,7 +46,8 @@ export const offline = {
    * Offline only. The live loop draws into a swapchain texture that is
    * valid until the end of its animation-frame callback, and an await in
    * the middle of that frame is exactly the crash drawFrame's doc
-   * describes; the live loop bounds its depth by drawing once per frame.
+   * describes; it draws no frame at all while two are out (viewer/loop.js,
+   * _countFrameOut).
    */
   async _submit(commandBuffer) {
     if (!this.boundedQueue) {

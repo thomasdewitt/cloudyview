@@ -269,7 +269,9 @@ The frames above, timed at Low on the Radeon with the test in both arms, could n
 show it. It is a switch now, `DIRECT_TAU`, in a program of its own that `render`
 compiles when first asked. Against ddb68c7, twelve pictures (DYCOMS and twpice, two
 views, on and off, 240 x 136) and two browser stills are the same to the bit on the
-5080. The gain with the switch is FRAME's to time.
+5080. With the switch Medium
+and High are within -1 to +2 % of the march before the lines (FRAME's timings,
+`sea-and-tiers.md`, "The joined tree").
 
 **The hang on the 5080** (LIGHT's find, `quick-light.md`): code that asks the grid's
 size and samples it at a place worked out from the answer. The hosts hand the size

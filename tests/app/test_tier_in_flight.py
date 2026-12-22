@@ -186,6 +186,8 @@ _JS = """
                   move(dt) { if (!v.still) this.at += dt; } },
         canvas: { clientWidth: 8, clientHeight: 8 },
         context: { getCurrentTexture: () => ({ createView() {} }) },
+        // The card finishes every frame at once (test_frames_out.py has one that does not).
+        _countFrameOut() {},
         _aeTick() {}, _iceTick() {} };
       v.ui.drawStats = () => {};
       Object.assign(v.renderer, { witness: {}, setCameraMoving() {}, holdTick() {},

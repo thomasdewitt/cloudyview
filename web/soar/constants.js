@@ -1339,6 +1339,13 @@ export const WITNESS_MISSES_RATE_SECONDS = 6.0;
 // across the domain. It is NOT the clock the FPS readout uses.
 export const MAX_SIM_TIMESTEP = 0.1;
 
+// Frames of a flight that the card may have unfinished at once: the one it is
+// on and the next, so that it is never idle between two. Without a limit a
+// Radeon 610M on DYCOMS at High was given 399 frames in 14 s of flight, and
+// finished the last 35 s after it was asked for (interface.md of 2026-12-21,
+// "Frames waiting on the card").
+export const LIVE_FRAMES_OUT_MAX = 2;
+
 // --- camera and flight ---------------------------------------------------
 
 export const DEFAULT_CAMERA = {
