@@ -9,7 +9,7 @@
 "use strict";
 
 import {
-  acquireAdapter, acquireDevice, limitsSummary, watchDevice, volumeFits,
+  acquireAdapter, acquireDevice, limitsSummary, watchAnswers, watchDevice, volumeFits,
   WebGPUUnavailable,
 } from "./gpu.js";
 
@@ -38,6 +38,8 @@ const dom = {
   failureBody: el("failure-body"),
   failureAdvice: el("failure-advice"),
   failureBack: el("failure-back"),
+  failureReload: el("failure-reload"),
+  failureDetail: el("failure-detail"),
 };
 
 /**
@@ -77,16 +79,29 @@ function hideLoading() {
  * Every failure path lands here. A blank canvas is not an outcome: the title
  * says what broke, the body says why, and the advice says what to do about
  * it — which for the interesting failures is a real, specific instruction.
+ * `detail` is what the browser or the driver said of it, in small print.
+ * `reload` offers that; `back` is no way out of a card that answers nothing,
+ * which the end of a session waits for.
  */
-function showFailure(title, body, advice) {
+function showFailure(title, body, advice, { detail = "", reload = false, back = true } = {}) {
   dom.loading.hidden = false;
   dom.loading.classList.add("failed");
   dom.stage.textContent = "";
   dom.failureTitle.textContent = title;
   dom.failureBody.textContent = body || "";
   dom.failureAdvice.textContent = advice || "";
-  console.error(title, body, advice);
+  dom.failureDetail.textContent = detail;
+  dom.failureReload.hidden = !reload;
+  dom.failureBack.hidden = !back;
+  console.error(title, body, advice, detail);
 }
+
+/** The start page from nothing, without its query: ?demo would begin the same
+ *  load again. */
+function startOver() {
+  location.replace(location.pathname);
+}
+dom.failureReload.addEventListener("click", startOver);
 
 // Backing out of a failure is a full exit, not a hidden div.
 //
@@ -104,16 +119,13 @@ dom.failureBack.addEventListener("click", async () => {
 // Out of a load, which can be hundreds of megabytes on a slow line. The start
 // page again from nothing: a page that goes takes with it the downloads, the
 // workers and the textures half filled, which nothing else stops at once.
-// Without its query, or ?demo would begin the same load again.
-dom.loadingCancel.addEventListener("click", () => {
-  location.replace(location.pathname);
-});
+dom.loadingCancel.addEventListener("click", startOver);
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || dom.loading.hidden) return;
   e.preventDefault();
   e.stopImmediatePropagation();       // the flight behind it is not asked
-  (dom.loading.classList.contains("failed") ? dom.failureBack
-                                            : dom.loadingCancel).click();
+  (!dom.loading.classList.contains("failed") ? dom.loadingCancel
+    : dom.failureBack.hidden ? dom.failureReload : dom.failureBack).click();
 }, { capture: true });
 
 // --- capability check -----------------------------------------------------
@@ -291,13 +303,15 @@ async function enterViewerOnce(source) {
         if (session.viewer !== viewer || session.gone) return;
         session.gone = true;
         showFailure(
-          "The GPU device was lost.", message,
+          "The graphics card stopped.",
+          "The browser has lost its connection to it, and the flight is over. " +
+          "Usually the graphics driver has started over, or the card has run " +
+          "out of memory.",
           "Reload the page to start over. If it keeps happening on the same " +
-          "field, it is probably running out of video memory — try a field " +
-          "with a smaller grid size, or close other GPU-heavy tabs. If it " +
-          "happened during a capture, the browser's compositor may have " +
-          "given up waiting for the GPU (Chrome allows two seconds); a " +
-          "smaller capture size or a lower quality tier shortens each pass.");
+          "field, try a smaller one or a lower quality, and close other tabs " +
+          "that use the graphics card. If it happened while an image or a " +
+          "video was rendered, choose a smaller size.",
+          { detail: message.split("\n")[0], reload: true });
       },
       // WebGPU reports validation asynchronously. gpu.js calls both of these
       // fatal, and it is right: an uncaptured validation error means the
@@ -311,17 +325,17 @@ async function enterViewerOnce(source) {
         session.gone = true;
         if (outOfMemory) {
           showFailure(
-            "The graphics card ran out of memory.", message,
-            "Rendering has stopped. Close other tabs and GPU-heavy " +
-            "applications, or try a field with a smaller grid size, then " +
-            "reload the page.");
+            "The graphics card ran out of memory.", "Rendering has stopped.",
+            "Close other tabs and applications that use the graphics card, or " +
+            "try a field with a smaller grid size, then reload the page.",
+            { detail: message, reload: true });
           return;
         }
         showFailure(
           "The GPU rejected a command.", message,
           "This is a bug in cloudyview rather than anything you did. The " +
           "picture after this point would be undefined, so rendering has " +
-          "stopped. Reload the page to start over.");
+          "stopped. Reload the page to start over.", { reload: true });
       },
     });
     const { boot } = await import("./viewer.js");
@@ -338,6 +352,24 @@ async function enterViewerOnce(source) {
       register: (v) => { viewer = v; session.viewer = v; window.soar = v; },
     });
     session.viewer = viewer;
+    watchAnswers(device, {
+      // No flight to stand still while another field is loaded; and Firefox
+      // compiles before it answers.
+      excused: () => {
+        const { renderer } = session.viewer;
+        if (!renderer) return true;
+        const [done, all] = renderer.programs;
+        return done < all;
+      },
+      over: () => session.gone || session.viewer !== viewer,
+      onSilent: (seconds) => showFailure(
+        "The graphics card does not answer.",
+        `It has finished nothing it was given for ${seconds} seconds, so the ` +
+        "picture stands still.",
+        "If it answers again, this message goes and the flight goes on. If it " +
+        "does not, reload the page.", { reload: true, back: false }),
+      onAnswer: hideLoading,
+    });
   } catch (err) {
     // boot() disposes the viewer it could not finish, which takes the device
     // with it; a failure before boot leaves the device here to release.

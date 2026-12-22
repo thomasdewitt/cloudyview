@@ -120,8 +120,7 @@ export const witnessing = {
                      () => this.renderer.witnessActive
                            && this.renderer.witness?.grid.wanted === divisor);
     } else if (state === "failed") {
-      this.ui.say("Witness could not change its shadow resolution: " +
-                  `${error?.message || error}`, 10);
+      this.ui.say(`The shadow resolution could not be changed: ${error?.message || error}`, 10);
     } else if (state === "done") {
       if (this.ui.panel === "quality") this.ui.open("quality");
       this._wake("witness grid");

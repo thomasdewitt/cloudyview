@@ -865,6 +865,12 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
   color: var(--dim);
 }
 #loading .failure .advice { color: var(--ink); }
+#loading .failure .detail {
+  font-size: 0.6875rem;
+  margin-top: 1.25rem;
+  overflow-wrap: anywhere;
+}
+#loading .failure .detail:empty { display: none; }
 #loading button {
   font-family: var(--mono);
   font-size: 0.8125rem;
@@ -879,3 +885,4 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
 }
 #loading button:hover { border-color: var(--amber); }
 #loading.failed #loading-cancel { display: none; }
+#loading .failure button[hidden] { display: none; }

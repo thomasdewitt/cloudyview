@@ -22,6 +22,8 @@ import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
 const CITY_URL = "city";
+/** How long (ms) going back to the start page waits for the card. */
+const LEAVE_WAIT_MS = 3000;
 
 /** Whether a moving picture is built from the ones before it: ?reproject=0|1
  *  overrides REPROJECT_DEFAULT, for comparing the two ways. */
@@ -630,7 +632,11 @@ export const load = {
   async leave() {
     // Where a picture would be lost the browser asks (viewer/input.js,
     // beforeunload), and staying has to find it still there.
-    if (!this.beholdUnsaved) await this.dispose();
+    // And the page goes in any case: disposing waits for the card, and one
+    // that hangs would keep the visitor here.
+    if (!this.beholdUnsaved) {
+      await Promise.race([this.dispose(), new Promise((go) => setTimeout(go, LEAVE_WAIT_MS))]);
+    }
     location.replace(location.pathname);
   },
 };

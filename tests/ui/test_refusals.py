@@ -88,10 +88,37 @@ def test_the_graphics_card_lost_in_flight(new_tab, own_chrome, demos):
     failure(tab)
     time.sleep(1)                                # for whatever fails after it
     words = tab.page.locator("#loading-failure").inner_text()
-    assert "The GPU device was lost." in words and "Reload the page" in words
+    assert "The graphics card stopped." in words and "Reload the page" in words
     back(tab)
     tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
     tab.loaded()
+
+
+def test_a_card_that_does_not_answer(tab, demos):
+    """It hangs, and the browser has not said so, or never will: a message
+    after ten seconds, which goes if the card answers, and the way to reload."""
+    tab.fly(demos.small)
+    silence = """(() => { const queue = soar.device.queue, answers = [];
+        const wait = queue.onSubmittedWorkDone.bind(queue);
+        queue.onSubmittedWorkDone = () => new Promise((done) => answers.push(done));
+        window.__answer = () => { queue.onSubmittedWorkDone = wait;
+                                  for (const done of answers) done(); }; })()"""
+    tab.js(silence)
+    assert "The graphics card does not answer." in failure(tab)
+    assert not tab.page.locator("#failure-back").is_visible()
+    tab.js("window.__answer()")
+    tab.until("document.getElementById('loading').hidden", "the message to go")
+    before = tab.js("soar.frameIndex")
+    tab.hold("w", 0.5)
+    assert tab.js("soar.frameIndex") > before
+
+    tab.js(silence)
+    failure(tab)
+    tab.errors.clear()                           # the message is logged as well
+    tab.page.locator("#failure-reload").click()
+    tab.page.wait_for_url("**/soar/")            # without the ?demo
+    tab.page.wait_for_selector("#rail button")
+    assert tab.page.locator("#landing").is_visible()
 
 
 def test_a_demo_whose_file_is_gone_then_one_that_is_there(tab, demos):

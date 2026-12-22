@@ -803,7 +803,6 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       demoTrailers: { volume: volumeTap ? volumeTap.trailer() : null,
                       ice: null },
     });
-    progress?.("Ready.", 1);
     return scene;
   } catch (err) {
     store.destroy();
@@ -874,7 +873,6 @@ export async function loadDemoIceVolume(device, source,
     throw err;
   }
   if (tap) onTrailer(tap.trailer());
-  progress?.("Ready.", 1);
   return texture;
 }
 
