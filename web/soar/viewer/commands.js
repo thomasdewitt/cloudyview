@@ -35,16 +35,7 @@ export const commands = {
       : null;
     return {
       schema: "cloudyview.render.v1",
-      source: {
-        path: this.scene.sourceName ?? null,
-        ice_path: this.scene.iceSourceName ?? null,
-        liquid_var: this.scene.liquidVar ?? null,
-        ice_var: this.scene.iceVar ?? null,
-        // A coarsened demo's block average (see scene.js), so `soar` re-renders
-        // a track over the grid that was flown rather than the fine file.
-        // Absent otherwise, like the city block.
-        ...(this.scene.coarsen ? { coarsen: this.scene.coarsen } : {}),
-      },
+      source: this._sourceBlock(),
       camera: {
         position: rel,
         azimuth: this.camera.azimuth,
@@ -208,6 +199,20 @@ export const commands = {
     };
   },
 
+  /** A render header's account of the field: the files and variables it was
+   *  read from, an attached ice file's included, and a coarsened demo's block
+   *  average, so that a render from them is over the grid that was seen. */
+  _sourceBlock() {
+    const s = this.scene;
+    return {
+      path: s.sourceName ?? null,
+      ice_path: s.iceFrom?.filename ?? null,
+      liquid_var: s.liquidVar ?? null,
+      ice_var: s.iceFrom?.iceVar ?? s.iceVar ?? null,
+      ...(s.coarsen ? { coarsen: s.coarsen } : {}),
+    };
+  },
+
   /**
    * The loader's resolved selection, as the CLI flags that reproduce it.
    *
@@ -220,9 +225,10 @@ export const commands = {
    * names its own.
    *
    * A demo scene carries none of these fields, which is right — its command
-   * already names a file the browser never had — except a coarsened bake's
-   * `--coarsen`: that command names the FINE source file, and the flag is
-   * how the CLI makes the grid the demo shipped from it.
+   * already names a file the browser never had — except the ice's own file
+   * where the source keeps it apart, and a coarsened bake's `--coarsen`: that
+   * command names the FINE source file, and the flag is how the CLI makes the
+   * grid the demo shipped from it.
    */
   _selectionFlags(quote) {
     const s = this.scene;

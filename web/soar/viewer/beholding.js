@@ -387,12 +387,7 @@ export const beholding = {
   beholdMetadata(run) {
     return {
       schema: "cloudyview.render.v1",
-      source: {
-        path: this.scene.sourceName ?? null,
-        liquid_var: this.scene.liquidVar ?? null,
-        ice_var: this.scene.iceVar ?? null,
-        ...(this.scene.coarsen ? { coarsen: this.scene.coarsen } : {}),
-      },
+      source: this._sourceBlock(),
       camera: {
         position: run.relative, azimuth: run.view.camera.azimuth,
         elevation: run.view.camera.elevation, fov: run.view.camera.fov,

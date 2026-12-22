@@ -718,6 +718,10 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       title: meta.title,
       description: meta.description,
       sourceName: meta.source,
+      // The ice's own file, where the source keeps it apart (TWP-ICE,
+      // DALES): a render from that source needs both named.
+      iceFrom: meta.ice && meta.ice.source !== meta.source
+        ? { filename: meta.ice.source, iceVar: meta.ice.variable } : null,
       // The block average this demo was baked with from that file, present
       // only on a coarsened bake (marine-congestus-coarse: 2): the source
       // named above is the FINE field, so a reproduction command has to say

@@ -68,6 +68,9 @@ _JS = textwrap.dedent("""
       sameFileIce: flags(bare),
       demo: flags({}),            // a demo scene carries no selection
       coarseDemo: flags({ coarsen: 2 }),   // ...but a coarsened bake's grid
+      // ...and ice the source keeps in a file of its own.
+      splitDemo: flags({ iceFrom: { filename: "QI.nc", iceVar: "QI" } }),
+      source: Viewer.prototype._sourceBlock.call({ scene: { ...scene, sourceName: "DALES clw.nc" } }),
       // A metric-less regular grid, placed by the grid-spacing answer: x
       // and z asked (y had meters), z with its first level at the top.
       spaced: flags({ liquidVar: "qc",
@@ -99,6 +102,19 @@ def _parse_with_glimpse_cli(monkeypatch, flag_string):
     monkeypatch.setattr(sys, "argv", argv)
     glimpse.cli()
     return captured["kwargs"]
+
+
+def test_a_demo_names_the_file_its_ice_is_in(monkeypatch, emitted):
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["splitDemo"])
+    assert kwargs["ice"] == "QI.nc" and kwargs["ice_water_var"] == "QI"
+
+
+def test_a_header_names_the_attached_ice(emitted):
+    """What `soar TRACK.json` reads the field by: without the ice file it
+    would draw the liquid alone, and say nothing."""
+    assert emitted["source"] == {
+        "path": "DALES clw.nc", "ice_path": "DALES cli.nc",
+        "liquid_var": "clw", "ice_var": "cli"}
 
 
 def test_full_selection_round_trips(monkeypatch, emitted):
