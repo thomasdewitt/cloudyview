@@ -45,7 +45,8 @@ _DOM = """
 """
 
 _JS = _DOM + """
-    const { UI, MODES } = await import("SOAR/ui.js");
+    const { UI } = await import("SOAR/ui.js");
+    const { MODES } = await import("SOAR/panels/modes.js");
     const { witnessing } = await import("SOAR/viewer/witnessing.js");
     const { input } = await import("SOAR/viewer/input.js");
     globalThis.HTMLElement = class {};

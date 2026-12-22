@@ -1,7 +1,7 @@
 """Basic mode: the page picks the renderer, witness where this machine holds the
 rate with it and glimpse otherwise, and under witness the suns are the case's
-ready-made ones (viewer/witnessing.js rendererFor, witnessHoldsRate; ui.js
-_sunRow)."""
+ready-made ones (viewer/witnessing.js rendererFor, witnessHoldsRate;
+panels/pause.js _sunRow)."""
 
 import time
 

@@ -9,7 +9,7 @@
 // field tiled the other way (settings.js togglePeriodic), and the menu's
 // "Lighting model" does where the lighting there is is for the other tiling.
 //
-// The screen is two menu panels (ui.js): witnessSun, where the sun and the
+// The screen is two menu panels (panels/light.js): witnessSun, where the sun and the
 // air's dry haze are chosen, and witnessComputing, the progress with its
 // Cancel. While either is up the picture is glimpse's, and the panel says so.
 // glimpse draws it in a haze about as thick as the air chosen

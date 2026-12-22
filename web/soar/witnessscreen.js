@@ -74,7 +74,7 @@ const PHASE = new URL("./phase/default.json", import.meta.url).href;
 export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
 
 // The sun screen's dry haze at the ground, the same quantity, range and
-// step as behold's row in the capture panel (ui.js): 0 to 20e-5 per metre in
+// step as behold's row in the capture panel (panels/behold.js): 0 to 20e-5 per metre in
 // steps of 0.5e-5, the slider moving in units of 1e-5.
 export const SUN_SCREEN_HAZE_SLIDER = Object.freeze({ min: 0, max: 20, step: 0.5 });
 

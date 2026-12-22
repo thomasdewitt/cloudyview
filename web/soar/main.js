@@ -624,7 +624,7 @@ async function buildRail() {
 // menu carries, and a menu can change that mid-flight; cyberpunk is a
 // different scene compiled into the shader and standing on a different
 // surface tile, which is a load, not a preference. So the way out of it is
-// the way into it — the start page (see ui.js MODES.cyberpunk.landingOnly).
+// the way into it — the start page (see panels/modes.js MODES.cyberpunk.landingOnly).
 
 // The labels say "mode" out loud. A row of three bare adjectives over a
 // button that says "Fly less detailed clouds" reads as a property of the demo;

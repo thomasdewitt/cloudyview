@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-# The menu's rows by mode (ui.js MODES), in the order they are drawn.
+# The menu's rows by mode (panels/modes.js MODES), in the order they are drawn.
 ROWS = {
     "research": ["mode", "lightingModel", "sun", "quality", "ice", "lensWater",
                  "periodic", "open", "capture", "terminal", "controls", "tutorial",

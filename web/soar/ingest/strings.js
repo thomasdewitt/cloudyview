@@ -1,7 +1,7 @@
 // Every string the file-loading path puts on screen.
 //
 // One table, so the wording is edited here rather than hunted through
-// netcdf.js, worker.js, index.js, ui.js and the viewer. Functions where a
+// netcdf.js, worker.js, index.js, the panels and the viewer. Functions where a
 // value is interpolated, plain strings otherwise.
 //
 // DRAFTS, to be rewritten. The structure (which strings exist, and what

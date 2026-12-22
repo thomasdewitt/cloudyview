@@ -1,0 +1,112 @@
+// The panels' building blocks: a node, a row, a slider, a choice of chips, a
+// flip switch, a button; and the lengths and suns that several panels say.
+
+"use strict";
+
+import * as K from "../constants.js";
+import { compassOf } from "../spectral.js";
+
+export const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+
+/**
+ * A labelled slider row that reports live and commits continuously.
+ *
+ * `label` is a string, or a list of strings and nodes when the label carries
+ * a control of its own — the exposure row's auto toggle rides inside its
+ * parentheses rather than spending a row of a panel meant to be looked past.
+ */
+export function sliderRow(label, { min, max, step, value, format, onInput }) {
+  const row = el("div", "row");
+  const tag = el("label");
+  tag.append(...(Array.isArray(label) ? label : [label]));
+  row.append(tag);
+  const input = el("input");
+  input.type = "range";
+  input.min = min; input.max = max; input.step = step; input.value = value;
+  const readout = el("span", "value", format(value));
+  input.addEventListener("input", () => {
+    const v = Number(input.value);
+    readout.textContent = format(v);
+    onInput(v);
+  });
+  row.append(input, readout);
+  row.setValue = (v) => { input.value = v; readout.textContent = format(v); };
+  return row;
+}
+
+
+/**
+ * A row of mutually exclusive chips. An option may carry a third element,
+ * `{ disabled, tip }` — a segment naming something real that this menu
+ * cannot reach has to be visible to be honest about, unclickable to be true,
+ * and to say why on hover rather than on a click defined to do nothing. The
+ * tip is drawn by viewer.css (`.segmented button[data-tip]`), at once and in
+ * the menu's own look, where a `title` waits a second and is the browser's.
+ */
+export function segmented(options, isOn, onPick) {
+  const wrap = el("div", "segmented");
+  const buttons = options.map(([label, value, opts = {}]) => {
+    const b = el("button", null, label);
+    if (opts.disabled) {
+      b.disabled = true;
+      if (opts.tip) {
+        b.dataset.tip = opts.tip;
+        b.setAttribute("aria-label", `${label}. ${opts.tip}`);
+      }
+    } else {
+      b.addEventListener("click", () => onPick(value));
+    }
+    b.dataset.value = String(value);
+    return b;
+  });
+  wrap.append(...buttons);
+  wrap.refresh = () => {
+    for (const b of buttons) b.classList.toggle("on", isOn(b.dataset.value));
+  };
+  wrap.refresh();
+  return wrap;
+}
+
+/** A length in the unit that reads at its own magnitude. */
+export function distance(metres) {
+  return Math.abs(metres) < 1000.0
+    ? `${metres.toFixed(0)} m`
+    : `${(metres / 1000.0).toFixed(2)} km`;
+}
+
+/** A sun in words: its preset's name where it sits on one (the test the sun
+ *  panel lights its segment by), else its zenith angle and its direction. */
+export function sunWords(azimuth, elevation) {
+  const preset = K.SUN_PRESETS.find(
+    (p) => Math.abs(elevation - p.elevation) < 0.05
+           && Math.abs((azimuth - p.azimuth) % 360.0) < 0.05);
+  return preset ? preset.name
+    : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
+}
+
+/** A labelled flip switch. The whole control — label included — greys out
+ *  when off, so the state reads without finding the knob. */
+export function flipSwitch(label, isOn, onFlip) {
+  const b = el("button", "flip");
+  const track = el("span", "flip-track");
+  track.append(el("span", "flip-knob"));
+  b.append(el("span", null, label), track);
+  b.refresh = () => b.classList.toggle("on", isOn());
+  b.addEventListener("click", () => { onFlip(!isOn()); b.refresh(); });
+  b.refresh();
+  return b;
+}
+
+export function item(label, note, onClick, { disabled = false } = {}) {
+  const b = el("button", "item");
+  b.append(el("span", null, label));
+  if (note) b.append(el("span", "note", note));
+  if (disabled) b.disabled = true;
+  else b.addEventListener("click", onClick);
+  return b;
+}

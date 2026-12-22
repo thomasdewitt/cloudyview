@@ -77,6 +77,7 @@ FINGERPRINT_PATTERNS = (
     "*.js",
     "ingest/*.js",
     "viewer/*.js",
+    "panels/*.js",
     "hud.wgsl",
     "bird.wgsl",
     "dart.wgsl",

@@ -38,7 +38,8 @@ _JS = """
       now = end;
     };
 
-    const { UI, MODES } = await import("SOAR/ui.js");
+    const { UI } = await import("SOAR/ui.js");
+    const { MODES } = await import("SOAR/panels/modes.js");
     const { witnessing } = await import("SOAR/viewer/witnessing.js");
     const { autotier } = await import("SOAR/viewer/autotier.js");
     const fresh = () => {

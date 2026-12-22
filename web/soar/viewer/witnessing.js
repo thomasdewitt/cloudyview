@@ -373,7 +373,7 @@ export const witnessing = {
   /**
    * Under witness, draw with another of the case's ready-made lightings,
    * `index` of sceneLightings, and move the sun to its: the whole of Time of
-   * day in a mode that computes none (ui.js _panel_readySuns). The one held
+   * day in a mode that computes none (panels/light.js _panel_readySuns). The one held
    * draws until the new one is ready.
    */
   async takeReadyMade(index) {
@@ -419,7 +419,7 @@ export const witnessing = {
     return !this.sceneLightings.length || !this.readyMadeFitsTiling;
   },
 
-  /** The pause menu's "Lighting model" (ui.js _lightingModelRow):
+  /** The pause menu's "Lighting model" (panels/pause.js _lightingModelRow):
    *  glimpse <-> witness, said on screen either way. Where there is no
    *  lighting for the field as it tiles, it opens the sun screen, which
    *  computes one. */

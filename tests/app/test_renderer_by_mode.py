@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
 
 _JS = _DOM + """
     globalThis.location = { search: "" };
-    const { UI, MODES } = await import("SOAR/ui.js");
+    const { UI } = await import("SOAR/ui.js");
+    const { MODES } = await import("SOAR/panels/modes.js");
     const { witnessing, rendererFor } = await import("SOAR/viewer/witnessing.js");
     const { sunscreen } = await import("SOAR/viewer/sunscreen.js");
     const { ice } = await import("SOAR/viewer/ice.js");
