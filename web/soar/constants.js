@@ -492,7 +492,7 @@ export const REPROJECT_JITTER_SCALE = 1.0;
 
 // Rows of four floats in the uniform block; shader/uniforms.wgsl declares
 // what each holds.
-export const UNIFORM_ROWS = 22;
+export const UNIFORM_ROWS = 23;
 // DERIVED, never written out: as two independent literals, a row added to
 // one and not the other makes the packer and the buffer disagree, and every
 // draw fails validation with a black screen.
