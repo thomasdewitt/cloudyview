@@ -859,16 +859,18 @@ export class Renderer {
       // ladder to "hold just accumulates" — the honest reading of asking for
       // a still no sharper than the flight.
       { scale: this._holdRenderScale, sampling: "high" },
+      // Under witness the flight reads the sea's reflection from a table, and
+      // a held view ends on real facets, in a rung of its own: at High too,
+      // and with a hold scale no finer than the flight's, where nothing else
+      // is left to refine.
+      ...(this.witnessActive ? [this._holdRenderScale > this._flightRenderScale
+        ? { scale: this._holdRenderScale, sampling: "high", facets: true }
+        : { scale: this._flightRenderScale, sampling: this.qualityTier,
+            facets: true }] : []),
     ];
     for (const step of steps) {
       const below = rungs[rungs.length - 1];
       const sampling = K.QUALITY_PRESETS[step.sampling];
-      // A rung is sharper than the one below it, or under witness as sharp
-      // with a shorter distance step.
-      const finer = this.witnessActive && step.scale === below.scale
-        && this._holdRenderScale > this._flightRenderScale
-        && sampling?.witness.lodDegrees < below.witness.lodDegrees;
-      if (!(step.scale > below.scale || finer)) continue;
       if (!sampling) {
         throw new Error(
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
@@ -877,6 +879,15 @@ export class Renderer {
       // witness's march at the rung's sampling, on the tier's own grid: a
       // held view is not worth filling the grid again for.
       const witness = { ...sampling.witness, grid: preset.witness.grid };
+      if (step.facets) witness.sea = K.WITNESS_HELD.sea;
+      // A rung is sharper than the one below it, or under witness as sharp
+      // with a shorter distance step, or with real facets where the one below
+      // has the table's.
+      const finer = this.witnessActive && step.scale === below.scale
+        && ((this._holdRenderScale > this._flightRenderScale
+             && witness.lodDegrees < below.witness.lodDegrees)
+            || (step.facets && below.witness.sea !== witness.sea));
+      if (!(step.scale > below.scale || finer)) continue;
       rungs.push({
         scale: step.scale,
         stepFactor: sampling.stepFactor,
@@ -2001,7 +2012,8 @@ export class Renderer {
     // ~42% ghost of the old one for a frame before the average restarted.
     // In flight the key changes every frame anyway, and the motion blend is
     // the point, so a moving camera is left to it.
-    const methodKey = witness ? `witness|${this._witnessMarchKey(witness)}`
+    const methodKey = witness
+      ? `witness|${this._witnessMarchKey(witness)}|${witness.seaRevision}`
       : `${lighting.lightCache}|${lighting.aheadMarch}|${lighting.fineGradient}`;
     if (this._accumMethod !== undefined && methodKey !== this._accumMethod
         && !this._cameraMoving) {
@@ -2272,13 +2284,15 @@ export class Renderer {
     // witness's march for the capture (a still's K.WITNESS_STILL) in place
     // of the tier's; endOffline's setQualityTier puts the tier's back.
     // With none given (a video), the tier's without its distance step
-    // (lodDegrees): that is for a flight to hold its rate, and a saved
-    // picture is marched at the same step at every distance.
+    // (lodDegrees) and with real facets on the sea: those two are for a flight
+    // to hold its rate, and a saved picture is marched at the same step at
+    // every distance.
     if (witness) {
       this.witness.setSettings(witness);
       this._watchWitnessGrid();
     } else if (this.witnessActive) {
-      this.witness.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0 });
+      this.witness.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
+                                 sea: K.WITNESS_HELD.sea });
     }
     // Most tiers read the sun-tau cache, and a capture must not race a
     // half-done bake: the frames before completion would light differently
@@ -2290,6 +2304,7 @@ export class Renderer {
     try {
       if (this.witnessActive) {
         await unlessAborted(this.witness.gridReady, signal);
+        await unlessAborted(this.witness.seaReady, signal);
         // A capture is drawn on the grid its march's rule asks of the field,
         // from its first frame, or not at all: a still's metadata says
         // which, and a video's would change under it.

@@ -18,11 +18,13 @@
     "lightmarch": [
       "transport.wgsl",
       "lightmarch/params.wgsl",
+      "lightmarch/draws.wgsl",
       "lightmarch/field.wgsl",
       "lightmarch/sun.wgsl",
       "lightmarch/grids.wgsl",
       "lightmarch/air.wgsl",
       "lightmarch/ray.wgsl",
+      "lightmarch/seasky.wgsl",
       "lightmarch/sea.wgsl",
       "lightmarch/screen.wgsl"
     ],

@@ -294,7 +294,11 @@ def test_the_hosts_hand_the_march_the_same(both, label):
             words(theirs["uniforms"], np.float32),
             pack_uniforms(field.scene_state(), view,
                       field=field.store.shape).reshape(-1))
+        table = march.sea_sky
+        assert (table is not None) == ("wind_speed" in v["march"]
+                                       and light.air is not None)
         ours = march._params(view.output_size, fov=view.fov,
+                             sea_sky=table and table.params("guided"),
                              **{"sub": lm.SUB, "step_voxels": lm.STEP_VOXELS,
                                 "seed": 0, **v["march"]})
         np.testing.assert_array_equal(words(theirs["params"]),

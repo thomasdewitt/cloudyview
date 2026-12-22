@@ -637,33 +637,40 @@ struct McSeaOnward {
 fn mc_sea_onward(water: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>,
                  alpha2: f32, thr: vec3<f32>, reflect_share: f32,
                  rng: ptr<function, vec4<u32>>) -> McSeaOnward {
-    var on = McSeaOnward(vec3<f32>(0.0), thr);
     if (mc_rand(rng) < reflect_share) {
-        let n_out = max(dot(normal, toward), 1e-3);
         let u1 = mc_rand(rng);
-        let facet = mc_beckmann_visible(normal, toward, alpha2, u1,
-                                        mc_rand(rng));
-        let out_facet = dot(toward, facet);
-        let onward = 2.0 * out_facet * facet - toward;
-        let n_on = dot(normal, onward);
-        if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
-            on.thr = thr
-                * (mc_fresnel(out_facet, MC_WATER_N)
-                   * mc_facets_visible(n_out, alpha2)
-                   * mc_facets_visible(n_on, alpha2)
-                   / (mc_facets_visible_exact(n_out, alpha2)
-                      * reflect_share));
-            // @domain: the reflection of a unit vector in a unit facet normal
-            on.dir = normalize(onward);
-        }
-    } else {
-        // The body's value over pi, times the cosine, over the density
-        // cos / pi.
-        on.dir = mc_about(vec3<f32>(0.0, 0.0, 1.0),
-                          1.0 - sqrt(max(mc_rand(rng), 0.0)),
-                          MC_TWO_PI * mc_rand(rng));
-        on.thr = thr * mc_sea_body(water, on.dir.z, max(toward.z, 0.0))
-               / (1.0 - reflect_share);
+        return mc_sea_off_facet(normal, toward, alpha2, thr, reflect_share,
+                                u1, mc_rand(rng));
+    }
+    // The body's value over pi, times the cosine, over the density cos / pi.
+    var on: McSeaOnward;
+    on.dir = mc_about(vec3<f32>(0.0, 0.0, 1.0),
+                      1.0 - sqrt(max(mc_rand(rng), 0.0)),
+                      MC_TWO_PI * mc_rand(rng));
+    on.thr = thr * mc_sea_body(water, on.dir.z, max(toward.z, 0.0))
+           / (1.0 - reflect_share);
+    return on;
+}
+
+// mc_sea_onward's way off a facet, the one the two numbers u1 and u2 (0 to 1)
+// pick.
+fn mc_sea_off_facet(normal: vec3<f32>, toward: vec3<f32>, alpha2: f32,
+                    thr: vec3<f32>, reflect_share: f32, u1: f32,
+                    u2: f32) -> McSeaOnward {
+    var on = McSeaOnward(vec3<f32>(0.0), thr);
+    let n_out = max(dot(normal, toward), 1e-3);
+    let facet = mc_beckmann_visible(normal, toward, alpha2, u1, u2);
+    let out_facet = dot(toward, facet);
+    let onward = 2.0 * out_facet * facet - toward;
+    let n_on = dot(normal, onward);
+    if (out_facet > 0.0 && n_on > 0.0 && onward.z > 1e-4) {
+        on.thr = thr
+            * (mc_fresnel(out_facet, MC_WATER_N)
+               * mc_facets_visible(n_out, alpha2)
+               * mc_facets_visible(n_on, alpha2)
+               / (mc_facets_visible_exact(n_out, alpha2) * reflect_share));
+        // @domain: the reflection of a unit vector in a unit facet normal
+        on.dir = normalize(onward);
     }
     return on;
 }
