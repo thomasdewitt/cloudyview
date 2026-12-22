@@ -1253,8 +1253,9 @@ export const AUTO_TIER_SAMPLE_FRAMES = 3;
 export const AUTO_TIER_CLOCK_CALIBRATION_ROUNDS = 3;
 // An empty-queue round-trip above this means the clock cannot resolve a
 // frame budget and the probe switches to its cadence clock (below). Chrome
-// measures well under 1 ms here; Firefox's poll cadence is far above it.
-export const AUTO_TIER_CLOCK_OVERHEAD_MAX_MS = 4.0;
+// measures well under 1 ms here; Firefox 3 to 4, with its card asked every
+// 4 ms (gpu.js hearAtOnce), which is a quarter of a frame.
+export const AUTO_TIER_CLOCK_OVERHEAD_MAX_MS = 2.0;
 // The cadence clock: no queue waits at all — just the rAF-to-rAF wall time
 // of marched frames. It saturates at the vsync interval, so it cannot see
 // headroom below one vsync and cannot PREDICT the next tier the way the
