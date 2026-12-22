@@ -100,7 +100,9 @@ On a 50 Mbit/s line the 585 MB alone are a minute and a half.
 
 - **The city's first visit in Firefox stops for some 30 s just after it opens.** The exposure meter asks for the
   city's surface programs a second time, without the tone map, and Firefox builds them one after another and draws
-  nothing meanwhile. Chrome goes on at 60 frames a second. Told FRAME.
+  nothing meanwhile. Chrome goes on at 60 frames a second. FRAME's 6efab88 has one set for both; measured on it the same
+  way, one run: 28 programs asked for in place of 56, no stop, 60 frames a second about 5 s after the first picture.
+  The wait before that picture stays (46 s in that run).
 - With an empty cache the city took 20.7 s in Chrome before tonight.
 - A field starts in the thick haze of the lowest tier and clears when its tier is chosen. The one day haze of the
   quick light's branch ends that.
@@ -110,7 +112,8 @@ On a 50 Mbit/s line the 585 MB alone are a minute and a half.
 ## Left
 
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
-  Told FRAME.
+  By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
+  for a visitor's own nested file, which Glimpse's old march draws.
 - **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
   for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
