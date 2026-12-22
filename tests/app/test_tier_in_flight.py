@@ -178,11 +178,8 @@ _JS = """
     // from the governor all that is no flight. What the loop needs besides is
     // stood in for, and draws nothing.
     globalThis.window = { devicePixelRatio: 1 };
-    const looped = async (stretches) => {
-      let asked = null;
-      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
-      globalThis.cancelAnimationFrame = () => { asked = null; };
-      const v = { ...loop, ...viewer("witness", "low"),
+    const looping = (kind, tier) => {
+      const v = { ...loop, ...viewer(kind, tier),
         stop: false, _raf: null, _loopGeneration: 0, _lastSignature: null, _probe: null,
         _confirmTimer: null, frameIndex: 0, sceneTime: 0, recorder: {}, scene: {},
         camera: { at: 0, position: [0, 0, 0], constrain() {}, signature() { return `${this.at}`; },
@@ -197,6 +194,13 @@ _JS = """
                                   drawFrame: async () => {
                                     if (v._preparingGlimpse) out.shadows.drawn += 1;
                                     return true; } });
+      return v;
+    };
+    const looped = async (stretches) => {
+      let asked = null;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      globalThis.cancelAnimationFrame = () => { asked = null; };
+      const v = looping("witness", "low");
       v._armGovernor();
       v._governor.refusedUntil.medium = Infinity;
       v._startLoop();
@@ -227,6 +231,27 @@ _JS = """
                                     { ms: HEAVY, seconds: 0.5 }]),
       away: await looped([{ ms: HEAVY, seconds: 4 }, { ms: 3600e3 }, { ms: HEAVY, seconds: 0.5 }]),
     };
+
+    // The probe's clock at the start of a flight: the card at work of the app's
+    // for `busy` frames, each wait for its queue 40 ms, and none once it is idle.
+    const clocked = async (busy) => {
+      let asked = null, waits = 0;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      const v = looping("witness", "minimal");
+      v.device = { queue: { async onSubmittedWorkDone() {
+        waits += 1;
+        if (v.renderer.cardShared) now += 40; } } };
+      v._beginAutoTier();
+      v.renderer.cardShared = true;
+      v._startLoop();
+      for (let i = 0; i < busy; i++) { now += BEAT; await asked(); }
+      const meanwhile = { waits, clock: v._probe.clock, tier: v.renderer.qualityTier };
+      v.renderer.cardShared = false;
+      now += BEAT;
+      await asked();
+      return { meanwhile, clock: v._probe.clock };
+    };
+    out.clocked = await clocked(20);
 
     // A minute at Minimal on the beat, its frame `card` ms on the card by a
     // clock that reads the queue or one that does not; every tier holds.
@@ -292,6 +317,14 @@ def test_the_governor_tries_only_what_the_cards_own_time_allows(js):
     not, the trial decides, as before."""
     assert js["worth"] == {"room": "low", "none": "minimal",
                            "untimed": "high", "noClock": "high"}
+
+
+def test_the_probes_clock_is_tried_on_an_idle_card(js):
+    """Glimpse's light goes on being made once the flight is open, and a wait
+    for the queue is then a wait for that: the clock is chosen after it."""
+    got = js["clocked"]
+    assert got["meanwhile"] == {"waits": 0, "clock": None, "tier": "minimal"}
+    assert got["clock"] == "queue"
 
 
 @pytest.mark.parametrize("slow", ["low", "medium", "high"])

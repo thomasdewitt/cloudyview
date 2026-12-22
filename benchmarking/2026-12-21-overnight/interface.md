@@ -54,13 +54,24 @@ Said wrongly or not at all:
 
 - A just-started Chrome answers the first request for an adapter with nothing, and the page said there was no GPU.
   It asks up to four times.
-- When the graphics card was lost, a raw error replaced the panel that says so and what to do.
+- When the graphics card was lost, a raw error replaced the panel that says so and what to do. That panel is in plain
+  words now, with "Reload the page" on it and the browser's own words in small print.
+- A card that hangs stops the picture, and the browser says so late or never. The page asks the card once a second in
+  flight; ten seconds without an answer put up a message with the way to reload, which goes if the card answers. "Back
+  to the start page" waited for the card without end; it waits three seconds.
 - A file that is not NetCDF gave "error - name not defined!".
 - "Fields up to 16384 × 16384 × 16384 cells (4398.0 billion voxels)" on Firefox. It states the longest axis.
 - "Recording…" stayed up after the recording had stopped, and "Zen mode. Z or Esc to leave." after zen. The video button never showed its note.
 - Behold could be picked in cyberpunk, to say that it cannot and to point at a switch there is none of. It is greyed.
 - A phone or tablet was not told that flying needs a keyboard and a mouse.
 
+- On an integrated card the automatic quality was a matter of luck. The probe tries its clock by waiting for an empty
+  queue; with Glimpse's light still being made behind the first frames, and then the sea's table, the queue is not empty
+  (5 to 12 ms where 2 are allowed), and it went by the page's beat instead, which in headless Chrome holds at any load.
+  Radeon 610M, 1440 x 820, one run each: Utah coarse got High, its queue up to 2 s behind, once with no answer in 4 s.
+  The clock is tried once neither is being made: the queue, 5.7 ms at Minimal, and it stays there.
+- The loading screen said "Ready." before Glimpse's light was made. A grid that could not be filled under Glimpse was
+  told as Witness's.
 - The city's first load sat on "Compiling the shader…" with the bar full. The loading screen counts: "(12 of 29)".
 
 Input and layout:

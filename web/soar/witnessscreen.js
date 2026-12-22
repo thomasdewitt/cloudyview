@@ -444,6 +444,9 @@ export class WitnessScreen {
   /** Settled when the full table of what the sea reflects is drawn with, or
    *  could not be filled. */
   get seaReady() { return this._seaRun ?? Promise.resolve(); }
+  /** Whether that table is being filled: a frame drawn meanwhile shares the
+   *  card with it. */
+  get seaFilling() { return this._seaRun !== null; }
 
   /** Settled when the grid is the one the settings ask for (at once where
    *  it is); rejects where filling it failed. */
