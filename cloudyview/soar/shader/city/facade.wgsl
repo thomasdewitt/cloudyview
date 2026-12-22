@@ -144,7 +144,14 @@ fn city_crown_overlap(alo: vec2<f32>, ahi: vec2<f32>, blo: vec2<f32>,
     return alo.x < bhi.x && ahi.x > blo.x && alo.y < bhi.y && ahi.y > blo.y;
 }
 
-fn city_crown(cc: CityCell, ci: vec2<i32>) -> CityCrown {
+// The crown on a block (kept in its row of the table).
+fn city_crown(cc: CityCell) -> CityCrown {
+    return CityCrown(cc.crown_kind, cc.crown_lo, cc.crown_hi, cc.height,
+                     cc.crown_z1);
+}
+
+// Its draw, once a block (cs_city_table).
+fn city_crown_draw(cc: CityCell, ci: vec2<i32>) -> CityCrown {
     // Gate 0, no hash: unbuilt lots, spires and warehouses carry no crown,
     // and neither does anything too short for a pad.
     if (!cc.built || cc.arch == 4 || cc.land_use == CITY_USE_INDUSTRIAL
@@ -228,40 +235,13 @@ fn city_crown(cc: CityCell, ci: vec2<i32>) -> CityCrown {
     return city_crown_none();
 }
 
-// Could this cell carry a penthouse? No draw: the gate every crown use
-// passes before it hashes.
-fn city_crown_possible(cc: CityCell) -> bool {
-    return cc.built && cc.height > CITY_CROWN_MIN_H && cc.arch != 4
-           && cc.land_use != CITY_USE_INDUSTRIAL;
-}
-
 // The penthouse's box, or an empty one (bmin > bmax) where there is none.
-// The draw: call it once per cell and hand the box on.
 fn city_crown_box(cc: CityCell) -> CityBox {
-    let cr = city_crown(cc, cc.cell);
-    if (cr.kind != 1) {
+    if (cc.crown_kind != 1) {
         return CityBox(vec3<f32>(1e30), vec3<f32>(-1e30));
     }
-    return CityBox(vec3<f32>(cr.lo, cr.z0), vec3<f32>(cr.hi, cr.z1));
-}
-
-// Where a penthouse can stand, without the draw: the summit deck's
-// rectangle (which holds every crown's footprint) under its headroom.
-fn city_crown_bound(cc: CityCell) -> CityBox {
-    var lo = cc.b1min.xy;
-    var hi = cc.b1max.xy;
-    if (cc.arch == 3) {
-        let c = 0.5 * (cc.fmin.xy + cc.fmax.xy);
-        let hf = 0.5 * (cc.fmax.xy - cc.fmin.xy) * cc.fscale;
-        lo = c - hf;
-        hi = c + hf;
-    } else if (cc.arch != 2 && cc.tiers == 2) {
-        lo = cc.b2min.xy; hi = cc.b2max.xy;
-    } else if (cc.arch != 2 && cc.tiers >= 3) {
-        lo = cc.b3min.xy; hi = cc.b3max.xy;
-    }
-    return CityBox(vec3<f32>(lo, cc.height),
-                   vec3<f32>(hi, cc.height + CITY_CROWN_H_HI));
+    return CityBox(vec3<f32>(cc.crown_lo, cc.height),
+                   vec3<f32>(cc.crown_hi, cc.crown_z1));
 }
 
 // The massing box k of a cell whose crown box (city_crown_box, or empty) is
@@ -400,21 +380,18 @@ fn city_face_at(cc: CityCell, pos: vec3<f32>, nrm: vec3<f32>) -> CityFace {
 // as a skin, not aligned, and their base-wall and flat-wall gates leave it.)
 fn city_face_at_mass(cc: CityCell, pos: vec3<f32>, nrm: vec3<f32>)
         -> CityFace {
-    if (pos.z > cc.height - 0.02 && city_crown_possible(cc)
+    if (pos.z > cc.height - 0.02 && cc.crown_kind == 1
         && abs(nrm.z) < 1e-3) {
         let cb = city_crown_box(cc);
-        if (cb.bmin.x <= cb.bmax.x) {
-            var side = 3;
-            if (nrm.x > 0.999) { side = 0; }
-            else if (nrm.x < -0.999) { side = 1; }
-            else if (nrm.y > 0.999) { side = 2; }
-            let f = city_face_make(cc, cb.bmin, cb.bmax, side,
-                                   CITY_CROWN_TIER);
-            // On the crown's own plane, as city_face_at asks of a tier: the
-            // top 2 cm of the summit's walls are not the crown's.
-            if (abs(dot(pos.xy, f.n) - f.wp) < 0.02) {
-                return f;
-            }
+        var side = 3;
+        if (nrm.x > 0.999) { side = 0; }
+        else if (nrm.x < -0.999) { side = 1; }
+        else if (nrm.y > 0.999) { side = 2; }
+        let f = city_face_make(cc, cb.bmin, cb.bmax, side, CITY_CROWN_TIER);
+        // On the crown's own plane, as city_face_at asks of a tier: the
+        // top 2 cm of the summit's walls are not the crown's.
+        if (abs(dot(pos.xy, f.n) - f.wp) < 0.02) {
+            return f;
         }
     }
     return city_face_at(cc, pos, nrm);

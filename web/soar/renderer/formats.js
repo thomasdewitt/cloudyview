@@ -2,8 +2,6 @@
 
 "use strict";
 
-import * as K from "../constants.js";
-
 // The march's output for one frame. Half precision is plenty for a single
 // sample: its round-off is ~0.03 8-bit levels and it is averaged away.
 export const SAMPLE_FORMAT = "rgba16float";
@@ -25,22 +23,16 @@ export const SAMPLE_FORMAT = "rgba16float";
 // filtering sampler, so no optional feature is involved.
 export const ACCUM_FORMAT = "rgba32float";
 
-// The surface pre-pass target: (radiance, t) of the traced city under each
-// render pixel (passes.wgsl fs_surface). t runs to 1e30 on a
-// miss, so it is float32; the march only textureLoad()s it.
+// (radiance, t) of the traced city under each render pixel, as its passes
+// (the shader manifest's `surface` target) leave it for the march. t runs to
+// 1e30 on a miss, so it is float32; the march only textureLoad()s it. The
+// lens-water state has the format too.
 export const SURFACE_FORMAT = "rgba32float";
 
-// The veil the first and last surface stages write beside the surface
+// The veil the city's passes write beside the surface
 // (passes.wgsl veil_pack): half-float radiance and opacity and an f32
 // depth, packed as uints so no float path touches the bits.
 export const VEIL_FORMAT = "rgba32uint";
-
-/** A surface stage's colour targets: the surface, and beside it the veil
- *  for a VEIL_STAGES entry. */
-export function stageFormats(entry) {
-  if (K.VEIL_STAGES.includes(entry)) return [SURFACE_FORMAT, VEIL_FORMAT];
-  return SURFACE_FORMAT;
-}
 
 /** The light cache's texture format: red is the optical depth to the sun,
  *  green the optical depth of the cloud overhead. */

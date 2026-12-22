@@ -214,7 +214,7 @@ fn city_shell_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32,
                     city_shell_cap_fade(t_ref, t_cap));
 
     // The flat twin is read where the ray crosses the wall plane, which is
-    // where the plain pass meets this wall: the flat facade finds the glass
+    // where the walls' pass meets this wall: the flat facade finds the glass
     // behind that point itself (city_recess_off), exactly where the shell's
     // recess put it. A ray that never reaches the wall keeps the hit's foot.
     var hw = h;

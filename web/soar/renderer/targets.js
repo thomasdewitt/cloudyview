@@ -5,23 +5,7 @@
 
 import { guardAllocation, retireAfterSubmittedWork } from "../gpu.js";
 import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT, ACCUM_FORMAT, SURFACE_FORMAT,
-         VEIL_FORMAT } from "./formats.js";
-
-/**
- * Where each of `n` chained surface stages writes and what it reads:
- * [writes, reads] with "final" the surface the march reads and "a"/"b" the
- * two intermediates the chain alternates between (reads null: the first
- * stage). soar/surfaces.py surface_stage_plan is the twin.
- */
-export function surfaceStagePlan(n) {
-  const plan = [];
-  for (let i = 0; i < n; i++) {
-    plan.push([i === n - 1 ? "final" : "ab"[i % 2],
-               i === 0 ? null : "ab"[(i - 1) % 2]]);
-  }
-  return plan;
-}
+import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
 
 export const targets = {
   /**
@@ -116,86 +100,36 @@ export const targets = {
   },
 
   /**
-   * Give a target set the surface targets the ACTIVE stage chain writes and
-   * the march's group 1 over them: the final surface and the veil, and the
-   * intermediates surfaceStagePlan alternates between (none for one stage,
-   * one for two, both for more). A set is pooled by size. Grow-only: a set
-   * that already holds enough keeps them. Allocated under the same
-   * out-of-memory guard as the rest of the set. Awaited by every caller
-   * BEFORE it resolves pipelines and encodes, so _encodeMarch only ever
-   * reads it.
+   * Give a target set the textures the traced surface's passes write, and
+   * the march's group 1 over them (`targets.surface.group`). A set is pooled
+   * by size and made once. Allocated under the same out-of-memory guard as
+   * the rest of the set. Awaited by every caller BEFORE it resolves
+   * pipelines and encodes, so _encodeMarch only ever reads it.
    */
   async _ensureSurfaceTarget(targets) {
-    // A set covers a chain when it holds as many intermediates.
-    const covers = (set, nMid) => set.nMid >= nMid;
-    for (;;) {
-      if (!this._hasSurfacePass()) return;
-      const entries = this._stageEntries();
-      const nMid = Math.min(Math.max(entries.length - 1, 0), 2);
-      const old = targets.surface;
-      if (old && covers(old, nMid)) return;
-      // Grow-only: the new set keeps whatever the old one held.
-      const made = await this._makeSurfaceSet(
-        targets, Math.max(nMid, old?.nMid ?? 0));
-      // Another caller may have grown the set during the await: keep the
-      // one that covers the other, retire the other once the GPU is done
-      // with any frame that still reads it. Then check again.
-      const cur = targets.surface;
-      const [keep, drop] = cur && covers(cur, made.nMid)
-        ? [cur, made] : [made, cur];
-      targets.surface = keep;
-      if (drop) {
-        for (const tex of drop.textures) {
-          retireAfterSubmittedWork(this.device, tex);
-        }
-      }
-    }
-  },
-
-  /** A surface set of `targets`' size with `nMid` intermediates. */
-  async _makeSurfaceSet(targets, nMid) {
-    const later = nMid >= 1;
-    const both = nMid >= 2;
-    const label = `soar-surface-${targets.w}x${targets.h}`;
-    const count = 2 + (later ? 1 : 0) + (both ? 1 : 0);
-    return guardAllocation(
-      this.device, `${targets.w}x${targets.h} surface target`,
-      targets.w * targets.h * 16 * count, () => {
-        const make = (name, format) => this.device.createTexture({
-          label: `${label}-${name}`, size: [targets.w, targets.h], format,
-          usage: GPUTextureUsage.RENDER_ATTACHMENT
-               | GPUTextureUsage.TEXTURE_BINDING,
+    if (!this.surfaceGraph || targets.surface) return;
+    const { w, h } = targets;
+    const made = await guardAllocation(
+      this.device, `${w}x${h} surface target`,
+      w * h * this.surfaceGraph.bytesPerPixel, () => {
+        const set = this.surfaceGraph.makeTargets(w, h);
+        // The march reads the surface and the veil.
+        set.group = this.device.createBindGroup({
+          label: `soar-surface-${w}x${h}`, layout: this.surfaceLayout,
+          entries: [{ binding: 0, resource: set.views.surface },
+                    { binding: 1, resource: this._surfaceDummy.createView() },
+                    { binding: 2, resource: set.views.veil }],
         });
-        const tex = make("final", SURFACE_FORMAT);
-        const veil = make("veil", VEIL_FORMAT);
-        const plain = later ? make("plain", SURFACE_FORMAT) : null;
-        const mid = both ? make("mid", SURFACE_FORMAT) : null;
-        const dummy = this._surfaceDummy.createView();
-        const veilDummy = this._veilDummy.createView();
-        const group1 = (final, prev, veilView) =>
-          this.device.createBindGroup({
-            label, layout: this.surfaceLayout,
-            entries: [{ binding: 0, resource: final },
-                      { binding: 1, resource: prev },
-                      { binding: 2, resource: veilView }],
-          });
-        // A later stage's group: what it reads.
-        const after = (prevTex) => group1(dummy, prevTex.createView(),
-                                          veilDummy);
-        return {
-          nMid,
-          tex,
-          textures: [tex, veil, plain, mid].filter(Boolean),
-          view: tex.createView(),
-          veilView: veil.createView(),
-          plainView: plain?.createView() ?? null,
-          midView: mid?.createView() ?? null,
-          // Group 1 for a stage reading the plain or the middle surface.
-          afterPlain: plain ? after(plain) : null,
-          afterMid: mid ? after(mid) : null,
-          // The march reads the final surface and the veil.
-          group: group1(tex.createView(), dummy, veil.createView()),
-        };
+        return set;
       });
+    // Another caller may have made the set during the await: keep the first,
+    // retire this one once the GPU is done with any frame that reads it.
+    if (targets.surface) {
+      for (const tex of made.textures) {
+        retireAfterSubmittedWork(this.device, tex);
+      }
+      return;
+    }
+    targets.surface = made;
   },
 };

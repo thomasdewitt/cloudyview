@@ -1,11 +1,11 @@
 // The night city's buildings, on the CPU: a mirror of the shader's
-// city_cell (city/layout.wgsl), and a swept-segment query against what it
+// city_build (city/layout.wgsl), and a swept-segment query against what it
 // builds.
 //
 // The city is a pure function of the tile frame — one rgba16float texel per
 // 90 m block (r density, g rank, b the packed lot word, a the street word;
 // see tools/city_lots.py) — and every building the renderer draws is
-// raised out of that texel by city_cell. Flight collision needs the same
+// raised out of that texel by city_build. Flight collision needs the same
 // buildings, not a lookalike: a wall the plane bounces off has to be the wall
 // on screen, to the centimetre, or you either bounce off air or fly into a
 // facade and watch it vanish (the renderer does not draw a building from the
@@ -13,7 +13,7 @@
 // is literal: the same hashes bit for bit, the same draws in the same order,
 // the same variable names, and the storey quantization evaluated in float32
 // the way the GPU evaluates it. tests/city/test_city_lots_mirror.py runs the WGSL
-// city_cell on the GPU over a couple of thousand cells and holds this file to
+// city_build on the GPU over a couple of thousand cells and holds this file to
 // it.
 //
 // What is solid here: the building boxes b1..b3 (as many as `tiers` says),
@@ -22,7 +22,7 @@
 // stand among them — the freeways, lamp posts, parked cars, skybridges and
 // warehouse roof ridges — is cityprops.js's, handed to CityLots as `props`.
 //
-// city_cell below is kept line for line with the WGSL so that re-syncing
+// city_build below is kept line for line with the WGSL so that re-syncing
 // after a change there is a diff read, not a re-derivation. It deliberately
 // stops at geometry: the window style, palette and occupancy draws that
 // follow in the WGSL decide nothing a flyer can hit.
@@ -76,7 +76,7 @@ export const CITY_CROWN_PAD_T = 0.30;
 
 // --- float32 ---------------------------------------------------------------
 //
-// Most of city_cell is continuous, and there float64 lands within a few
+// Most of city_build is continuous, and there float64 lands within a few
 // micrometres of the GPU's float32 — far inside anything a collision can
 // feel. The exceptions are the floors: the height is a whole number of
 // storeys ns, and every setback, podium and bud level is
@@ -230,7 +230,7 @@ const vec3 = (xy, z) => [xy[0], xy[1], z];
 const ZERO3 = () => [0.0, 0.0, 0.0];
 
 /**
- * city/layout.wgsl city_cell, geometry only. `(cx, cy)` is the UNWRAPPED cell
+ * city/layout.wgsl city_build, geometry only. `(cx, cy)` is the UNWRAPPED cell
  * index — the geometry comes back in the unwrapped city frame (cell i spans
  * [i * cell, (i + 1) * cell)), exactly as the shader builds it, while
  * texels and seeds read the tile-wrapped index.
@@ -610,7 +610,7 @@ export function cityCell(tile, cx, cy) {
   } else {
     c.top_z = h;
   }
-  // The crown's headroom, as a bound (city_cell).
+  // The crown's headroom, as a bound (city_build).
   if (h > CITY_CROWN_MIN_H && c.arch !== 4) {
     c.top_z = Math.max(c.top_z, f(h + CITY_CROWN_H_HI));
   }
@@ -627,7 +627,7 @@ const F32_0_30 = f(0.30), F32_0_40 = f(0.40);
 const f32Mix = (a, b, t) => f(f(a * f(1.0 - t)) + f(b * t));
 
 /**
- * city/facade.wgsl city_crown: the penthouse (kind 1) on a tall tower's summit
+ * city/facade.wgsl city_crown_draw: the penthouse (kind 1) on a tall tower's summit
  * deck, or the helipad (kind 2) that pre-empts it, per CELL — the crown is
  * clipped to the cell column (cx, cy) and only a checkerboard of a merged
  * lot's cells carry one. Every comparison is the shader's, in float32.
@@ -1002,7 +1002,7 @@ export class CityLots {
     this._cells = new Map();
   }
 
-  /** city_cell at an unwrapped index, cached. */
+  /** city_build at an unwrapped index, cached. */
   cell(cx, cy) {
     const key = `${cx},${cy}`;
     let cc = this._cells.get(key);

@@ -815,17 +815,6 @@ export function applyEvenLadder() {
   }
   return ladder;
 }
-// The surface stages each traced surface runs before the march, in order:
-// shader fragment entries, each after the first reading the one before, the
-// last writing the surface the march reads. The city: its boxes, the facade
-// shell (fs_surface_refine), the street (fs_surface_street).
-// soar/surfaces.py SURFACE_STAGES is the Python twin (pinned by
-// tests/app/test_surface_stages.py); renderer/pipelines.js derives the rest from it.
-export const SURFACE_STAGES = {
-  city: ["fs_surface", "fs_surface_refine", "fs_surface_street"],
-};
-// The stages that also write the veil, a second attachment.
-export const VEIL_STAGES = ["fs_surface", "fs_surface_street"];
 // Cheapest first. This is the order the startup probe walks, and the order
 // matters for more than tidiness — see AUTO_TIER_COST_RATIO_TO_NEXT.
 // Max is deliberately absent: the probe walks this list, so a tier that is

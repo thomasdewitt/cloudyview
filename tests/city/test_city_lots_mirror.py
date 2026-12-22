@@ -1,10 +1,10 @@
 """The flight collider's buildings are the renderer's buildings.
 
-web/soar/citylots.js mirrors the shader's city_cell on the CPU so that the
+web/soar/citylots.js mirrors the shader's city_build on the CPU so that the
 paper aeroplane bounces off the wall that is on screen (collide.js). A mirror
 that drifts from its original is worse than none — the flyer would bounce off
 air beside a tower, or pass into one and watch it vanish, which is the bug the
-collider exists to end — so this file runs the WGSL city_cell itself, on the
+collider exists to end — so this file runs the WGSL city_build itself, on the
 GPU, over a couple of thousand cells of the shipped tile, and holds the JS to
 it: every discrete field exactly, every box coordinate to a millimetre plus
 the float32 spacing at that coordinate (the GPU builds the city in float32,
@@ -12,11 +12,14 @@ whose spacing near the tile's far edge, 92 km out, is 8 mm). With the boxes
 goes each building's facade relief depth (city_shell_style's, which the
 collider grows the walls by), so the flight meets the wall the shell draws.
 
-The shader is not compiled whole. The functions city_cell needs are cut out of
+The renderer reads city_build's answer from a table, whose places are rounded
+to 1/128 m (test_city_blocks.py): the wall on screen is within 4 mm of this one.
+
+The shader is not compiled whole. The functions city_build needs are cut out of
 the city module by name, with every CITY_ constant, and wrapped in a compute
 entry point over stub declarations of the two globals they read: the uniform
 block's ocean_params (x = block pitch, y = tile extent) and the city tile at
-ocean_normals. So a change to city_cell is tested as written, and a new
+ocean_normals. So a change to city_build is tested as written, and a new
 function it starts calling shows up here as a compile error naming it.
 
 What float32 cannot promise is pow(): the height law's pow() is the GPU's
@@ -48,17 +51,19 @@ TILE_DIR = REPO / "cloudyview" / "soar" / "city"
 needs_node = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
-# What city_cell calls, in dependency order, then the facade shell's style
+# What city_build calls, in dependency order, the look city_style adds (its
+# window style is a field compared here), then the facade shell's style
 # (whose relief depth the collider grows each building by). A function they
 # start to call that is not listed here fails the compile with its name in
 # the error.
 WGSL_FUNCTIONS = ["pcg2d", "city_u01", "city_rand4", "city_tile_cell",
                   "city_is_avenue", "city_word",
-                  "city_palette_lean_band", "city_cell",
+                  "city_palette_lean_band", "city_plot", "city_build",
+                  "city_style",
                   "city_escape_building", "city_balcony_building",
                   "city_core_building",
                   "city_shell_style", "city_crown_none",
-                  "city_crown_overlap", "city_crown"]
+                  "city_crown_overlap", "city_crown_draw"]
 WGSL_STRUCTS = ["CityCell", "CityShellStyle", "CityCrown"]
 
 # The fields compared, in the order the compute shader writes them.
@@ -74,7 +79,7 @@ SCALAR = ["height", "top_z", "fscale"]
 DERIVED = {"shell_depth": (
     "select(0.0, city_shell_style(c).depth, c.land_use == CITY_USE_URBAN)",
     "shellDepth(c)")}
-# The crown (city_crown, per CELL): the penthouse the collider makes solid,
+# The crown (city_crown_draw, per CELL): the penthouse the collider makes solid,
 # and the helipad that pre-empts it.
 for _name, _gpu, _js in [
         ("crown_kind", "f32(k.kind)", "c.crown.kind"),
@@ -226,8 +231,9 @@ def _compute_source():
         fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
             let i = gid.x;
             if (i >= arrayLength(&cells)) {{ return; }}
-            let c = city_cell(cells[i]);
-            let k = city_crown(c, c.cell);
+            var c = city_build(cells[i]);
+            city_style(&c);
+            let k = city_crown_draw(c, c.cell);
             let o = i * {STRIDE}u;
         """) + writes + "\n}\n"
 
@@ -351,7 +357,7 @@ def test_js_city_cell_matches_the_wgsl_on_the_gpu():
             f"{names[j]} gpu={gpu[i, j]!r} js={js[i, j]!r}" for j in cols))
     assert len(bad) == 0, (
         f"{len(bad)} of {len(cells)} cells differ between raymarch.wgsl "
-        "city_cell and citylots.js:\n" + "\n".join(report))
+        "city_build and citylots.js:\n" + "\n".join(report))
     # And the sample really exercised what it says it did.
     built = gpu[:, DISCRETE.index("built")] == 1
     assert built.sum() > 1000 and (~built).sum() > 300

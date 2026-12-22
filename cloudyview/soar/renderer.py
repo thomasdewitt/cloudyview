@@ -2,8 +2,8 @@
 
 One renderer holds a device, the shader module of one surface (shader.py),
 that surface's tile, and one uploaded field. render() draws a view of it:
-each accumulated pass runs the surface stages (over the city), then the cloud
-march, then a pass that folds the new sample into a running mean. The browser
+each accumulated pass draws the city if there is one (passgraph.py), then the
+cloud march, then a pass that folds the new sample into a running mean. The browser
 app runs the same shader files, so a picture made here is the picture soar
 shows.
 
@@ -22,12 +22,13 @@ from typing import Optional, Tuple
 import numpy as np
 
 from .. import levels
-from . import fieldbricks, shader
+from . import fieldbricks, passgraph, shader
+from .blocktable import BlockTable
 from .tiers import LIGHT_CACHE_DIVISOR, QUALITY_PRESETS
-from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS, SURFACE_STAGES,
-                       SURFACE_TILE_SCHEMAS, VEIL_STAGES, check_surface,
-                       decode_surface_level, surface_level_files,
-                       surface_stage_plan)
+from .surfaces import (SURFACE_DIRS, SURFACE_FORMAT_CHANNELS,
+                       SURFACE_TILE_SCHEMAS, check_surface,
+                       decode_surface_level, surface_cell_m,
+                       surface_level_files)
 from .uniforms import (SLOT_BAKE_SLICE, SLOT_LENS_DT, UNIFORM_NBYTES,
                        SceneState, ViewState, pack_uniforms)
 
@@ -50,11 +51,11 @@ LIGHT_CACHE_FORMAT = "rg16float"
 # half precision the mean drifts darker with the number of passes (~10 8-bit
 # levels from 1 to 1024 passes). Full precision removes that.
 ACCUM_FORMAT = "rgba32float"
-# The surface stages' target: (radiance, t) of the traced city under each
-# pixel. t runs to 1e30 on a miss and to tens of km on a hit, so it needs
+# What the march reads of a traced surface: (radiance, t) of the city under
+# each pixel. t runs to 1e30 on a miss and to tens of km on a hit, so it needs
 # float32. The march only ever textureLoad()s it.
 SURFACE_FORMAT = "rgba32float"
-# The veil that VEIL_STAGES write beside the surface (veil_pack in
+# The veil drawn beside the surface (veil_pack in
 # shader/passes.wgsl): half-float radiance and opacity and an f32 depth,
 # packed as uints so that no float conversion touches the bits.
 VEIL_FORMAT = "rgba32uint"
@@ -227,7 +228,7 @@ class SoarRenderer:
         self._nest_level_z_tex = self._dummy_table()
         self._levels_key = None
         # Group 1's stand-ins: what the march reads there over a surface
-        # with no stages.
+        # it draws itself.
         self._surface_dummy = self.device.create_texture(
             size=(1, 1, 1), dimension="2d", format=SURFACE_FORMAT,
             usage=self.wgpu.TextureUsage.TEXTURE_BINDING)
@@ -461,13 +462,12 @@ class SoarRenderer:
         ])
         self._ray_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout])
-        # Group 1: the surface stages' targets. Binding 0 is the final
-        # surface, read by the march; binding 1 the previous stage's, read by
-        # each later stage (fs_surface_refine, fs_surface_street); binding 2
-        # the veil, read by the march. They are only ever textureLoad()ed, so
-        # declaring the 32-bit float formats unfilterable is right. The
-        # passes that read none of them (the bake, the first surface stage)
-        # are laid out without this group.
+        # Group 1 of the march and of the passes that continue a picture.
+        # Binding 0 is the traced surface and binding 2 the veil, both read
+        # by the march; binding 1 the previous state of a pass that has one
+        # (fs_lens_state). They are only ever textureLoad()ed, so declaring
+        # the 32-bit float formats unfilterable is right. The bake, which
+        # reads none of them, is laid out without this group.
         unfilterable = {"sample_type": "unfilterable-float",
                         "view_dimension": "2d"}
         self._surface_layout = d.create_bind_group_layout(entries=[
@@ -480,6 +480,13 @@ class SoarRenderer:
         ])
         self._march_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout, self._surface_layout])
+        # A surface traced before the march (the city): its passes, and the
+        # table they read. None over the sea.
+        self._graph = self._table = None
+        if passgraph.surface_passes(self.surface):
+            self._table = BlockTable(d, wgpu, self._ocean_tex.size[0])
+            self._graph = passgraph.PassGraph(
+                d, wgpu, self.surface, self._ray_layout, self._table.layout)
 
         self._accum_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT,
@@ -559,11 +566,11 @@ class SoarRenderer:
         return module
 
     def _pipeline_for(self, entry_point: str, target_format, spec: dict,
-                      layout=None):
+                      layout=None, depth_stencil=None):
         """`layout` defaults to the scene group alone; the march, which also
-        reads the surface stages' targets, passes _march_pipeline_layout.
-        `target_format` is one format, or a tuple of them for an entry point
-        with several outputs (the surface stages that write the veil)."""
+        reads the traced surface, passes _march_pipeline_layout.
+        `target_format` is one format, or a tuple of them (which may be
+        empty) for an entry point with another number of outputs."""
         formats = ((target_format,) if isinstance(target_format, str)
                    else tuple(target_format))
         key = (entry_point, formats, tuple(sorted(spec.items())))
@@ -575,7 +582,8 @@ class SoarRenderer:
                 vertex={"module": module, "entry_point": "vs_main"},
                 fragment={"module": module, "entry_point": entry_point,
                           "targets": [{"format": f} for f in formats]},
-                primitive={"topology": "triangle-list"})
+                primitive={"topology": "triangle-list"},
+                depth_stencil=depth_stencil)
             self._pipelines[key] = pipeline
         return pipeline
 
@@ -600,54 +608,33 @@ class SoarRenderer:
         return self._pipeline_for("fs_bake_light", LIGHT_CACHE_FORMAT,
                                   self._spec(light_cache=False))
 
-    def _stage_pipeline_for(self, entry: str, first: bool,
-                            view: "ViewState"):
-        """One surface stage's pipeline with `view`'s switches: the first
-        reads nothing at group 1, a later one the stage before (the march's
-        layout); a VEIL_STAGES entry writes the veil too."""
-        if entry in VEIL_STAGES:
-            formats = (SURFACE_FORMAT, VEIL_FORMAT)
-        else:
-            formats = SURFACE_FORMAT
-        return self._pipeline_for(
-            entry, formats, self._view_spec(view),
-            layout=None if first else self._march_pipeline_layout)
+    def _surface_pipelines(self) -> dict:
+        """The traced surface's pipelines, by passgraph's keys. No lighting
+        method reaches them, so they are compiled once for all of them."""
+        spec = self._spec(light_cache=False)
+        return {key: self._pipeline_for(p["entry"], p["formats"], spec,
+                                        layout=p["layout"],
+                                        depth_stencil=p["depth_stencil"])
+                for key, p in self._graph.pipeline_specs.items()}
 
     def _ensure_targets(self, size):
-        """This size's render targets, with the intermediate surfaces this
-        surface's stage chain alternates between (surface_stage_plan). They
-        are made once per size and kept, as targets.js _ensureSurfaceTarget
-        keeps the browser's."""
-        entries = SURFACE_STAGES.get(self.surface, ())
-        n_mid = min(max(len(entries) - 1, 0), 2)
+        """This size's render targets, with the textures and groups the
+        traced surface's passes need. Made once per size and kept."""
         if self._targets is None or self._targets["size"] != size:
-            has = self.surface in SURFACE_STAGES
-            surface = self._make_target(size, SURFACE_FORMAT) if has else None
-            veil = self._make_target(size, VEIL_FORMAT) if has else None
+            graph = self._graph.make_targets(size) if self._graph else {}
             self._targets = {
                 "size": size, "sample": self._make_target(size, SAMPLE_FORMAT),
                 "accum": [self._make_target(size, ACCUM_FORMAT),
                           self._make_target(size, ACCUM_FORMAT)],
-                "surface": surface, "veil": veil,
-                "plain": None, "mid": None,
-                # Group 1 for a later stage reading the plain or the middle
-                # surface (made with them); no stage binds what it writes.
-                "after_plain": None, "after_mid": None,
+                "graph": graph,
+                "graph_groups": self._graph.bind(graph) if graph else [],
+                "surface": graph.get("surface"), "veil": graph.get("veil"),
                 # Group 1 for the march: this size's final surface and veil.
                 "surface_group": self._group1(
-                    surface or self._surface_dummy, self._surface_dummy,
-                    veil or self._veil_dummy),
+                    graph.get("surface", self._surface_dummy),
+                    self._surface_dummy, graph.get("veil", self._veil_dummy)),
             }
-        t = self._targets
-        for name, after, needed in (("plain", "after_plain", n_mid >= 1),
-                                    ("mid", "after_mid", n_mid >= 2)):
-            if needed and t[name] is None:
-                t[name] = self._make_target(size, SURFACE_FORMAT)
-            if t[name] is not None and t[after] is None:
-                # A later stage's group: what it reads.
-                t[after] = self._group1(self._surface_dummy, t[name],
-                                        self._veil_dummy)
-        return t
+        return self._targets
 
     def _make_target(self, size, fmt):
         """A render target."""
@@ -665,27 +652,6 @@ class SoarRenderer:
                 {"binding": 0, "resource": final.create_view()},
                 {"binding": 1, "resource": prev.create_view()},
                 {"binding": 2, "resource": veil.create_view()}])
-
-    def _surface_stages(self, targets, view: "ViewState"):
-        """The surface stages this view runs, in order, as (pipeline, group 1
-        or None, the textures it writes): SURFACE_STAGES chained by
-        surface_stage_plan — each later stage reads the one before at group
-        1 binding 1 through the two intermediates ("plain", "mid"), the last
-        writes the surface the march reads, and a VEIL_STAGES entry writes
-        the veil beside it."""
-        entries = SURFACE_STAGES.get(self.surface, ())
-        slot = {"final": (targets["surface"], None),
-                "a": (targets["plain"], targets["after_plain"]),
-                "b": (targets["mid"], targets["after_mid"])}
-        stages = []
-        for k, (entry, (writes, reads)) in enumerate(
-                zip(entries, surface_stage_plan(len(entries)))):
-            out = [slot[writes][0]]
-            if entry in VEIL_STAGES:
-                out.append(targets["veil"])
-            stages.append((self._stage_pipeline_for(entry, k == 0, view),
-                           None if reads is None else slot[reads][1], out))
-        return stages
 
     def _ensure_bind_group(self):
         if self._bind_group is not None:
@@ -852,28 +818,18 @@ class SoarRenderer:
             self.device.queue.submit([enc.finish()])
         return (cx, cy, cz)
 
-    def _draw_banded(self, slot, pipeline, groups, clears, size,
-                     submit_budget_s: float) -> None:
-        """One full-frame fragment pass, drawn in horizontal scissor bands
-        with one command buffer per band, waiting on the device between them
-        (render() says why).
+    def _draw_banded(self, slot, size, submit_budget_s: float,
+                     encode) -> None:
+        """Draw a picture of `size` in horizontal bands, one command buffer
+        per band, waiting on the device between them (render() says why).
+        `encode(encoder, rows)` encodes the `rows` (y, count) of it, clearing
+        its targets with the first band and keeping them after.
 
-        `clears` is the pass's attachments as (texture, clear value). The
-        clear is its own submit, so every band loads the target as it stands
-        and keeps the others. The band height aims each submit at
-        `submit_budget_s` from the measured cost of the last one, and is
-        remembered per pass (`slot`) and size, so cheap frames settle to one
-        band per pass.
+        The band height aims each submit at `submit_budget_s` from the
+        measured cost of the last one, and is remembered per `slot` and size,
+        so cheap frames settle to one band.
         """
         w, h = size
-        queue = self.device.queue
-        views = [tex.create_view() for tex, _ in clears]
-        enc = self.device.create_command_encoder()
-        enc.begin_render_pass(color_attachments=[
-            {"view": v, "load_op": "clear", "store_op": "store",
-             "clear_value": clear}
-            for v, (_, clear) in zip(views, clears)]).end()
-        queue.submit([enc.finish()])
         # The first band of a new size is small, so that even a pathological
         # scene cannot run long before the host knows what it costs.
         band_rows = self._band_rows.get(
@@ -882,17 +838,9 @@ class SoarRenderer:
         while y < h:
             rows = min(band_rows, h - y)
             enc = self.device.create_command_encoder()
-            rp = enc.begin_render_pass(color_attachments=[
-                {"view": v, "load_op": "load", "store_op": "store"}
-                for v in views])
-            rp.set_pipeline(pipeline)
-            for g, group in enumerate(groups):
-                rp.set_bind_group(g, group)
-            rp.set_scissor_rect(0, y, w, rows)
-            rp.draw(3)
-            rp.end()
+            encode(enc, (y, rows))
             t0 = time.perf_counter()
-            queue.submit([enc.finish()])
+            self.device.queue.submit([enc.finish()])
             # wgpu-py 0.32's on_submitted_work_done_sync is broken (its C
             # callback is declared with the wrong arity); a blocking device
             # poll is what its map_sync waits on.
@@ -905,6 +853,50 @@ class SoarRenderer:
             band_rows = int(max(1, min(2 * band_rows, h,
                                        submit_budget_s / per_row)))
         self._band_rows[(size, slot)] = band_rows
+
+    def _table_group(self):
+        """The city's block table as the passes bind it, worked out from the
+        tile the first time."""
+        if not self._table.filled:
+            self._table.fill(self._module_for(self._spec(light_cache=False)),
+                             self._ocean_tex.create_view(),
+                             surface_cell_m(self.surface,
+                                            self.surface_meta))
+        return self._table.group
+
+    def _draw_surface(self, targets, bind_group, size, submit_budget_s,
+                      timestamps=None) -> None:
+        """The traced surface and its veil under this frame's rays."""
+        pipelines = self._surface_pipelines()
+        table = self._table_group()
+        self._draw_banded("surface", size, submit_budget_s,
+                          lambda enc, rows: self._graph.encode(
+                              enc, bind_group, table, pipelines,
+                              targets["graph"], targets["graph_groups"],
+                              size, rows, timestamps))
+
+    def _draw_march(self, targets, bind_group, view, size, submit_budget_s,
+                    timestamps=None) -> None:
+        """This frame's sample: the march, over the surface."""
+        pipeline = self._ray_pipeline_for(view)
+        sample = targets["sample"].create_view()
+
+        def encode(enc, rows):
+            y, count = rows
+            desc = {} if timestamps is None else {
+                "timestamp_writes": timestamps("march")}
+            rp = enc.begin_render_pass(color_attachments=[
+                {"view": sample, "load_op": "clear" if y == 0 else "load",
+                 "store_op": "store", "clear_value": (0.0, 0.0, 0.0, 1.0)}],
+                **desc)
+            rp.set_pipeline(pipeline)
+            rp.set_bind_group(0, bind_group)
+            rp.set_bind_group(1, targets["surface_group"])
+            rp.set_scissor_rect(0, y, size[0], count)
+            rp.draw(3)
+            rp.end()
+
+        self._draw_banded("march", size, submit_budget_s, encode)
 
     # -- rendering ---------------------------------------------------------
 
@@ -973,19 +965,11 @@ class SoarRenderer:
             # The surface under this frame's rays, then the march over it:
             # same uniforms, same frame, same pixels, pass by pass and each
             # pass band by band.
-            stages = self._surface_stages(targets, view)
-            for k, (pipeline, group1, writes) in enumerate(stages):
-                self._draw_banded(
-                    k, pipeline,
-                    [bind_group] if group1 is None else [bind_group, group1],
-                    [(tex, (0.0, 0.0, 0.0, 1e30) if j == 0 else (0, 0, 0, 0))
-                     for j, tex in enumerate(writes)],
-                    (w, h), submit_budget_s)
-            self._draw_banded(
-                len(stages), self._ray_pipeline_for(view),
-                [bind_group, targets["surface_group"]],
-                [(targets["sample"], (0.0, 0.0, 0.0, 1.0))],
-                (w, h), submit_budget_s)
+            if self._graph is not None:
+                self._draw_surface(targets, bind_group, (w, h),
+                                   submit_budget_s)
+            self._draw_march(targets, bind_group, view, (w, h),
+                             submit_budget_s)
 
             prev_tex = targets["accum"][accum_index]
             out_tex = targets["accum"][1 - accum_index]
@@ -1046,8 +1030,7 @@ class SoarRenderer:
             raise ValueError(f"lens_dt must be a finite dt >= 0; got {dt}.")
         w, h = self._targets["size"]
         if self._lens_groups is None:
-            # Group 1 for the state pass: the previous state, at the binding
-            # where a later surface stage reads the stage before it.
+            # Group 1 for the state pass: the previous state.
             self._lens_groups = [
                 self._group1(self._surface_dummy, tex, self._veil_dummy)
                 for tex in self._lens_state]

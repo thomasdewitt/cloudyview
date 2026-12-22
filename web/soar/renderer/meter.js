@@ -95,16 +95,15 @@ export const meter = {
       const lighting = { lightCache: false };
       const spec = this._shaderSpec({ toneMap: false, lighting,
                                       motionGuide: false });
-      // Its march and its surface pre-pass (the city's), on that
+      // Its march and its surface passes (the city's), on that
       // specialization, through the same async cache as the frame's: a
       // first meter in a city scene would otherwise compile the whole city
       // trace on the main thread, right after load, on the live AE path.
       // While either is still compiling this interval has no answer; the
       // next one asks again, and a pipeline that failed throws from here.
       const pipeline = this._pipeline("fs_main", ACCUM_FORMAT, spec);
-      const surfaces = this._stageEntries().map(
-        (entry) => [entry, this._stagePipeline(entry, spec)]);
-      const compiling = [pipeline, ...surfaces.map(([, sp]) => sp)]
+      const surfaces = this._surfacePipelines({ toneMap: false });
+      const compiling = [pipeline, ...surfaces]
         .filter((q) => q && isPending(q));
       if (compiling.length > 0) {
         for (const q of compiling) q.catch(() => {});

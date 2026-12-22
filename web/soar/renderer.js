@@ -13,13 +13,14 @@ import * as K from "./constants.js";
 import { packUniforms, renderTargetSize, SLOT } from "./uniforms.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { shaderVariantKey } from "./shader.js";
+import { BlockTable } from "./blocktable.js";
+import { PassGraph } from "./passgraph.js";
 import { HISTORY_AUX_FORMAT, RESOLVE_UNIFORM_FLOATS, resolveShader,
          defaultReprojection } from "./reproject.js";
 import { CAPPED_CHECK_FRAMES } from "./witnessscreen.js";
 import { SAMPLE_FORMAT, ACCUM_FORMAT, SURFACE_FORMAT, VEIL_FORMAT,
          LIGHT_CACHE_FORMAT } from "./renderer/formats.js";
 import { isPending } from "./renderer/pipelines.js";
-import { surfaceStagePlan } from "./renderer/targets.js";
 import { ACCUM_SHADER } from "./renderer/accumulation.js";
 import { presentShader, encodeOverlays } from "./renderer/present.js";
 import { quality } from "./renderer/quality.js";
@@ -53,7 +54,7 @@ export class Renderer {
    *  the surface's tile (the ocean's normals, the city's density).
    */
   constructor(device, shaders, scene,
-              { canvasFormat, lensSource, mathSource }) {
+              { canvasFormat, lensSource, mathSource, surfaceGraphs }) {
     if (typeof lensSource !== "string") {
       throw new Error("Renderer needs lensSource, lens.wgsl's text.");
     }
@@ -178,11 +179,11 @@ export class Renderer {
           texture: { sampleType: "uint", viewDimension: "3d" } },
       ],
     });
-    // Group 1: the surface pre-pass's targets — the final surface, which
-    // only the march reads; the stage before's, which each later stage
-    // reads; and the veil, read by the march. Every raymarch pipeline shares this one
-    // layout, so every pass sets group 1: stand-ins everywhere but those,
-    // which bind that target size's own.
+    // Group 1 of the march and of the passes that continue a picture: the
+    // traced surface and the veil, which the march reads, and between them
+    // the previous state of a pass that has one (lens water, live steam).
+    // They share this one layout, so every one sets group 1: stand-ins
+    // where it reads nothing.
     this.surfaceLayout = device.createBindGroupLayout({
       label: "soar-surface-layout",
       entries: [
@@ -215,6 +216,21 @@ export class Renderer {
         { binding: 2, resource: this._veilDummy.createView() },
       ],
     });
+    // A surface that is traced before the march (the city): the table its
+    // passes read, and the passes, from the shader's manifest (shader.js
+    // loadShaders). Null over the sea.
+    this.blockTable = null;
+    this.surfaceGraph = null;
+    if (scene.city) {
+      this.blockTable = new BlockTable(device, scene.cityCells.n);
+      this.surfaceGraph = new PassGraph(
+        device, "city", surfaceGraphs.city, this.rayLayout,
+        this.blockTable.layout);
+      // The live steam reads the picture so far and the table.
+      this.steamPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.rayLayout, this.surfaceLayout,
+                           this.blockTable.layout] });
+    }
     // The light cache (binding 7) starts as a 1x1x1 zero stand-in, like the
     // nest's. Every march reads its green channel, the cloud overhead, for
     // the sky visibility. Whether the sun's optical depth is read from its
@@ -413,9 +429,11 @@ export class Renderer {
     // The march only ever targets the float intermediate now; everything
     // reaches the canvas through the (dithering) present pass. Awaited, so a
     // pipeline that fails to build rejects here with its own message — and
-    // with it the scene's surface pre-pass, which every march needs.
+    // with it the scene's surface passes, which every march needs.
     await this._rayPipeline(SAMPLE_FORMAT, this.lighting);
-    for (const sp of this._stagePipelines(this.lighting)) await sp;
+    for (const sp of this._surfacePipelines()) await sp;
+    await this.blockTable?.fill(this._module(this._surfaceSpec()),
+                                this.scene.oceanView, this.scene.oceanFifDx);
     // Lens water's state step runs every live frame while the switch is on
     // (the default): built here, not on the first frame that needs it.
     await this._lensPipeline(this.lighting);
@@ -552,8 +570,8 @@ export class Renderer {
     const [outputW, outputH] = outputSize;
     this._outputW = outputW;
     this._outputH = outputH;
-    // The march pipeline, the surface pipelines (pre-pass, refine, street) and
-    // the render targets for the state as it stands after the LAST await:
+    // The march pipeline, the surface's pipelines and the render targets for
+    // the state as it stands after the LAST await:
     // from the end of this loop to the first submit nothing awaits, so the
     // specialization, the lighting method, the targets and the uniforms
     // below all describe one moment. The method is read once — it picks the
@@ -575,7 +593,7 @@ export class Renderer {
     let steamPipeline = null;
     let renderSize;
     let targets;
-    // witness's march, where it makes the sample: no surface stages (it has
+    // witness's march, where it makes the sample: no surface passes (it has
     // no land), and its own pipeline.
     let witness;
     for (;;) {
@@ -583,8 +601,7 @@ export class Renderer {
       witness = this.witnessActive ? this.witness : null;
       const p = witness ? this._witnessPipeline(witness)
         : this._rayPipeline(SAMPLE_FORMAT, lighting);
-      const entries = witness ? [] : this._stageEntries();
-      const sps = witness ? [] : this._stagePipelines(lighting);
+      const sps = witness ? [] : this._surfacePipelines();
       const lp = lens ? this._lensPipeline(lighting) : null;
       const stp = steamLive ? this._steamPipeline(lighting) : null;
       const pending = [p, ...sps, lp, stp].filter((q) => q && isPending(q));
@@ -629,7 +646,7 @@ export class Renderer {
           continue;
         }
         rayPipeline = p;
-        surfacePipelines = entries.map((entry, k) => [entry, sps[k]]);
+        surfacePipelines = sps;
         lensPipeline = lp;
         steamPipeline = stp;
         break;
@@ -876,51 +893,20 @@ export class Renderer {
 
   /**
    * One march into `targets.sample`, preceded — in a scene with a traced
-   * surface — by its surface stages (K.SURFACE_STAGES: the first,
-   * fs_surface, then the later ones, each reading the one before) into `targets.surface`, which the
-   * march then reads at group 1. `surfaces` is the stages as [entry,
-   * pipeline] in order (_stageEntries), empty over the sea. They use the
-   * same uniforms, so the stages trace exactly the rays the march
-   * composites. Every march in the renderer goes through here or through
-   * the meter, which mirrors it on its own targets.
+   * surface — by that surface's passes (passgraph.js) into
+   * `targets.surface`, which the march then reads at group 1. `surfaces` is
+   * their pipelines (_surfacePipelines), none over the sea. They use the
+   * same uniforms, so they trace exactly the rays the march composites.
+   * Every march in the renderer goes through here or through the meter,
+   * which mirrors it on its own targets.
    */
   _encodeMarch(encoder, targets, rayBindGroup, rayPipeline, surfaces,
                guide = false) {
     let marchGroup = this.surfaceDummyGroup;
     if (surfaces.length > 0) {
-      const surface = targets.surface;
-      // The stages this frame runs, chained by surfaceStagePlan: each later
-      // stage reads the one before at group 1 through the two
-      // intermediates, the last writes the surface the march reads, and a
-      // VEIL_STAGES entry writes the veil beside it. No stage binds what it
-      // writes.
-      const slot = {
-        final: [surface.view, null],
-        a: [surface.plainView, surface.afterPlain],
-        b: [surface.midView, surface.afterMid],
-      };
-      const plan = surfaceStagePlan(surfaces.length);
-      const stages = surfaces.map(([entry, pipeline], k) => {
-        const [writes, reads] = plan[k];
-        const views = [slot[writes][0]];
-        if (K.VEIL_STAGES.includes(entry)) views.push(surface.veilView);
-        return [pipeline, reads === null ? null : slot[reads][1], views];
-      });
-      for (const [pipeline, group1, views] of stages) {
-        const sp = encoder.beginRenderPass({
-          colorAttachments: views.map((view, k) => ({
-            view, loadOp: "clear", storeOp: "store",
-            clearValue: k === 0 ? { r: 0, g: 0, b: 0, a: 1e30 }
-                                : { r: 0, g: 0, b: 0, a: 0 },
-          })),
-        });
-        sp.setPipeline(pipeline);
-        sp.setBindGroup(0, rayBindGroup);
-        sp.setBindGroup(1, group1 ?? this.surfaceDummyGroup);
-        sp.draw(3);
-        sp.end();
-      }
-      marchGroup = surface.group;
+      this.surfaceGraph.encode(encoder, rayBindGroup, this.blockTable.group,
+                               surfaces, targets.surface);
+      marchGroup = targets.surface.group;
     }
     const colorAttachments = [{
       view: targets.sample.createView(), loadOp: "clear", storeOp: "store",
@@ -966,6 +952,7 @@ export class Renderer {
     this.accumUniformBuf?.destroy();
     this._iceDummy?.destroy();
     this._veilDummy?.destroy();
+    this.blockTable?.destroy();
     // The sun-tau cache is volume/8 bytes — hundreds of MB on a large field
     // — and none of these were released here before: every change of field
     // leaked the lot. Fenced, because a frame or a bake submitted just

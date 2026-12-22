@@ -21,7 +21,8 @@ export const steam = {
   /** The city's live steam pipeline for a lighting method. */
   _steamPipeline(lighting) {
     return this._pipeline("fs_steam_live", ACCUM_FORMAT,
-                          this._shaderSpec({ lighting }));
+                          this._shaderSpec({ lighting }),
+                          { layout: this.steamPipelineLayout });
   },
 
   /** Give a target set the live image the steam is composited into (the
@@ -49,7 +50,7 @@ export const steam = {
   _encodeSteam(encoder, targets, accTex, pipeline) {
     const group = this.device.createBindGroup({
       label: "soar-live-steam", layout: this.surfaceLayout, entries: [
-        { binding: 0, resource: targets.surface.view },
+        { binding: 0, resource: targets.surface.views.surface },
         { binding: 1, resource: accTex.createView() },
         { binding: 2, resource: this._veilDummy.createView() },
       ],
@@ -63,6 +64,7 @@ export const steam = {
     p.setPipeline(pipeline);
     p.setBindGroup(0, this.rayBindGroup);
     p.setBindGroup(1, group);
+    p.setBindGroup(2, this.blockTable.group);
     p.draw(3);
     p.end();
     return targets.live;
@@ -105,7 +107,7 @@ export const steam = {
     });
     const group = this.device.createBindGroup({
       label: "soar-live-steam-history", layout: this.surfaceLayout, entries: [
-        { binding: 0, resource: targets.surface.view },
+        { binding: 0, resource: targets.surface.views.surface },
         { binding: 1, resource: history.color[history.index].createView() },
         { binding: 2, resource: this._veilDummy.createView() },
       ],
@@ -119,6 +121,7 @@ export const steam = {
     p.setPipeline(pipeline);
     p.setBindGroup(0, this._steamRayGroup);
     p.setBindGroup(1, group);
+    p.setBindGroup(2, this.blockTable.group);
     p.draw(3);
     p.end();
     return history.live;

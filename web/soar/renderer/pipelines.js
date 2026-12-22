@@ -6,7 +6,7 @@
 import * as K from "../constants.js";
 import { specializeShader, shaderVariantKey } from "../shader.js";
 import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT, stageFormats } from "./formats.js";
+import { SAMPLE_FORMAT } from "./formats.js";
 
 /** Whether a _pipeline answer is still a compile in flight. */
 export function isPending(pipelineOrPromise) {
@@ -64,45 +64,25 @@ export const pipelines = {
       spec);
   },
 
-  /** Whether this scene's opaque surface is traced by the pre-pass. */
-  _hasSurfacePass() {
-    return Boolean(this.scene.city);
-  },
-
   /**
-   * The surface stages this scene runs, in order (SURFACE_STAGES), as
-   * shader entry points; none over the sea.
+   * The traced surface's pipelines, in the order its passes draw them
+   * (PassGraph.draws), each the pipeline itself or a promise of it while it
+   * compiles; none over the sea. Every caller, the frame and the meter, goes
+   * through here. No lighting method reaches these passes, so one
+   * specialization serves every tier: switching tiers compiles none of them.
    */
-  _stageEntries() {
-    if (!this._hasSurfacePass()) return [];
-    return K.SURFACE_STAGES.city;
+  _surfacePipelines({ toneMap = true } = {}) {
+    if (!this.surfaceGraph) return [];
+    const spec = this._surfaceSpec(toneMap);
+    return this.surfaceGraph.draws.map(
+      ({ entry, formats, layout, depthStencil }) =>
+        this._pipeline(entry, formats, spec, { layout, depthStencil }));
   },
 
-  /**
-   * Each stage's pipeline for `lighting`, in order, on the same
-   * specialization as the march (same module, so no extra compile) — the
-   * pipeline itself, or a promise of it while it compiles.
-   */
-  _stagePipelines(lighting) {
-    const spec = this._shaderSpec({ lighting });
-    return this._stageEntries().map((entry) => this._stagePipeline(entry, spec));
-  },
-
-  /** One surface stage's pipeline for `spec`. Every caller — the frame and
-   *  the meter — goes through here. */
-  _stagePipeline(entry, spec) {
-    return this._pipeline(entry, stageFormats(entry), spec);
-  },
-
-  /** Whether the stages include a refinement (fs_surface_refine): the
-   *  city's facade shell. */
-  _hasRefineStage() {
-    return this._stageEntries().includes("fs_surface_refine");
-  },
-
-  /** Whether the stages include the city's street (fs_surface_street). */
-  _hasStreetStage() {
-    return this._stageEntries().includes("fs_surface_street");
+  _surfaceSpec(toneMap = true) {
+    return this._shaderSpec({
+      toneMap, motionGuide: false,
+      lighting: { lightCache: false, aheadMarch: true, fineGradient: true } });
   },
 
   /**
@@ -132,9 +112,10 @@ export const pipelines = {
    * session compiles. Prefetch is kept to the tiers a session can actually
    * reach next for that reason, not only for time.
    */
-  _pipeline(entryPoint, targetFormat, spec) {
-    // One format, or an array of them for an entry point with several
-    // outputs (the surface stages that write the veil).
+  _pipeline(entryPoint, targetFormat, spec,
+            { layout = this.rayPipelineLayout, depthStencil } = {}) {
+    // One format, or an array of them (which may be empty) for an entry
+    // point with another number of outputs.
     const formats = [].concat(targetFormat);
     const key = `${entryPoint}|${formats.join("+")}|${shaderVariantKey(spec)}`;
     const ready = this._pipelines.get(key);
@@ -146,10 +127,11 @@ export const pipelines = {
       const module = this._module(spec);
       pending = this.device.createRenderPipelineAsync({
         label: `raymarch(${key})`,
-        layout: this.rayPipelineLayout,
+        layout,
         vertex: { module, entryPoint: "vs_main" },
         fragment: { module, entryPoint,
                     targets: formats.map((format) => ({ format })) },
+        depthStencil,
         primitive: { topology: "triangle-list" },
       }).then((pipeline) => {
         this._pipelines.set(key, pipeline);
@@ -198,7 +180,7 @@ export const pipelines = {
           // logged) by _rayPipeline itself, so the prefetch just lets go.
           const p = this._rayPipeline(SAMPLE_FORMAT, lighting);
           if (isPending(p)) p.catch(() => {});
-          for (const sp of this._stagePipelines(lighting)) {
+          for (const sp of this._surfacePipelines()) {
             if (isPending(sp)) sp.catch(() => {});
           }
           const lp = this._lensPipeline(lighting);

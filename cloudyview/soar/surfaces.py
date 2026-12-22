@@ -1,4 +1,4 @@
-"""What the world stands on: the surfaces, their tiles, and their stages.
+"""What the world stands on: the surfaces and their tiles.
 
 A surface is "ocean" (the day scene) or "city" (the night city). Each has its
 own shader module (shader.py) and its own tile: a periodic rgba16float mip
@@ -43,19 +43,6 @@ SURFACE_FRAME_TILES = {"ocean": 16, "city": 1}
 
 # Channels per texel of each tile format.
 SURFACE_FORMAT_CHANNELS = {"rgba16float": 4}
-
-# The surface stages each traced surface runs before the march, in order:
-# fragment entry points in shader/passes.wgsl. Each stage after the first
-# reads the one before at group 1 binding 1, and the last writes the surface
-# the march reads. The city: its boxes (fs_surface), the facade shell over
-# them (fs_surface_refine), then the street (fs_surface_street: furniture,
-# wet reflection, steam). The ocean has none; the march shades it directly.
-SURFACE_STAGES = {
-    "city": ("fs_surface", "fs_surface_refine", "fs_surface_street"),
-}
-# The stages that also write the veil, a second attachment: the first, and
-# the city's street.
-VEIL_STAGES = ("fs_surface", "fs_surface_street")
 
 
 def check_surface(surface: str) -> str:
@@ -193,23 +180,3 @@ def encode_surface_level(level: np.ndarray) -> bytes:
         b = b.reshape(-1, 2)
         planes += [b[:, 0].tobytes(), b[:, 1].tobytes()]
     return b"".join(planes)
-
-
-def surface_stage_entries(surface: str) -> tuple:
-    """The surface stages a view of `surface` runs, in order; none over the
-    sea."""
-    return SURFACE_STAGES.get(check_surface(surface), ())
-
-
-def surface_stage_plan(n: int) -> list:
-    """Where each of `n` chained stages writes and what it reads, as
-    (writes, reads): "final" is the surface the march reads, "a" and "b" the
-    two intermediate textures the chain alternates between, and None means
-    the first stage reads nothing. web/soar/renderer/targets.js
-    surfaceStagePlan is the browser's copy."""
-    plan = []
-    for i in range(n):
-        writes = "final" if i == n - 1 else "ab"[i % 2]
-        reads = None if i == 0 else "ab"[(i - 1) % 2]
-        plan.append((writes, reads))
-    return plan

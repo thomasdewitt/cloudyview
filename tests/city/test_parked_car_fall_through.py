@@ -1,7 +1,7 @@
 """
 A parked car is not hidden by the bounding box of the one in front of it.
 
-The street stage sphere-traces a cell's parked cars one bounding box at a
+The furniture draw sphere-traces a cell's parked cars one bounding box at a
 time (streetlife cc_streetlife_near_trace): the nearest box the ray enters,
 then, if the ray misses that car's hull inside its box, the next box along
 the ray, up to cc_streetlife_NEAR_TRIES boxes. Until 2026-11-09 it tried
@@ -12,9 +12,8 @@ vanished behind an invisible box face, its roof left floating ("it
 looked as though there was an invisible object in front of the car"; flight
 of dev 1853300).
 
-This renders the street stage's near trace (patched into the plain pass, as
-test_city_props_mirror probes city_trace) over street views low along the
-parking lanes, with the tree's try count and with an exhaustive one, and
+This probes the furniture's trace (city_walk_furniture) over street views low
+along the parking lanes, with the tree's try count and with an exhaustive one, and
 requires the same hit on every pixel: NEAR_TRIES is enough on these views.
 The negative control is the old single try, which must disagree with the
 exhaustive trace on many pixels, or these views would not be holding
@@ -27,24 +26,18 @@ import re
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import REPO, build_soar_level, soar_gpu_adapter
+from tests.city.probe import SHADER, CityProbe, require_city
 
-SHADER = ShaderModule("city")
-
-ANCHOR = ("    let chit = city_trace(city_o, dir, 0.0, CITY_TRACE_RANGE, "
-          "CITY_TRACE_ALL);\n")
-# The street stage's near trace, bounded by the plain pass's surface as the
-# street stage bounds it: (kind, t), t -1 on a miss.
-PROBE = (
-    "    let nh = city_trace(city_o, dir, 0.0,\n"
-    "                        select(CITY_TRACE_RANGE, chit.t, chit.hit),\n"
-    "                        CITY_TRACE_NEAR);\n"
-    "    return vec4<f32>(f32(nh.kind), select(-1.0, nh.t, nh.hit), 0.0, 0.0);\n"
-)
+# The furniture's trace, bounded by what stands in front of it as
+# fs_city_furniture bounds it: (kind, t), t -1 on a miss.
+PROBE = """
+    let nh = city_walk_furniture(
+        city_o, dir, select(CITY_TRACE_RANGE, chit.t, chit.hit));
+    return vec4<f32>(f32(nh.kind), select(-1.0, nh.t, nh.hit), 0.0, 0.0);
+"""
 TRIES = "const cc_streetlife_NEAR_TRIES: i32 = {};"
 
 # Tile frame, as test_city_props_mirror's VIEWS: x, y in metres from the tile
@@ -71,34 +64,13 @@ def _tries():
 
 def _near_hits(tries):
     """{view: (kind, t)} of the near trace with `tries` boxes per cell."""
-    import wgpu
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import (APP_LIGHT_MARCH_LOD_DEGREES,
-                                          SceneState, ViewState)
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
+    from cloudyview.soar.uniforms import APP_LIGHT_MARCH_LOD_DEGREES, ViewState
 
     source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, "surface_pass_city's trace moved"
     const = TRIES.format(_tries())
     assert source.count(const) == 1
-    source = source.replace(const, TRIES.format(tries))
-    source = source.replace(ANCHOR, ANCHOR + PROBE)
-    level = build_soar_level()
-    r = SoarRenderer(periodic=True, surface="city", shader_source=source)
-    r.upload_volume(level.sigma)
-    meta = r.surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    off = state.city_tile_offset_m
-    w, h = SIZE
+    city = CityProbe(source.replace(const, TRIES.format(tries)))
+    off = city.state.city_tile_offset_m
     out = {}
     for name, (x, y, z, az, el, fov) in VIEWS.items():
         view = ViewState(
@@ -108,22 +80,7 @@ def _near_hits(tries):
             jitter=False, subpixel=False,
             sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
             light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES)
-        r.render(state, view, frames=1)
-        tex = r._targets["plain"]
-        row = -(-w * 16 // 256) * 256
-        buf = r.device.create_buffer(
-            size=row * h,
-            usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-        enc = r.device.create_command_encoder()
-        enc.copy_texture_to_buffer(
-            {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-            {"buffer": buf, "offset": 0, "bytes_per_row": row,
-             "rows_per_image": h}, (w, h, 1))
-        r.device.queue.submit([enc.finish()])
-        buf.map_sync(wgpu.MapMode.READ)
-        a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-        buf.unmap()
-        a = a.reshape(h, row // 4)[:, :w * 4].reshape(h * w, 4)
+        a = city.run(view, PROBE).reshape(-1, 4)
         out[name] = (np.rint(a[:, 0]).astype(int), a[:, 1].copy())
     return out
 
@@ -134,8 +91,7 @@ def _is_car(kind, t):
 
 @pytest.fixture(scope="module")
 def near_hits():
-    if soar_gpu_adapter() is None:
-        pytest.skip("no real GPU adapter")
+    require_city()
     return {n: _near_hits(n) for n in (_tries(), 64, 1)}
 
 
