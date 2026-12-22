@@ -5,6 +5,7 @@
 
 import * as K from "../constants.js";
 import { worldToRelative } from "../camera.js";
+import { dryOfHaze } from "../hazescale.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
 export const commands = {
@@ -92,7 +93,7 @@ export const commands = {
         // stepping.
         step_factor: parked.stepFactor,
         light_step_factor: parked.lightStepFactor,
-        light_cache: preset.lightCache,
+        light_cache: true,
         periodic: this.renderer.periodic,
         // Lens water (lens.wgsl): on for a track flown with the switch on,
         // false for a still, which is always dry. A track without the key
@@ -108,6 +109,9 @@ export const commands = {
         // values, so `look` is right in both cases where the live fields
         // are right in neither. Everything here comes from `look`.
         haze: look.haze,
+        // That haze in the unit every renderer takes: the extinction of dry
+        // haze at the ground (m^-1).
+        haze_dry: dryOfHaze(look.haze),
         haze_height_dependent: look.hazeHeightDependent,
         // The scene clock the still was taken at (glimpse --time): for a
         // surface with a clock (the city's steam), and 0 over one without
@@ -424,13 +428,16 @@ export const commands = {
       "--gamma", n(this.toneMapGamma),
       "--white-point", n(this.toneMapWhitePoint),
       "--contrast", n(this.contrast),
-      "--haze", n(haze),
-      ...(hazeHeightDependent
-          ? ["--haze-height-dependent"] : ["--no-haze-height-dependent"]),
-      // Always written, like the image controls above: the quality tier moves
-      // this slider on its own, so a command without it reproduces the view
-      // only by luck of which tier was in force.
-      "--lod", n(lodStrength),
+      "--haze", n(dryOfHaze(haze)),
+      // Two settings of the march of the night city and of nested fields
+      // (cloudyview/glimpse.py by_day), which by day glimpse refuses. Always
+      // written there, like the image controls above: the quality tier moves
+      // the LOD on its own, so a command without it reproduces the view only
+      // by luck of which tier was in force.
+      ...(this.scene.city || this.scene.nested
+          ? [hazeHeightDependent
+              ? "--haze-height-dependent" : "--no-haze-height-dependent",
+             "--lod", n(lodStrength)] : []),
       // A PRESET name, never "custom" — the CLI has no custom row; a Custom
       // capture reproduces as its preset tier with the look flags above
       // carrying the hand-set values. The preset supplies parked sampling,

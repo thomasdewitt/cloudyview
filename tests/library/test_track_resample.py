@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 
 from cloudyview import track as tr
+from cloudyview.atmosphere import DEFAULT_RELATIVE_HUMIDITY, e_folding_m
 from cloudyview.soar.surfaces import surface_period_m
 
 from tests.conftest import REPO
@@ -309,13 +310,27 @@ def test_settings_come_from_the_header(tmp_path):
     assert s.quality == "max"                 # Custom names its preset here
     assert s.periodic is True
     assert (s.sun_azimuth, s.sun_elevation) == (181.0, 20.0)
-    assert s.exposure == 3.88 and s.haze == -0.038 and s.lod_strength == 0.01
+    assert s.exposure == 3.88 and s.lod_strength == 0.01
     assert s.haze_height_dependent is False
+    # A header older than the one haze number has the setting of glimpse's own
+    # march, 70 km to 1/e, and gets the dry haze of the same air.
+    assert 1e-3 * e_folding_m(s.haze, DEFAULT_RELATIVE_HUMIDITY) \
+        == pytest.approx(70.0, abs=0.1)
     assert s.liquid_var == "QC" and s.ice_var is None
     assert s.surface == "city"
     assert s.city_tile_offset_m == (75330.0, -17010.0)
     assert s.surface_tile_extent_m == 92160.0
     assert s.surface_offset_m == (79780.0, 47970.0)
+
+
+def test_a_header_with_the_dry_haze_is_read_as_it_is(tmp_path):
+    header = _header(tmp_path, surface="ocean")
+    header["render"]["haze_dry"] = 3e-5
+    for key in ("haze", "haze_height_dependent", "lod_strength"):
+        del header["render"][key]
+    s = tr.settings_from_header(header)
+    assert s.haze == 3e-5
+    assert s.haze_height_dependent is None and s.lod_strength is None
 
 
 def test_overrides_and_day_scene(tmp_path):
@@ -343,9 +358,15 @@ def test_missing_field_and_missing_keys_are_named(tmp_path):
     with pytest.raises(FileNotFoundError, match="--field"):
         tr.settings_from_header(h)
     h = _header(tmp_path)
-    del h["render"]["lod_strength"]
-    with pytest.raises(ValueError, match="'lod_strength'"):
+    del h["render"]["exposure"]
+    with pytest.raises(ValueError, match="'exposure'"):
         tr.settings_from_header(h)
+    # What only the night city's march reads is asked for where it is used.
+    h = _header(tmp_path)
+    del h["render"]["lod_strength"]
+    from cloudyview.trackframes import OwnFrames
+    with pytest.raises(ValueError, match="'lod_strength'"):
+        OwnFrames(tr.settings_from_header(h), [], lens=False)
     h = _header(tmp_path)
     with pytest.raises(ValueError, match="unknown quality"):
         tr.settings_from_header(h, quality="ultra")

@@ -13,6 +13,9 @@ const WORKGROUP = 64;
 // 65535 a dimension may have.
 const ROW = 1 << 21;
 const REACH_CAP = 32;           // bricks.wgsl's BR_REACH_CAP
+// The hop codes past 0, and the side in bricks of the cube each stands for
+// (bricks.wgsl, the head's; br_hop_side).
+export const HOP_SIDES = Object.freeze([1, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
 // The most reads of the field, or of the grid, in one submit: bricks.py's
 // SUBMIT_READS says why (a driver resets the device under a job of 2 s).
 export const SUBMIT_READS = 1 << 29;
@@ -67,13 +70,18 @@ export class BrickBuilder {
       br_brick_max: layout([0, uni], [1, rw], [3, rw]),
       br_reach: layout([0, uni], [2, rw], [3, rw]),
       br_reach_finish: layout([0, uni], [1, rw], [2, rw]),
+      br_hop_first: layout([0, uni], [1, rw], [3, rw]),
+      br_hop_grow: layout([0, uni], [2, rw], [3, rw]),
+      br_hop_out: layout([0, uni], [2, rw], [4, { storageTexture: {
+        access: "write-only", format: "r32uint", viewDimension: "3d" } }]),
     };
     b.pipelines = {};
     await Promise.all(Object.entries(b.layouts).map(async ([name, lay]) => {
       b.pipelines[name] = await device.createComputePipelineAsync({
         label: name,
         layout: device.createPipelineLayout({
-          bindGroupLayouts: [b.fieldLayout, empty, lay] }),
+          bindGroupLayouts: [name.startsWith("br_hop_") ? empty : b.fieldLayout,
+                             empty, lay] }),
         compute: { module, entryPoint: name },
       });
     }));
@@ -125,15 +133,45 @@ export class BrickBuilder {
       layout: this.fieldLayout,
       entries: [{ binding: 1, resource: store.view },
                 { binding: 11, resource: store.indexView }] });
-    const group = (name, resources) => d.createBindGroup({
+    const group = (name, resources) => this._group(name, resources);
+    const perBrick = this._passes(params, block, count, submitReads, fieldGroup);
+    // What a thread reads: a brick's voxels and one beyond each face; the
+    // bricks along an axis out to the cap and one more, both ways; its own
+    // distance.
+    perBrick("br_brick_max",
+             group("br_brick_max", { 0: params, 1: majorantBuf, 3: dist[0] }),
+             (c + 2) ** 3);
+    let [src, dst] = dist;
+    for (let axis = 0; axis < 3; axis++) {
+      perBrick("br_reach", group("br_reach", { 0: params, 2: src, 3: dst }),
+               2 * (REACH_CAP + 1) + 1, { axis });
+      [src, dst] = [dst, src];
+    }
+    perBrick("br_reach_finish",
+             group("br_reach_finish", { 0: params, 1: majorantBuf, 2: src }), 1);
+    retireAfterSubmittedWork(d, ...dist, params);
+    return majorantBuf;
+  }
+
+  /** The bind group of pass `name`: buffers whole, and texture views. */
+  _group(name, resources) {
+    return this.device.createBindGroup({
       layout: this.layouts[name],
-      entries: Object.entries(resources).map(([binding, buffer]) =>
-        ({ binding: Number(binding), resource: { buffer } })),
+      entries: Object.entries(resources).map(([binding, r]) =>
+        ({ binding: Number(binding),
+           resource: r instanceof GPUBuffer ? { buffer: r } : r })),
     });
-    const perBrick = (name, grp, reads, axis = 0) => {
+  }
+
+  /** perBrick(name, group, reads, words): a pass over the `count` bricks,
+   *  `reads` values each, in submits of at most `submitReads`, with `words`
+   *  of BrParams set. */
+  _passes(params, block, count, submitReads, fieldGroup = this.emptyGroup) {
+    const d = this.device;
+    return (name, grp, reads, { axis = 0, code = 0 } = {}) => {
       const per = submitBricks(reads, submitReads);
       for (let first = 0; first < count; first += per) {
-        this.paramsLayout.write(block, { axis, first });
+        this.paramsLayout.write(block, { axis, first, code });
         d.queue.writeBuffer(params, 0, block);
         const enc = d.createCommandEncoder({ label: "bricks" });
         const cp = enc.beginComputePass();
@@ -147,21 +185,37 @@ export class BrickBuilder {
         d.queue.submit([enc.finish()]);
       }
     };
-    // What a thread reads: a brick's voxels and one beyond each face; the
-    // bricks along an axis out to the cap and one more, both ways; its own
-    // distance.
-    perBrick("br_brick_max",
-             group("br_brick_max", { 0: params, 1: majorantBuf, 3: dist[0] }),
-             (c + 2) ** 3);
-    let [src, dst] = dist;
-    for (let axis = 0; axis < 3; axis++) {
-      perBrick("br_reach", group("br_reach", { 0: params, 2: src, 3: dst }),
-               2 * (REACH_CAP + 1) + 1, axis);
+  }
+
+  /** The texture of how far a ray may hop from each brick by the octant it
+   *  goes in (bricks.wgsl's head), from the majorants of `build` over `dims`
+   *  bricks: r32uint, (z, y, x). Submitted, not waited for. */
+  hops(majorantBuf, dims, { submitReads = SUBMIT_READS } = {}) {
+    const d = this.device;
+    const count = dims[0] * dims[1] * dims[2];
+    const held = [0, 1].map(() => d.createBuffer({
+      label: "brick-hops", size: count * 4, usage: GPUBufferUsage.STORAGE }));
+    const tex = d.createTexture({
+      label: "brick-hops", size: [dims[2], dims[1], dims[0]], dimension: "3d",
+      format: "r32uint",
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING |
+             GPUTextureUsage.COPY_SRC });
+    const params = d.createBuffer({
+      size: this.paramsLayout.nbytes,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const block = this.paramsLayout.pack({ brick_dims: dims, bricks: count });
+    const perBrick = this._passes(params, block, count, submitReads);
+    let [src, dst] = held;
+    perBrick("br_hop_first", this._group("br_hop_first", {
+      0: params, 1: majorantBuf, 3: src }), 1);
+    for (let code = 2; code <= HOP_SIDES.length; code++) {
+      perBrick("br_hop_grow", this._group("br_hop_grow", {
+        0: params, 2: src, 3: dst }), 27, { code });
       [src, dst] = [dst, src];
     }
-    perBrick("br_reach_finish",
-             group("br_reach_finish", { 0: params, 1: majorantBuf, 2: src }), 1);
-    retireAfterSubmittedWork(d, ...dist, params);
-    return majorantBuf;
+    perBrick("br_hop_out", this._group("br_hop_out", {
+      0: params, 2: src, 4: tex.createView() }), 1);
+    retireAfterSubmittedWork(d, ...held, params);
+    return tex;
   }
 }

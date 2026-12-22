@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""glimpse: a still image of a cloud field, ray-marched on the GPU.
+"""glimpse: a still image of a cloud field, ray-marched on the GPU in a
+second or two, with nothing to bake first.
 
 Library:
     import cloudyview as cv
@@ -8,17 +9,26 @@ Library:
 Command line:
     glimpse cloud.nc [--quality high] [--size W H] ...
 
-glimpse prepares a field and a camera for soar's shader and runs it through
-wgpu (soar/renderer.py). The browser app runs the same shader files, so a
-glimpse image is the picture soar shows. Rendering needs a GPU; there is no
-CPU path. glimpse was called witness until the light-baked renderer
-(witness.py) took that name.
+By day, over the sea, glimpse is witness with a quicker light: the light in
+the cloud and the air is made without photons, by diffusion and a gather
+(soar/quicklight.py), and witness's own march draws the picture from it
+(soar/lightmarch.py). So glimpse's sky, haze and sea are witness's, and its
+clouds are witness's to within the quick light's error.
+
+Two scenes that light is not made for keep a march of their own
+(soar/renderer.py), whose lighting is tuned by eye: the night city, and a
+field with a finer one nested in it. by_day() is the rule.
+
+The browser app runs the same shader files, so a glimpse image is the
+picture soar shows. Rendering needs a GPU; there is no CPU path. glimpse was
+called witness until the light-baked renderer (witness.py) took that name.
 
 The layers, from the top:
     cli()            parses the command line
     main()           loads the field, calls glimpse(), saves the PNG
     glimpse()        a CloudField and a Camera -> an image
-    render_nested()  extinction levels and a camera in metres -> an image
+    render_day()     by day: a field on the GPU and a view -> radiance
+    render_nested()  the rest: extinction levels and a camera -> an image
 
 Coordinates are meteorological: +x east, +y north, +z up.
 """
@@ -39,6 +49,7 @@ import numpy as np
 
 from . import levels as heights
 from . import optical_depth
+from .atmosphere import DEFAULT_HAZE
 from .camera import Camera
 from .cli import (
     LOAD_KEYWORDS,
@@ -48,8 +59,9 @@ from .cli import (
     dataset_selection_kwargs,
 )
 from .field import CloudField, load as _load_field
-from .soar.look import (AERIAL_SCALE_HEIGHT_M, DEFAULT_HAZE, HAZE_MAX,
-                        HAZE_MIN)
+from .radiance import SUN_IRRADIANCE
+from .soar.look import AERIAL_SCALE_HEIGHT_M, haze_of_dry
+from .soar.look import DEFAULT_HAZE as DEFAULT_HAZE_SETTING
 from .soar.renderer import STILL_ACCUMULATE_FRAMES, SoarRenderer, step_voxel
 from .soar.surfaces import (
     SURFACE_DIRS,
@@ -61,6 +73,7 @@ from .soar.surfaces import (
 )
 from .soar.tiers import (
     QUALITY_PRESETS,
+    grid_divisor,
 )
 from .soar.uniforms import (
     APP_LIGHT_MARCH_LOD_DEGREES,
@@ -80,7 +93,8 @@ from .soar.uniforms import (
     camera_world_origin,
 )
 
-__all__ = ["glimpse", "render_nested", "tone_map", "NestedLevel",
+__all__ = ["glimpse", "by_day", "render_day", "render_nested", "tone_map",
+           "NestedLevel",
            "crop_empty_z", "main", "cli"]
 
 # The image size when none is given, in pixels (width, height).
@@ -252,6 +266,50 @@ def _renderer_for(levels: Sequence[NestedLevel], *, periodic: bool,
     return renderer
 
 
+def by_day(surface: str, nested: bool) -> bool:
+    """Whether a scene is drawn by witness's march in the quick light, or by
+    glimpse's own march: the night city's lamps and moon, and a field nested
+    in another, are only in the second."""
+    return check_surface(surface) == "ocean" and not nested
+
+
+# The tier a picture by day is made at when none is asked for.
+DEFAULT_DAY_QUALITY = "high"
+
+
+def render_day(held, view: ViewState, *, haze: float = DEFAULT_HAZE,
+               quality: str = DEFAULT_DAY_QUALITY, rays: Optional[int] = None,
+               surface_origin: Optional[Sequence[float]] = None,
+               seed: int = 0) -> np.ndarray:
+    """What `view` sees of a field on the GPU (held.Held) by day over the
+    sea: (height, width, 3) linear radiance, 1 being a white surface's that
+    faces the sun above the air (image.relative_radiance).
+
+    The light is made when the view's sun or `haze` (the dry haze's
+    extinction at the ground, m^-1) is not the last picture's, which takes
+    under a second on a good card, and is kept for the next. `quality` names
+    the tier whose march draws the picture (soar/tiers.py), `rays` the rays a
+    pixel in place of the tier's, taken to the nearest square number, and
+    `surface_origin` is SceneState.surface_offset_m. Another `seed` is
+    another sample of the rays.
+    """
+    march = dict(QUALITY_PRESETS[quality]["march"])
+    if rays is None:
+        rays = march["rays"]
+    if rays < 1:
+        raise ValueError(f"a pixel needs at least one ray; got {rays}")
+    lit = held.quick_march(
+        sun_azimuth=view.sun_azimuth, sun_elevation=view.sun_elevation,
+        haze=haze, tau_divisor=grid_divisor(march["grid"],
+                                            int(np.prod(held.shape))))
+    result = lit.render(
+        view, sub=max(1, round(rays ** 0.5)), wind_speed=lit.light.wind_speed,
+        step_voxels=march["step_voxels"], near_voxels=march["near_voxels"],
+        on_step_voxels=march["on_step_voxels"], close_at=march["close_at"],
+        surface_offset=surface_origin, seed=seed)
+    return result.radiance * (np.pi / np.asarray(SUN_IRRADIANCE, np.float32))
+
+
 def render_nested(
     levels: Sequence[NestedLevel],
     camera_position,
@@ -266,7 +324,7 @@ def render_nested(
     tone_map_gamma: float = DEFAULT_TONE_MAP_GAMMA,
     tone_map_white_point: float = DEFAULT_TONE_MAP_WHITE_POINT,
     contrast: float = DEFAULT_CONTRAST,
-    haze: float = DEFAULT_HAZE,
+    haze: float = DEFAULT_HAZE_SETTING,
     haze_height_dependent: bool = DEFAULT_HAZE_HEIGHT_DEPENDENT,
     periodic: bool = False,
     accumulate: int = STILL_ACCUMULATE_FRAMES,
@@ -282,11 +340,14 @@ def render_nested(
     verbose: bool = True,
 ) -> np.ndarray:
     """Render one or two extinction levels, finest first, from a camera
-    position in absolute metres.
+    position in absolute metres, by glimpse's own march (by_day() says what
+    that is for; it draws any scene).
 
     This is the entry below glimpse(): the caller has already turned its
     fields into NestedLevels and placed the camera. The keywords are
-    glimpse()'s, where they are described; `image_size` and `fov_degrees`
+    glimpse()'s, where they are described, but `haze`, which is this march's
+    own setting (soar/look.py; haze_of_dry() finds it for glimpse()'s);
+    `image_size` and `fov_degrees`
     are its `size` and its camera's `fov`, and `step_voxel_factor` is the
     march step in units of the smallest voxel when no `quality` sets it.
 
@@ -543,10 +604,10 @@ def glimpse(
     tone_map_white_point: float = DEFAULT_TONE_MAP_WHITE_POINT,
     contrast: float = DEFAULT_CONTRAST,
     haze: float = DEFAULT_HAZE,
-    haze_height_dependent: bool = DEFAULT_HAZE_HEIGHT_DEPENDENT,
+    haze_height_dependent: Optional[bool] = None,
     periodic: bool = False,
-    accumulate: int = STILL_ACCUMULATE_FRAMES,
-    lod: float = DEFAULT_LOD_STRENGTH,
+    accumulate: Optional[int] = None,
+    lod: Optional[float] = None,
     quality: Optional[str] = None,
     surface_origin: Optional[Sequence[float]] = None,
     surface: str = "ocean",
@@ -555,7 +616,7 @@ def glimpse(
     return_linear: bool = False,
     verbose: bool = False,
 ) -> np.ndarray:
-    """Render a cloud field with soar's volumetric ray marcher.
+    """Render a cloud field as soar draws it without a bake.
 
     Parameters
     ----------
@@ -568,36 +629,43 @@ def glimpse(
     nest : CloudField, optional
         A finer field to render inside `field`. It is tapered to zero at its
         edges, so it blends into the coarser field around it. The camera's
-        relative coordinates still refer to `field`'s box.
+        relative coordinates still refer to `field`'s box. Such a scene is
+        drawn by glimpse's own march (by_day()).
     size : (width, height)
         Image size in pixels.
     sun_azimuth, sun_elevation : float
         Sun direction in degrees: a meteorological bearing (0 north, 90
-        east) and the angle above the horizon.
+        east) and the angle above the horizon, over 0 by day.
     exposure : float
         Scales the radiance before the tone map.
     tone_map_gamma, tone_map_white_point, contrast : float
         The tone map: the display gamma, the exposed radiance that maps to
         white, and a contrast about mid-grey applied after the gamma.
     haze : float
-        Aerosol amount, the same number as soar's slider. Sets the aerial
-        perspective, the sky's horizon whitening, the circumsolar lobe and
-        the haze over the sea together.
-    haze_height_dependent : bool
-        Let the haze thin with height instead of being uniform.
+        The haze of the air: the extinction of its dry haze at the ground
+        (m^-1), as witness and behold take it, in air at a relative humidity
+        of 0.8. 0 is clean air, which one sees about 340 km through; the
+        default 5e-5 leaves 37 km, 2e-4 leaves 10.
+    haze_height_dependent : bool, optional
+        In glimpse's own march, let the haze thin with height instead of
+        being uniform (the default). By day it always does, and this is
+        refused.
     periodic : bool
         Wrap the domain in x and y, as soar does for LES fields. Needs the
         sun above the horizon.
-    accumulate : int
-        Passes averaged into the image; more is less noise. A `quality`
-        tier sets it instead.
-    lod : float
-        Angular level of detail: multiplies the angles the far field's march
-        step grows at. Smaller is finer and slower, never coarser.
+    accumulate : int, optional
+        Rays averaged into each pixel; more is less noise. By day the
+        nearest square number of them. A `quality` tier sets it instead.
+    lod : float, optional
+        Angular level of detail of glimpse's own march: multiplies the
+        angles the far field's step grows at. Smaller is finer and slower,
+        never coarser. By day a still has one step at every distance, and
+        this is refused.
     quality : str, optional
         A soar quality tier (soar/tiers.py QUALITY_PRESETS): render as the
-        app's capture at that tier, with its step factors, lighting method
-        and number of passes.
+        app's capture at that tier, with its steps, lighting method and
+        number of passes. By day "high" when neither this nor `accumulate`
+        is given.
     surface_origin : (x, y), optional
         The surface offset of the flight being reproduced, in world metres
         (the shader derives the water pattern and the city's frame from
@@ -618,9 +686,10 @@ def glimpse(
         clock (the sea); soar's reproduction commands write the clock the
         still was taken at.
     return_linear : bool
-        Compile the tone map out and return unbounded linear HDR radiance
+        Leave the tone map out and return unbounded linear HDR radiance
         instead of an encoded image. This is what soar's auto-exposure
-        meters.
+        meters. By day 1 is the radiance of a white surface facing the sun
+        above the air (image.relative_radiance).
     verbose : bool
         Print diagnostics.
 
@@ -629,9 +698,34 @@ def glimpse(
     ndarray
         (height, width, 3) float64 in [0, 1], tone mapped; or unbounded
         linear radiance when ``return_linear`` is set.
+
+    By day the field stays on the GPU with its last light for the next
+    glimpse, witness or bake of it: see :func:`cloudyview.witness`, which
+    says what that means for a field changed in place, and
+    ``cloudyview.held.release``.
     """
     if camera is None:
         camera = Camera()
+    if by_day(surface, nest is not None):
+        refused = {"haze_height_dependent": haze_height_dependent, "lod": lod,
+                   "city_offset": city_offset}
+        given = [name for name, value in refused.items() if value is not None]
+        if scene_time != 0.0:
+            given.append("scene_time")
+        if given:
+            raise ValueError(
+                f"{', '.join(given)}: only the march of the night city and "
+                "of nested fields takes "
+                f"{'this' if len(given) == 1 else 'these'}; a field by day "
+                "over the sea is drawn by witness's march")
+        return _glimpse_by_day(
+            field, camera, size=size, sun_azimuth=sun_azimuth,
+            sun_elevation=sun_elevation, exposure=exposure,
+            tone_map_gamma=tone_map_gamma,
+            tone_map_white_point=tone_map_white_point, contrast=contrast,
+            haze=haze, periodic=periodic, accumulate=accumulate,
+            quality=quality, surface_origin=surface_origin,
+            return_linear=return_linear, verbose=verbose)
 
     # Both levels are built by the same rule. Finest first.
     outer = _field_level(field, "single" if nest is None else "outer",
@@ -662,11 +756,63 @@ def glimpse(
         sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
         exposure=exposure, tone_map_gamma=tone_map_gamma,
         tone_map_white_point=tone_map_white_point, contrast=contrast,
-        haze=haze, haze_height_dependent=haze_height_dependent, lod=lod,
-        periodic=periodic, accumulate=accumulate, quality=quality,
+        haze=haze_of_dry(haze),
+        haze_height_dependent=(DEFAULT_HAZE_HEIGHT_DEPENDENT
+                               if haze_height_dependent is None
+                               else haze_height_dependent),
+        lod=DEFAULT_LOD_STRENGTH if lod is None else lod,
+        periodic=periodic,
+        accumulate=(STILL_ACCUMULATE_FRAMES if accumulate is None
+                    else accumulate),
+        quality=quality,
         surface_origin=surface_origin, surface=surface,
         city_offset=city_offset, scene_time=scene_time,
         return_linear=return_linear, verbose=verbose)
+
+
+def _glimpse_by_day(field, camera, *, size, sun_azimuth, sun_elevation,
+                    exposure, tone_map_gamma, tone_map_white_point, contrast,
+                    haze, periodic, accumulate, quality, surface_origin,
+                    return_linear, verbose) -> np.ndarray:
+    """glimpse()'s work by day: the field on the GPU, its quick light, the
+    march, the tone map."""
+    # Here and not above: both read this module.
+    from . import image, scene
+    from .held import held_for
+
+    if not sun_elevation > 0:
+        raise ValueError(f"by day the sun is above the horizon; got "
+                         f"sun_elevation={sun_elevation}")
+    if quality is None:
+        quality = DEFAULT_DAY_QUALITY
+    elif quality not in QUALITY_PRESETS:
+        raise ValueError(f"unknown quality tier '{quality}'; expected one of "
+                         f"{sorted(QUALITY_PRESETS)}.")
+    else:
+        accumulate = None
+    t0 = time.perf_counter()
+    held = held_for(field, periodic, verbose)
+    view = scene.view_of(camera, held.bmin, held.bmax, size, sun_azimuth,
+                         sun_elevation)
+    if verbose:
+        side = np.subtract(held.bmax, held.bmin) / 1e3
+        print(f"  Grid: {held.shape}, domain {side[0]:.1f} x {side[1]:.1f} x "
+              f"{held.bmax[2] / 1e3:.1f} km")
+        print(f"  Camera at {np.round(view.camera_position, 1)} m, azimuth "
+              f"{camera.azimuth:.1f}, elevation {camera.elevation:.1f}, "
+              f"fov {camera.fov:.1f} (horizontal)")
+        print(f"  Sun: azimuth {sun_azimuth:.1f}, elevation "
+              f"{sun_elevation:.1f}; haze {haze:g} /m")
+    linear = render_day(held, view, haze=haze, quality=quality,
+                        rays=accumulate, surface_origin=surface_origin)
+    if verbose:
+        print(f"  Lit and drawn in {time.perf_counter() - t0:.2f}s "
+              f"({size[0]}x{size[1]}, {quality}"
+              f"{', periodic' if periodic else ''})")
+    if return_linear:
+        return linear.astype(np.float64)
+    return image.tone_map(linear, exposure, tone_map_gamma,
+                          tone_map_white_point, contrast)
 
 
 def main(filename: str, output: str = None, *, nest_group: str = None,
@@ -793,15 +939,22 @@ def cli():
               - Azimuth is a meteorological bearing: 0 north, 90 east, 180 south, 270 west.
               - Elevation is degrees above the horizon.
 
+            By day:
+              Over the sea, glimpse makes the light of the cloud and the air
+              without photons and draws it with witness's march, so its sky,
+              haze and sea are witness's. The night city (`--surface city`) and
+              a nested field (`--nest-group`) are drawn by a march of their own.
+
             Quality:
               `--quality` renders as the in-app capture at that soar tier
-              (minimal/low/medium/high/max): its step factors, lighting method
-              and sample count, all from the one preset the browser uses.
+              (minimal/low/medium/high/max): its steps, lighting method and
+              sample count.
               `--size WIDTH HEIGHT` sets the image size (default {DEFAULT_SIZE[0]}x{DEFAULT_SIZE[1]}).
 
             Image controls (the same knobs the browser app exposes):
-              `--gamma`, `--white-point`, `--contrast` and `--haze` set the tone
-              map and aerosol amount; omit one and the library default stands.
+              `--gamma`, `--white-point` and `--contrast` set the tone map, and
+              `--haze` the haze, in the unit witness and behold take it in;
+              omit one and the library default stands.
               `--periodic` wraps the domain in x and y for LES fields.
 
             Nesting:
@@ -823,7 +976,7 @@ def cli():
               glimpse cloud.nc --quality max --output renders
               glimpse cloud.nc --size 1200 800 --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
               glimpse cloud.nc --group /physics/clouds --liquid-water-var QCLOUD --ice-water-var QICE
-              glimpse cloud.nc --nest-group /nest --white-point 15 --gamma 1.66 --haze 1.0 --periodic
+              glimpse cloud.nc --nest-group /nest --white-point 15 --gamma 1.66 --haze 5e-5 --periodic
               glimpse custom.nc --liquid-water-group /state/liquid --ice-water-group /state/ice --coords-group /grid --x-dim ni --y-dim nj --z-dim nk --x-coord xh --y-coord yh --z-coord zh
             """
         ),
@@ -864,18 +1017,22 @@ def cli():
                         help="Display contrast about mid-grey, applied after the "
                              f"gamma encode (default: {DEFAULT_CONTRAST})")
     parser.add_argument("--haze", type=float,
-                        help="Aerosol amount, as soar's haze slider: "
-                             f"{HAZE_MIN:.2f} (clearest) to {HAZE_MAX} "
-                             f"(default: {DEFAULT_HAZE})")
+                        help="Extinction of the dry haze at the ground (1/m), "
+                             "as witness's and behold's: 0 is clean air, seen "
+                             "340 km through; 2e-4 leaves 10 km "
+                             f"(default: {DEFAULT_HAZE:g}, 37 km)")
     parser.add_argument("--haze-height-dependent",
                         action=argparse.BooleanOptionalAction, default=None,
-                        help="Let the haze thin with height on a "
+                        help="In the night city and over a nested field, let "
+                             "the haze thin with height on a "
                              f"{int(AERIAL_SCALE_HEIGHT_M)} m scale height. Off "
-                             "by default: uniform haze puts the sea-level "
-                             "extinction at every altitude, which is "
-                             "unphysical and bounds how far every ray marches")
+                             "there by default: uniform haze puts the "
+                             "sea-level extinction at every altitude, which is "
+                             "unphysical and bounds how far every ray marches. "
+                             "By day it always thins")
     parser.add_argument("--lod", type=float,
-                        help="Angular level of detail: multiplies the step "
+                        help="In the night city and over a nested field, the "
+                             "angular level of detail: multiplies the step "
                              "angles the far field is marched at "
                              f"({APP_VIEW_STEP_LOD_DEGREES} deg view, "
                              f"{APP_LIGHT_MARCH_LOD_DEGREES} deg sun). The step "

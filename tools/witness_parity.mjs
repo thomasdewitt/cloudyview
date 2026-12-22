@@ -290,6 +290,7 @@ async (input) => {
         field, here, sources, phase,
         { ...(c.marcher ?? {}), majorantBuf: baker.majorantBuf });
       r.tau = toB64(await march.readTau());
+      r.hops = toB64(await march.readHops());
       r.views = await draw(march, c.views);
       r.bands = await inBands(march, c.views);
       r.shortFill = await fillWithASlabLeftOut(march);

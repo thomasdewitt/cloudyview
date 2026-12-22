@@ -29,6 +29,13 @@
       "lightmarch/screen.wgsl"
     ],
     "lightbake": ["transport.wgsl", "lightbake.wgsl"],
+    "quicklight": [
+      "transport.wgsl",
+      "quicklight/params.wgsl",
+      "quicklight/column.wgsl",
+      "quicklight/diffusion.wgsl",
+      "quicklight/gather.wgsl"
+    ],
     "pathtrace": ["transport.wgsl", "pathtrace.wgsl"],
     "bricks": ["bricks.wgsl"]
   },

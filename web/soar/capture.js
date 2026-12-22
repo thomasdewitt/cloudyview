@@ -89,13 +89,12 @@ export function createOfflineTarget(device, size, label) {
 
 /**
  * Accumulation passes for a capture at `tier`: the tier's parked sample
- * count, in presented frames — Max reaches its 32 samples in 4 passes of 8.
+ * count.
  */
 export function captureFrames(tier) {
   const preset = K.QUALITY_PRESETS[tier];
   if (!preset) throw new Error(`unknown capture tier '${tier}'.`);
-  return Math.max(1, Math.round(
-    K.QUALITY_PRESETS[tier].parkedFrames / (preset.sppPerFrame ?? 1)));
+  return preset.parkedFrames;
 }
 
 /**
@@ -110,9 +109,8 @@ export function captureFrames(tier) {
  * the speed the work does. The await also frees the event loop, which is
  * what lets the browser paint the bar at all, and it works in a hidden tab
  * (a frame-callback wait would not). Within a pass `done` is a fraction: the
- * pass's samples, and of each the rows handed to the card (drawFrame's
- * onBand), which are at most two submits ahead of it. One sample of a large
- * still can take a small card many seconds.
+ * rows handed to the card (drawFrame's onBand), which are at most two submits
+ * ahead of it. One pass of a large still can take a small card many seconds.
  *
  * The sync costs one CPU/GPU bubble per pass, which is noise against a pass
  * that marches the whole volume at capture resolution. The video path,
@@ -120,7 +118,7 @@ export function captureFrames(tier) {
  * depth is bounded by _submit like every other offline render's.
  *
  * `signal` (an AbortSignal) aborted rejects with its reason before the next
- * sample or band (drawFrame).
+ * pass or band (drawFrame).
  */
 export async function renderAccumulated(renderer, targetView, size, view,
                                         frames,
@@ -129,12 +127,9 @@ export async function renderAccumulated(renderer, targetView, size, view,
   renderer.resetAccumulation();
   for (let i = 0; i < frames; i++) {
     signal?.throwIfAborted();
-    let sample = 0;
     const onBand = onProgress && (({ done, total }) => {
-      const drawn = (sample + done / total) / renderer.sppPerFrame;
-      if (done === total) sample += 1;
       // The whole pass is reported below, once the card has finished it.
-      if (drawn < 1) onProgress(i + drawn, frames);
+      if (done < total) onProgress(i + done / total, frames);
     });
     await renderer.drawFrame(
       targetView, STILL_FORMAT, size,

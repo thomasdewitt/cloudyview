@@ -18,12 +18,14 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Optional
 
 import numpy as np
 
 from .. import levels, scattering
 from . import seasky, shader
+from .bricks import BrickBuilder, brick_dims
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised,
                         sun_direction)
@@ -48,10 +50,12 @@ CUTOFF = 3e-3
 # A ray in cloud is closed when what it carries is under this share of what
 # its leg began with (lm.close_at; lightmarch/ray.wgsl, lm_ray).
 CLOSE_AT = 3e-3
-# Clear air is crossed in steps of at most this optical depth (its densest
-# channel) and this height (m).
+# The air's light is read once in every cell of the ray, of at most this
+# optical depth (its densest channel) and this height (m) for a ray with all
+# of its light (lightmarch/air.wgsl, lm_air_open): longer cells are noisier,
+# and the same in the mean.
 AIR_DTAU = 0.05
-AIR_DZ = 250.0
+AIR_DZ = 500.0
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
@@ -68,9 +72,8 @@ CAPPED_NBYTES = 32
 WRITTEN_WORD = 4
 EVEN_WRITTEN_WORD = 5
 # The loops the shader counts when they reach their caps (lm_capped).
-CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
-          "the air", "lm_ray's along the view ray", "lm_up_fill's through "
-          "the air above the grid")
+CAPPED = ("lm_tau_to's march toward the sun", "lm_ray's along the view ray",
+          "lm_up_fill's through the air above the grid")
 # The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 # lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
 UP_ROWS = 256
@@ -92,6 +95,36 @@ def _bin_directions(mu, phi) -> np.ndarray:
     return np.stack([r * np.cos(phi), r * np.sin(phi), mu], axis=-1)
 
 
+@lru_cache(maxsize=8)
+def _air_kernel(haze_g: Optional[float], points: int) -> np.ndarray:
+    """air_scattered's integral of p(w . w') over each bin of w' (columns)
+    for each of the table's directions w (rows): the molecules' p for
+    `haze_g` None, else the haze's."""
+    nm, nf = MU_BINS, PHI_BINS
+    out = _bin_directions(*air_nodes()).reshape(-1, 3)
+    at = (np.arange(points) + 0.5) / points
+    mu = (np.arange(nm)[:, None] + at[None, :]) * 2.0 / nm - 1.0
+    phi = (np.arange(nf)[:, None] + at[None, :]) * np.pi / nf
+    side = np.array([1.0, -1.0])
+    inward = _bin_directions(mu[:, :, None, None, None],
+                             (side[:, None, None]
+                              * phi[None, :, :])[None, None])
+    # (nm, points, 2, nf, points, 3) -> per bin (nm, nf), 2 points^2 each.
+    inward = inward.transpose(0, 3, 1, 2, 4, 5).reshape(nm * nf, -1, 3)
+    kernel = np.empty((len(out), nm * nf))
+    for i, w in enumerate(out):
+        c = inward @ w
+        if haze_g is None:
+            p = 3.0 / (16.0 * np.pi) * (1.0 + c * c)
+        else:
+            g = haze_g
+            p = (1.0 - g * g) / (4.0 * np.pi * np.maximum(
+                1.0 + g * g - 2.0 * g * c, 1e-12) ** 1.5)
+        kernel[i] = p.mean(axis=1) * (4.0 * np.pi / (nm * nf))
+    kernel.setflags(write=False)
+    return kernel
+
+
 def air_scattered(radiance: np.ndarray, haze_g: float,
                   points: int = BIN_POINTS) -> tuple:
     """J, the light the air scatters per unit of its extinction, from the
@@ -107,34 +140,12 @@ def air_scattered(radiance: np.ndarray, haze_g: float,
     if radiance.shape[1:] != (nm, nf, 3):
         raise ValueError(f"the profile's radiance is (levels, {nm}, {nf}, 3); "
                          f"got {radiance.shape}")
-    out = _bin_directions(*air_nodes())
-    at = (np.arange(points) + 0.5) / points
-    mu = (np.arange(nm)[:, None] + at[None, :]) * 2.0 / nm - 1.0
-    phi = (np.arange(nf)[:, None] + at[None, :]) * np.pi / nf
-    side = np.array([1.0, -1.0])
-    inward = _bin_directions(mu[:, :, None, None, None],
-                             (side[:, None, None]
-                              * phi[None, :, :])[None, None])
-    # (nm, points, 2, nf, points, 3) -> per bin (nm, nf), 2 points^2 each.
-    inward = inward.transpose(0, 3, 1, 2, 4, 5).reshape(nm * nf, -1, 3)
-    solid = 4.0 * np.pi / (nm * nf)
-    tables = []
-    for phase in ("molecules", "haze"):
-        kernel = np.empty((J_MU_NODES * J_PHI_NODES, nm * nf))
-        for i, w in enumerate(out.reshape(-1, 3)):
-            c = inward @ w
-            if phase == "molecules":
-                p = 3.0 / (16.0 * np.pi) * (1.0 + c * c)
-            else:
-                g = haze_g
-                p = (1.0 - g * g) / (4.0 * np.pi * np.maximum(
-                    1.0 + g * g - 2.0 * g * c, 1e-12) ** 1.5)
-            kernel[i] = p.mean(axis=1) * solid
-        levels = radiance.shape[0]
-        j = np.einsum("ob,lbc->loc", kernel,
-                      radiance.reshape(levels, nm * nf, 3).astype(np.float64))
-        tables.append(j.reshape(levels, J_MU_NODES, J_PHI_NODES, 3))
-    return tables[0], tables[1]
+    levels = radiance.shape[0]
+    light = radiance.reshape(levels, nm * nf, 3).astype(np.float64)
+    return tuple(
+        np.matmul(_air_kernel(g, points), light).reshape(
+            levels, J_MU_NODES, J_PHI_NODES, 3)
+        for g in (None, float(haze_g)))
 
 
 def air_nodes() -> tuple:
@@ -357,7 +368,10 @@ class LightMarcher:
                  liquid: "scattering.PhaseFunction",
                  ice: Optional["scattering.PhaseFunction"] = None,
                  sky: Optional[np.ndarray] = None,
-                 tau_divisor: int = TAU_DIVISOR):
+                 tau_divisor: int = TAU_DIVISOR, lit: bool = True):
+        """With `lit` False `light` is an outline (QuickLight.outline): the
+        depth toward its sun is made, and take() is to be given the light
+        itself before anything is rendered."""
         self.baker = baker
         self.field = f = baker.field
         self.light = light
@@ -386,6 +400,8 @@ class LightMarcher:
             shader.assemble_program("lightmarch"),
             periodic=f.periodic, nested=False, uneven_levels=f.uneven,
             field_bricks=f.store.bricks))
+        self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
+            baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout_entries = [
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -395,7 +411,7 @@ class LightMarcher:
             {"binding": 3, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 5, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
@@ -438,68 +454,13 @@ class LightMarcher:
                             | wgpu.BufferUsage.COPY_SRC
                             | wgpu.BufferUsage.COPY_DST))
 
-        # The flux, sun and sky together, over the sun's luminance.
-        self.flux_scale = float(np.asarray(light.sun_irradiance) @ LUM)
-        total = light.total() / self.flux_scale
-        texels = np.zeros(total.shape[:3] + (4,), np.float16)
-        texels[..., :3] = total
-        if not np.all(np.isfinite(texels)):
-            raise ValueError("the flux overflows half precision")
-        cx, cy, cz = total.shape[:3]
-        self.flux_tex = f.texture((cz, cy, cx), "3d", "rgba16float",
-                                  np.ascontiguousarray(texels), cz * 8)
         wrap = "repeat" if f.periodic else "clamp-to-edge"
         self.flux_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v=wrap,
             address_mode_w=wrap, mag_filter="linear", min_filter="linear")
-        self.sky_on = sky is not None
-        if sky is not None:
-            table = np.asarray(sky, np.float64)
-            rows, cols = table.shape[:2]
-            sky_texels = np.zeros((rows, cols, 4), np.float16)
-            sky_texels[..., :3] = table
-            self.sky_tex = f.texture((cols, rows, 1), "2d", "rgba16float",
-                                     sky_texels, cols * 8)
-        else:
-            self.sky_tex = f.dummy_2d
         self.sky_sampler = d.create_sampler(
             address_mode_u="repeat", address_mode_v="clamp-to-edge",
             mag_filter="linear", min_filter="linear")
-        profile = np.zeros((1, 4), np.float32)
-        self.air_tex = self.grid_tex = f.dummy_3d
-        self.grid_top = 0.0
-        self.sea_down = None
-        if light.air is not None:
-            self.sea_down = sea_down(light.profile_radiance)
-            # The top of the air's grid above the floor, where the table of
-            # the air above it begins (lm_up_fill).
-            self.grid_top = light.level_dz * light.air_grid.shape[2]
-            if self.grid_top >= light.level_dz * light.profile.shape[0]:
-                raise ValueError("the air's grid reaches the profile's top")
-            profile = np.zeros((light.profile.shape[0], 4), np.float32)
-            profile[:, :3] = light.profile
-            self.air_j = air_scattered(light.profile_radiance,
-                                       light.air["haze_g"])
-            # (z, mu, phi) texels: the molecules' levels, then the haze's.
-            j = np.concatenate(self.air_j, axis=0)
-            texels = np.zeros(j.shape[:3] + (4,), np.float16)
-            texels[..., :3] = j
-            if not np.all(np.isfinite(texels)):
-                raise ValueError("the air's light overflows half precision")
-            depth, rows, cols = j.shape[:3]
-            self.air_tex = f.texture((cols, rows, depth), "3d", "rgba16float",
-                                     np.ascontiguousarray(texels), cols * 8)
-            # The grid as (level, y, x) texels.
-            grid = light.air_grid.transpose(2, 1, 0, 3)
-            texels = np.zeros(grid.shape[:3] + (4,), np.float16)
-            texels[..., :3] = grid
-            if not np.all(np.isfinite(texels)):
-                raise ValueError("the air's grid overflows half precision")
-            nz, ny, nx = grid.shape[:3]
-            self.grid_tex = f.texture((nx, ny, nz), "3d", "rgba16float",
-                                      np.ascontiguousarray(texels), nx * 8)
-        self.profile_buf = d.create_buffer_with_data(
-            data=profile, usage=wgpu.BufferUsage.STORAGE)
         self.air_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
             address_mode_w="clamp-to-edge", mag_filter="linear",
@@ -526,7 +487,7 @@ class LightMarcher:
         self.tau_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 9, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
@@ -534,7 +495,73 @@ class LightMarcher:
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 f.scene_layout, f.empty_layout, self.tau_layout]),
             compute={"module": self.module, "entry_point": "lm_tau"})
+        self.sky_on = sky is not None
+        self.grid_top = 0.0
+        if light.air is not None:
+            # The top of the air's grid above the floor, where the table of
+            # the air above it begins (lm_up_fill).
+            self.grid_top = light.level_dz * light.air_grid.shape[2]
+            if self.grid_top >= light.level_dz * light.profile.shape[0]:
+                raise ValueError("the air's grid reaches the profile's top")
         self.tau_tex, self.tau_seconds = self._sun_tau()
+        if lit:
+            self.take(light, sky)
+
+    def take(self, light: BakedLight, sky: Optional[np.ndarray] = None):
+        """Hold `light`, made for the constructor's: put its flux and its air
+        on the GPU and make what is made of them, the even term's light and
+        the table of the air above the air's grid. `sky` is the radiance
+        table of a light without air."""
+        f, d, wgpu = self.field, self.device, self.wgpu
+        self.light = light
+        # The flux, sun and sky together, over the sun's luminance.
+        self.flux_scale = float(np.asarray(light.sun_irradiance) @ LUM)
+        total = light.total() / self.flux_scale
+        texels = np.zeros(total.shape[:3] + (4,), np.float16)
+        texels[..., :3] = total
+        if not np.all(np.isfinite(texels)):
+            raise ValueError("the flux overflows half precision")
+        cx, cy, cz = total.shape[:3]
+        self.flux_tex = f.texture((cz, cy, cx), "3d", "rgba16float",
+                                  np.ascontiguousarray(texels), cz * 8)
+        if sky is not None:
+            table = np.asarray(sky, np.float64)
+            rows, cols = table.shape[:2]
+            sky_texels = np.zeros((rows, cols, 4), np.float16)
+            sky_texels[..., :3] = table
+            self.sky_tex = f.texture((cols, rows, 1), "2d", "rgba16float",
+                                     sky_texels, cols * 8)
+        else:
+            self.sky_tex = f.dummy_2d
+        profile = np.zeros((1, 4), np.float32)
+        self.air_tex = self.grid_tex = f.dummy_3d
+        self.sea_down = None
+        if light.air is not None:
+            self.sea_down = sea_down(light.profile_radiance)
+            profile = np.zeros((light.profile.shape[0], 4), np.float32)
+            profile[:, :3] = light.profile
+            self.air_j = air_scattered(light.profile_radiance,
+                                       light.air["haze_g"])
+            # (z, mu, phi) texels: the molecules' levels, then the haze's.
+            j = np.concatenate(self.air_j, axis=0)
+            texels = np.zeros(j.shape[:3] + (4,), np.float16)
+            texels[..., :3] = j
+            if not np.all(np.isfinite(texels)):
+                raise ValueError("the air's light overflows half precision")
+            depth, rows, cols = j.shape[:3]
+            self.air_tex = f.texture((cols, rows, depth), "3d", "rgba16float",
+                                     np.ascontiguousarray(texels), cols * 8)
+            # The grid as (level, y, x) texels.
+            grid = light.air_grid.transpose(2, 1, 0, 3)
+            texels = np.zeros(grid.shape[:3] + (4,), np.float16)
+            texels[..., :3] = grid
+            if not np.all(np.isfinite(texels)):
+                raise ValueError("the air's grid overflows half precision")
+            nz, ny, nx = grid.shape[:3]
+            self.grid_tex = f.texture((nx, ny, nz), "3d", "rgba16float",
+                                      np.ascontiguousarray(texels), nx * 8)
+        self.profile_buf = d.create_buffer_with_data(
+            data=profile, usage=wgpu.BufferUsage.STORAGE)
         t0 = time.perf_counter()
         self.even_tex = d.create_texture(
             size=(cz, cy, cx), dimension="3d", format="rgba16float",
@@ -571,7 +598,7 @@ class LightMarcher:
             cp.dispatch_workgroups(math.ceil(cz / 8), math.ceil(cy / 8), n)
             cp.end()
             d.queue.submit([enc.finish()])
-            baker._wait()
+            self.baker._wait()
             took = time.perf_counter() - t1
             x0 += n
             planes = int(min(max(n * SUBMIT_BUDGET_S / max(took, 1e-4), 1),
@@ -664,9 +691,7 @@ class LightMarcher:
         group = d.create_bind_group(layout=self.tau_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.params_buf,
                                         "offset": 0, "size": self.params_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 9, "resource": {"buffer": stage, "offset": 0,
                                         "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
@@ -769,24 +794,13 @@ class LightMarcher:
     def read_tau(self) -> np.ndarray:
         """The grid of the optical depth toward the sun, (cx, cy, cz)
         float32."""
-        d = self.device
-        cz, cy, cx = self.tau_tex.size
-        row = -(-cz * 2 // 256) * 256
-        buf = d.create_buffer(size=row * cy * cx,
-                              usage=(self.wgpu.BufferUsage.COPY_DST
-                                     | self.wgpu.BufferUsage.COPY_SRC))
-        enc = d.create_command_encoder()
-        enc.copy_texture_to_buffer(
-            {"texture": self.tau_tex, "mip_level": 0, "origin": (0, 0, 0)},
-            {"buffer": buf, "offset": 0, "bytes_per_row": row,
-             "rows_per_image": cy},
-            (cz, cy, cx))
-        d.queue.submit([enc.finish()])
-        raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
-        buf.destroy()
-        texels = raw.reshape(cx, cy, row)[:, :, :cz * 2].copy().view(
-            np.float16).reshape(cx, cy, cz)
-        return texels.astype(np.float32)
+        return self.field.read_texture(self.tau_tex, np.float16, 1)[
+            ..., 0].astype(np.float32)
+
+    def read_hops(self) -> np.ndarray:
+        """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
+        codes of bricks.wgsl's head."""
+        return self.field.read_texture(self.hops_tex, np.uint32, 1)[..., 0]
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
@@ -843,9 +857,7 @@ class LightMarcher:
             {"binding": 2, "resource": self.flux_sampler},
             {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
                                         "size": self.phase_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 5, "resource": self.sky_tex.create_view()},
             {"binding": 6, "resource": self.sky_sampler},
             {"binding": 10, "resource": {"buffer": self.profile_buf,
@@ -883,7 +895,7 @@ class LightMarcher:
                on_step_voxels: Optional[float] = None,
                lod_degrees: float = 0.0,
                close_at: float = CLOSE_AT,
-               sea: str = "guided") -> MarchResult:
+               sea: str = "guided", surface_offset=None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -901,7 +913,7 @@ class LightMarcher:
         otherwise (0: the grid alone); either raises past
         SUN_MARCH_MAX_VOXELS (sun_path_voxels);
         the gains scale the even and the first terms (the air's too);
-        `air_dtau` and `air_dz` are the largest steps through clear air;
+        `air_dtau` and `air_dz` are the longest cells of the air (AIR_DTAU);
         `grid` False takes the air's light from the profile alone, without
         the air's grid; `up` False marches the air above the grid's top
         too, instead of reading it from its table (lm_up_fill);
@@ -909,7 +921,8 @@ class LightMarcher:
         camera ray's, step_voxels). `lod_degrees` lets a step grow with its
         distance from the camera, as soar's lower tiers fly: no shorter
         than the distance times the angle's tangent (0: the same step at
-        every distance, as every still is made).
+        every distance, as every still is made). `surface_offset` is where
+        the sea's waves sit (SceneState.surface_offset_m).
 
         `sea` is how the sea's reflection is found in air (seasky.MODES):
         "guided", a real facet's ray, with the sea's sky saying which;
@@ -951,7 +964,8 @@ class LightMarcher:
                 self.sea_sky = seasky.SeaSky(self)
             table = self.sea_sky.params(sea)
         w, h = (int(v) for v in view.output_size)
-        f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view)
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view,
+                         surface_offset=surface_offset)
         scene = f.scene_group(light_tau=self.tau_tex,
                               sea=wind_speed is not None)
         out = d.create_buffer(size=w * h * 16,

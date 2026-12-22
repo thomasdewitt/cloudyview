@@ -275,9 +275,8 @@ export const load = {
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
     // The light cache is a standing resource — every tier reads its sky
-    // channel, every tier but Max its sun channel — so it is allocated
-    // HERE, where failing is still a clean
-    // load rejection: the allocation is the memory probe (WebGPU has no
+    // and its sun channel — so it is allocated HERE, where failing is still a
+    // clean load rejection: the allocation is the memory probe (WebGPU has no
     // free-VRAM query), and a field whose cache does not fit fails like any
     // other GPU-OOM instead of degrading silently.
     await this.renderer.allocateLightCache();

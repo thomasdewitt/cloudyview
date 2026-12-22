@@ -8,7 +8,7 @@
 "use strict";
 
 import * as K from "./constants.js";
-import { hazeGrowth, RAYLEIGH } from "./behold.js";
+import { DEFAULT_RELATIVE_HUMIDITY, hazeGrowth, RAYLEIGH } from "./behold.js";
 import { hazeEFoldingKm } from "./spectral.js";
 
 /** The haziest air a slider reaches, glimpse's own limit. */
@@ -28,6 +28,13 @@ export function kmOfAir({ hazeDry, relativeHumidity }) {
 export function hazeDryOfKm(km, relativeHumidity) {
   if (!(km > 0)) throw new Error(`the haze's distance is above 0 km; got ${km}`);
   return Math.max(0, (1e-3 / km - RAYLEIGH[1]) / hazeGrowth(relativeHumidity));
+}
+
+/** The dry haze of the air with the distance of `haze`, a setting of glimpse's
+ *  own march, at the humidity witness's air has by default: soar/look.py's
+ *  dry_of_haze, as witness, behold and the commands take it. */
+export function dryOfHaze(haze) {
+  return hazeDryOfKm(hazeEFoldingKm(haze), DEFAULT_RELATIVE_HUMIDITY);
 }
 
 /** A haze slider's place, 0 (the distance `clearest`) to 1 (HAZIEST_KM), and

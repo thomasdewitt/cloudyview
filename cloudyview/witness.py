@@ -38,11 +38,8 @@ meteorological: +x east, +y north, +z up.
 from __future__ import annotations
 
 import argparse
-import gc
-import math
 import shlex
 import sys
-import weakref
 from textwrap import dedent
 from typing import Callable, Optional, Tuple
 
@@ -58,7 +55,7 @@ from .cli import (
     dataset_selection_kwargs,
 )
 from .field import CloudField
-from .glimpse import _field_level
+from .held import Held, held_for, phases, release
 from .radiance import SUN_IRRADIANCE, RadianceImage
 from .scene import (
     DEFAULT_HAZE,
@@ -87,81 +84,6 @@ DEFAULT_ROUNDS = 8
 GLIMPSE_FLAGS = ("--quality", "--lod", "--surface", "--surface-origin",
                  "--city-offset", "--time", "--haze-height-dependent",
                  "--no-haze-height-dependent", "--nest-group")
-
-
-class _Held:
-    """One field on the GPU as the bake and the march read it, and the
-    march of the last light used on it."""
-
-    def __init__(self, field: Optional[CloudField], periodic: bool,
-                 verbose: bool, volume: Optional[tuple] = None):
-        """Of `field`, or of `volume` (sigma, ice share or None, bmin, bmax,
-        z_levels or None): an extinction field as the GPU holds it."""
-        from .soar.lightbake import FieldOnDevice, LightBaker
-        if field is not None:
-            level = _field_level(field, "single", verbose=verbose)
-            sigma, share, _ = scene.cloud(field, level,
-                                          DEFAULT_RELATIVE_HUMIDITY)
-            volume = (sigma, share, level.bmin, level.bmax, level.z)
-            self.field = weakref.ref(field)
-        else:
-            self.field = lambda: None
-        sigma, share, bmin, bmax, z_levels = volume
-        self.periodic = bool(periodic)
-        self.bmin = tuple(float(v) for v in bmin)
-        self.bmax = tuple(float(v) for v in bmax)
-        self.shape = sigma.shape
-        self.has_ice = share is not None
-        self.device = FieldOnDevice(sigma, bmin=self.bmin, bmax=self.bmax,
-                                    periodic=periodic, ice_fraction=share,
-                                    z_levels=z_levels)
-        self.baker = LightBaker(self.device)
-        self.light: Optional[BakedLight] = None
-        self.march = None
-
-    def holds(self, field: CloudField, periodic: bool) -> bool:
-        return self.field() is field and self.periodic == bool(periodic)
-
-    def march_of(self, light: BakedLight, liquid, ice):
-        """The march of `light`, built when it is not the last one's."""
-        from .soar.lightmarch import LightMarcher
-        if self.light is not light:
-            self.light, self.march = None, None
-            self.march = LightMarcher(self.baker, light, liquid=liquid,
-                                      ice=ice)
-            self.light = light
-        return self.march
-
-
-# The field and march witness keeps on the GPU between calls (release()).
-_held: Optional[_Held] = None
-
-
-def _held_for(field: CloudField, periodic: bool, verbose: bool) -> _Held:
-    global _held
-    if _held is not None and _held.holds(field, periodic):
-        return _held
-    release()
-    _held = _Held(field, periodic, verbose)
-    return _held
-
-
-def release() -> None:
-    """Let go of the copy of the field, and of the last light's march, that
-    witness and bake keep on the GPU between calls. The next call uploads
-    its field again."""
-    global _held
-    _held = None
-    gc.collect()
-
-
-def _phases(has_ice: bool, ice: Optional[Tuple[str, str]]):
-    """What the cloud scatters with: the droplets' phase function, and the
-    ice's where the field has ice."""
-    liquid = scattering.liquid()
-    if not has_ice:
-        return liquid, None
-    return liquid, scattering.ice(*ice)
 
 
 def _bake_progress(progress):
@@ -242,7 +164,7 @@ def bake(
     """
     _require_bake_args(relative_humidity, sun_elevation)
     return _bake_held(
-        _held_for(field, periodic, verbose), sun_azimuth=sun_azimuth,
+        held_for(field, periodic, verbose), sun_azimuth=sun_azimuth,
         sun_elevation=sun_elevation, haze=haze,
         relative_humidity=relative_humidity, ice_habit=ice_habit,
         ice_roughness=ice_roughness, wind_speed=wind_speed if ocean else None,
@@ -282,7 +204,7 @@ def bake_volume(
     (tools/demo_light.py). The other arguments are bake's. The field is not
     kept on the GPU afterwards."""
     _require_bake_args(relative_humidity, sun_elevation)
-    held = _Held(None, periodic, verbose,
+    held = Held(None, periodic, verbose,
                  volume=(sigma, ice_fraction, bmin, bmax, z_levels))
     return _bake_held(
         held, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation, haze=haze,
@@ -302,15 +224,15 @@ def _require_bake_args(relative_humidity, sun_elevation) -> None:
                          f"got sun_elevation={sun_elevation}")
 
 
-def _bake_held(held: _Held, *, sun_azimuth, sun_elevation, haze,
+def _bake_held(held: Held, *, sun_azimuth, sun_elevation, haze,
                relative_humidity, ice_habit, ice_roughness, wind_speed,
                photons, margin, air_grid_m, seed, progress, verbose) -> BakedLight:
     """bake()'s work on a field on the GPU, over the sea at `wind_speed`, or
     over a black floor (None)."""
     periodic = held.periodic
     if margin is None and not periodic:
-        margin = held.bmax[2] / math.tan(math.radians(sun_elevation))
-    liquid, ice = _phases(held.has_ice, (ice_habit, ice_roughness))
+        margin = held.margin(sun_elevation)
+    liquid, ice = phases(held.has_ice, (ice_habit, ice_roughness))
     if verbose:
         if periodic:
             share = 1.0
@@ -452,7 +374,7 @@ def witness(
         raise ValueError("this light was baked with ice tables that are not "
                          "one of scattering's habits, so witness cannot "
                          "rebuild them to march it")
-    held = _held_for(field, light.periodic, verbose)
+    held = held_for(field, light.periodic, verbose)
     light.require(held.device.fingerprint,
                   light.sun_azimuth if sun_azimuth is None else sun_azimuth,
                   light.sun_elevation if sun_elevation is None
@@ -474,7 +396,7 @@ def witness(
     if ocean is not None or wind_speed is not None:
         light.require_floor(_floor_asked(light, ocean, wind_speed))
 
-    liquid, ice = _phases(held.has_ice, light.ice)
+    liquid, ice = phases(held.has_ice, light.ice)
     march = held.march_of(light, liquid, ice)
     view = scene.view_of(camera, held.bmin, held.bmax, size,
                          light.sun_azimuth, light.sun_elevation)

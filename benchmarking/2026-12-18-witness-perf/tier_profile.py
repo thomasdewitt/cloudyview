@@ -105,8 +105,8 @@ COUNT_PATCHES = [
      "@group(2) @binding(0) var<uniform> lm: LmParams;\n"
      "var<private> lm_n: array<f32, 8>;\nvar<private> lm_leg: u32 = 0u;\n"
      "var<private> lm_d: array<f32, 4>;"),
-    ("            if (run > 0.0) {\n                // Past the empty cells",
-     "            if (run > 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
+    ("            if (run > 0.0 && sigma <= 0.0) {\n                // Past the empty cells",
+     "            if (run > 0.0 && sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
      "                // Past the empty cells"),
     ("            if (sigma <= 0.0) {\n                if (air) {",
      "            if (sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 1u] += 1.0;\n"
@@ -290,12 +290,13 @@ def witness_setup(args, spec):
     import demo_light
     from cloudyview import scattering, scene
     from cloudyview.soar.lightbake import BakedLight, FieldOnDevice, LightBaker
-    from cloudyview.witness import _Held, _bake_held, _phases
+    from cloudyview.held import Held, phases
+    from cloudyview.witness import _bake_held
 
     f = demo_light.demo_field(args.demos / args.demo)
     sun = spec["sun"]
     has_ice = f["ice_fraction"] is not None
-    liquid, ice = _phases(has_ice, (scattering.DEFAULT_HABIT,
+    liquid, ice = phases(has_ice, (scattering.DEFAULT_HABIT,
                                     scattering.DEFAULT_ROUGHNESS))
     light_path = args.lights / (f"{args.demo}-{sun['azimuth']:g}-"
                                 f"{sun['elevation']:g}-{args.photons}.npz")
@@ -312,7 +313,7 @@ def witness_setup(args, spec):
             # fewer for a dispatch to end inside the driver's timeout. The
             # lighting is the same whatever the lanes.
             LightBaker.bake.__kwdefaults__["lanes"] = int(args.lanes)
-        held = _Held(None, f["periodic"], False,
+        held = Held(None, f["periodic"], False,
                      volume=(f["sigma"], f["ice_fraction"], f["bmin"],
                              f["bmax"], f["z_levels"]))
         t0 = time.perf_counter()
