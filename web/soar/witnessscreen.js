@@ -35,7 +35,7 @@ import { SEA_MODES, SEA_SKY, SEA_SKY_FIRST } from "./seasky.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { HAZE_MIN, hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
+import { HAZE_MIN, hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -102,18 +102,14 @@ export function lightingHumidity(like = null) {
  * (spectral.js hazeEFoldingKm) is that of the air's green extinction there,
  * the molecules' and the humid haze's. The preview draws it thinning with
  * height (hazeHeightDependent), on AERIAL_SCALE_HEIGHT_M, witness's 1.5 km.
- * Held to glimpse's range, HAZE_MIN to HAZE_MAX.
- * { haze, eFoldingKm: the air's, held: null, "clearest" or "haziest",
- *   heldKm: glimpse's e-folding length where held, else null }.
+ * Held to glimpse's range, HAZE_MIN to HAZE_MAX, which the screen's slider
+ * keeps to. { haze, eFoldingKm: the air's }.
  */
 export function glimpsePreviewHaze(air) {
   const beta = air.rayleigh[1] + air.haze;   // m^-1, green, at the ground
   const eFoldingKm = 1e-3 / beta;
   const haze = hazeFromEFoldingKm(eFoldingKm);
-  const held = haze < HAZE_MIN ? "clearest" : haze > K.HAZE_MAX ? "haziest" : null;
-  const drawn = held === "clearest" ? HAZE_MIN : held === "haziest" ? K.HAZE_MAX : haze;
-  return { haze: drawn, eFoldingKm, held,
-           heldKm: held ? hazeEFoldingKm(drawn) : null };
+  return { haze: Math.min(K.HAZE_MAX, Math.max(HAZE_MIN, haze)), eFoldingKm };
 }
 
 /**

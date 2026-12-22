@@ -17,6 +17,9 @@ installed Firefox 162 with `dom.webgpu.enabled` on (it is off by default there; 
 - **Haze** (item 2, the interface's half): one slider in kilometres, the distance at the ground over which light falls
   to 1/e, in the quality panel, on Witness's screen and for Behold. Witness's screen opens at the haze Glimpse flies.
   Behold starts at the view's haze and has no humidity slider: one humidity for all the air only scales the haze.
+  With Glimpse by day drawn by Witness's march: one default for every tier and both renderers (9.4 km), the slider's clear
+  end at the molecules' own 86 km, and no height switch or level of detail where that march draws. Under Witness the
+  quality panel states the lighting's haze; the slider it had there moved nothing.
 
 ## Found and fixed
 
@@ -111,11 +114,13 @@ On a 50 Mbit/s line the 585 MB alone are a minute and a half.
 
 ## Left
 
+- **The graphics card was lost once with Glimpse by day drawn by Witness's march**: `test_every_demo` on the large Utah
+  field, research mode, RTX 5080, 22:57, right after the page chose Medium (kernel: Xid 109, context switch timeout, from
+  Chrome). The cause is not known, and other work may have been on the card. The run was stopped there: of that test's 20
+  cases 5 ran, 3 passed, this one failed, and the next failed for want of a device. All 20 passed before that march.
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
   for a visitor's own nested file, which Glimpse's old march draws.
-- **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
-  for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.

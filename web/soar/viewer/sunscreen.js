@@ -16,8 +16,7 @@
 // over witness it leaves witness drawing until something it cannot draw is
 // chosen: the first move of the sun or the haze brings glimpse's picture
 // (_previewSunScreen), and the panel then says whose it is. glimpse draws it
-// in a haze about as thick as the air chosen (sunScreenPreview), thinning
-// with height as witness's does. The screen opens at the haze of the view, and
+// in the air chosen (sunScreenPreview). The screen opens at the haze of the view, and
 // a haze chosen on it is glimpse's too once it is left with a lighting or for
 // glimpse, so that both draw in one haze.
 // Nothing is computed unasked. Leaving the screen any way but with a
@@ -48,8 +47,8 @@ export const sunscreen = {
    *  periodic }, aim, hazeDry, computing: null or { abort, stage, share,
    *  recipe }, error }. hazeDry is the air's dry haze at the ground the
    *  screen would compute in (m^-1): the view's on opening (flownAir).
-   *  hazeKm is its distance once the slider chose one, else null. aim is a sun chosen while witness still draws
-   *  (aimedSun), else null. */
+   *  hazeKm is its distance once the slider chose one, else null. aim is a
+   *  sun chosen while witness still draws (aimedSun), else null. */
   get sunScreen() { return this._sunScreen ?? null; },
 
   /** The sun being chosen, { azimuth, elevation }: the one the picture is

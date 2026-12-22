@@ -233,32 +233,20 @@ export const lightPanels = {
     return foot;
   },
 
-  /** The sun screen's air: its haze, as every haze slider says it, and a
-   *  line where glimpse's picture meanwhile cannot be as thick or as thin
-   *  (viewer/sunscreen.js sunScreenPreview); put in the column `m`. */
+  /** The sun screen's air: its haze, as every haze slider says it; put in the
+   *  column `m`. */
   _sunScreenAir(s, m) {
     const app = this.app;
-    const held = el("div", "row warn");
-    const refresh = () => {
-      const p = app.sunScreenPreview;
-      // Empty, the row is not drawn (viewer.css .row.warn:empty).
-      held.textContent = p.held
-        ? `Glimpse's haze goes no ${p.held === "haziest" ? "thicker" : "thinner"}: ` +
-          `the picture here is held at ${spellKm(p.heldKm)}.`
-        : "";
-    };
     m.append(hazeRow("Haze", {
       km: app.sunScreenPreview.eFoldingKm, clearest: CLEAR_AIR_KM,
       onInput: (km) => {
         app.setSunScreenHazeKm(km);
-        refresh();
         this._refreshWitnessSun?.();
       },
     }));
-    refresh();
     m.append(el("div", "row note",
                 "The distance at the ground over which light falls to 1/e. " +
-                "It thins with height."), held);
+                "It thins with height."));
   },
 
   /** What the sun screen's Cancel puts back: glimpse alone, where witness
