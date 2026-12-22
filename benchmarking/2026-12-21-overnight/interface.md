@@ -202,8 +202,13 @@ What it found:
 - **A flight into the sun opens too bright.** Until the automatic quality has chosen, the exposure is the default 4.0; then
   it is metered and glides down. Marine congestus coarse: mean 176 of 255 for 1.2 s, then down to 112 in another 1.5 s.
   A still meters first (`_meterCaptureExposure`); the opening could too. It changes how every demo opens, so not done.
-- RCE (CM1) settles at Medium on the RTX 5080 since the joined tree, six loads of eight (Low and Minimal the other two,
-  with other work on the card; High before that tree): 8.4 to 8.5 ms at Medium by the probe, with 3.6 times that expected of High. What High takes there was not measured.
+- **RCE (CM1) opens at Medium on the RTX 5080, though High would fit.** With nothing else on the card, 81f6792, 1440 x 820:
+  Medium three loads of three, 7.5 to 8.3 ms by the app's probe; RCE (SAM) and Utah High three of three. The climb prices
+  High at 3.6 times Medium (`WITNESS_COST_RATIO_TO_NEXT`, the dearest step seen on the 5080), which misses the budget. Let
+  on to High by a smaller ratio, in the page only, the same probe read 19.5 to 20.7 ms over four loads: 2.5 times, and
+  inside 1000/30 ms. The ratio holds for every field and card, so it was left alone.
+- With other work on the card the automatic quality settles anywhere: RCE (SAM) at Minimal, Medium and High, Utah three times
+  at Low, while `tests/ui` ran. It is what it is for, but no tier read in such an hour says anything.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.
