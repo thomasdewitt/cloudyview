@@ -17,6 +17,9 @@ installed Firefox 162 with `dom.webgpu.enabled` on (it is off by default there; 
 - **Haze** (item 2, the interface's half): one slider in kilometres, the distance at the ground over which light falls
   to 1/e, in the quality panel, on Witness's screen and for Behold. Witness's screen opens at the haze Glimpse flies.
   Behold starts at the view's haze and has no humidity slider: one humidity for all the air only scales the haze.
+  With Glimpse by day drawn by Witness's march: one default for every tier and both renderers (9.4 km), the slider's clear
+  end at the molecules' own 86 km, and no height switch or level of detail where that march draws. Under Witness the
+  quality panel states the lighting's haze; the slider it had there moved nothing.
 
 ## Found and fixed
 
@@ -68,7 +71,5 @@ Input and layout:
 
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   Told FRAME.
-- **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
-  for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Safari and Windows have not been tried. Firefox was driven by hand-written scripts, not by `tests/ui`.

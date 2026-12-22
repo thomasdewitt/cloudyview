@@ -56,3 +56,30 @@ def test_a_field_without_ice_says_so(shared, demos):
     assert note in tab.row("ice").inner_text()
     tab.resume().press("i")
     tab.hear(note)
+
+
+def test_the_quality_panel_offers_what_the_march_drawing_reads(icy):
+    """Witness's march, which draws glimpse by day too, has no level of detail
+    and no haze but one that thins with height; ice detection is glimpse's own
+    march, which has both. Witness's haze is its lighting's, and only said."""
+    def advanced(tab):
+        tab.open("quality", "quality")
+        if "Contrast" not in tab.words():
+            tab.button("Advanced").click()
+        words = tab.words()
+        return (tab.page.locator("#menu .row", has_text="Haze").locator("input").count() == 1,
+                "Haze (height dependent" in words, "Level of detail" in words)
+
+    tab = icy.draw_with("glimpse").resume()
+    assert advanced(tab) == (True, False, False)
+    tab.slide("Haze", 0.0)
+    assert "86.4 km" in tab.words()                       # the molecules' own
+    tab.pick("Auto")
+    assert "9.4 km" in tab.words()
+    tab.resume().ice_on()
+    assert advanced(tab) == (True, True, True)
+    tab.resume().press("i")
+    tab.draw_with("witness")
+    assert advanced(tab) == (False, False, False)
+    assert "Haze: 9.4 km, part of this lighting." in tab.words()
+    tab.button("Advanced").click()

@@ -99,8 +99,7 @@ def test_the_preview_haze_from_clear_to_the_haziest():
     so the clear end is never held while the molecules are in the air. At
     20e-5 and the demos' 80 % the air is 2.55 km, just inside glimpse's
     haziest; at 95 % the haze swells past it, and glimpse is held at
-    HAZE_MAX and says so. An air with no extinction at all is held at the
-    clear end."""
+    HAZE_MAX. An air with no extinction at all is held at the clear end."""
     got = _node("""
         const S = await import(INPUT.screen);
         const { witnessAir } = await import(INPUT.bake);
@@ -118,23 +117,18 @@ def test_the_preview_haze_from_clear_to_the_haziest():
         km, haze = _expected_haze(dry, rh)
         assert got[key]["eFoldingKm"] == pytest.approx(km, rel=1e-12), key
         assert got[key]["haze"] == pytest.approx(haze, rel=1e-12), key
-        assert got[key]["held"] is None and got[key]["heldKm"] is None, key
     assert got["clear"]["eFoldingKm"] == pytest.approx(86.4, abs=0.1)
     assert got["hazy"]["eFoldingKm"] == pytest.approx(2.55, abs=0.01)
 
     km, haze = _expected_haze(20e-5, 0.95)
     h = got["humid"]
     assert haze > look.HAZE_MAX
-    assert h["held"] == "haziest" and h["haze"] == look.HAZE_MAX
+    assert h["haze"] == look.HAZE_MAX
     assert h["eFoldingKm"] == pytest.approx(km, rel=1e-12)
-    assert h["heldKm"] == pytest.approx(1.0 / look.aerial_beta_per_km(look.HAZE_MAX),
-                                        rel=1e-12)
     e = got["empty"]
-    assert e["held"] == "clearest"
     assert e["eFoldingKm"] is None     # Infinity, which JSON writes as null
     assert e["haze"] == pytest.approx(look.haze_for_e_folding_km(
         look.HAZE_MAX_E_FOLDING_KM), rel=1e-12)
-    assert e["heldKm"] == pytest.approx(look.HAZE_MAX_E_FOLDING_KM, rel=1e-9)
 
 
 _VIEWER_JS = """
