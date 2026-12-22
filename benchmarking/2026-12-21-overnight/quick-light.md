@@ -116,7 +116,7 @@ off the card, in Chrome, a fresh one with no programs cached for every load, 128
 
 The aim was no later than before, and it is missed by 1.4 to 2 s. What was won came from the grid by lines
 and the draft from 16 directions. In marine congestus the 1.6 s after the scene stands are the draft's
-light, 1.0 s, the first small table of what the sea reflects, 0.15 s, and the rest the bricks' end, the grid and
+light, 1.0 s, the first small table of what the sea reflects, 0.15 s, and the rest the grid toward the sun and
 the first frame. The old glimpse drew at once and filled its shadow cache behind the frames. The light from all directions, and
 the sea's full table, are made behind them now and take the Radeon some ten seconds more, in jobs under
 0.3 s.
@@ -133,6 +133,7 @@ other with the camera turning and one wait at the end, 1280 x 720, a demo's open
 Minimal draws at 1/8 of the size; Low now at 0.25 and before at 0.3, so a pixel of Low costs more than the table
 says, up to twice what it did. While the light or the sea's table is still being made
 behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
+
 ## Fewer photons do not win
 
 DYCOMS, sun 50 degrees up; the noise is the median over cells near cloud.
