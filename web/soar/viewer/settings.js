@@ -27,20 +27,22 @@ function writeLensWater(on) {
 
 export const settings = {
   setSun({ azimuth, elevation, zenith }) {
-    // witness is lit by its lighting's sun; another sun for it is another
-    // lighting, the sun screen's (viewer/sunscreen.js), never a sun moved
-    // under it.
-    if (this.renderer?.witnessActive) {
-      this.ui.say("witness is lit by its lighting's sun. Time of day changes " +
-                  "it, computing photon density for another sun.", 6);
-      return;
-    }
-    if (azimuth != null) this.sunAzimuth = mod360(azimuth);
+    const sun = { ...this.aimedSun };
+    if (azimuth != null) sun.azimuth = mod360(azimuth);
     if (zenith != null) elevation = 90.0 - zenith;
     if (elevation != null) {
-      this.sunElevation = Math.min(
+      sun.elevation = Math.min(
         90.0, Math.max(K.MIN_SUN_ELEVATION_DEG, elevation));
     }
+    // witness is lit by its lighting's sun, which never moves under it: the
+    // lighting screen keeps the sun chosen, and glimpse shows it
+    // (viewer/sunscreen.js).
+    if (this.renderer?.witnessActive) {
+      this._aimSunScreen(sun);
+      return;
+    }
+    this.sunAzimuth = sun.azimuth;
+    this.sunElevation = sun.elevation;
     // The light cache's sun channel is a function of the sun; while it
     // re-bakes the march goes to the sun itself, so dragging the sun is
     // correct throughout and merely slower until the fresh cache lands. The
@@ -48,21 +50,6 @@ export const settings = {
     this.renderer.invalidateLightCache();
     this.renderer.startLightBake(this._viewKwargs());
     this._wake("sun");
-  },
-
-  /** K: flip reading the sun from the light cache. Same setting as the
-   *  Advanced panel's row; marks the quality Custom. */
-  toggleLightCache() {
-    if (this.renderer.witnessActive) {
-      this.ui.say("Stored sun shadows are glimpse's; witness draws without them.", 4);
-      return;
-    }
-    const on = !this.lightCacheOn;
-    this.setLightCache(on);
-    this.markQualityCustom();
-    this.ui.say(on
-      ? "Stored sun shadows on."
-      : "Stored sun shadows off — the sun is marched live.", 4);
   },
 
   setToneMapGamma(gamma) {
@@ -217,6 +204,7 @@ export const settings = {
    * carrying a stale one.
    */
   setQualityTier(tier) {
+    this._tierChosen = tier;
     this._autoTier = false;
     this._probe = null;
     this._governor = null;
@@ -229,6 +217,16 @@ export const settings = {
     this._wake("quality tier");
   },
 
+  /** The tier chosen by hand, as far as the renderer now drawing has it:
+   *  under Max witness's glimpse draws at High, and witness at Max again. */
+  _keepTierChosen() {
+    const tier = K.tierFor(this.renderer.rendererKind, this._tierChosen);
+    if (tier === this.qualityTier) return;
+    this.qualityTier = tier;
+    this.renderer.setQualityTier(tier);
+    this._applyTierDefaults(tier);
+  },
+
   /**
    * Clicking a preset (or Auto) means the preset, whole: every Advanced
    * setting returns to its default — the per-tier ones through
@@ -238,7 +236,6 @@ export const settings = {
   _resetQualityOverrides() {
     this._byHand.clear();
     const r = this.renderer;
-    r.lightCacheMode = "auto";
     r.parkedSppOverride = null;
     this.setToneMapGamma(K.DEFAULT_TONE_MAP_GAMMA);
     this.setToneMapWhitePoint(K.DEFAULT_TONE_MAP_WHITE_POINT);
@@ -251,27 +248,14 @@ export const settings = {
     this.qualityCustom = false;
   },
 
-  /** Any hand-change in the Advanced panel (or K) lands here. */
+  /** Any hand-change in the Advanced panel lands here. */
   markQualityCustom() {
     this.qualityCustom = true;
-  },
-
-  get lightCacheOn() {
-    const r = this.renderer;
-    if (r.lightCacheMode !== "auto") return r.lightCacheMode === "on";
-    return Boolean(K.QUALITY_PRESETS[r.qualityTier].lightCache);
   },
 
   get parkedSpp() {
     return this.renderer.parkedSppOverride
       ?? K.QUALITY_PRESETS[this.renderer.qualityTier].parkedFrames;
-  },
-
-  setLightCache(on) {
-    this.renderer.lightCacheMode = on ? "on" : "off";
-    this.renderer.resetAccumulation();
-    this._marchPending = true;
-    this._wake("stored sun shadows");
   },
 
   setParkedSpp(spp) {

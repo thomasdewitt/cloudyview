@@ -47,7 +47,7 @@ def test_m_b_and_the_readout_cycle(tab):
         tab.press("m")
         modes.append(tab.js("soar.minimapMode"))
     assert sorted(modes) == ["corner", "full", "off"]
-    tab.hear("Minimap fullscreen")
+    tab.hear("The minimap is fullscreen. Click to travel, or press M to close it.")
     flyers = []
     for _ in range(3):
         tab.press("b")
@@ -86,19 +86,9 @@ def test_p_opens_the_still_panel(tab):
     assert tab.panel == "capture"
 
 
-def test_k_is_the_stored_sun_shadows(tab):
-    on = tab.js("soar.lightCacheOn")
-    tab.press("k")
-    assert tab.js("soar.lightCacheOn") != on
-    tab.hear("tored sun shadows")
-    tab.settled()
-    tab.press("k")
-    assert tab.js("soar.lightCacheOn") == on
-    tab.settled()
-
-
-def test_g_is_no_key(tab):
+def test_g_and_k_are_no_keys(tab):
     tab.press("g")
+    tab.press("k")
     time.sleep(0.3)
     assert tab.said() == [] and tab.panel is None and tab.drawn_by == "glimpse"
 
@@ -107,11 +97,9 @@ def test_research_keys_do_nothing_in_basic(tab):
     tab.menu().row("mode").locator("button", has_text="basic").click()
     tab.resume()
     try:
-        on = tab.js("soar.lightCacheOn")
-        tab.press("k")
         tab.press("i")
         time.sleep(0.5)
-        assert tab.js("soar.lightCacheOn") == on and not tab.js("soar.iceModeOn")
+        assert not tab.js("soar.iceModeOn")
         assert tab.said() == []
     finally:
         tab.menu().row("mode").locator("button", has_text="research").click()

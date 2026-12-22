@@ -187,7 +187,6 @@ export const load = {
     // field's fraction has not been read — that is the point of reading it on
     // demand — so the mode starts off and the next I pays for it.
     this.iceModeOn = false;
-    this._iceLentByWitness = false;
     // Any read still in flight is for the scene it names, not for this one,
     // and toggleIceMode's guard compares against the scene rather than being
     // cleared here.
@@ -264,8 +263,8 @@ export const load = {
     if (flyerProblem) notes.push(`Flying without a flyer: ${flyerProblem}`);
     if (scene.skipped?.length) {
       notes.push(
-        `${scene.skipped.length} group(s) in this file could not be read, ` +
-        `and were not offered:\n${scene.skipped.join("\n")}`);
+        `${scene.skipped.length} group(s) in this file could not be read ` +
+        `and were skipped: ${scene.skipped.join("; ")}`);
     }
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
@@ -283,22 +282,25 @@ export const load = {
 
     // witness where the mode picks it, or the page asks for it (?renderer,
     // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
-    // glimpse flies and the reason is said; nothing of witness is loaded
-    // unasked.
+    // glimpse flies and the reason is said, in a mode that has the choice;
+    // nothing of witness is loaded unasked.
     const asked = (wantedRenderer() ?? this.rendererPicked ??
                    K.DEFAULT_RENDERER) === "witness";
+    const refused = (message) => {
+      console.info(`soar: ${message}`);
+      if (this.ui.allows("lightingModel")) this.ui.say(message, 10);
+    };
     if (asked && this.witnessUnavailable) {
-      this.ui.say("Flying glimpse: witness cannot draw this case. " +
-                  this.witnessUnavailable, 10);
+      refused(`Lighting model set to Glimpse. ${this.witnessUnavailable}`);
     } else if (asked && !this.sceneLightings.length) {
       // Nothing is computed unasked.
-      this.ui.say(`Flying glimpse: ${NO_LIGHTING}${this.whereLightingIsComputed}`, 10);
+      refused(`Lighting model set to Glimpse (${NO_LIGHTING}).`);
     } else if (asked) {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {
         console.error(err);
-        this.ui.say(`Flying glimpse: witness cannot draw this case. ${err.message}`, 10);
+        this.ui.say(`Lighting model set to Glimpse. ${err.message}`, 10);
       }
     }
   },

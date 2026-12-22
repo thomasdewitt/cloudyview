@@ -51,10 +51,10 @@ def test_witness_with_two_offers_them_and_nothing_else(two_lightings, demos):
     assert tab.page.locator("#menu input").count() == 0
     assert rows.nth(0).is_disabled() and "The sun now" in rows.nth(0).inner_text()
     rows.nth(1).click()
-    tab.hear(f"The sun is at azimuth {sun['azimuth']:g}°, "
-             f"elevation {sun['elevation']:g}°.", WORK_S)
-    assert tab.js("soar.renderer.witness.lightingIndex") == 1
-    assert rows.nth(1).is_disabled() and rows.nth(0).is_enabled()
+    tab.until("soar.renderer.witness.lightingIndex === 1", "the other lighting", WORK_S)
+    assert tab.sun == [sun["azimuth"], sun["elevation"]]
+    tab.until("document.querySelectorAll('#menu button.item')[1].disabled", "its row to say so")
+    assert rows.nth(0).is_enabled()
 
 
 # Whether the machine holds the rate with witness, given here in place of what
@@ -77,15 +77,15 @@ def test_the_page_picks_again_when_the_probe_has_settled(tab, demos, says, flown
     tab.page.add_init_script(HOLDS.replace(
         "ANSWER", f"witness ? {says} : glimpse ? true : null"))
     tab.fly(demos.lit, "basic")
-    tab.hear("This mode is drawn by witness.", WORK_S)
+    tab.hear("Lighting model set to Witness.", WORK_S)
     tab.until("soar.tierMeasured.witness && !soar._probe && soar._confirmTimer === null",
               "witness to be probed in its turn", WORK_S)
     if flown == "glimpse":
-        tab.hear("This mode is drawn by glimpse.", WORK_S)
+        tab.hear("Lighting model set to Glimpse.", WORK_S)
     tab.settled()
     time.sleep(3.0)                              # and that is the end of it
     assert tab.drawn_by == flown
-    assert sum("This mode is drawn by" in line for line in tab.said()) == \
+    assert sum("Lighting model set to" in line for line in tab.said()) == \
         (1 if flown == "witness" else 2)
 
 
@@ -114,10 +114,10 @@ def test_coming_from_research_the_page_picks_again(shared, demos, chosen, ms, fl
     tab.js("(ms) => { soar.tierMeasured.witness = { tier: 'minimal', ms }; }", ms)
     to_mode(tab, "basic")
     if flown != chosen:
-        tab.hear(f"This mode is drawn by {flown}.", WORK_S)
+        tab.hear(f"Lighting model set to {flown.capitalize()}.", WORK_S)
     tab.settled()
     assert tab.drawn_by == flown
-    assert sum("This mode is drawn by" in line for line in tab.said()) == (flown != chosen)
+    assert sum("Lighting model set to" in line for line in tab.said()) == (flown != chosen)
 
 
 def test_back_in_research_before_witness_has_come(shared, demos):
@@ -131,7 +131,7 @@ def test_back_in_research_before_witness_has_come(shared, demos):
     tab.until("!soar._witnessLoading", "the lighting to have loaded", WORK_S)
     time.sleep(1.0)
     assert tab.drawn_by == "glimpse"
-    assert not any("This mode is drawn by" in line for line in tab.said())
+    assert not any("Lighting model set to" in line for line in tab.said())
 
 
 @pytest.fixture
@@ -175,12 +175,12 @@ def test_witness_that_turns_out_too_slow_in_flight_gives_way(slow_flight):
     to_mode(tab, "basic")
     tab.resume()
     fly("minimal", 60)
-    tab.hear("This mode is drawn by glimpse.", 30)
+    tab.hear("Lighting model set to Glimpse.", 30)
     tab.js("window.__wait = 0")                  # fast again, and it stays
     tab.settled()
     time.sleep(3.0)
     assert tab.drawn_by == "glimpse"
-    assert sum("This mode is drawn by" in line for line in tab.said()) == 1
+    assert sum("Lighting model set to" in line for line in tab.said()) == 1
 
 
 def test_in_research_the_visitor_chose(slow_flight):
@@ -194,4 +194,4 @@ def test_in_research_the_visitor_chose(slow_flight):
     tab.page.keyboard.up("w")
     tab.js("window.__wait = 0")
     to_mode(tab, "basic")
-    tab.hear("This mode is drawn by glimpse.", WORK_S)
+    tab.hear("Lighting model set to Glimpse.", WORK_S)

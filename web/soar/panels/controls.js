@@ -46,18 +46,14 @@ export const controlsPanel = {
             { corner: "corner", full: "fullscreen", off: "off" }[app.minimapMode]})`
         : `minimap — ${app._minimapProblem ?? "not available for this field"}`],
       ["R", "record a flight track — R again to stop"],
-      ["P", "capture a still"],
-      ...(this.allows("quality") && !app.renderer.witnessActive
-        ? [["K", "stored sun shadows on/off (goes Custom; a preset resets)"]]
-        : []),
+      ["P", "render an image"],
       // Like B and M above: a field that cannot carry the mode owes the
       // reason, and the first press is a load, which is worth saying before
       // somebody waits on it wondering.
       ...(this.allows("ice")
-        ? [["I", app.scene.iceAvailable
-             ? "ice detection on/off — false-color the ice fraction " +
-               "(the first use reads the ice volume)"
-             : app.scene.iceNote]]
+        ? [["I", app.iceWhyNot
+             ?? "ice detection on/off — false-color the ice fraction " +
+                "(the first use reads the ice volume)"]]
         : []),
     ]);
     // Replay lives in the pause menu's session column now — see _panel_main.

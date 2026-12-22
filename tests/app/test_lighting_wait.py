@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from tests.app.test_lighting_model_row import _DOM
+from tests.app.test_lighting_screen import _DOM
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -37,7 +37,7 @@ _JS = _DOM + """
                                    periodic: true },
                          hazeDry: 5e-5, error: null, computing: null };
       const ui = Object.assign(Object.create(UI.prototype),
-                               { app, menu: new Node("div"), panel: "witnessSun" });
+                               { app, menu: new Node("div"), panel: "witnessSun", mode: "research" });
       ui._panel_witnessSun();
       const says = () => ({
         note: ui.menu.all("div").map((d) => d.textContent)

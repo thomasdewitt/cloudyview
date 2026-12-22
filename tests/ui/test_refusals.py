@@ -1,6 +1,8 @@
 """What the app will not do, and the sentence it says instead. Each is a way
 in, or a press, that a visitor can come to."""
 
+import time
+
 import pytest
 
 NO_GPU = 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });'
@@ -82,11 +84,11 @@ def test_the_list_cannot_be_had(tab):
 def test_witness_asked_for_on_a_case_with_no_light(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "research", "&renderer=witness")
-    said = tab.hear("Flying glimpse:", 30)
-    assert "Lighting model in the menu computes one." in said
+    tab.hear("Lighting model set to Glimpse (no precomputed Witness photon density "
+             "field exists).", 30)
     assert tab.drawn_by == "glimpse"
     tab.press("p")
-    button = tab.button("witness", exact=True)
+    button = tab.button("Witness", exact=True)
     assert button.is_disabled() and button.get_attribute("data-tip")
 
 
@@ -96,18 +98,17 @@ def test_witness_asked_for_on_a_case_it_cannot_draw(tab, demos):
              if k not in ("shape_xyz", "voxels_per_value")}
     tab.described(demos.icy, {**meta, "ice": older})
     tab.fly(demos.icy, "research", "&renderer=witness")
-    why = "witness needs this demo's ice file, which is in an older format."
-    assert why in tab.hear("Flying glimpse: witness cannot draw this case.", 30)
-    assert why in tab.menu().row("lightingModel").inner_text()
-    tab.mark()
-    tab.lighting_model("witness").click()
-    assert why in tab.hear("Not switched to witness:")
+    why = "Witness needs this demo's ice file, which is in an older format."
+    assert why in tab.hear("Lighting model set to Glimpse.", 30)
+    greyed = tab.lighting_screen().lighting_model("witness")
+    assert greyed.is_disabled() and why in greyed.get_attribute("data-tip")
     assert tab.drawn_by == "glimpse"
 
 
 def test_witness_asked_for_in_basic_points_at_no_row(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "basic", "&renderer=witness")
-    assert "in the menu" not in tab.hear("Flying glimpse:", 30)
     tab.settled()
-    assert not any("Not switched" in line for line in tab.said()), "asked once is enough"
+    time.sleep(1.0)
+    assert tab.drawn_by == "glimpse"
+    assert not any("Witness" in line for line in tab.said()), "nothing said of it in basic"

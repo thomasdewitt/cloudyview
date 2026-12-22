@@ -89,17 +89,58 @@ export function sunWords(azimuth, elevation) {
     : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
 }
 
+/** The flip switch's track and knob, without a word on it. */
+function flipTrack() {
+  const track = el("span", "flip-track");
+  track.append(el("span", "flip-knob"));
+  return track;
+}
+
+/** Make `button` a switch: `isOn()` is drawn as its state and read out with
+ *  it, and a press gives `onFlip` the other one. */
+function switching(button, isOn, onFlip) {
+  button.setAttribute("role", "switch");
+  button.refresh = () => {
+    button.classList.toggle("on", isOn());
+    button.setAttribute("aria-checked", String(isOn()));
+  };
+  if (onFlip) {
+    button.addEventListener("click", () => { onFlip(!isOn()); button.refresh(); });
+  }
+  button.refresh();
+  return button;
+}
+
 /** A labelled flip switch. The whole control — label included — greys out
  *  when off, so the state reads without finding the knob. */
 export function flipSwitch(label, isOn, onFlip) {
   const b = el("button", "flip");
-  const track = el("span", "flip-track");
-  track.append(el("span", "flip-knob"));
-  b.append(el("span", null, label), track);
-  b.refresh = () => b.classList.toggle("on", isOn());
-  b.addEventListener("click", () => { onFlip(!isOn()); b.refresh(); });
-  b.refresh();
-  return b;
+  b.append(el("span", null, label), flipTrack());
+  return switching(b, isOn, onFlip);
+}
+
+/** A flip switch small enough to live inside a slider's label, in the
+ *  running text; `name` is what it switches, for who cannot see that. */
+export function inlineSwitch(name, isOn, onFlip) {
+  const b = el("button", "flip inline");
+  b.setAttribute("aria-label", name);
+  b.append(flipTrack());
+  return switching(b, isOn, onFlip);
+}
+
+/**
+ * A menu row that is on or off: its name, a flip switch at the line's end,
+ * and a note under it where there is something to say. Greyed (`disabled`)
+ * it cannot be flipped, and the note says why.
+ */
+export function switchRow(label, note, isOn, onFlip, { disabled = false } = {}) {
+  const b = el("button", "item switch");
+  const line = el("span", "switch-line");
+  line.append(el("span", null, label), flipTrack());
+  b.append(line);
+  if (note) b.append(el("span", "note", note));
+  if (disabled) b.disabled = true;
+  return switching(b, isOn, disabled ? null : onFlip);
 }
 
 export function item(label, note, onClick, { disabled = false } = {}) {

@@ -1,5 +1,5 @@
-"""The Lighting model row and witness's sun screen: a ready-made lighting, a
-small computation from start to end, and Cancel at each stage of one."""
+"""The lighting screen: glimpse or witness, a ready-made lighting, a small
+computation from start to end, and Cancel at each stage of one."""
 
 import re
 
@@ -27,40 +27,65 @@ def compute(tab, photons="1 M"):
     assert tab.panel == "witnessComputing"
 
 
-def test_the_row_switches_and_says_so(lit, demos):
+def test_the_screen_switches_and_says_so(lit, demos):
     sun = demos.meta[demos.lit]["lights"][0]["sun"]
-    lit.menu()
+    lit.lighting_screen()
+    assert "Photons" not in lit.words(), "glimpse has the sun alone"
     lit.lighting_model("witness").click()
-    lit.hear(f"witness, lit by the sun at azimuth {sun['azimuth']:g}°, "
-             f"elevation {sun['elevation']:g}°.", WORK_S)
+    lit.hear("Lighting model set to Witness.", WORK_S)
     assert lit.drawn_by == "witness" and lit.sun == [sun["azimuth"], sun["elevation"]]
-    lit.lighting_model("glimpse").click()
-    lit.hear("glimpse draws.", WORK_S)
-    assert lit.drawn_by == "glimpse"
+    assert lit.panel == "witnessSun" and "Photons" in lit.words()
+    assert "Current: Witness, " in lit.menu().row("sun").inner_text()
+    lit.lighting_screen().lighting_model("glimpse").click()
+    lit.hear("Lighting model set to Glimpse.", WORK_S)
+    assert lit.drawn_by == "glimpse" and lit.panel == "sun"
+    assert "Current: Glimpse, " in lit.menu().row("sun").inner_text()
 
 
 def test_under_witness_the_panels_say_what_is_witnesss(lit):
     lit.draw_with("witness").open("quality", "quality")
     assert "Depth toward the sun:" in lit.words()
-    lit.open("terminal", "terminal")
-    assert "There is no command for this view as witness draws it" in lit.words()
-    assert "glimpse — this camera and sun" in lit.words()
+    lit.open("capture", "capture")
+    assert lit.button("Render in browser").is_visible()
+    assert not lit.button("Render in terminal").is_visible(), "witness has no command"
+    lit.pick("Glimpse")
+    assert lit.button("Render in terminal").is_visible()
+    lit.pick("Witness")
+
+
+PREVIEW = "The picture is Glimpse's, to aim the sun by."
+
+
+def aim(tab, zenith):
+    """Move the sun on witness's screen, and wait for glimpse's picture of it."""
+    tab.slide("Solar zenith", zenith)
+    tab.until("!soar.renderer.witnessActive", "the preview", WORK_S)
+    assert tab.sun[1] == 90 - zenith and PREVIEW in tab.words()
 
 
 def test_time_of_day_under_witness_and_cancel(lit):
     sun = lit.draw_with("witness").sun
-    lit.open("sun", "witnessSun")
-    assert lit.drawn_by == "glimpse"
-    assert "Change the sun" in lit.words() and "The lighting you had" in lit.words()
-    lit.slide("Solar zenith", 70)
-    assert lit.sun != sun
+    lit.lighting_screen()
+    assert lit.drawn_by == "witness" and PREVIEW not in lit.words()
+    lit.button("Back").click()
+    assert lit.panel == "main" and lit.drawn_by == "witness"
+
+    aim(lit.lighting_screen(), 70)
+    assert "Back to the sun and the lighting you had" in lit.words()
     lit.button("Cancel").click()
     assert lit.panel == "main" and lit.sun == sun and lit.drawn_by == "witness"
 
-    lit.open("sun", "witnessSun").slide("Solar zenith", 70)
-    lit.button("Elevation").click()
+    aim(lit.lighting_screen(), 70)
+    lit.page.locator("#menu .sun-ready button").first.click()
     lit.until("soar.renderer.witnessActive", "the ready-made lighting", WORK_S)
     assert lit.sun == sun
+
+
+def test_glimpse_from_witness_keeps_the_sun_aimed(lit):
+    aim(lit.draw_with("witness").lighting_screen(), 70)
+    lit.lighting_model("glimpse").click()
+    lit.until("soar.ui.panel === 'sun'", "glimpse's screen", WORK_S)
+    assert lit.drawn_by == "glimpse" and lit.sun[1] == 20
 
 
 @pytest.mark.parametrize("which", ["frame", "meter"])
@@ -68,7 +93,8 @@ def test_cancel_while_a_frame_waits_for_the_card(lit, which):
     """A frame, or the exposure meter, held where it waits for its targets
     while Cancel gives witness back with its own sun."""
     sun = lit.draw_with("witness").sun
-    lit.open("sun", "witnessSun").settled()
+    aim(lit.lighting_screen(), 60)
+    lit.settled()
     # On whatever tier the card settled at: Minimal, a busy card's, has no meter.
     lit.js("soar.setAutoExposure(true)")
     lit.js("""(which) => {
@@ -103,13 +129,11 @@ def test_another_tiling_needs_its_own_light(lit):
     assert lit.js("soar.renderer.periodic") == tiled and lit.drawn_by == "witness"
 
 
-def test_without_a_lighting_the_row_opens_the_sun_screen(unlit):
-    unlit.menu()
-    assert "has no light for this field yet" in unlit.row("lightingModel").inner_text()
+def test_witness_without_a_lighting_is_the_screen_that_computes_one(unlit):
     sun = unlit.sun
-    unlit.lighting_model("witness").click()
-    assert unlit.panel == "witnessSun"
-    assert "Choose a sun" in unlit.words()
+    unlit.lighting_screen().lighting_model("witness").click()
+    assert unlit.panel == "witnessSun" and unlit.drawn_by == "glimpse"
+    assert PREVIEW in unlit.words()
     assert "a million suits a laptop" in unlit.words()
     unlit.slide("Solar zenith", 30)
     unlit.slide("Dry haze at the ground", 8)
@@ -119,7 +143,7 @@ def test_without_a_lighting_the_row_opens_the_sun_screen(unlit):
 
 def test_cancel_while_computing_leaves_all_as_it_was(unlit):
     sun = unlit.sun
-    unlit.menu().lighting_model("witness").click()
+    unlit.lighting_screen().lighting_model("witness").click()
     unlit.slide("Solar zenith", 50)
     compute(unlit, "100 M")
     unlit.until("""/photon density — [1-9]/.test(document.getElementById("menu").innerText)""",
@@ -130,7 +154,7 @@ def test_cancel_while_computing_leaves_all_as_it_was(unlit):
 
 
 def test_a_small_computation_flies_witness(unlit):
-    unlit.menu().lighting_model("witness").click()
+    unlit.lighting_screen().lighting_model("witness").click()
     unlit.slide("Solar zenith", 40)
     # Every stage the panel shows on the way, as it shows it.
     unlit.js("""() => {
@@ -145,10 +169,9 @@ def test_a_small_computation_flies_witness(unlit):
     }""")
     compute(unlit)
     assert "For the sun at elevation 50.0°" in unlit.words()
-    said = unlit.hear("Its lighting took", WORK_S)
-    assert re.search(r"lit by the sun at azimuth \d+°, elevation 50°\. "
-                     r"Its lighting took (\d+ s|\d+ min( \d+ s)?)\.", said), said
+    unlit.hear("Witness photon density finished.", WORK_S)
     assert unlit.drawn_by == "witness" and unlit.panel == "main"
+    assert unlit.sun[1] == 50
     stages = unlit.js("window.__stages")
     assert any(re.match(r"Computing photon density — \d+%", s) for s in stages), stages
     assert any(re.match(r"Preparing .* — \d+%", s) for s in stages), stages
@@ -156,7 +179,7 @@ def test_a_small_computation_flies_witness(unlit):
 
 def test_then_the_wait_is_known_and_named_for_its_sun(unlit):
     assert unlit.js("soar.scene.lightingRuns?.length"), "the computation before this test"
-    unlit.draw_with("witness").open("sun", "witnessSun")
+    unlit.draw_with("witness").lighting_screen()
     assert re.search(r"On this machine: 1 million (about|up to|under) ", unlit.words())
     unlit.slide("Solar zenith", 80)
     assert "On this machine with the sun at 50°:" in unlit.words()
@@ -166,7 +189,7 @@ def test_then_the_wait_is_known_and_named_for_its_sun(unlit):
 
 def test_cancel_while_preparing_gives_the_old_light_back(unlit):
     sun = unlit.draw_with("witness").sun
-    unlit.open("sun", "witnessSun").slide("Solar zenith", 85)
+    aim(unlit.lighting_screen(), 85)
     # Pressed by the page at the first line of the preparing, which on a
     # fast card is over before a test could press it.
     unlit.js("""() => {
@@ -183,4 +206,4 @@ def test_cancel_while_preparing_gives_the_old_light_back(unlit):
     compute(unlit)
     unlit.until("soar.ui.panel === 'main'", "the Cancel", WORK_S)
     assert unlit.sun == sun and unlit.drawn_by == "witness"
-    assert not any("Its lighting took" in line for line in unlit.said())
+    assert not any("photon density finished" in line for line in unlit.said())

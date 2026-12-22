@@ -4,14 +4,14 @@
 
 import * as K from "../constants.js";
 import { hazeEFoldingKm, hazeFromEFoldingKm, HAZE_MIN } from "../spectral.js";
-import { el, item, segmented, sliderRow } from "./widgets.js";
+import { el, inlineSwitch, item, segmented, sliderRow } from "./widgets.js";
 
 export const qualityPanel = {
   _panel_quality() {
     const app = this.app;
     const r = app.renderer;
     const m = this.menu;
-    m.append(this._header("performance", "Quality"));
+    m.append(this._header(null, "Quality"));
 
     // The tiers and the preview share one line. This panel is docked at the
     // bottom to be looked PAST, and every row it does not spend is sky —
@@ -30,7 +30,7 @@ export const qualityPanel = {
     let tierRow;
     const buildTierRow = () => segmented(
       [["Auto", "__auto"],
-       ...K.QUALITY_TIER_NAMES.map(
+       ...K.tiersFor(r.rendererKind).map(
          (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ...(app.qualityCustom ? [["Custom", "__custom"]] : [])],
       (v) => app.qualityCustom
@@ -72,7 +72,7 @@ export const qualityPanel = {
 
     m.append(item(this._advancedOpen ? "Advanced ▾" : "Advanced ▸",
                   this._advancedOpen ? null
-                    : "preview, render scales, lighting method, image controls",
+                    : "Preview, render scales, image controls",
                   () => {
                     this._advancedOpen = !this._advancedOpen;
                     this.open("quality");
@@ -84,32 +84,12 @@ export const qualityPanel = {
     }
 
     const show = el("div", "seg-group");
-    show.append(el("h3", null, "show"));
+    show.append(el("h3", null, "Show"));
     show.append(segmented(
       [["Live", "live"], ["Still", "still"]],
       (v) => v === this._qualityPreview,
       (v) => { this._qualityPreview = v; this.open("quality"); }));
     m.append(show);
-
-    // The lighting method, spelled as the two switches the presets set: on
-    // for the cache always means the /2 bake (there is no other resolution).
-    const boolRow = (label, get, set) => {
-      const b = el("button", "mini");
-      const paint = () => {
-        b.textContent = get() ? "on" : "off";
-        b.classList.toggle("on", get());
-      };
-      paint();
-      b.addEventListener("click", () => { set(!get()); paint(); noteCustom(); });
-      const row = el("div", "row");
-      row.append(`${label}: `, b);
-      return row;
-    };
-    // glimpse's alone: witness draws without them.
-    if (!app.renderer.witnessActive) {
-      m.append(boolRow("Stored sun shadows",
-                       () => app.lightCacheOn, (v) => app.setLightCache(v)));
-    }
 
     m.append(el("div", "divider"));
     // Two columns while docked at the bottom: the panel exists to be looked
@@ -142,26 +122,17 @@ export const qualityPanel = {
       format: (v) => v.toFixed(2),
       onInput: (v) => { app.setMotionSmoothing(v); noteCustom(); },
     }));
-    // Exposure is a slider full stop, with auto as its mode — so auto is a
-    // word inside the label rather than a row of
-    // its own. Dragging the slider is choosing manual: setExposure turns
-    // auto off, and the toggle has to be repainted where it stands, since
-    // nothing rebuilds the panel under a hand that is still on the slider.
-    const auto = el("button", "mini");
-    const paintAuto = () => {
-      auto.textContent = app.autoExposure ? "on" : "off";
-      auto.classList.toggle("on", app.autoExposure);
-    };
-    paintAuto();
-    auto.addEventListener("click", () => {
-      app.setAutoExposure(!app.autoExposure);
-      paintAuto();
-      noteCustom();
-    });
-    const exposureRow = sliderRow(["Exposure (auto: ", auto, ")"], {
+    // Exposure is a slider full stop, with auto as its mode, so auto is a
+    // switch inside the label rather than a row of its own. Dragging the
+    // slider is choosing manual: setExposure turns auto off, and the switch
+    // has to be repainted where it stands, since nothing rebuilds the panel
+    // under a hand that is still on the slider.
+    const auto = inlineSwitch("Auto exposure", () => app.autoExposure,
+                              (on) => { app.setAutoExposure(on); noteCustom(); });
+    const exposureRow = sliderRow(["Exposure (auto ", auto, ")"], {
       min: K.EXPOSURE_LIMITS[0], max: K.EXPOSURE_LIMITS[1], step: 0.05,
       value: app.exposure, format: (v) => v.toFixed(2),
-      onInput: (v) => { app.setExposure(v); paintAuto(); noteCustom(); },
+      onInput: (v) => { app.setExposure(v); auto.refresh(); noteCustom(); },
     });
     sliders.append(exposureRow);
     this._exposureRow = exposureRow;
@@ -178,17 +149,9 @@ export const qualityPanel = {
     // sea-level extinction applies at every altitude — unphysical, and the
     // cheapest range lever there is, because an exponential atmosphere lets
     // an upward ray leave the haze and march to the ceiling.
-    const profile = el("button", "mini");
-    const paintProfile = () => {
-      profile.textContent = app.hazeHeightDependent ? "on" : "off";
-      profile.classList.toggle("on", app.hazeHeightDependent);
-    };
-    paintProfile();
-    profile.addEventListener("click", () => {
-      app.setHazeHeightDependent(!app.hazeHeightDependent);
-      paintProfile();
-      noteCustom();
-    });
+    const profile = inlineSwitch(
+      "Haze thins with height", () => app.hazeHeightDependent,
+      (on) => { app.setHazeHeightDependent(on); noteCustom(); });
     // Scaled in the distance it reads out, logarithmically, rather than in
     // the aerosol coordinate. The range it has to cover is 2.5 km to 200 km —
     // eighty-fold — and linear travel in `haze` spends more than half its
@@ -204,7 +167,7 @@ export const qualityPanel = {
     const hazePosition = (haze) =>
       Math.log(hazeEFoldingKm(haze) / K.HAZE_MAX_E_FOLDING_KM)
       / Math.log(hazeEFoldingKm(K.HAZE_MAX) / K.HAZE_MAX_E_FOLDING_KM);
-    sliders.append(sliderRow(["Haze (height dependent: ", profile, ")"], {
+    sliders.append(sliderRow(["Haze (height dependent ", profile, ")"], {
       min: 0.0, max: 1.0, step: 0.002, value: hazePosition(app.haze),
       format: (p) => {
         const km = hazeKm(p);

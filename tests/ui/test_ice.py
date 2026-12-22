@@ -1,4 +1,4 @@
-"""Ice detection: on, off, lent by witness, and where there is none."""
+"""Ice detection: on, off, greyed under witness, and where there is none."""
 
 import pytest
 
@@ -20,7 +20,8 @@ def test_on_and_off_by_the_key_and_by_the_row(icy):
     tab.hear("Ice detection off.")
     tab.menu().row("ice").click()
     tab.until("""document.querySelector('#menu [data-menu-key="ice"]')
-                 .innerText.includes("Ice detection: on")""", "the row to say so", WORK_S)
+                 .getAttribute("aria-checked") === "true" """, "the row to say so", WORK_S)
+    assert "False color to show ice phase fraction" in tab.row("ice").inner_text()
     tab.row("ice").click()
     tab.until("!soar.iceModeOn", "it to go off")
 
@@ -31,22 +32,21 @@ def test_basic_mode_has_none_and_ends_it(icy):
     tab.menu().row("mode").locator("button", has_text="basic").click()
     assert not tab.js("soar.iceModeOn || soar.renderer.iceMode")
     tab.row("mode").locator("button", has_text="research").click()
-    assert "Ice detection: off" in tab.row("ice").inner_text()
+    assert tab.row("ice").get_attribute("aria-checked") == "false"
 
 
-def test_witness_lends_the_picture_and_takes_it_back(icy):
-    tab = icy.draw_with("witness").resume()
-    assert "witness comes back when it goes off" in tab.ice_on()
-    assert tab.drawn_by == "glimpse"
-    tab.press("i")
-    tab.hear("Ice detection off. Back to witness.")
-    tab.until("soar.renderer.witnessActive", "witness back", WORK_S)
-
-    tab.resume().ice_on()
-    tab.mark()
-    tab.menu().lighting_model("witness").click()
-    tab.hear("Ice detection is off: glimpse draws it.", WORK_S)
+def test_it_is_glimpses(icy):
+    """Going to witness ends it, and under witness its row is greyed."""
+    tab = icy.draw_with("glimpse").resume()
+    tab.ice_on()
+    tab.draw_with("witness")
+    assert not tab.js("soar.iceModeOn || soar.renderer.iceMode")
+    assert tab.row("ice").is_disabled()
+    assert "Requires Glimpse lighting model" in tab.row("ice").inner_text()
+    tab.resume().press("i")
+    tab.hear("Ice detection requires the Glimpse lighting model.")
     assert tab.drawn_by == "witness" and not tab.js("soar.iceModeOn")
+    assert tab.draw_with("glimpse").row("ice").is_enabled()
 
 
 def test_a_field_without_ice_says_so(shared, demos):

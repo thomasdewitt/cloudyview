@@ -22,8 +22,10 @@ export const autotier = {
    * completed measurement below it has not shown to be affordable.
    */
   _startingQualityTier() {
-    if (!this._autoTier) return this.qualityTier ?? K.DEFAULT_QUALITY_TIER;
-    return K.QUALITY_TIERS_CHEAPEST_FIRST[0];
+    if (this._autoTier) return K.QUALITY_TIERS_CHEAPEST_FIRST[0];
+    // A field opens with glimpse, whatever it then flies with.
+    this.qualityTier = K.tierFor("glimpse", this._tierChosen);
+    return this.qualityTier;
   },
 
   /**

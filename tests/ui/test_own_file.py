@@ -49,7 +49,8 @@ def test_back_from_the_question_is_the_start_page(tab):
 
 
 def test_it_flies_and_its_command_names_it(opened):
-    opened.open("terminal", "terminal")
+    opened.open("capture", "capture").button("Render in terminal").click()
+    opened.until("soar.ui.panel === 'terminal'", "the command", 60)
     assert re.search(rf"glimpse \S*{re.escape(FILE.name)}", opened.words())
 
 
@@ -71,10 +72,10 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab.resume()
     tab.page.set_viewport_size({"width": 1600, "height": 1000})
     tab.press("p")
-    tab.pick("behold")
+    tab.pick("Behold")
     tab.pick("1280 x 720")
     tab.pick("64")
-    tab.button("Render with behold").click()
+    tab.button("Render in browser").click()
     tab.until("soar.beholdRun?.picture", "the first round", WORK_S)
     if tab.js("soar.beholdRun.status") == "running":
         tab.button("Stop").click()
@@ -86,4 +87,4 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
         tab.button("Save the picture").click()
     assert re.fullmatch(r"cloudyview_behold_.*\.png", download.value.suggested_filename)
     assert png_size(download.value.path()) == (1280, 720)
-    tab.hear("behold picture")
+    tab.hear("Behold picture")

@@ -72,10 +72,8 @@
 }
 .panel h3 {
   margin: 0 0 10px;
-  font-family: var(--ui-mono);
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-family: var(--ui-font);
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-dim);
 }
@@ -211,8 +209,15 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   padding-bottom: 6px;
   margin-bottom: 8px;
 }
-.sun-screen .panel-head h3 { margin: 0; }
-.sun-screen .panel-head .row { padding: 0; }
+/* The lighting screen's head: the title, and which model at the line's end. */
+.panel-head.light-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.sun-screen .row.note:empty { display: none; }
 .sun-ready {
   display: flex;
   flex-wrap: wrap;
@@ -248,6 +253,13 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
 /* What the screen is for: the one press on it that starts something long. */
 .item.go { border-color: var(--hot); background: rgba(232, 131, 74, 0.14); }
 .item.go:hover { border-color: var(--hot); background: rgba(232, 131, 74, 0.24); }
+.item.go:disabled { border-color: var(--panel-line); background: none; }
+/* Where the image is rendered: here or in a terminal, side by side. */
+.render-go { display: flex; flex-wrap: wrap; gap: 8px; }
+.render-go .item { width: auto; flex: 1 1 10rem; text-align: center; }
+/* The command to copy: one unbroken string, wrapped where it must. */
+.row.command { display: block; font-family: var(--ui-mono); font-size: 11.5px;
+               word-break: break-all; user-select: text; }
 /* The pause menu needs the width its two columns ask for; the one-column
    panels (controls, open-file questions, messages) stay narrow. */
 #menu.wide { width: min(46rem, calc(100vw - 3rem)); }
@@ -401,18 +413,13 @@ button.resume kbd {
 }
 .item:hover { background: rgba(150, 175, 210, 0.10); border-color: var(--panel-line); }
 .item .note { display: block; color: var(--ink-dim); font-size: 11.5px; margin-top: 2px; }
+.item .note:empty { display: none; }
 .item[disabled] { opacity: 0.42; cursor: var(--cursor-dart); }
 .item[disabled]:hover { background: none; border-color: transparent; }
 
-/* A row of the pause menu that is a choice rather than a click: an item's
-   name, its note and its left margin, with the choice at the line's end. */
+/* A row of the pause menu that only states something: an item's name, its
+   note and its left margin. */
 .choice { padding: 5px 11px 9px; font-size: 13.5px; }
-.choice-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
 .choice .note {
   display: block;
   color: var(--ink-dim);
@@ -452,28 +459,7 @@ button.resume kbd {
   background: rgba(232, 131, 74, 0.14);
 }
 
-/* A control small enough to live inside a slider's label, in the running
-   text — the exposure row's auto toggle. Same box as .segmented button, one
-   size down, so it reads as the same kind of thing. */
-button.mini {
-  font-family: var(--ui-mono);
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--ink-dim);
-  background: rgba(150, 175, 210, 0.07);
-  border: 1px solid var(--panel-line);
-  border-radius: var(--control-radius);
-  padding: 0 5px;
-  cursor: var(--cursor-dart-click);
-}
-button.mini:hover { color: var(--ink-bright); }
-button.mini.on {
-  color: var(--ink-bright);
-  border-color: var(--hot);
-  background: rgba(232, 131, 74, 0.14);
-}
-
-/* A labelled flip switch — the video panel's overlays toggle. Off greys the
+/* A labelled flip switch: the capture panels' overlays toggle. Off greys the
    whole control, label included, so the state reads without the knob. */
 button.flip {
   display: flex;
@@ -512,14 +498,32 @@ button.flip:not(.on) {
   opacity: 0.55;
 }
 button.flip:not(.on):hover { opacity: 0.8; }
-button.flip:not(.on) .flip-track {
-  border-color: var(--panel-line);
+button[role="switch"]:not(.on) .flip-track {
+  border-color: var(--panel-line-lit);
   background: rgba(150, 175, 210, 0.07);
 }
-button.flip:not(.on) .flip-knob {
+button[role="switch"]:not(.on) .flip-knob {
   left: 1px;
   background: var(--ink-dim);
 }
+/* A menu row that is on or off: an item with its switch at the line's end.
+   Its name keeps its colour either way, as the other rows' do. */
+.switch-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+/* A switch inside a slider's label, in the running text: the exposure row's
+   auto and the haze row's profile. */
+button.flip.inline {
+  display: inline-flex;
+  vertical-align: -2px;
+  opacity: 1;
+}
+.flip.inline .flip-track { width: 24px; height: 13px; border-radius: 7px; }
+.flip.inline .flip-knob { left: 12px; width: 9px; height: 9px; }
+button.flip.inline:not(.on) .flip-knob { left: 1px; }
 
 .segmented button[disabled] {
   opacity: 0.4;
@@ -829,6 +833,9 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 
 /* --- the capture panel with behold: settings left, the picture right --- */
 
+/* What is looked at here is the picture in the panel, not the view above it:
+   the panel may have the height that takes without its foot scrolled off. */
+#menu.dock-bottom:has(.behold-cols) { max-height: min(75vh, calc(100vh - 4rem)); }
 /* The columns start a heading's space below the title, as a heading would. */
 .behold-cols {
   display: grid;

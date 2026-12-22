@@ -1,17 +1,18 @@
-// The still panel with behold chosen (UI methods): its settings, its picture
+// The render panel with behold chosen (UI methods): its settings, its picture
 // as it refines, and what it can be told. viewer/beholding.js runs it.
 
 "use strict";
 
 import * as K from "../constants.js";
 import { WIND_RANGE_M_S } from "../pathtracer.js";
-import { el, item, segmented, sliderRow } from "./widgets.js";
+import { el, inlineSwitch, item, segmented, sliderRow } from "./widgets.js";
 
 export const beholdPanel = {
   /**
-   * The capture panel with behold chosen: the renderer and size rows
+   * The render panel with behold chosen: the renderer and size rows
    * (`head`) and its own settings on the left; on the right the picture as
-   * it refines, its exposure, and Render, Stop, Resume and Save.
+   * it refines, its exposure, and the render buttons or Stop, Resume and
+   * Save.
    * viewer/beholding.js runs it and calls refreshBehold as it goes.
    */
   _captureBehold(head) {
@@ -30,10 +31,10 @@ export const beholdPanel = {
     m.append(cols);
 
     left.append(...head);
-    left.append(el("h3", null, "samples per pixel"));
+    left.append(el("h3", null, "Samples per pixel"));
     left.append(segmented(
       K.BEHOLD_SPP_CHOICES.map((n) => [String(n), n, busy
-        ? { disabled: true, tip: "behold is rendering" } : {}]),
+        ? { disabled: true, tip: "Behold is rendering" } : {}]),
       (v) => Number(v) === app.beholdSpp,
       (v) => { app.beholdSpp = v; this.open("capture"); }));
 
@@ -78,7 +79,7 @@ export const beholdPanel = {
       left.append(el("div", "row warn", problem));
     } else {
       left.append(el("div", "row note",
-        "behold path traces the light, so a picture takes minutes, not a " +
+        "Behold path traces the light, so a picture takes minutes, not a " +
         "frame. Keep this tab open while it renders; leaving this menu " +
         "stops it, and Resume carries on."));
       if (app.beholdNote) left.append(el("div", "row note", app.beholdNote));
@@ -100,13 +101,12 @@ export const beholdPanel = {
     // refreshBehold keeps the slider on the meter while auto is on.
     let exposure = null;
     if (run?.mean) {
-      const auto = el("button", "mini");
-      auto.addEventListener("click", () => {
-        if (run.exposureByHand) app.setBeholdAutoExposure();
+      const auto = inlineSwitch("Auto exposure", () => !run.exposureByHand, (on) => {
+        if (on) app.setBeholdAutoExposure();
         else run.exposureByHand = true;
         this.refreshBehold();
       });
-      exposure = sliderRow(["Exposure (auto: ", auto, ")"], {
+      exposure = sliderRow(["Exposure (auto ", auto, ")"], {
         min: K.EXPOSURE_LIMITS[0], max: K.EXPOSURE_LIMITS[1], step: 0.05,
         value: run.look.exposure, format: (v) => v.toFixed(2),
         onInput: (v) => { app.setBeholdExposure(v); this.refreshBehold(); },
@@ -121,27 +121,24 @@ export const beholdPanel = {
     const buttons = el("div", "behold-actions");
     const action = (label, note, fn, opts) => buttons.append(
       item(label, note, fn, opts));
-    const spp = run?.spp ?? app.beholdSpp;
-    const where = `${size[0]}x${size[1]}, ${spp} samples a pixel`;
     if (busy) {
-      action("Stop", "keeps the samples to the last round's end",
+      action("Stop", "Keeps the samples to the last round's end",
              () => app.stopBehold());
     } else if (run?.status === "stopped") {
-      action("Resume", `on to ${run.spp} samples a pixel`,
+      action("Resume", `On to ${run.spp} samples per pixel`,
              () => app.resumeBehold());
-      action("Save what is there", `${run.done} samples a pixel, as a PNG`,
+      action("Save what is there", `${run.done} samples per pixel, as a PNG`,
              () => app.saveBehold(), { disabled: !run.picture });
-      action("Start again", "with the settings on the left, from here",
+      action("Start again", "With the settings on the left, from here",
              () => { app.discardBehold(); app.startBehold(); });
     } else if (run?.status === "done") {
-      action("Save the picture", "as a PNG, at this exposure",
+      action("Save the picture", "As a PNG, at this exposure",
              () => app.saveBehold());
-      action("Render another", "with the settings on the left, from here",
+      action("Render another", "With the settings on the left, from here",
              () => { app.discardBehold(); app.startBehold(); });
     } else {
-      action("Render with behold", where,
-             () => { app.discardBehold(); app.startBehold(); },
-             { disabled: Boolean(problem) });
+      right.append(this._renderButtons(
+        () => { app.discardBehold(); app.startBehold(); }, Boolean(problem)));
     }
     right.append(buttons);
     this.refreshBehold();
@@ -150,7 +147,7 @@ export const beholdPanel = {
     m.append(this._backButton());
   },
 
-  /** Whether the capture panel is showing behold's preview and status. */
+  /** Whether the render panel is showing behold's preview and status. */
   get beholdOnPanel() {
     return this.panel === "capture" && !this.menu.hidden &&
       this.app.captureRenderer === "behold" &&
@@ -158,10 +155,10 @@ export const beholdPanel = {
   },
 
   /**
-   * Bring the behold part of the capture panel up to date: the picture, the
+   * Bring the behold part of the render panel up to date: the picture, the
    * bar, the status line and the exposure where only they changed, the
    * whole panel where the run moved on (its buttons are different). Off the
-   * capture panel there is nothing to show: a run goes on while the menu is
+   * render panel there is nothing to show: a run goes on while the menu is
    * open, and the panel shows where it has got to when it is opened again.
    */
   refreshBehold() {
@@ -187,8 +184,7 @@ export const beholdPanel = {
       if (run.look.exposure !== null) {
         view.exposure.setValue(run.look.exposure);
       }
-      view.exposure.auto.textContent = run.exposureByHand ? "off" : "on";
-      view.exposure.auto.classList.toggle("on", !run.exposureByHand);
+      view.exposure.auto.refresh();
     }
     const fraction = !run ? 0 : run.status === "running"
       ? run.fraction ?? 0 : run.done / run.spp;
@@ -197,10 +193,10 @@ export const beholdPanel = {
     view.status.textContent = !run ? "" : run.status === "running"
       ? run.progress ?? "Getting ready…"
       : run.status === "stopped"
-        ? `Stopped at ${run.done} of ${run.spp} samples a pixel.` +
+        ? `Stopped at ${run.done} of ${run.spp} samples per pixel.` +
           (run.error ? ` ${run.error}` : "")
         : run.status === "done"
-          ? `Done: ${run.done} samples a pixel.`
+          ? `Done: ${run.done} samples per pixel.`
           : `Failed: ${run.error}`;
   },
 };

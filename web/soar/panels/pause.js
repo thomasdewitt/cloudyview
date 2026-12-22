@@ -1,11 +1,10 @@
-// The pause menu (UI methods): the mode toggle, the rows, and the two that
-// say how the picture is lit.
+// The pause menu (UI methods): the mode toggle and the rows.
 
 "use strict";
 
 import * as K from "../constants.js";
 import { MODES, startPageNote } from "./modes.js";
-import { el, item, segmented, sliderRow, sunWords } from "./widgets.js";
+import { el, item, segmented, sliderRow, sunWords, switchRow } from "./widgets.js";
 
 export const pausePanels = {
   /**
@@ -73,7 +72,6 @@ export const pausePanels = {
       col.append(node);
     };
 
-    add(appearance, "lightingModel", this._lightingModelRow());
     add(appearance, "sun", this._sunRow());
     // The tier's name and nothing else. The render scale, and whether the
     // machine chose the tier, are the quality panel's business.
@@ -85,13 +83,10 @@ export const pausePanels = {
     // field carries: a row that vanishes for most fields reads as a bug,
     // where one that states the field has no ice data answers the question
     // it was going to raise.
-    const iceNote = app.scene.iceNote;
-    add(appearance, "ice", item(
-      `Ice detection: ${app.iceModeOn ? "on" : "off"}`,
-      iceNote ?? (app.renderer?.witnessActive
-        ? "false-color the ice fraction — drawn by glimpse; witness comes " +
-          "back when it goes off"
-        : "false-color the ice fraction — liquid red, ice cyan"),
+    const iceNote = app.iceWhyNot;
+    add(appearance, "ice", switchRow(
+      "Ice detection", iceNote ?? "False color to show ice phase fraction",
+      () => app.iceModeOn,
       // Reopened after the toggle settles, not before: the first activation
       // reads a volume, and a row that said "on" while it was still loading
       // would be describing a picture that is not on screen yet. Only if the
@@ -102,22 +97,19 @@ export const pausePanels = {
         if (this.panel === "main") this.open("main");
       }); },
       { disabled: Boolean(iceNote) }));
-    // Whether the field wraps is a fact about how the scene looks — an
-    // endless sheet or a box in empty air — so it sits with the other two
-    // that change the picture, above the overlay and window rows.
-    // Drops on the lens after the camera flies through cloud: a row like the
-    // others, flipped by clicking it. Not on stills — a still or capture is
-    // always dry, so it stays reproducible; videos and the live view get the
-    // water.
+    // Drops on the lens after the camera flies through cloud. Not on stills:
+    // a still or capture is always dry, so it stays reproducible; videos and
+    // the live view get the water.
     add(appearance, "lensWater",
-        item(`Lens water: ${app.lensWater ? "on" : "off"}`,
-             "drops on the lens after flying through cloud; stills stay dry",
-             () => { app.setLensWater(!app.lensWater); this.open("main"); }));
+        switchRow("Lens water", null, () => app.lensWater,
+                  (on) => app.setLensWater(on)));
+    // Whether the field wraps is a fact about how the scene looks — an
+    // endless sheet or a box in empty air — so it sits with the others that
+    // change the picture. Under witness the lighting screen takes the switch
+    // over (settings.js togglePeriodic).
     add(appearance, "periodic",
-        item(`Periodic domain: ${app.renderer.periodic ? "on" : "off"}`,
-             "wrap the field laterally",
-             // Under witness the sun screen takes the switch over.
-             () => { if (!app.togglePeriodic()) this.open("main"); }));
+        switchRow("Periodic domain", "Wrap the field laterally",
+                  () => app.renderer.periodic, () => app.togglePeriodic()));
     // No minimap, flyer or fullscreen row. Each was a row whose whole content
     // was a state and the key that cycles it, and the Controls panel is where
     // the keys are — so they are stated there, once, with their availability.
@@ -141,13 +133,10 @@ export const pausePanels = {
           item(`Remove the nest (${app.nestName ?? "nested field"})`,
                null, () => app.removeNest()));
     }
-    // The panel does video too, and says so; the row is named for the thing
-    // people open it to do. The ellipsis is the menu's mark for a row that
-    // opens a panel rather than acting.
+    // The ellipsis is the menu's mark for a row that opens a panel rather
+    // than acting.
     add(session, "capture",
-        item("Capture a still…", null, () => this.open("capture")));
-    add(session, "terminal", item("Render this view in a terminal…", null,
-                                  () => this.open("terminal")));
+        item("Render image…", null, () => this.open("capture")));
     add(session, "controls", item("Controls", null, () => this.open("controls")));
     // Up here rather than at the foot of the Controls panel, where it was: the
     // walkthrough is a thing you do with this session, like Capture and
@@ -165,9 +154,9 @@ export const pausePanels = {
     // Headers only over a column that got rows: basic mode empties neither,
     // but a mode list that did would otherwise leave a heading over nothing.
     if (appearance.childElementCount) {
-      appearance.prepend(el("h3", null, "appearance"));
+      appearance.prepend(el("h3", null, "Appearance"));
     }
-    if (session.childElementCount) session.prepend(el("h3", null, "session"));
+    if (session.childElementCount) session.prepend(el("h3", null, "Session"));
 
     m.append(el("div", "divider"));
     const foot = el("div", "menu-foot");
@@ -180,54 +169,29 @@ export const pausePanels = {
   },
 
   /**
-   * glimpse or witness, as a choice of two, and the one switch there is:
-   * picking the one that is not drawing is viewer/witnessing.js
-   * toggleRenderer, with its refusals, its words, and its sun screen where
-   * the case has no lighting. The row shows what is drawing, so a
-   * press that is still loading has not moved it; the menu is built again
-   * when the picture changes hands (_showRenderer).
-   */
-  _lightingModelRow() {
-    const app = this.app;
-    const row = el("div", "choice");
-    const line = el("div", "choice-line");
-    const drawing = () => app.renderer.rendererKind;
-    const pick = segmented(
-      K.RENDERERS.map((kind) => [kind, kind]),
-      (kind) => kind === drawing(),
-      (kind) => { if (kind !== drawing()) app.toggleRenderer(); });
-    line.append(el("span", null, "Lighting model"), pick);
-    row.append(line);
-    // What picking witness would meet, said before it is picked.
-    const note = app.witnessUnavailable
-      ?? (app.witnessNeedsLighting
-        ? "witness has no light for this field yet: picking it opens the " +
-          "sun screen, to compute one"
-        : "glimpse approximates the light; witness computes it first");
-    row.append(el("span", "note", note));
-    return row;
-  },
-
-  /**
-   * The sun, and the way to another one. "Current: …", like the file row, in
-   * the panel's own vocabulary (sunWords).
+   * How the scene is lit and the way to change it: the lighting screen
+   * (panels/light.js), or, in a mode whose menu has no choice of model, the
+   * sun alone. "Current: …", like the file row.
    *
-   * Under witness the sun is its lighting's. Another sun is the sun screen's
-   * (viewer/sunscreen.js), which can compute one; where the menu has no
-   * Lighting model row, it is another of the case's ready-made lightings, and
-   * without another the row says which sun it is and is nothing to press.
+   * There, under witness, the sun is its lighting's: another sun is another
+   * of the case's ready-made lightings, and without another the row says
+   * which sun it is and is nothing to press.
    */
   _sunRow() {
     const app = this.app;
-    const sun = `Current: ${sunWords(app.sunAzimuth, app.sunElevation)}`;
-    const pick = (onClick) => item("Time of day…", sun, onClick);
-    if (!app.renderer.witnessActive) return pick(() => this.open("sun"));
-    if (this.allows("lightingModel")) return pick(() => app.openSunScreen());
+    const sun = sunWords(app.sunAzimuth, app.sunElevation);
+    if (this.allows("lightingModel")) {
+      return item("Lighting model & time of day",
+                  `Current: ${K.RENDERER_NAMES[app.renderer.rendererKind]}, ${sun}`,
+                  () => this.openLight());
+    }
+    const pick = (onClick) => item("Time of day…", `Current: ${sun}`, onClick);
+    if (!app.renderer.witnessActive) return pick(() => this.openLight());
     if (this._readySuns().some(({ held }) => !held)) {
       return pick(() => this.open("readySuns"));
     }
     const row = el("div", "choice");
-    row.append(el("span", null, "Time of day"), el("span", "note", sun));
+    row.append(el("span", null, "Time of day"), el("span", "note", `Current: ${sun}`));
     return row;
   },
 };

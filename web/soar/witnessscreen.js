@@ -52,14 +52,14 @@ export function witnessWind(floor) {
 /** Why witness cannot draw `scene`, or null when it can. */
 export function witnessProblem(scene) {
   if (scene.city) {
-    return "witness has no land surface: the night city is drawn by glimpse.";
+    return "Witness has no land surface: the night city is drawn by Glimpse.";
   }
   if (scene.nested) {
-    return "witness draws one field, and this scene has a nest.";
+    return "Witness draws one field, and this scene has a nest.";
   }
   if (scene.iceFileOutdated) {
-    return "witness needs this demo's ice file, which is in an older format. " +
-           "witness is unavailable here until it is updated.";
+    return "Witness needs this demo's ice file, which is in an older format. " +
+           "Witness is unavailable here until it is updated.";
   }
   return null;
 }
@@ -140,7 +140,7 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDr
                     `rounds; got ${photons}`);
   }
   if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
-    throw new Error("witness's photon density needs the sun above the horizon; " +
+    throw new Error("Witness's photon density needs the sun above the horizon; " +
                     `got elevation ${sun.elevation} deg`);
   }
   if (like) {

@@ -5,7 +5,7 @@
 //
 // Menus are click-only. Keys are reserved for things you do WHILE flying —
 // where reaching for a menu would mean losing the shot. Esc, Tab, F, F3 (or
-// `), B, I, K, M, R and P (or F12) are the whole keyboard surface once you
+// `), B, I, M, R, Z and P (or F12) are the whole keyboard surface once you
 // are in the air.
 
 "use strict";
@@ -75,12 +75,8 @@ export class UI {
     // A mode that does not carry a control cannot leave that control on: the
     // new menu has no ice row and the new mode refuses I, so ice detection
     // left running would be a picture with no way back out of it. Cancels a
-    // pending activation too — see viewer.disableIceMode, which gives witness
-    // back where it lent the picture, and says what to where it cannot.
-    if (!this.allows("ice")) {
-      const back = this.app.disableIceMode?.();
-      if (back) this.say(`Ice detection off. ${back}`, 6);
-    }
+    // pending activation too — see viewer.disableIceMode.
+    if (!this.allows("ice")) this.app.disableIceMode?.();
     // Nor leave the renderer the visitor chose, with no row to choose again.
     this.app.flyRendererPicked?.();
     this.app.tutorial?.onModeChange(mode);
@@ -372,7 +368,7 @@ export class UI {
     } catch (err) {
       // A panel that throws half-way through leaves a blank box and no clue.
       console.error(`panel '${name}' failed:`, err);
-      this.menu.append(this._header("error", "This panel failed to build"));
+      this.menu.append(this._header("Error", "This panel failed to build"));
       this.menu.append(el("div", "row", String(err.message || err)));
       this.menu.append(el("div", "divider"));
       this.menu.append(item("Back to flying", null, () => this.app.resume()));

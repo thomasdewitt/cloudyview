@@ -9,7 +9,8 @@ export const MODE_KEY = "soar.mode";
 /**
  * What each mode's pause menu may show, as data.
  *
- * `items: null` means every item. The alternative — a conditional at each
+ * "terminal" is the render panel's second button rather than a row. `items:
+ * null` means every item. The alternative — a conditional at each
  * item — spreads one decision across a dozen call sites, and the thing being
  * decided is a list.
  *

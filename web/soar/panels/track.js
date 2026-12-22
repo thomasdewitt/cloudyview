@@ -13,13 +13,13 @@ export const trackPanel = {
     const app = this.app;
     const m = this.menu;
     const duration = samples[samples.length - 1][0];
-    m.append(this._header("track", "Flight recorded"));
+    m.append(this._header(null, "Flight recorded"));
 
     const summary = el("div", "row");
     m.append(summary);
 
     m.append(el("div", "divider"));
-    m.append(el("h3", null, "size"));
+    m.append(el("h3", null, "Size"));
     m.append(segmented(
       [["Window", "window"],
        ...K.CAPTURE_SIZE_PRESETS.map(([label, size]) => [label, size.join("x")])],
@@ -53,7 +53,7 @@ export const trackPanel = {
         // "custom" has no preset row; its lighting method and spp are the
         // live tier's (capturePresetTier resolves it).
         const tier = app.captureVideoTier;
-        const preset = app.capturePresetTier(tier);
+        const preset = app.capturePresetTier(tier, app.renderer.rendererKind);
         note.textContent =
           `${K.QUALITY_PRESETS[preset].parkedFrames} samples ` +
           `per pixel at the ` +
@@ -76,9 +76,9 @@ export const trackPanel = {
     // panel would drop its {samples} context, which is the recording itself.
     const qualityRow = el("div", "seg-row");
     const qualityGroup = el("div", "seg-group");
-    qualityGroup.append(el("h3", null, "quality"));
+    qualityGroup.append(el("h3", null, "Quality"));
     const tierSeg = segmented(
-      [...K.QUALITY_TIER_NAMES.map(
+      [...K.tiersFor(app.renderer.rendererKind).map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ["Custom", "custom"]],
       (v) => v === app.captureVideoTier,
@@ -95,14 +95,14 @@ export const trackPanel = {
     m.append(el("div", "divider"));
     m.append(render);
     refresh();
-    import("./video.js").then(({ videoCapabilities }) => {
+    import("../video.js").then(({ videoCapabilities }) => {
       const caps = videoCapabilities();
       if (caps.available) return;
       render.disabled = true;
       const note = render.querySelector(".note");
       if (note) note.textContent = caps.why;
     });
-    m.append(item("Save the track", "a .json the soar command renders to video",
+    m.append(item("Save the track", "A .json the soar command renders to video",
                   () => {
                     app.downloadTrack(samples, knocks).catch((err) => {
                       console.error(err);

@@ -97,7 +97,7 @@ _VIEWER_JS = textwrap.dedent("""
       };
       Object.assign(self, {
         scene: {}, renderer: r, iceModeOn: false, _capturing: false,
-        _preparingGlimpse: null,
+        _preparingGlimpse: null, disableIceMode() {}, _autoTier: true,
         ui: { say: (m) => log.push(`say ${m}`) },
         _viewKwargs: () => ({}), _beginAutoTier: () => log.push("probe"),
         _wake: () => {},
@@ -195,11 +195,11 @@ def viewer():
 def test_back_to_glimpse_fills_the_cache_before_the_first_frame(viewer):
     back = viewer["back"]
     assert back["log"] == [
-        "say Preparing glimpse's stored sun shadows…",
+        "say Preparing Glimpse…",
         "allocate", "bake",
-        "say Preparing glimpse's stored sun shadows… (25%)",
-        "say Preparing glimpse's stored sun shadows… (50%)",
-        "say Preparing glimpse's stored sun shadows…",
+        "say Preparing Glimpse… (25%)",
+        "say Preparing Glimpse… (50%)",
+        "say Preparing Glimpse…",
         "shared", "done on the card", "draw glimpse", "probe"]
     assert back["held"] is True and back["preparing"] is False
 
