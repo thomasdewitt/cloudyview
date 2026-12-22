@@ -4,6 +4,9 @@
 // the motion guide, so the accumulation, the reprojected history, auto
 // exposure and everything drawn over the frame go on as they do for glimpse.
 //
+// (glimpse by day is drawn by the same march, from a light made in a moment
+// without photons: quickscreen.js.)
+//
 // One per scene and lighting. Building it computes the grid of the optical
 // depth toward the sun and the even term's flux (LightMarcher.create), which
 // are not shipped in the lighting's file.
@@ -68,6 +71,11 @@ export function witnessProblem(scene) {
 
 const SHADERS = new URL("./shader/", import.meta.url);
 const PHASE = new URL("./phase/default.json", import.meta.url).href;
+
+/** What every screen is made with: [the shaders' sources, the phase package]. */
+export function loadMarch() {
+  return Promise.all([loadWitnessSources(SHADERS), loadPhasePackage(PHASE)]);
+}
 
 // The photons the sun screen offers a lighting, the reader's choice: a
 // million for a slow machine, a hundred million for a fast one. The demos'
@@ -250,8 +258,7 @@ export async function computeLighting(device, scene, recipe,
   if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
   let baker = null;
   try {
-    const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
-                                                loadPhasePackage(PHASE)]);
+    const [sources, phase] = await loadMarch();
     baker = await LightBaker.create(field, sources);
     const t0 = performance.now();
     const baked = await baker.bake({
@@ -281,7 +288,7 @@ export async function computeLighting(device, scene, recipe,
 
 // What a fill of the grid is ended with where its divisor is no longer the
 // one wanted (_wantGrid).
-const NOT_WANTED = new Error("this grid is no longer wanted");
+export const NOT_WANTED = new Error("this grid is no longer wanted");
 
 export class WitnessScreen {
   /**
@@ -296,42 +303,60 @@ export class WitnessScreen {
                       { periodic, floor = "sea", grid, onProgress = null }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
-    const windSpeed = witnessWind(floor);
     // Before anything is built: a lighting made over another floor.
-    requireFloor(floorWind(light.floor), windSpeed);
-    if (floor === "sea" && !scene.oceanView) {
-      throw new Error("the floor is the sea, and the scene holds no wave tile");
-    }
-    if (light.hasIce && !scene.iceTexture) {
-      throw new Error("this lighting has ice, and the scene's ice fraction " +
-                      "has not been read");
-    }
+    requireFloor(floorWind(light.floor), witnessWind(floor));
     const w = new WitnessScreen();
-    w.device = device;
-    w.scene = scene;
+    w._stand(device, scene, { periodic, floor, hasIce: light.hasIce });
     w.light = light;
-    w.voxels = scene.shape.reduce((a, n) => a * n, 1);
     const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
-    w.field = new FieldOnDevice(device, {
-      store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
-      zLevels: scene.zLevels, iceView: light.hasIce ? scene.iceView : null });
-    w.floor = floor;
-    w.windSpeed = windSpeed;
-    if (floor === "sea") w.field.setSea(scene.oceanView);
     try {
-      const [sources, phase] = await Promise.all([loadWitnessSources(SHADERS),
-                                                  loadPhasePackage(PHASE)]);
+      const [sources, phase] = await loadMarch();
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
                                             { tauDivisor, onProgress });
-      // What the sea reflects, small: the full table comes behind the first
-      // frames (_fillSea).
-      if (windSpeed !== null) {
-        await w.marcher.fillSeaSky(SEA_SKY_FIRST, { onSlab: () => onProgress?.(1) });
-      }
+      await w._firstSea(w.marcher, () => onProgress?.(1));
     } catch (err) {
       w.field.destroy();
       throw err;
     }
+    w._open();
+    return w;
+  }
+
+  /** The field this screen draws, on the graphics card: `scene`'s, tiled as
+   *  `periodic`, over `floor`, with its ice where `hasIce`. */
+  _stand(device, scene, { periodic, floor, hasIce }) {
+    const w = this;
+    const windSpeed = witnessWind(floor);
+    if (floor === "sea" && !scene.oceanView) {
+      throw new Error("the floor is the sea, and the scene holds no wave tile");
+    }
+    if (hasIce && !scene.iceTexture) {
+      throw new Error("this lighting has ice, and the scene's ice fraction " +
+                      "has not been read");
+    }
+    w.device = device;
+    w.scene = scene;
+    w.voxels = scene.shape.reduce((a, n) => a * n, 1);
+    w.field = new FieldOnDevice(device, {
+      store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
+      zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null });
+    w.floor = floor;
+    w.windSpeed = windSpeed;
+    if (floor === "sea") w.field.setSea(scene.oceanView);
+  }
+
+  /** What the sea reflects under `marcher`'s light, small: the full table
+   *  comes behind the first frames (_fillSea). */
+  async _firstSea(marcher, onSlab) {
+    if (this.windSpeed !== null) await marcher.fillSeaSky(SEA_SKY_FIRST, { onSlab });
+  }
+
+  /** The rest of the making, once the marcher stands: the blocks the frames
+   *  are drawn from, and the full table of what the sea reflects begun. */
+  _open() {
+    const w = this;
+    const { device } = w;
+    const { tauDivisor } = w.marcher;
     const uniform = (label) => device.createBuffer({
       label, size: K.UNIFORM_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -355,8 +380,8 @@ export class WitnessScreen {
     w._gridFailed = null;
     w._destroyed = false;
     w.seaRevision = 0;
-    w._seaRun = windSpeed !== null ? w._fillSea() : null;
-    return w;
+    w._seaRun = null;
+    w._fillSea();
   }
 
   /** The groups over the grid of the depth toward the sun and the even
@@ -387,7 +412,8 @@ export class WitnessScreen {
       (a, n) => a * Math.ceil(n / div), 1);
     return { divisor: this.tauDivisor, bytes: bytes(this.tauDivisor),
              fullBytes: bytes(1), rule: this.settings?.grid ?? null,
-             wanted: this._gridRun ? this._gridWanted : null,
+             wanted: this._gridRun && this._gridWanted !== this.tauDivisor
+               ? this._gridWanted : null,
              waiting: this._gridAsked !== this.tauDivisor && this._gridAsked !== this._gridFailed
                && !(this._gridRun && this._gridAsked === this._gridWanted)
                ? this._gridAsked : null };
@@ -396,22 +422,23 @@ export class WitnessScreen {
   /** Fill the full table of what the sea reflects in the background; the
    *  frames read the small one until it is in its place, and go on with
    *  that where the fill fails, which the console is told. */
-  async _fillSea() {
-    try {
-      await this.marcher.fillSeaSky(SEA_SKY, {
-        slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
-        onSlab: () => { if (this._destroyed) throw NOT_WANTED; } });
-      if (this._destroyed) return;
+  _fillSea() {
+    if (this.windSpeed === null) return;
+    const { marcher } = this;
+    const run = marcher.fillSeaSky(SEA_SKY, {
+      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+      onSlab: () => {
+        if (this._destroyed || this.marcher !== marcher) throw NOT_WANTED;
+      } }).then(() => {
+      if (this._destroyed || this.marcher !== marcher) return;
       this.seaRevision += 1;
       this._bindGrid();
-    } catch (err) {
-      if (err !== NOT_WANTED) {
-        console.error("soar: filling the table of what the sea reflects: " +
-                      `${err?.message || err}`);
-      }
-    } finally {
-      this._seaRun = null;
-    }
+    }).catch((err) => {
+      if (err === NOT_WANTED) return;
+      console.error("soar: filling the table of what the sea reflects: " +
+                    `${err?.message || err}`);
+    }).finally(() => { if (this._seaRun === run) this._seaRun = null; });
+    this._seaRun = run;
   }
 
   /** Settled when the full table of what the sea reflects is drawn with, or
@@ -520,6 +547,24 @@ export class WitnessScreen {
         ...Object.fromEntries(MARCH_SETTINGS.map((k) => [k, this.settings[k]])),
         windSpeed: this.windSpeed, fov: sea ? fov : null }));
     this._written[which] = key;
+  }
+
+  /** `view` as this screen draws it, and whether its light is the view's
+   *  own: a lighting is drawn in views of its own sun and no other, so
+   *  both hold or throw. (QuickScreen's light follows the view instead.) */
+  under(view) {
+    this.requireSun(view);
+    return view;
+  }
+  litFor(view) {
+    this.requireSun(view);
+    return true;
+  }
+
+  /** Settled once the light drawn with is the view's own, all of it. */
+  async lightFor(view) {
+    this.requireSun(view);
+    await this.seaReady;
   }
 
   /** Raise unless `view`'s sun is the lighting's: the sun is changed by

@@ -70,12 +70,28 @@ export const lightcache = {
     this._lightCacheReady = false;
   },
 
+  /** The sun has moved, the field tiles another way or its nest is gone: the
+   *  stored sun shadows are baked again for `view`, where they are held. (By
+   *  day glimpse's quick light follows the view unasked: quickscreen.js.) */
+  rebakeLightCache(view) {
+    this.invalidateLightCache();
+    if (this._lightTauTex) this.startLightBake(view);
+  },
+
+  /** Let go of what glimpse draws with, while witness does: the grids of its
+   *  quick light, or its stored sun shadows. setRendererKind refuses glimpse
+   *  until they are made again. */
+  releaseGlimpse() {
+    if (this.quick) this.setQuick(null);
+    this.releaseLightCache();
+  },
+
   /**
-   * Let the cache go: witness draws without it (its march and the passes
+   * Let the cache go: witness's march draws without it (that and the passes
    * drawn with it read none of glimpse's group 0 but the lens's density),
    * and on Utah's field it is 992 MiB. The march's group goes back on the
-   * 1x1x1 stand-in; glimpse cannot be drawn again until the cache is
-   * allocated and baked anew (setRendererKind says so).
+   * 1x1x1 stand-in; glimpse's own march cannot draw again until the cache is
+   * allocated and baked anew.
    */
   releaseLightCache() {
     this.invalidateLightCache();

@@ -81,14 +81,14 @@ export const capturing = {
 
   /**
    * `work(signal)` as a capture, with glimpse or witness (`kind`) drawing,
-   * whichever is flown: its stored sun shadows or its lighting made ready
+   * whichever is flown: its light made ready
    * first, and the flight's renderer put back after, however it ends.
    */
   async _captureWith(kind, stage, work) {
     const flown = this.renderer.rendererKind;
     const signal = this._beginCapture(stage);
     try {
-      if (kind === "glimpse") await this._prepareGlimpseCache();
+      if (kind === "glimpse") await this._prepareGlimpse();
       else await this._holdForStill(signal);
       signal.throwIfAborted();
       if (kind !== flown) this.renderer.setRendererKind(kind);
@@ -98,9 +98,9 @@ export const capturing = {
         if (this.renderer.rendererKind !== flown) {
           this.renderer.setRendererKind(flown);
         }
-        // glimpse drawn from witness made the stored sun shadows again,
-        // finished or not: witness lets them go.
-        if (flown === "witness") this.renderer.releaseLightCache();
+        // glimpse drawn from witness made its light again, finished or not:
+        // witness lets it go.
+        if (flown === "witness") this.renderer.releaseGlimpse();
       } finally {
         this._endCapture();
       }
@@ -261,7 +261,7 @@ export const capturing = {
     this.capturePresetTier(tier);   // validates the name
     return {
       tier, preset: tier,
-      haze: K.QUALITY_PRESETS[tier].haze,
+      haze: this.tierHaze(tier),
       hazeHeightDependent: this.hazeHeightDependent,
       lodStrength: this.scene?.city
         ? K.CITY_PARKED_LOD_STRENGTH : K.QUALITY_PRESETS[tier].lodStrength,
@@ -295,12 +295,12 @@ export const capturing = {
    */
   async _meterCaptureExposure(look, size, overrides = {}) {
     if (!look.meter) return look.exposure;
-    // The meter reads the light cache's sky visibility, so the cache is
-    // finished first: the exposure must not depend on how far a bake had got.
-    await this.renderer.finishLightBake();
+    // The light first, all of it, of the capture's own sun and haze: the
+    // exposure must not depend on how far the making of it had got.
+    const view = { ...this._captureViewKwargs(look), ...overrides };
+    await this.renderer.lightReady(view);
     for (;;) {
-      const highlight = await this.renderer.meterLuminance(
-        size, { ...this._captureViewKwargs(look), ...overrides });
+      const highlight = await this.renderer.meterLuminance(size, view);
       if (highlight !== null) {
         return highlight > 0
           ? autoExposureTarget(highlight, this.toneMapWhitePoint)

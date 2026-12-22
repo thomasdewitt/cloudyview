@@ -87,9 +87,10 @@ export const offline = {
     if (this._offline) {
       throw new Error("beginOffline: an offline render is already running.");
     }
-    if (witness && !this.witnessActive) {
-      throw new Error("beginOffline: witness's settings are given and witness " +
-                      "is not drawing");
+    const { screen } = this;
+    if (witness && !screen) {
+      throw new Error("beginOffline: witness's settings are given and its " +
+                      "march is not drawing");
     }
     this._offline = { scale: this.flightRenderScale,
                       tier: this.qualityTier,
@@ -112,10 +113,10 @@ export const offline = {
     // to hold its rate, and a saved picture is marched at the same step at
     // every distance.
     if (witness) {
-      this.witness.setSettings(witness);
+      screen.setSettings(witness);
       this._watchWitnessGrid();
-    } else if (this.witnessActive) {
-      this.witness.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
+    } else if (screen) {
+      screen.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
                                  sea: K.WITNESS_HELD.sea });
     }
     // Most tiers read the sun-tau cache, and a capture must not race a
@@ -126,15 +127,15 @@ export const offline = {
     // the event loop, so it is awaited rather than spun on; a failed compile
     // throws, and the session is put back the way it was before rethrowing.
     try {
-      if (this.witnessActive) {
-        await unlessAborted(this.witness.gridReady, signal);
-        await unlessAborted(this.witness.seaReady, signal);
+      if (screen) {
+        await unlessAborted(screen.gridReady, signal);
+        await unlessAborted(screen.seaReady, signal);
         // A capture is drawn on the grid its march's rule asks of the field,
         // from its first frame, or not at all: a still's metadata says
         // which, and a video's would change under it.
         const { grid } = witness ?? K.QUALITY_PRESETS[tier].witness;
-        const want = K.witnessGridDivisor(grid, this.witness.voxels);
-        if (this.witness.tauDivisor !== want) {
+        const want = K.witnessGridDivisor(grid, screen.voxels);
+        if (screen.tauDivisor !== want) {
           throw new Error(`witness's grid of the depth toward the sun could not be ` +
                           `filled at ${K.witnessGridName(want)} for this`);
         }
@@ -164,6 +165,6 @@ export const offline = {
     this.parkedSppOverride = saved.parkedSppOverride;
     this.resetAccumulation();
     // Every still is checked for witness's capped loops.
-    if (this.witnessActive) this._checkWitnessCapped(this.witness);
+    if (this.screen) this._checkWitnessCapped(this.screen);
   },
 };

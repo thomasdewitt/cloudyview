@@ -109,7 +109,7 @@ _JS = textwrap.dedent("""
         (h) => autoExposureTarget(h, 15.0));
       const v = makeViewer();
       let metered = 0;
-      v.renderer = { ...v.renderer, finishLightBake: async () => {},
+      v.renderer = { ...v.renderer, lightReady: async (view) => { out.litFor = view.haze; },
                      meterLuminance: async () => { metered += 1; return 30.0; } };
       const minimal = v._captureLook("minimal");
       out.minimalExposure = await v._meterCaptureExposure(minimal, [64, 36]);
@@ -195,7 +195,7 @@ _JS = textwrap.dedent("""
                  surfacePeriod: 1638.4 },
         renderer: { rendererKind: "glimpse",
                      periodic: true, cameraMoving: false,
-                    finishLightBake: async () => {},
+                    lightReady: async () => {},
                     meterLuminance: async (size, kw) => {
                       metered.push({ size, position: [...kw.camera.position],
                                      sceneTime: kw.sceneTime,

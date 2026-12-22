@@ -260,7 +260,7 @@ export const loop = {
     // renderer loudly like any other pipeline failure, not end the loop
     // without a word.
     // glimpse's shadows made again under witness are stepped by what asked
-    // for them (viewer/witnessing.js _prepareGlimpseCache).
+    // for them (viewer/witnessing.js _prepareGlimpse).
     if (this.renderer.lightBakePending && !this._probe && !this._preparingGlimpse) {
       try {
         if (this.renderer.stepLightBake()) this._marchPending = true;
@@ -387,13 +387,12 @@ export const loop = {
     // no longer exists — and everything below it touches state that release
     // has already torn down.
     if (!this._loopAlive(generation)) return;
-    // A frame drawn while witness's grid of the depth toward the sun is
-    // being filled (a tier that asks for another divisor), or glimpse's stored
-    // sun shadows under it, shares the card with the fill: no tier's cost, so
-    // neither the probe nor the governor hears of it. The probe's warm-up
-    // starts again after.
-    const sharing = this.renderer.witnessActive &&
-      (this.renderer.witness.gridFilling || Boolean(this._preparingGlimpse));
+    // A frame drawn while the march's grid of the depth toward the sun is
+    // being filled (a tier that asks for another divisor), glimpse's light is
+    // following the view, or what glimpse draws with is made under witness,
+    // shares the card with that work: no tier's cost, so neither the probe
+    // nor the governor hears of it. The probe's warm-up starts again after.
+    const sharing = this.renderer.cardShared || Boolean(this._preparingGlimpse);
     if (sharing) {
       if (this._probe) {
         this._probe.frame = 0;

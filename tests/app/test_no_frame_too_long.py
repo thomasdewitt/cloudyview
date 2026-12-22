@@ -46,6 +46,7 @@ _JS = """
         canvas: {}, _confirmed: true, _disposed: false, ui: { notice() {}, allows: () => true },
         _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {}, refuseWitness() {},
         renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: "minimal",
+                    screen: kind === "witness" ? {} : null,
                     setQualityTier(t) { this.qualityTier = t; } },
       };
       v.frame = (feed) => { const t = v.renderer.qualityTier;
@@ -94,6 +95,7 @@ _JS = """
     const ladder = (tier) => {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
+      r.witness = {};
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;

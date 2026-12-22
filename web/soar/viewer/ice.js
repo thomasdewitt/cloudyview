@@ -125,6 +125,22 @@ export const ice = {
     // is kept (it was paid for and belongs to this scene); the mode does not
     // come on behind a menu that cannot turn it off again.
     if (request !== this._iceRequest) return;
+    // glimpse's own march draws the false colour, with its stored sun shadows:
+    // by day they are held for this alone.
+    if (!this.renderer.lightCacheHeld) {
+      try {
+        await this.renderer.allocateLightCache();
+      } catch (err) {
+        this.ui.say(`Ice detection could not come on: ${err.message}`, 8);
+        return;
+      }
+      if (this.scene !== scene) return;
+      if (request !== this._iceRequest) {
+        this.renderer.releaseLightCache();
+        return;
+      }
+      this.renderer.startLightBake(this._viewKwargs());
+    }
     this.iceModeOn = true;
     this.renderer.iceMode = true;
     this._syncIceReadout();
@@ -144,6 +160,7 @@ export const ice = {
     if (!this.iceModeOn) return;
     this.iceModeOn = false;
     this.renderer.iceMode = false;
+    if (this.renderer.glimpseIsQuick) this.renderer.releaseLightCache();
     this._syncIceReadout();
     this._wake("iceMode");
   },

@@ -35,14 +35,14 @@ export const holding = {
       // ladder, and it would not if an intermediate rung were still allowed
       // to climb past the destination.
       ...preset.holdRungs.filter((step) => step.scale < this._holdRenderScale),
-      // Under witness, where the tier flies with a distance step (lodDegrees)
+      // Under witness's march, where the tier flies with a distance step (lodDegrees)
       // that the top rung drops: the hold scale at the tier's own sampling,
       // whatever the hold scale is set to. The top rung then only drops the
       // step, which may cost many times the stone at the same scale, and a
       // card that cannot afford it settles on the stone, as sharp as was
       // asked for. Without the stone the top rung would sharpen and drop
       // the step at once, and be refused on every card.
-      ...(this.witnessActive && this._holdRenderScale > this._flightRenderScale
+      ...(this.screen && this._holdRenderScale > this._flightRenderScale
           && preset.witness.lodDegrees > K.QUALITY_PRESETS.high.witness.lodDegrees
         ? [{ scale: this._holdRenderScale, sampling: this.qualityTier }] : []),
       // The top rung is the hold scale, sampled like High: whatever tier flew
@@ -51,11 +51,11 @@ export const holding = {
       // ladder to "hold just accumulates" — the honest reading of asking for
       // a still no sharper than the flight.
       { scale: this._holdRenderScale, sampling: "high" },
-      // Under witness the flight reads the sea's reflection from a table, and
+      // Under witness's march the flight reads the sea's reflection from a table, and
       // a held view ends on real facets, in a rung of its own: at High too,
       // and with a hold scale no finer than the flight's, where nothing else
       // is left to refine.
-      ...(this.witnessActive ? [this._holdRenderScale > this._flightRenderScale
+      ...(this.screen ? [this._holdRenderScale > this._flightRenderScale
         ? { scale: this._holdRenderScale, sampling: "high", facets: true }
         : { scale: this._flightRenderScale, sampling: this.qualityTier,
             facets: true }] : []),
@@ -75,7 +75,7 @@ export const holding = {
       // A rung is sharper than the one below it, or under witness as sharp
       // with a shorter distance step, or with real facets where the one below
       // has the table's.
-      const finer = this.witnessActive && step.scale === below.scale
+      const finer = this.screen && step.scale === below.scale
         && ((this._holdRenderScale > this._flightRenderScale
              && witness.lodDegrees < below.witness.lodDegrees)
             || (step.facets && below.witness.sea !== witness.sea));
@@ -97,8 +97,8 @@ export const holding = {
         // not afford. Crude, and deliberately so: it is a gate, not a
         // model, and it only has to be right to within the factor of safety
         // in HOLD_MAX_FRAME_MS.
-        // Under witness the most its march can cost, as the auto tier has it.
-        costRatio: this.witnessActive
+        // Under witness's the most that march can cost, as the auto tier has it.
+        costRatio: this.screen
           ? K.witnessCostAtMost(below, { scale: step.scale, witness })
           : (step.scale / below.scale) ** 2
             * (preset.lightCache
@@ -122,12 +122,15 @@ export const holding = {
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
-    const witnessMoved = this.witness?.setSettings(
-      rung.witness, { fillGrid: !this._witnessGridHeld }) ?? false;
+    let marchMoved = false;
+    for (const screen of [this.witness, this.quick]) {
+      const moved = screen?.setSettings(rung.witness, { fillGrid: !this._witnessGridHeld });
+      if (moved && screen === this.screen) marchMoved = true;
+    }
     this._watchWitnessGrid();
     // A new rung is the same view sampled differently: the count starts
     // again, and a reprojected history is kept to begin from.
-    if (changed || (witnessMoved && this.witnessActive)) {
+    if (changed || marchMoved) {
       this._resetAccumulation({ keepHistory: true });
     }
   },

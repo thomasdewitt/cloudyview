@@ -274,14 +274,14 @@ export const load = {
     }
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
-    // The light cache is a standing resource — every tier reads its sky
-    // channel, every tier but Max its sun channel — so it is allocated
-    // HERE, where failing is still a clean
-    // load rejection: the allocation is the memory probe (WebGPU has no
-    // free-VRAM query), and a field whose cache does not fit fails like any
-    // other GPU-OOM instead of degrading silently.
-    await this.renderer.allocateLightCache();
-    this.renderer.startLightBake(this._viewKwargs());
+    // What glimpse draws with is a standing resource: its light by day, or
+    // the light cache of its own march, whose sky channel every tier reads.
+    // It is allocated HERE, where failing is still a clean load rejection:
+    // the allocation is the memory probe (WebGPU has no free-VRAM query),
+    // and a field whose light does not fit fails like any other GPU-OOM
+    // instead of degrading silently.
+    if (!this._byHand.has("haze")) this.haze = this.tierHaze(this.qualityTier);
+    await this._makeGlimpseLight(progress);
 
     this.tierMeasured = {};
     this._beginAutoTier();
@@ -496,10 +496,9 @@ export const load = {
       // The baked sun-tau cache marched its shadows through the nest (the
       // light march integrates it at its own resolution), and a bake still
       // in flight would finish its remaining slices without it. Same
-      // recovery as setSun: live march while the fresh bake lands (under
-      // witness, when glimpse draws again: _prepareGlimpseCache).
-      this.renderer.invalidateLightCache();
-      if (this.renderer.lightCacheHeld) this.renderer.startLightBake(this._viewKwargs());
+      // recovery as setSun: live march while the fresh bake lands.
+      this.renderer.rebakeLightCache(this._viewKwargs());
+      this._glimpseWithoutNest();
       this.renderer.resetAccumulation();
       this.frameIndex = 0;
       this.ui.say("Nested field removed.");

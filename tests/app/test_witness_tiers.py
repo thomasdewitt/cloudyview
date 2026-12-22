@@ -56,6 +56,7 @@ _JS = textwrap.dedent("""
     function underWitness(tier, hold = K.QUALITY_PRESETS[tier].holdRenderScale) {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
+      r.witness = {};
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = hold;
@@ -225,6 +226,7 @@ _FILL_JS = textwrap.dedent("""
         tauDivisor: 2,
         async setTauDivisor(d) {
           w.calls.push(d);
+          await null;
           if (d === fails) throw new Error("out of memory (stand-in)");
           this.tauDivisor = d;
           return true;

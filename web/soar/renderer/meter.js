@@ -64,7 +64,7 @@ export const meter = {
       this._meterTargets ??= { w: mw, h: mh, sample: this._meterTex };
       await this._ensureSurfaceTarget(this._meterTargets);
       if (typeof view === "function") view = view();
-      const witness = this.witnessActive ? this.witness : null;
+      const witness = this.screen;
       if (witness) {
         // witness's linear radiance, one unjittered ray a meter pixel.
         const pipeline = witness.pipeline({ toneMap: false, guide: false,
@@ -73,7 +73,7 @@ export const meter = {
           pipeline.catch(() => {});
           return null;
         }
-        witness.requireSun(view);
+        view = witness.under(view);
         witness.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
         const u = packUniforms(witness.sceneState(), {
           ...view, outputSize, renderSize: [mw, mh],
