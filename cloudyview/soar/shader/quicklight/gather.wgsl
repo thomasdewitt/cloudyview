@@ -14,8 +14,9 @@
 @group(2) @binding(9) var ql_emission: texture_3d<f32>;
 @group(2) @binding(10) var ql_emission_samp: sampler;
 @group(2) @binding(11) var ql_emission_out: texture_storage_3d<rgba16float, write>;
-// The flux of the march's even term, per cell, over ql.flux_scale.
-@group(2) @binding(12) var ql_even_out: texture_storage_3d<rgba16float, write>;
+// The flux of scattered light per cell, over ql.flux_scale; a is 1 in the
+// cells near cloud, the ones that are made.
+@group(2) @binding(12) var ql_flux_out: texture_storage_3d<rgba16float, write>;
 // The march's cells' majorants (bricks.wgsl).
 @group(2) @binding(13) var<storage, read> ql_majorant: array<f32>;
 // The air's grid's flux.
@@ -68,7 +69,9 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     var net = vec3<f32>(0.0);
     let z = ql_level_z(level);
     let k = ql_molecules(z) + vec3<f32>(ql_haze(z));
-    var by: array<vec3<f32>, 128>;
+    for (var s = 0u; s < ql_sectors(); s = s + 1u) {
+        ql_views[row + 2u + s] = vec4<f32>(0.0);
+    }
     for (var b = 0u; b < QL_BINS; b = b + 1u) {
         let m = b / QL_PHI;
         let f = b % QL_PHI;
@@ -82,8 +85,8 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
             up = up + mu * l;
         }
         for (var side = 0u; side < 2u; side = side + 1u) {
-            let s = ql_sector_of(m, f, side == 1u);
-            by[s] = by[s] + 0.5 * l;
+            let at = row + 2u + ql_sector_of(m, f, side == 1u);
+            ql_views[at] = ql_views[at] + vec4<f32>(0.5 * l, 0.0);
         }
     }
     // The light on the sea: the beam and what is still about it, and all.
@@ -97,9 +100,6 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     let near = dot(about.rgb, vec3<f32>(1.0 / 3.0)) * u.sun_dir.z;
     ql_views[row] = vec4<f32>(down, (beam + near) / max(beam + sea, 1e-20));
     ql_views[row + 1u] = vec4<f32>(up, (beam + near) / max(clear * u.sun_dir.z, 1e-20));
-    for (var s = 0u; s < ql_sectors(); s = s + 1u) {
-        ql_views[row + 2u + s] = vec4<f32>(by[s], 0.0);
-    }
     ql_views[row + 2u + ql_sectors()] = vec4<f32>(max(net, vec3<f32>(0.0)), 0.0);
 }
 
@@ -151,6 +151,7 @@ fn ql_look(p: vec3<f32>, d: vec3<f32>, s: u32) -> vec4<f32> {
     let extent = u.bmax - u.bmin;
     // The side of a volume's cell, and a sector's width per distance.
     let side = min(min(ql.cell.x, ql.cell.y), ql.cell.z);
+    // @domain: a positive constant over a count of at least 1
     let wide = 0.7 * sqrt(QL_FOUR_PI / f32(ql_sectors()));
     // No step crosses more than a part of the box's height: a deck is bright
     // on its sunlit side.
@@ -158,7 +159,7 @@ fn ql_look(p: vec3<f32>, d: vec3<f32>, s: u32) -> vec4<f32> {
     for (var n = 0u; n < QL_STEPS && t < span.y && left > 0.005; n = n + 1u) {
         let dt = min(min(max(0.75 * side, ql.reach * t), most), span.y - t);
         let q = p + d * (t + 0.5 * dt);
-        let lod = min(log2(max(wide * (t + 0.5 * dt), side) / side), QL_COARSEST);
+        let lod = min(log2(max(wide * (t + 0.5 * dt) / side, 1.0)), QL_COARSEST);
         let cloud = textureSampleLevel(ql_emission, ql_emission_samp,
                                        (q - u.bmin) / extent, lod)
                   / QL_LENGTH;
@@ -226,8 +227,8 @@ fn ql_spread(n: u32) -> vec3<f32> {
     return fract(0.5 + f32(n) * vec3<f32>(0.8191725134, 0.6710436067, 0.5497004779));
 }
 
-// The even term's flux in the march's cells near cloud, over (cz, cy) and a
-// slab of the cells along x from ql.first.
+// The flux in the march's cells near cloud, over (cz, cy) and a slab of the
+// cells along x from ql.first.
 @compute @workgroup_size(4, 4, 1)
 fn ql_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = vec3<u32>(gid.z + ql.first, gid.y, gid.x);
@@ -236,7 +237,7 @@ fn ql_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let texel = vec3<u32>(c.z, c.y, c.x);
     if (ql_majorant[ql_flat(c, ql.cell_dims)] <= -1.0) {
-        textureStore(ql_even_out, texel, vec4<f32>(0.0));
+        textureStore(ql_flux_out, texel, vec4<f32>(0.0));
         return;
     }
     let voxels = vec3<f32>(f32(ql.cell_voxels));
@@ -248,11 +249,11 @@ fn ql_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < 8u; i = i + 1u) {
         let part = (vec3<f32>(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u))
                     + 0.5) * 0.5;
-        near = near + 0.125 * ql_near_beam(ql_cell_point(c, part), true);
+        near = near + 0.125 * ql_near_beam(ql_cell_point(c, part));
     }
     let centre = ql_cell_point(c, vec3<f32>(0.5));
     flux = max(flux + near * ql_beam(centre.z), vec3<f32>(0.0));
-    textureStore(ql_even_out, texel, vec4<f32>(flux, 0.0));
+    textureStore(ql_flux_out, texel, vec4<f32>(flux, 1.0));
 }
 
 // The point `part` of the way across the march's cell c, in the box.
@@ -265,17 +266,18 @@ fn ql_cell_point(c: vec3<u32>, part: vec3<f32>) -> vec3<f32> {
     return min(p, u.bmax);
 }
 
-// Over E at p: what is still near the beam, D* - D, with D the march's
-// thinned beam or the exact one, and what diffusion's answer lacks beside it.
-// Exact slabs (g = 0.865, quick-light.md) lack about (2 m - 1) D* from a depth
-// of 0.12 in sigma' on: light that has come in straight down spreads, and so
-// is met more often in a volume, and light that has come in level is soon out
-// again. m is the cosine to the cloud's surface, as in ql_graze.
-fn ql_near_beam(p: vec3<f32>, thinned: bool) -> f32 {
+// Over E at p: the scattered light that is still near the beam, D* - D.
+//
+// Less where light comes in at a grazing angle. Diffusion counts what has
+// just scattered out of D* as going every way at once, and beside a surface
+// it was not: against exact slabs (g = 0.865, quick-light.md) its flux is off
+// by about (2 m - 1) D* from a depth of 0.12 in sigma' on, m the cosine to the
+// cloud's surface as in ql_graze. Only the part below zero, m < 1/2, is taken:
+// adding the rest made every field measured worse, a cloud's top being no
+// slab's.
+fn ql_near_beam(p: vec3<f32>) -> f32 {
     let tau = ql_tau_beyond(p);
-    let ice = ql_ice(p);
-    let c = select(1.0, mix(ql.liquid_thin, ql.ice_thin, ice), thinned);
-    let slant = mix(ql.liquid_scaled, ql.ice_scaled, ice) * tau;
+    let slant = ql_scaled_share(p) * tau;
     let g = clamp((p - u.bmin) / (u.bmax - u.bmin), vec3<f32>(0.0), vec3<f32>(0.99999));
     var depth = 0.0;
     if (p.z < u.bmax.z) {
@@ -283,7 +285,7 @@ fn ql_near_beam(p: vec3<f32>, thinned: bool) -> f32 {
     }
     let m = depth / max(slant, 1e-9);
     return exp(-slant) * (1.0 + min(2.0 * m - 1.0, 0.0) * (1.0 - exp(-depth / 0.12)))
-         - exp(-c * tau);
+         - exp(-tau);
 }
 
 // A point of the air's grid's cell, outside cloud where the cell has any.
@@ -314,7 +316,7 @@ fn ql_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var s = 0u; s < ql_sectors(); s = s + 1u) {
         let p = ql_grid_point(c, s);
         flux = flux + ql_flux_from(p, s);
-        flux = flux + ql_near_beam(p, false) * ql_beam(p.z) / f32(ql_sectors());
+        flux = flux + ql_near_beam(p) * ql_beam(p.z) / f32(ql_sectors());
     }
     ql_air_out[ql_flat(c, d)] = vec4<f32>(flux, 0.0);
 }
@@ -338,7 +340,7 @@ fn ql_profile(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (s + 1u < n) {
             sum = sum + ql_look(p, -ql_sector_direction(s), ql_sectors());
         } else {
-            sum = sum + vec4<f32>(ql_near_beam(p, false) * ql_beam(p.z),
+            sum = sum + vec4<f32>(ql_near_beam(p) * ql_beam(p.z),
                                   exp(-ql_tau_beyond(p)));
         }
     }

@@ -1,44 +1,88 @@
-"""The quick light: the light witness's march reads, made without photons
-(shader/quicklight/, whose params.wgsl says how)."""
+"""The quick light: a BakedLight made without photons, in a tenth of a second
+on a fast card and a second or two on a slow one, for glimpse.
+
+What is solved, and how, is told at the head of shader/quicklight/params.wgsl.
+This file sizes the grids, lists the passes in their order (_passes) and runs
+them in jobs short enough for any card (_run). web/soar/quicklight.js is its
+twin, and tests/app/test_quicklight_parity.py holds the two together.
+
+    quick = QuickLight(baker)                   # the pipelines, for one field
+    ask = quick.outline(sun_azimuth=..., ...)   # the light, with nothing in it
+    march = LightMarcher(baker, ask, ...)       # makes the depth toward the sun
+    march.take(quick.fill(ask, march.tau_tex, ...))
+"""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
-from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 
 from .. import scattering
 from . import shader
 from .lightbake import (GRID_HEADROOM_M, GRID_M, GRID_MAX, LEVEL_DZ, LEVELS,
-                        LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, LightBaker,
-                        air_description)
-from .pathtracer import COX_MUNK
+                        LUM, MU_BINS, PHI_BINS, BakedLight, LightBaker,
+                        air_description, describe_phase, ice_name)
+from .pathtracer import COX_MUNK, phase_buffer
 
-# The volume's sides (x and y: 2^k or 3 2^k, so that multigrid halves them)
-# and the most cells it may have.
+# The volume's cells along x and y (each 2^k or 3 2^k, so that multigrid can
+# halve them), and the most it has along z and in all.
 SIDES = tuple(sorted(m << k for m in (1, 3) for k in range(3, 9)))
-VOLUME_CELLS = 1 << 21
 Z_MOST = 128
-ITERATIONS = 10                 # orders of scattering in clear air
-ROUNDS = 2                      # of the air's column and the cloud in turn
-CYCLES = 3                      # multigrid's V cycles
-BANDS, AZIMUTHS = 6, 8          # the gather's directions
+VOLUME_CELLS = 1 << 20
+# Points a side averaged in one of its cells.
+TAPS = 3
+# The extinction diffusion is given in clear air, in units of one over the
+# box's height, along x and y and along z. Fitted by eye and by the rms error
+# of the cells' flux on three fields at two suns.
+CLEAR_SIGMA = (4.0, 4.0, 0.3)
+# Rounds of the air's column and the cloud in turn, each lit by the other; the
+# orders of scattering the first column sums, half as many after; multigrid's
+# V cycles in the first round, one after; and the relaxations of its coarsest
+# level.
+ROUNDS = 2
+ORDERS = 6
+CYCLES = 2
+COARSEST_RELAXATIONS = 8
+# The gather's directions, its step over its distance, and the points averaged
+# at each level for the column.
+BANDS, AZIMUTHS = 6, 8
 REACH = 0.4
-PROFILE_POINTS = 256
+PROFILE_POINTS = 128
+# The volume's copies, each half as fine, that the gather reads.
+COPIES = 4
+
+# The time a job may take on the card (s): a driver ends one at 2 s, and the
+# screen waits for it.
+BUDGET_S = 0.1
 SLOT = 256                      # a parameter block's stride (bytes)
+
+VOLUME_FORMAT = "rgba16float"
+# The bindings of group 2 each entry point uses.
+USES = {
+    "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17), "ql_clear": (0, 18),
+    "ql_scatter": (0, 1, 2, 3, 17, 18),
+    "ql_transport": (0, 1, 2, 16, 17, 18),
+    "ql_views_fill": (0, 1, 2, 8, 16, 18),
+    "ql_fill": (0, 4), "ql_graze": (0, 4), "ql_setup": (0, 4, 5, 6, 8),
+    "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
+    "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
+    "ql_emit": (0, 4, 7, 11), "ql_shrink": (9, 11),
+    "ql_profile": (0, 4, 8, 9, 10, 18),
+    "ql_gather": (0, 4, 8, 9, 10, 12, 13), "ql_grid": (0, 4, 8, 9, 10, 14)}
 
 
 def params_layout():
+    """Where QlParams' members sit (structs.Layout)."""
     return shader.program_struct("quicklight", "QlParams")
 
 
-def volume_dims(shape, extent, most: int = VOLUME_CELLS) -> tuple:
+def volume_dims(shape, extent) -> tuple:
     """The volume's cells along x, y and z for a field of `shape` voxels over
-    `extent` metres: no finer than 3 voxels a side in x and y and 2 levels in
-    z, at most `most` in all."""
+    `extent` metres: as many as VOLUME_CELLS allows, none finer than 3 voxels
+    in x and y or 2 levels in z, and about as tall as wide."""
     best = None
     for nx in SIDES:
         if nx > max(shape[0] / 3, SIDES[0]):
@@ -46,267 +90,332 @@ def volume_dims(shape, extent, most: int = VOLUME_CELLS) -> tuple:
         ny = min(SIDES, key=lambda n: abs(math.log(
             n / (nx * extent[1] / extent[0]))))
         side = max(extent[0] / nx, extent[1] / ny)
-        nz = max(extent[2] / (0.75 * side), 48)
-        nz = int(min(nz, Z_MOST, max(shape[2] / 2, 8)) // 8) * 8
-        nz = max(nz, 8)
-        if nx * ny * nz <= most:
+        nz = min(max(extent[2] / (0.75 * side), 48), Z_MOST,
+                 max(shape[2] / 2, 8))
+        nz = int(nz // 8) * 8
+        if best is None or nx * ny * nz <= VOLUME_CELLS:
             best = (nx, ny, nz)
     return best
 
 
+def multigrid_levels(dims) -> list:
+    """The cells of each of multigrid's levels: x and y halved together while
+    both are even and over 4."""
+    levels = [tuple(dims)]
+    while all(n % 2 == 0 and n > 4 for n in levels[-1][:2]):
+        x, y, z = levels[-1]
+        levels.append((x // 2, y // 2, z))
+    return levels
+
+
+def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
+                 liquid_asymmetry, ice_coalbedo, ice_asymmetry,
+                 has_ice: bool) -> np.ndarray:
+    """QlParams for the outline `light`, but for the members each pass sets
+    (first, level, colour), from plain numbers alone, so that the browser can
+    be held to it word for word."""
+    extent = np.subtract(bmax, bmin)
+    e = np.asarray(light.sun_irradiance, np.float64)
+
+    def scaled(coalbedo, g):
+        if coalbedo is None:
+            return 0.0
+        return float(np.mean(1.0 - (1.0 - np.asarray(coalbedo)) * g))
+    air = light.air
+    return params_layout().pack(
+        dims=dims, taps=TAPS, cell=extent / dims,
+        clear_sigma=np.array(CLEAR_SIGMA) / extent[2],
+        sun_irradiance=e, flux_scale=float(e @ LUM),
+        rayleigh=air["rayleigh"], rayleigh_height=air["rayleigh_height"],
+        haze_albedo=air["haze_albedo"], haze=air["haze"],
+        haze_height=air["haze_height"], haze_g=air["haze_g"],
+        level_dz=light.level_dz, levels=LEVELS,
+        liquid_scaled=scaled(liquid_coalbedo, liquid_asymmetry),
+        ice_scaled=scaled(ice_coalbedo, ice_asymmetry),
+        cell_dims=light.sun.shape[:3], cell_voxels=light.cell_voxels,
+        has_ice=1 if has_ice else 0,
+        sea_alpha2=(0.0 if light.wind_speed is None
+                    else COX_MUNK[0] + COX_MUNK[1] * light.wind_speed),
+        grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
+        grid_dims=light.air_grid.shape[:3], profile_points=PROFILE_POINTS,
+        bands=BANDS, azimuths=AZIMUTHS, reach=REACH)
+
+
+@dataclasses.dataclass
+class _Pass:
+    """One dispatch: an entry point, its workgroups, the parameters it sets
+    itself, the resources it does not share (by binding), and about how long
+    it takes beside the others (`cost`: ms on a Radeon 610M)."""
+    entry: str
+    groups: tuple
+    cost: float
+    params: dict = dataclasses.field(default_factory=dict)
+    copies: tuple = ()          # ql_emission's copy read, and the one written
+
+
+def _groups(cells, size) -> tuple:
+    return tuple(-(-int(n) // s) for n, s in zip(cells, size))
+
+
+def _passes(dims, cell_dims, grid_dims) -> list:
+    """Every pass of a light, in order."""
+    bins = MU_BINS * PHI_BINS
+    sectors = BANDS * AZIMUTHS
+    levels = multigrid_levels(dims)
+    cells = [math.prod(d) / 1e6 for d in levels]              # millions
+    box = _groups(dims, (4, 4, 4))
+    means = grid_dims[2] * (sectors + 1)
+
+    def column(orders):
+        return [p for _ in range(orders) for p in (
+            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 30.0),
+            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 0}),
+            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 1}))
+            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0)]
+
+    def relax(level, times):
+        across = _groups(levels[level][:2], (16, 8))
+        return [_Pass("ql_relax", across, 18.0 * cells[level],
+                      {"level": level, "colour": colour})
+                for _ in range(times) for colour in (0, 1)]
+
+    def cycle():
+        last = len(levels) - 1
+        down = [p for l in range(last) for p in relax(l, 1) + [
+            _Pass("ql_restrict", _groups(levels[l + 1], (4, 4, 4)),
+                  20.0 * cells[l], {"level": l + 1})]]
+        up = [p for l in reversed(range(last)) for p in [
+            _Pass("ql_prolong", _groups(levels[l], (4, 4, 4)),
+                  10.0 * cells[l], {"level": l})] + relax(l, 1)]
+        return down + relax(last, COARSEST_RELAXATIONS) + up
+
+    def emission():
+        out = [_Pass("ql_emit", box, 8.0 * cells[0], copies=(None, 0))]
+        for m in range(1, COPIES):
+            half = [max(n >> m, 1) for n in dims]
+            out.append(_Pass("ql_shrink", _groups(half, (4, 4, 4)),
+                             8.0 * cells[0] / 8 ** m, copies=(m - 1, m)))
+        return out + [_Pass("ql_profile", (-(-means // 16),),
+                            PROFILE_POINTS * means * 3e-5)]
+
+    todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 15.0),
+            _Pass("ql_first_fill", (-(-bins // 64),), 0.1),
+            _Pass("ql_clear", (-(-means // 64),), 0.1)]
+    todo += [_Pass("ql_fill", (1, box[1], box[2]),
+                   2.4 * TAPS ** 3 * cells[0] / box[0], {"first": 4 * i})
+             for i in range(box[0])]
+    todo.append(_Pass("ql_graze", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
+    for r in range(ROUNDS):
+        todo += column(ORDERS if r == 0 else ORDERS // 2)
+        todo.append(_Pass("ql_setup", box, 25.0 * cells[0]))
+        if r == 0:
+            todo += [_Pass("ql_coarsen", _groups(levels[l], (4, 4, 4)),
+                           20.0 * cells[l], {"level": l})
+                     for l in range(1, len(levels))]
+        for _ in range(CYCLES if r == 0 else 1):
+            todo += cycle()
+        todo += emission()
+    todo += column(ORDERS // 2)
+    cx, cy, cz = cell_dims
+    todo += [_Pass("ql_gather", _groups((cz, cy, 1), (4, 4, 1)),
+                   cz * cy * sectors * 1.5e-5, {"first": x})
+             for x in range(cx)]
+    gx, gy, gz = grid_dims
+    todo += [_Pass("ql_grid", (1, -(-gy // 4), -(-gz // 4)),
+                   4 * gy * gz * sectors * 3e-5, {"first": x})
+             for x in range(0, gx, 4)]
+    return todo
+
+
 class QuickLight:
-    """The passes on one field: make() gives a light for a sun and an air."""
+    """The quick light's pipelines for the field of a LightBaker, whose
+    cells and majorants it shares."""
 
     def __init__(self, baker: LightBaker):
         self.baker = baker
         self.field = f = baker.field
-        self.wgpu, self.device = f.wgpu, f.device
-        wgpu, d = self.wgpu, self.device
-        self.module = d.create_shader_module(code=shader.specialize(
+        self.wgpu, self.device = wgpu, d = f.wgpu, f.device
+        module = d.create_shader_module(code=shader.specialize(
             shader.assemble_program("quicklight"), periodic=f.periodic,
             nested=False, uneven_levels=f.uneven, field_bricks=f.store.bricks))
-        vis = wgpu.ShaderStage.COMPUTE
-        rw = {"buffer": {"type": "storage"}}
-        ro = {"buffer": {"type": "read-only-storage"}}
-        out = {"storage_texture": {"access": "write-only",
-                                   "format": "rgba16float",
-                                   "view_dimension": "3d"}}
+        volume = {"storage_texture": {
+            "access": "write-only", "format": VOLUME_FORMAT,
+            "view_dimension": "3d"}}
         kinds = {0: {"buffer": {"type": "uniform", "has_dynamic_offset": True}},
                  9: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
-                 10: {"sampler": {"type": "filtering"}}, 11: out, 12: out, 13: ro}
-        self.uses = {
-            "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17),
-            "ql_clear": (0, 18), "ql_scatter": (0, 1, 2, 3, 17, 18),
-            "ql_transport": (0, 1, 2, 16, 17, 18), "ql_views_fill": (0, 1, 2, 8, 16, 18),
-            "ql_fill": (0, 4), "ql_graze": (0, 4), "ql_setup": (0, 4, 5, 6, 8),
-            "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
-            "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
-            "ql_emit": (0, 4, 7, 11), "ql_shrink": (9, 11),
-            "ql_gather": (0, 4, 8, 9, 10, 12, 13),
-            "ql_grid": (0, 4, 8, 9, 10, 14), "ql_profile": (0, 4, 8, 9, 10, 18)}
+                 10: {"sampler": {"type": "filtering"}},
+                 11: volume, 12: volume,
+                 13: {"buffer": {"type": "read-only-storage"}}}
         self.layouts, self.pipelines = {}, {}
-        for name, uses in self.uses.items():
-            lay = d.create_bind_group_layout(entries=[
-                {"binding": b, "visibility": vis, **kinds.get(b, rw)}
+        for name, uses in USES.items():
+            layout = d.create_bind_group_layout(entries=[
+                {"binding": b, "visibility": wgpu.ShaderStage.COMPUTE,
+                 **kinds.get(b, {"buffer": {"type": "storage"}})}
                 for b in uses])
-            self.layouts[name] = lay
+            self.layouts[name] = layout
             self.pipelines[name] = d.create_compute_pipeline(
                 layout=d.create_pipeline_layout(bind_group_layouts=[
-                    f.scene_layout, f.empty_layout, lay]),
-                compute={"module": self.module, "entry_point": name})
+                    f.scene_layout, f.empty_layout, layout]),
+                compute={"module": module, "entry_point": name})
         wrap = "repeat" if f.periodic else "clamp-to-edge"
         self.sampler = d.create_sampler(
             address_mode_u=wrap, address_mode_v=wrap,
             address_mode_w="clamp-to-edge", mag_filter="linear",
             min_filter="linear", mipmap_filter="linear")
 
-    def _buffer(self, nbytes):
-        U = self.wgpu.BufferUsage
-        return self.device.create_buffer(size=max(int(nbytes), 16), usage=(
-            U.STORAGE | U.COPY_SRC | U.COPY_DST))
+    def outline(self, *, sun_azimuth: float, sun_elevation: float,
+                sun_irradiance, liquid: "scattering.PhaseFunction", ice, air,
+                wind_speed, margin: float,
+                sun_half_angle_deg: float = 0.2666) -> BakedLight:
+        """What fill() is to make, as LightBaker.bake() takes it: a light
+        that says all of what it is for and holds no light yet."""
+        f = self.field
+        if f.periodic:
+            margin = 0.0
+        period = np.subtract(f.bmax[:2], f.bmin[:2]) + 2.0 * margin
+        columns = [int(min(max(round(v / GRID_M), 1), GRID_MAX))
+                   for v in period]
+        tops = int(min(LEVELS, math.ceil(
+            (f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ)))
 
-    def make(self, *, sun_azimuth, sun_elevation, sun_irradiance, liquid, ice,
-             air, tau_tex, wind_speed, margin, volume=None, cycles=CYCLES,
-             iterations=ITERATIONS, bands=BANDS, azimuths=AZIMUTHS,
-             reach=REACH, across=4.0, upward=0.3, taps=4, profile_points=PROFILE_POINTS,
-             rounds=ROUNDS):
+        def none(*shape):
+            return np.broadcast_to(np.float32(0.0), shape)
+        return BakedLight(
+            sun=none(*self.baker.cell_dims, 3), sun_se=None, sky=None,
+            sky_se=None, complete=none(*self.baker.cell_dims) > 0,
+            cell_voxels=self.baker.cell_voxels, shape=tuple(f.shape),
+            bmin=tuple(f.bmin), bmax=tuple(f.bmax), periodic=f.periodic,
+            fingerprint=f.fingerprint, sun_azimuth=float(sun_azimuth),
+            sun_elevation=float(sun_elevation),
+            sun_half_angle_deg=sun_half_angle_deg,
+            sun_irradiance=tuple(float(v) for v in sun_irradiance),
+            sky_fingerprint=None,
+            phase=describe_phase(liquid, ice, phase_buffer([liquid, ice])),
+            photons={"sun": 0}, stats={"seed": 0, "rounds": 0},
+            ice=ice_name(ice), air=air_description(air), margin=float(margin),
+            level_dz=LEVEL_DZ, profile=none(LEVELS, 3),
+            profile_radiance=none(LEVELS, MU_BINS, PHI_BINS, 3),
+            air_grid=none(*columns, tops, 3),
+            air_grid_cell=tuple(float(v) for v in period / columns),
+            air_grid_lo=tuple(float(v) - margin for v in f.bmin[:2]),
+            wind_speed=wind_speed, made_by="quick")
+
+    def fill(self, light: BakedLight, tau_tex, *,
+             liquid: "scattering.PhaseFunction", ice) -> BakedLight:
+        """The outline `light` with its light in it. `tau_tex` is the grid of
+        the optical depth toward its sun (LightMarcher.tau_tex)."""
+        t0 = time.perf_counter()
         f, d, wgpu = self.field, self.device, self.wgpu
-        t_start = time.perf_counter()
-        times = {}
-        desc = air_description(air)
-        e = np.asarray(sun_irradiance, np.float64)
-        scale = float(e @ LUM)
-        ext = np.subtract(f.bmax, f.bmin)
-        dims = volume or volume_dims(f.shape, ext)
-        cell = ext / dims
-        levels_mg = 1
-        nx, ny = dims[0], dims[1]
-        while nx % 2 == 0 and ny % 2 == 0 and min(nx, ny) > 4:
-            nx, ny, levels_mg = nx // 2, ny // 2, levels_mg + 1
-        # where the bottom level can't be halved, it is relaxed longer
-        margin = 0.0 if f.periodic else float(margin)
-        period = ext[:2] + 2 * margin
-        gx, gy = (int(min(max(round(v / GRID_M), 1), GRID_MAX)) for v in period)
-        gz = int(min(LEVELS, math.ceil((f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ)))
-        grid_cell = period / (gx, gy)
-        lo = np.asarray(f.bmin[:2]) - margin
-        clear_sigma = np.array([across, across, upward]) / float(ext[2])
-        lay = params_layout()
-        lum = lambda v: float(np.mean(v))
-        w_l, w_i = 1 - np.asarray(liquid.coalbedo), (
-            None if ice is None else 1 - np.asarray(ice.coalbedo))
-        base = lay.pack(
-            dims=dims, taps=taps, cell=cell, clear_sigma=clear_sigma,
-            sun_irradiance=e, flux_scale=scale, rayleigh=desc["rayleigh"],
-            rayleigh_height=desc["rayleigh_height"],
-            haze_albedo=desc["haze_albedo"], haze=desc["haze"],
-            haze_height=desc["haze_height"], haze_g=desc["haze_g"],
-            level_dz=LEVEL_DZ, levels=LEVELS,
-            liquid_scaled=lum(1 - w_l * liquid.asymmetry),
-            ice_scaled=0.0 if ice is None else lum(1 - w_i * ice.asymmetry),
-            liquid_thin=lum(1 - w_l * scattering.PEAK_SHARE),
-            ice_thin=0.0 if ice is None else lum(1 - w_i * scattering.PEAK_SHARE),
-            cell_dims=self.baker.cell_dims, cell_voxels=self.baker.cell_voxels,
-            has_ice=1 if f.ice_tex is not None else 0,
-            sea_alpha2=0.0 if wind_speed is None else COX_MUNK[0] + COX_MUNK[1] * wind_speed,
-            grid_lo=lo, grid_cell=grid_cell, grid_dims=(gx, gy, gz),
-            profile_points=profile_points, bands=bands, azimuths=azimuths,
-            reach=reach)
-        sectors = bands * azimuths
-        cells = int(np.prod(dims))
-        all_cells = sum(cells >> (2 * l) for l in range(levels_mg))
-        bins = MU_BINS * PHI_BINS
-        B = {1: self._buffer(LEVELS * bins * 16), 2: self._buffer(LEVELS * bins * 16),
-             3: self._buffer(bins * bins * 8), 4: self._buffer(cells * 16),
-             5: self._buffer(all_cells * 16), 6: self._buffer(all_cells * 16),
-             7: self._buffer(all_cells * 16),
-             8: self._buffer(LEVELS * (3 + sectors) * 16),
-             13: self.baker.majorant_buf,
-             14: self._buffer(gx * gy * gz * 16),
-             16: self._buffer(LEVELS * bins * 16), 17: self._buffer(bins * 8),
-             18: self._buffer(gz * (sectors + 1) * 16)}
-        U = wgpu.TextureUsage
-        mips = 1 + int(math.log2(max(dims)))
-        mips = min(mips, 5)
-        em = d.create_texture(size=dims, dimension="3d", format="rgba16float",
-                              mip_level_count=mips,
-                              usage=U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC)
-        cx, cy, cz = self.baker.cell_dims
-        even = d.create_texture(size=(cz, cy, cx), dimension="3d",
-                                format="rgba16float",
-                                usage=U.STORAGE_BINDING | U.TEXTURE_BINDING | U.COPY_SRC)
-        f.write_uniforms(sun_azimuth, sun_elevation)
-        scene = f.scene_group(light_tau=tau_tex, sea=wind_speed is not None)
+        dims = volume_dims(f.shape, np.subtract(f.bmax, f.bmin))
+        cell_dims, grid_dims = light.sun.shape[:3], light.air_grid.shape[:3]
+        params = quick_params(
+            light, dims=dims, bmin=f.bmin, bmax=f.bmax,
+            liquid_coalbedo=liquid.coalbedo, liquid_asymmetry=liquid.asymmetry,
+            ice_coalbedo=None if ice is None else ice.coalbedo,
+            ice_asymmetry=None if ice is None else ice.asymmetry,
+            has_ice=f.ice_tex is not None)
+        cells = math.prod(dims)
+        every = sum(math.prod(n) for n in multigrid_levels(dims))
+        bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
+        rows = {1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every,
+                6: every, 7: every, 8: LEVELS * (3 + sectors),
+                14: math.prod(grid_dims), 16: LEVELS * bins,
+                18: grid_dims[2] * (sectors + 1)}            # vec4s
+        usage = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
+                 | wgpu.BufferUsage.COPY_DST)
+        shared = {b: d.create_buffer(size=16 * n, usage=usage)
+                  for b, n in rows.items()}
+        shared[3] = d.create_buffer(size=8 * bins * bins, usage=usage)
+        shared[17] = d.create_buffer(size=8 * bins, usage=usage)
+        held = list(shared.values())
+        shared[13] = self.baker.majorant_buf
+        shared = {b: {"buffer": v, "offset": 0, "size": v.size}
+                  for b, v in shared.items()}
+        textures = (wgpu.TextureUsage.STORAGE_BINDING
+                    | wgpu.TextureUsage.TEXTURE_BINDING
+                    | wgpu.TextureUsage.COPY_SRC)
+        emission = d.create_texture(size=dims, dimension="3d",
+                                    format=VOLUME_FORMAT,
+                                    mip_level_count=COPIES, usage=textures)
+        flux = d.create_texture(size=cell_dims[::-1], dimension="3d",
+                                format=VOLUME_FORMAT, usage=textures)
+        shared[9] = emission.create_view()
+        shared[10] = self.sampler
+        shared[12] = flux.create_view()
+        copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
+                  for m in range(COPIES)]
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation)
+        self._run(_passes(dims, cell_dims, grid_dims), params, shared, copies,
+                  f.scene_group(light_tau=tau_tex,
+                                sea=light.wind_speed is not None))
 
-        # -- the passes, in batches of one submit each ------------------
-        def run(jobs):
-            """jobs: (entry, params, groups, extra resources)."""
-            blocks = b"".join(p.tobytes().ljust(SLOT, b"\0") for _, p, _, _ in jobs)
-            ubuf = d.create_buffer_with_data(data=blocks, usage=wgpu.BufferUsage.UNIFORM)
+        def read(binding, *shape):
+            data = d.queue.read_buffer(shared[binding]["buffer"])
+            return np.frombuffer(data, np.float32).reshape(*shape, 4)[..., :3]
+        scale = float(np.asarray(light.sun_irradiance) @ LUM)
+        radiance = read(1, LEVELS, MU_BINS, PHI_BINS) * scale
+        texels = f.read_texture(flux, np.float16, 4)     # (cx, cy, cz, 4)
+        made = dataclasses.replace(
+            light, sun=texels[..., :3] * np.float32(scale),
+            complete=texels[..., 3] > 0,
+            profile=radiance.sum(axis=(1, 2)) * np.float32(4 * math.pi / bins),
+            profile_radiance=radiance,
+            air_grid=read(14, *grid_dims) * scale)
+        for resource in (*held, emission, flux):
+            resource.destroy()
+        made.stats["sun"] = {"seconds": time.perf_counter() - t0}
+        return made
+
+    def _run(self, passes, params, shared, copies, scene) -> None:
+        """Run `passes` in jobs of about BUDGET_S, each sized by what the
+        last one's cost came to in time."""
+        d, f = self.device, self.field
+        layout = params_layout()
+        blocks = np.zeros((len(passes), SLOT // 4), np.float32)
+        for block, p in zip(blocks, passes):
+            block[:params.size] = params
+            layout.write(block[:params.size], **p.params)
+        uniforms = d.create_buffer_with_data(
+            data=blocks, usage=self.wgpu.BufferUsage.UNIFORM)
+        groups = {}
+
+        def group(p):
+            if (p.entry, p.copies) not in groups:
+                own = dict(shared)
+                own[0] = {"buffer": uniforms, "offset": 0,
+                          "size": layout.nbytes}
+                if p.copies:
+                    read, write = p.copies
+                    own[11] = copies[write]
+                    if read is not None:
+                        own[9] = copies[read]
+                groups[p.entry, p.copies] = d.create_bind_group(
+                    layout=self.layouts[p.entry], entries=[
+                        {"binding": b, "resource": own[b]}
+                        for b in USES[p.entry]])
+            return groups[p.entry, p.copies]
+
+        at, per_cost = 0, 1e-3               # s per unit of cost, to begin
+        while at < len(passes):
+            t0 = time.perf_counter()
+            cost, begun = 0.0, at
             enc = d.create_command_encoder()
             cp = enc.begin_compute_pass()
-            cache = {}
-            for i, (name, p, groups, extra) in enumerate(jobs):
-                key = (name, tuple(sorted((k, id(v)) for k, v in extra.items())))
-                if key not in cache:
-                    ents = []
-                    for b in self.uses[name]:
-                        if b == 0:
-                            r = {"buffer": ubuf, "offset": 0, "size": lay.nbytes}
-                        elif b in extra:
-                            r = extra[b]
-                        elif b == 9:
-                            r = em.create_view()
-                        elif b == 10:
-                            r = self.sampler
-                        elif b == 12:
-                            r = even.create_view()
-                        else:
-                            r = {"buffer": B[b], "offset": 0, "size": B[b].size}
-                        ents.append({"binding": b, "resource": r})
-                    cache[key] = d.create_bind_group(layout=self.layouts[name], entries=ents)
-                cp.set_pipeline(self.pipelines[name])
-                cp.set_bind_group(0, scene)
-                cp.set_bind_group(1, f.empty_group)
-                cp.set_bind_group(2, cache[key], [i * SLOT] if 0 in self.uses[name] else [])
-                cp.dispatch_workgroups(*groups)
+            cp.set_bind_group(0, scene)
+            cp.set_bind_group(1, f.empty_group)
+            while at < len(passes) and (at == begun or (
+                    cost + passes[at].cost) * per_cost <= BUDGET_S):
+                p = passes[at]
+                cp.set_pipeline(self.pipelines[p.entry])
+                cp.set_bind_group(2, group(p),
+                                  [at * SLOT] if 0 in USES[p.entry] else [])
+                cp.dispatch_workgroups(*p.groups)
+                cost += p.cost
+                at += 1
             cp.end()
             d.queue.submit([enc.finish()])
-
-        def P(**kw):
-            p = base.copy(); lay.write(p, **kw); return p
-
-        def clock(name, t0):
             self.baker._wait()
-            times[name] = times.get(name, 0.0) + time.perf_counter() - t0
-
-        def groups4(n):
-            return tuple(math.ceil(v / 4) for v in n)
-
-        def column(orders):
-            jobs = []
-            for _ in range(orders):
-                jobs += [("ql_scatter", base, (math.ceil(bins / 64), LEVELS), {}),
-                         ("ql_transport", base, (math.ceil(bins / 16),), {})]
-            return jobs + [("ql_views_fill", base, (math.ceil(LEVELS / 16),), {})]
-
-        # Slabs of field-x planes, sized to the budget.
-        def slabs(name, planes, groups_yz, per):
-            x0, n = 0, per
-            t_all = time.perf_counter()
-            while x0 < planes:
-                n = min(n, planes - x0)
-                t1 = time.perf_counter()
-                g = groups_yz(n)
-                run([(name, P(first=x0), g, {})])
-                self.baker._wait()
-                took = time.perf_counter() - t1
-                x0 += n
-                n = int(max(per, n * min(SUBMIT_BUDGET_S / max(took, 1e-4), 8) // per * per))
-            times[name] = times.get(name, 0.0) + time.perf_counter() - t_all
-
-        g4 = groups4(dims)
-        slabs("ql_fill", dims[0], lambda n: (math.ceil(n / 4), g4[1], g4[2]), 4)
-        run([("ql_graze", base, (math.ceil(dims[0] / 8), math.ceil(dims[1] / 8)), {})])
-        level_dims = [(dims[0] >> l, dims[1] >> l, dims[2]) for l in range(levels_mg)]
-        def relax(l, times_):
-            n = level_dims[l]
-            return [("ql_relax", P(level=l, colour=c),
-                     (math.ceil(n[0] / 16), math.ceil(n[1] / 8)), {})
-                    for _ in range(times_) for c in (0, 1)]
-        def view(m):
-            return em.create_view(base_mip_level=m, mip_level_count=1)
-        def cycle():
-            jobs = []
-            for l in range(levels_mg - 1):
-                jobs += relax(l, 1)
-                jobs.append(("ql_restrict", P(level=l + 1), groups4(level_dims[l + 1]), {}))
-            jobs += relax(levels_mg - 1, 8)
-            for l in range(levels_mg - 2, -1, -1):
-                jobs.append(("ql_prolong", P(level=l), groups4(level_dims[l]), {}))
-                jobs += relax(l, 1)
-            return jobs
-        t0 = time.perf_counter()
-        run([("ql_kernel_fill", base, (256, math.ceil(bins * bins / 16384)), {}),
-             ("ql_first_fill", base, (math.ceil(bins / 64),), {}),
-             ("ql_clear", base, (math.ceil(gz * (sectors + 1) / 64),), {})])
-        clock("kernel", t0)
-        def emit():
-            jobs = [("ql_emit", base, g4, {11: view(0)})]
-            for m in range(1, mips):
-                n = [max(v >> m, 1) for v in dims]
-                jobs.append(("ql_shrink", base, groups4(n), {9: view(m - 1), 11: view(m)}))
-            return jobs + [("ql_profile", base, (math.ceil(gz * (sectors + 1) / 16),), {})]
-        for r in range(rounds):
-            t0 = time.perf_counter()
-            run(column(iterations if r == 0 else iterations // 2)); clock("column", t0)
-            t0 = time.perf_counter()
-            jobs = [("ql_setup", base, g4, {})]
-            if r == 0:
-                for l in range(1, levels_mg):
-                    jobs.append(("ql_coarsen", P(level=l), groups4(level_dims[l]), {}))
-            for _ in range(cycles if r == 0 else 1):
-                jobs += cycle()
-            run(jobs); clock("diffusion", t0)
-            t0 = time.perf_counter()
-            run(emit()); clock("emission", t0)
-        t0 = time.perf_counter()
-        run(column(iterations // 2)); clock("column", t0)
-        slabs("ql_gather", cx, lambda n: (math.ceil(cz / 4), math.ceil(cy / 4), n), 1)
-        slabs("ql_grid", gx, lambda n: (math.ceil(n / 4), math.ceil(gy / 4), math.ceil(gz / 4)), 4)
-
-        t0 = time.perf_counter()
-        def read(b, shape):
-            return np.frombuffer(d.queue.read_buffer(B[b]), np.float32).reshape(shape)
-        sky = read(1, (LEVELS, MU_BINS, PHI_BINS, 4))[..., :3].astype(np.float64)
-        grid = read(14, (gx, gy, gz, 4))[..., :3].astype(np.float64)
-        radiance = sky
-        times["read"] = time.perf_counter() - t0
-        profile = radiance.sum(axis=(1, 2)) * (4 * math.pi / bins)
-        self.debug = dict(buffers=B, emission=em, dims=dims, cell=cell, sky=sky,
-                          levels=levels_mg)
-        times["all"] = time.perf_counter() - t_start
-        return dict(even=even, radiance=radiance * scale, profile=profile * scale,
-                    grid=grid * scale, grid_cell=tuple(map(float, grid_cell)),
-                    grid_lo=tuple(map(float, lo)), air=desc, times=times,
-                    margin=margin)
+            took = time.perf_counter() - t0
+            # No more than 8 times quicker from one job to the next.
+            per_cost = max(took / cost, per_cost / 8)
+        uniforms.destroy()

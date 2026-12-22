@@ -177,17 +177,23 @@ fn ql_mean_bin(level: u32, b: u32) -> vec4<f32> {
                 + ql_mean_at(level, ql_sector_of(m, f, true)));
 }
 
+// The bins going down (ql.colour 0), then those going up (1), which start
+// from what the first sent to the sea.
 @compute @workgroup_size(16)
 fn ql_transport(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let b = gid.x;
-    if (b >= QL_BINS) {
+    let b = gid.x + ql.colour * (QL_BINS / 2u);
+    if (gid.x >= QL_BINS / 2u) {
         return;
     }
     let m = b / QL_PHI;
     let n = ql.levels;
     let rising = m >= QL_MU / 2u;
-    var mean: array<vec3<f32>, 256>;
-    var open: array<vec3<f32>, 256>;
+    // The light still about the beam, spread as one scattering spreads it.
+    for (var level = 0u; level < n; level = level + 1u) {
+        let about = ql_mean_at(level, ql_sectors()).rgb * ql_first[b].y;
+        ql_sky[level * QL_BINS + b] = vec4<f32>(about, 0.0);
+        ql_open[level * QL_BINS + b] = vec4<f32>(0.0);
+    }
     for (var s = 0u; s < QL_SUB_MU; s = s + 1u) {
         let mu = ql_bin_mu(m, (f32(s) + 0.5) / f32(QL_SUB_MU));
         var l = vec3<f32>(0.0);
@@ -217,27 +223,23 @@ fn ql_transport(@builtin(global_invocation_id) gid: vec3<u32>) {
             // 1 - (1 - e^-tau) / tau, by its series where tau is small.
             let kept = select(1.0 - (1.0 - through) / tau,
                               0.5 * tau - tau * tau / 6.0, tau < vec3<f32>(1e-2));
+            var mean = mix(l, j, kept);
             if (level < ql.grid_dims.z) {
                 let here = ql_mean_bin(level, b);
                 l = l * min(here.a / max(before, 1e-6), 1.0);
                 before = here.a;
                 cloud = here.rgb;
-                mean[level] = mean[level] + cloud / f32(QL_SUB_MU);
+                mean = mix(l, j, kept) + cloud;
             } else {
-                mean[level] = mean[level] + cloud * (1.0 - kept) / f32(QL_SUB_MU);
+                mean = mean + cloud * (1.0 - kept);
                 cloud = cloud * through;
             }
-            mean[level] = mean[level] + mix(l, j, kept) / f32(QL_SUB_MU);
-            open[level] = open[level] + mix(clear, j, kept) / f32(QL_SUB_MU);
+            let at = level * QL_BINS + b;
+            ql_sky[at] = ql_sky[at] + vec4<f32>(mean / f32(QL_SUB_MU), 0.0);
+            ql_open[at] = ql_open[at]
+                        + vec4<f32>(mix(clear, j, kept) / f32(QL_SUB_MU), 0.0);
             l = l * through + j * (1.0 - through);
             clear = clear * through + j * (1.0 - through);
         }
-    }
-    for (var level = 0u; level < n; level = level + 1u) {
-        // The light still about the beam, spread as one scattering spreads it.
-        mean[level] = mean[level]
-                    + ql_mean_at(level, ql_sectors()).rgb * ql_first[b].y;
-        ql_sky[level * QL_BINS + b] = vec4<f32>(mean[level], 0.0);
-        ql_open[level * QL_BINS + b] = vec4<f32>(open[level], 0.0);
     }
 }

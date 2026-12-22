@@ -4,9 +4,10 @@
 //     -div(D grad phi*) = sigma' D*,        D = 1 / (3 (sigma' + ql.clear_sigma))
 //
 // D* the beam (the head of params.wgsl). Clear air has no diffusion: light
-// crosses a gap in a straight line. ql.clear_sigma, one over the box's
-// height, stands in for it, so that a gap between clouds passes light about
-// as well as it would by sight; what is wrong about that, the gather mends.
+// crosses a gap in a straight line. ql.clear_sigma stands in for it, so that
+// a gap between clouds passes light about as well as it would by sight: more
+// readily upward than across (quicklight.py's CLEAR_SIGMA). What is wrong
+// about that, the gather mends.
 // At the box's top and floor (and sides, open) light leaves and the clear
 // sky's comes in, by the Marshak condition: phi*/4 plus or minus half the net
 // flux is the one-way flux. The air in the box adds what it scatters out of
@@ -31,7 +32,6 @@
 // ql_views_fill's: the clear sky by level (quicklight/gather.wgsl).
 @group(2) @binding(8) var<storage, read_write> ql_views: array<vec4<f32>>;
 
-const QL_Z_MOST: u32 = 128u;   // the volume's most levels (ql_relax's arrays)
 
 fn ql_dims(level: u32) -> vec3<u32> {
     return vec3<u32>(ql.dims.x >> level, ql.dims.y >> level, ql.dims.z);
@@ -100,16 +100,12 @@ fn ql_graze(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// 1 - omega g at p, and c = 1 - omega f, by the ice's share there.
-fn ql_ice(p: vec3<f32>) -> f32 {
-    if (ql.has_ice == 0u) {
-        return 0.0;
-    }
-    return clamp(ice_fraction_at(p), 0.0, 1.0);
-}
-
+// 1 - omega g at p, by the ice's share there.
 fn ql_scaled_share(p: vec3<f32>) -> f32 {
-    return mix(ql.liquid_scaled, ql.ice_scaled, ql_ice(p));
+    if (ql.has_ice == 0u) {
+        return ql.liquid_scaled;
+    }
+    return mix(ql.liquid_scaled, ql.ice_scaled, clamp(ice_fraction_at(p), 0.0, 1.0));
 }
 
 // Level 0's conductances and right-hand side. The answer starts where it is.
@@ -172,6 +168,7 @@ fn ql_sunlit_below(p: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var i = 0u; i < 8u; i = i + 1u) {
         let a = 2.399963 * f32(i);
+        // @domain: a sum of a count and a half
         let q = p.xy + r * sqrt((f32(i) + 0.5) / 8.0) * vec2<f32>(cos(a), sin(a));
         sum = sum + 0.125 * ql_sunlit(vec3<f32>(q, u.surface_z));
     }
@@ -235,7 +232,9 @@ fn ql_beside(c: vec3<u32>, d: vec3<u32>, base: u32) -> QlBeside {
 }
 
 // One colour of the checkerboard of columns at ql.level, each solved whole
-// with its neighbours held (Thomas's algorithm in z).
+// with its neighbours held (Thomas's algorithm in z: up the column, each
+// cell's answer in terms of the one above it, that cell's part kept in a;
+// then down it).
 @compute @workgroup_size(8, 8, 1)
 fn ql_relax(@builtin(global_invocation_id) gid: vec3<u32>) {
     let d = ql_dims(ql.level);
@@ -244,31 +243,27 @@ fn ql_relax(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let base = ql_base(ql.level);
-    var up: array<f32, QL_Z_MOST>;
-    var answer: array<vec3<f32>, QL_Z_MOST>;
     let column = base + ql_flat(c, d);
     var below = 0.0;                       // the conductance to z - 1
+    var last = vec4<f32>(0.0);             // ql_phi at z - 1
     for (var k = 0u; k < d.z; k = k + 1u) {
         let beside = ql_beside(vec3<u32>(c.xy, k), d, base);
         let own = ql_coupling[column + k];
-        var r = ql_right[column + k].rgb
+        let r = ql_right[column + k].rgb + below * last.rgb
               + beside.g.x * ql_phi[beside.at.x].rgb
               + beside.g.y * ql_phi[beside.at.y].rgb
               + beside.g.z * ql_phi[beside.at.z].rgb
               + beside.g.w * ql_phi[beside.at.w].rgb;
-        var diagonal = own.w + own.z + below + dot(beside.g, vec4<f32>(1.0));
-        if (k > 0u) {
-            diagonal = diagonal - below * up[k - 1u];
-            r = r + below * answer[k - 1u];
-        }
-        up[k] = own.z / diagonal;
-        answer[k] = r / diagonal;
+        let diagonal = own.w + own.z + below * (1.0 - last.a)
+                     + dot(beside.g, vec4<f32>(1.0));
+        last = vec4<f32>(r, own.z) / diagonal;
+        ql_phi[column + k] = last;
         below = own.z;
     }
     var above = vec3<f32>(0.0);
     for (var i = 0u; i < d.z; i = i + 1u) {
         let k = d.z - 1u - i;
-        above = answer[k] + up[k] * above;
+        above = ql_phi[column + k].rgb + ql_phi[column + k].a * above;
         ql_phi[column + k] = vec4<f32>(above, 0.0);
     }
 }

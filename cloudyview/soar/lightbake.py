@@ -437,6 +437,28 @@ class FieldOnDevice:
             {"bytes_per_row": bytes_per_row, "rows_per_image": size[1]}, size)
         return tex
 
+    def read_texture(self, tex, dtype, channels: int) -> np.ndarray:
+        """A 3D texture of `channels` values of `dtype` a texel, read back in
+        the field's order: (x, y, z, channels) for texels (z, y, x)."""
+        cz, cy, cx = tex.size
+        texel = channels * np.dtype(dtype).itemsize
+        row = -(-cz * texel // 256) * 256
+        buf = self.device.create_buffer(
+            size=row * cy * cx, usage=(self.wgpu.BufferUsage.COPY_DST
+                                       | self.wgpu.BufferUsage.COPY_SRC))
+        enc = self.device.create_command_encoder()
+        enc.copy_texture_to_buffer(
+            {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
+            {"buffer": buf, "offset": 0, "bytes_per_row": row,
+             "rows_per_image": cy},
+            (cz, cy, cx))
+        self.device.queue.submit([enc.finish()])
+        raw = np.frombuffer(self.device.queue.read_buffer(buf), np.uint8)
+        buf.destroy()
+        return np.ascontiguousarray(
+            raw.reshape(cx, cy, row)[:, :, :cz * texel]).view(dtype).reshape(
+                cx, cy, cz, channels)
+
     def scene_state(self) -> SceneState:
         """The uniform block's field rows: the box (the steps are soar's,
         which witness's programs do not read)."""
@@ -587,7 +609,7 @@ class BakedLight:
     the march reads none of them.
     """
     sun: np.ndarray
-    sun_se: np.ndarray
+    sun_se: Optional[np.ndarray]
     sky: Optional[np.ndarray]
     sky_se: Optional[np.ndarray]
     complete: np.ndarray
@@ -630,6 +652,9 @@ class BakedLight:
     # With air, the floor: None black, else the sea at this wind speed (m/s
     # at 12.5 m). Without air the walk never reaches a floor (None).
     wind_speed: Optional[float] = None
+    # What made it: "photons" (LightBaker), or "quick" (quicklight.py), whose
+    # `photons` are none and which has no standard errors.
+    made_by: str = "photons"
 
     def require_air(self, air: Optional["atmosphere.Air"]) -> None:
         """Raise unless this light was baked in this air (None: none)."""
@@ -668,6 +693,9 @@ class BakedLight:
 
     def save(self, path) -> None:
         """An .npz of the arrays and a JSON header of everything else."""
+        if self.made_by != "photons":
+            raise ValueError("a quick light is not saved: it is made anew "
+                             "in less time than a file is read")
         head = {k: v for k, v in dataclasses.asdict(self).items()
                 if not isinstance(v, np.ndarray) and v is not None}
         head["format"] = FORMAT

@@ -15,7 +15,7 @@
 //                  solved on a coarse grid of the whole box (the "volume")
 //                  by multigrid.
 //   gather.wgsl    The light at each cell: from the cell, look out along
-//                  ql.dirs directions through the volume, adding what the
+//                  a few dozen directions through the volume, adding what the
 //                  cloud on the way gives off by the diffusion's answer, and
 //                  behind it the sky, the sea or the ground of column.wgsl.
 //                  So cloud edges, thin cloud and the gaps between clouds,
@@ -26,9 +26,9 @@
 // scattering does with sigma' = sigma (1 - omega g), so everything here uses
 // sigma', and the light counted as still in the sun's beam is
 //     D* = E exp(-tau'), tau' the depth toward the sun in sigma'.
-// phi* is the flux that has scattered out of that beam. The march counts less
-// as beam, D = E exp(-c tau) (lightmarch's head), so its even term's flux is
-//     phi = phi* + D* - D.
+// phi* is the flux that has scattered out of that beam. A light holds all that
+// has scattered, so its flux is phi* + D* - D with D = E exp(-tau) the beam
+// itself, and lm_even makes the march's even term of it as of a bake's.
 //
 // Group 0 is uniforms.wgsl's (the field, the ice, and lm_tau's grid at
 // light_tau); group 2 is this program's. Fluxes are in units of ql.flux_scale.
@@ -57,12 +57,9 @@ struct QlParams {
     haze_g: f32,
     level_dz: f32,
     levels: u32,
-    // The cloud: 1 - omega g of droplets and ice (the mean over channels),
-    // and c = 1 - omega f of the march's beam.
+    // The cloud: 1 - omega g of droplets and of ice, the mean over channels.
     liquid_scaled: f32,
     ice_scaled: f32,
-    liquid_thin: f32,
-    ice_thin: f32,
     // The march's cells (LmParams): how many, and their side in voxels.
     cell_dims: vec3<u32>,
     cell_voxels: u32,
@@ -121,6 +118,7 @@ fn ql_sun_azimuth() -> vec2<f32> {
     if (dot(s, s) < 1e-12) {
         return vec2<f32>(1.0, 0.0);
     }
+    // @domain: s is longer than 1e-6, checked above
     return normalize(s);
 }
 
