@@ -36,10 +36,11 @@ fn ql_sectors() -> u32 {
 // flux up, and then each sector's flux (its radiance times its solid angle),
 // all of ql_open, the light beyond the cloud. The first two carry with them
 // the share of the light on the sea that is the beam's, and how much of the
-// clear sky's beam that is.
+// clear sky's beam that is. Last, what the air at that height scatters out of
+// the beam, less what it absorbs, per metre.
 fn ql_view_row(z: f32) -> u32 {
     let level = u32(clamp(z / ql.level_dz, 0.0, f32(ql.levels - 1u)));
-    return level * (2u + ql_sectors());
+    return level * (3u + ql_sectors());
 }
 
 // The sector the profile's bin (m, f) is in, on one side of the sun's plane.
@@ -60,16 +61,21 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (level >= ql.levels) {
         return;
     }
-    let row = level * (2u + ql_sectors());
+    let row = ql_view_row((f32(level) + 0.5) * ql.level_dz);
     let solid = QL_FOUR_PI / f32(QL_BINS);
     var down = vec3<f32>(0.0);
     var up = vec3<f32>(0.0);
+    var net = vec3<f32>(0.0);
+    let z = ql_level_z(level);
+    let k = ql_molecules(z) + vec3<f32>(ql_haze(z));
     var by: array<vec3<f32>, 128>;
     for (var b = 0u; b < QL_BINS; b = b + 1u) {
         let m = b / QL_PHI;
         let f = b % QL_PHI;
         let mu = ql_bin_mu(m, 0.5);
         let l = ql_open[level * QL_BINS + b].rgb * solid;
+        net = net + solid * (ql_source[level * QL_BINS + b].rgb
+                             - k * ql_sky[level * QL_BINS + b].rgb);
         if (mu < 0.0) {
             down = down - mu * l;
         } else {
@@ -94,6 +100,7 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var s = 0u; s < ql_sectors(); s = s + 1u) {
         ql_views[row + 2u + s] = vec4<f32>(by[s], 0.0);
     }
+    ql_views[row + 2u + ql_sectors()] = vec4<f32>(max(net, vec3<f32>(0.0)), 0.0);
 }
 
 // ql_emission's finest copy, from the diffusion's answer.

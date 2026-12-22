@@ -39,10 +39,12 @@ struct QlParams {
     // axis in filling a cell.
     dims: vec3<u32>,
     taps: u32,
-    // A cell's size (m), and the extinction (m^-1) diffusion is given in
-    // clear air, one over the way light goes there between clouds.
+    // A cell's size (m).
     cell: vec3<f32>,
-    clear_sigma: f32,
+    first: u32,
+    // The extinction (m^-1) diffusion is given in clear air, along x, y, z.
+    clear_sigma: vec3<f32>,
+    level: u32,
     // The sun above the air, and the fluxes' unit.
     sun_irradiance: vec3<f32>,
     flux_scale: f32,
@@ -69,8 +71,6 @@ struct QlParams {
     // volume a multigrid pass works on.
     has_ice: u32,
     sea_alpha2: f32,
-    first: u32,
-    level: u32,
     // The air's grid (LmParams): low corner, columns' size, dims, points
     // averaged per level in its profile.
     grid_lo: vec2<f32>,

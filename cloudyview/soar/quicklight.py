@@ -77,7 +77,7 @@ class QuickLight:
         self.uses = {
             "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17),
             "ql_clear": (0, 18), "ql_scatter": (0, 1, 2, 3, 17, 18),
-            "ql_transport": (0, 1, 2, 16, 17, 18), "ql_views_fill": (0, 1, 8, 16, 18),
+            "ql_transport": (0, 1, 2, 16, 17, 18), "ql_views_fill": (0, 1, 2, 8, 16, 18),
             "ql_fill": (0, 4), "ql_graze": (0, 4), "ql_setup": (0, 4, 5, 6, 8),
             "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
             "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
@@ -108,7 +108,7 @@ class QuickLight:
     def make(self, *, sun_azimuth, sun_elevation, sun_irradiance, liquid, ice,
              air, tau_tex, wind_speed, margin, volume=None, cycles=CYCLES,
              iterations=ITERATIONS, bands=BANDS, azimuths=AZIMUTHS,
-             reach=REACH, clear_sigma=None, taps=4, profile_points=PROFILE_POINTS,
+             reach=REACH, across=4.0, upward=0.3, taps=4, profile_points=PROFILE_POINTS,
              rounds=ROUNDS):
         f, d, wgpu = self.field, self.device, self.wgpu
         t_start = time.perf_counter()
@@ -130,8 +130,7 @@ class QuickLight:
         gz = int(min(LEVELS, math.ceil((f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ)))
         grid_cell = period / (gx, gy)
         lo = np.asarray(f.bmin[:2]) - margin
-        if clear_sigma is None:
-            clear_sigma = 1.0 / float(ext[2])
+        clear_sigma = np.array([across, across, upward]) / float(ext[2])
         lay = params_layout()
         lum = lambda v: float(np.mean(v))
         w_l, w_i = 1 - np.asarray(liquid.coalbedo), (
@@ -161,7 +160,7 @@ class QuickLight:
              3: self._buffer(bins * bins * 8), 4: self._buffer(cells * 16),
              5: self._buffer(all_cells * 16), 6: self._buffer(all_cells * 16),
              7: self._buffer(all_cells * 16),
-             8: self._buffer(LEVELS * (2 + sectors) * 16),
+             8: self._buffer(LEVELS * (3 + sectors) * 16),
              13: self.baker.majorant_buf,
              14: self._buffer(gx * gy * gz * 16),
              16: self._buffer(LEVELS * bins * 16), 17: self._buffer(bins * 8),

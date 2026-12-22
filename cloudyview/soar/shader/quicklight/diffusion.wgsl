@@ -9,7 +9,8 @@
 // as well as it would by sight; what is wrong about that, the gather mends.
 // At the box's top and floor (and sides, open) light leaves and the clear
 // sky's comes in, by the Marshak condition: phi*/4 plus or minus half the net
-// flux is the one-way flux.
+// flux is the one-way flux. The air in the box adds what it scatters out of
+// the beam, the mean over the period at its height.
 //
 // Cells are volumes with a conductance to each neighbour, all per cell
 // volume. Level 0 is the volume; each coarser level halves x and y and keeps
@@ -121,18 +122,18 @@ fn ql_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let at = ql_flat(c, d);
     let here = ql_cloud[at];
-    let s = here.x + ql.clear_sigma;
     let next = vec3<f32>(
         ql_cloud[ql_flat(vec3<u32>((c.x + 1u) % d.x, c.y, c.z), d)].x,
         ql_cloud[ql_flat(vec3<u32>(c.x, (c.y + 1u) % d.y, c.z), d)].x,
-        ql_cloud[ql_flat(vec3<u32>(c.xy, min(c.z + 1u, d.z - 1u)), d)].x)
-        + ql.clear_sigma;
-    var g = 1.0 / (1.5 * (s + next) * ql.cell * ql.cell);
+        ql_cloud[ql_flat(vec3<u32>(c.xy, min(c.z + 1u, d.z - 1u)), d)].x);
+    let s = vec3<f32>(here.x) + ql.clear_sigma;
+    var g = 1.0 / (1.5 * (s + next + ql.clear_sigma) * ql.cell * ql.cell);
     // To the outside: half a cell of diffusion, then Marshak's resistance.
     let out = 1.0 / (ql.cell * (1.5 * s * ql.cell + 2.0));
     var leak = 0.0;
     let height = u.bmin.z + (f32(c.z) + 0.5) * ql.cell.z;
-    var right = here.y * here.w * ql_beam(height);
+    var right = here.y * here.w * ql_beam(height)
+              + ql_views[ql_view_row(height) + 2u + ql_sectors()].rgb;
     if (c.z == d.z - 1u) {
         g.z = 0.0;
         leak = leak + out.z;
