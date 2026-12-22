@@ -1744,7 +1744,7 @@ export class Renderer {
     if (parked) {
       lifeFrames = RESOLVE_NEVER;
       params = { ...params, clampGamma: RESOLVE_NEVER, fillWeight: 0.0 };
-      if (!history.parked) countCap = K.REPROJECT_PARK_CARRY;
+      if (!history.parked) countCap = this.reproject.parkCarry;
     } else if (sameCamera) {
       lifeFrames = K.REPROJECT_GLIDE_FRAMES;
     }
@@ -1776,7 +1776,7 @@ export class Renderer {
   _bridgeWeight(count, hadHistory) {
     if (!hadHistory) return 1.0;
     if (this._holdMode === "live") return 0.0;
-    return Math.min(1.0, count / K.REPROJECT_BRIDGE_FRAMES);
+    return Math.min(1.0, count / this.reproject.bridgeFrames);
   }
 
   /** The resolve pass: this frame's march into the history. Returns the
@@ -2005,7 +2005,11 @@ export class Renderer {
       : `${lighting.lightCache}|${lighting.aheadMarch}|${lighting.fineGradient}`;
     if (this._accumMethod !== undefined && methodKey !== this._accumMethod
         && !this._cameraMoving) {
-      this._resetAccumulation();
+      // witness's march at another sampling or on another grid (a hold rung,
+      // a grid filled) draws the same picture: the average starts again, and
+      // the history is kept for it to be carried over from. Let go, the
+      // first sample after it would be on screen alone.
+      this._resetAccumulation({ keepHistory: Boolean(witness) });
     }
     this._accumMethod = methodKey;
     // The live steam's clock is kept out of the key, as the sampling flags

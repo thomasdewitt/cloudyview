@@ -352,6 +352,8 @@ export function defaultReprojection() {
     fillWeight: K.REPROJECT_FILL_WEIGHT,
     jitterScale: K.REPROJECT_JITTER_SCALE,
     sharpHistory: K.REPROJECT_SHARP_HISTORY,
+    parkCarry: K.REPROJECT_PARK_CARRY,
+    bridgeFrames: K.REPROJECT_BRIDGE_FRAMES,
   };
 }
 

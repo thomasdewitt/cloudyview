@@ -472,14 +472,19 @@ export const REPROJECT_SHARP_HISTORY = true;
 // lives this many frames.
 export const REPROJECT_GLIDE_FRAMES = 2.0;
 // When a view parks, or its sampling changes rung, what the history already
-// holds is carried in at no more than this many samples' weight, so that the
-// parked samples take the picture over within a few frames.
-export const REPROJECT_PARK_CARRY = 2.0;
+// holds is carried in at no more than this many samples' weight: about what
+// half a second of flight at 30 frames a second is worth, so a flight's
+// picture counts for what it is and a long-held rung's does not outweigh the
+// next one's. At 2 the first parked sample was a third of the picture, and
+// the sea's grain came in with it the moment the camera stopped
+// (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
+export const REPROJECT_PARK_CARRY = 16.0;
 // A held view is the in-place average of its own samples, as a capture is.
 // Its first samples are a noisy picture, so for this many of them the view
 // is shown as a mix with the history it stopped on (or climbed a hold rung
-// from), the average's share growing by one part in this many a sample.
-export const REPROJECT_BRIDGE_FRAMES = 8;
+// from), the average's share growing by one part in this many a sample. At 8
+// the hand-over was done while the average was still the noisier of the two.
+export const REPROJECT_BRIDGE_FRAMES = 16;
 // With a history to average over, a moving frame takes the whole of the
 // sub-pixel and march-phase jitter (DEFAULT_MOTION_JITTER_SCALE holds it
 // back for the unreprojected blend, which shows each frame's noise).
