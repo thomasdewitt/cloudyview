@@ -34,6 +34,17 @@ def test_a_panel_opens_and_goes_back(tab, row):
     assert tab.panel is None and not tab.js("soar.paused")
 
 
+def test_a_choice_keeps_the_keyboards_place(tab):
+    """A choice builds the panel again; the next Tab goes on from it."""
+    tab.open("capture", "capture")
+    tab.button("1280 x 720").focus()
+    tab.page.keyboard.press("Enter")
+    assert "1280 x 720" in tab.lit()
+    assert tab.js("document.activeElement.textContent") == "1280 x 720"
+    tab.page.keyboard.press("Tab")
+    assert tab.js("document.activeElement.textContent") == "2K"
+
+
 def test_resume_goes_on(tab):
     tab.menu().button("Resume").click()
     tab.until("!soar.ui.isOpen && !soar.paused", "the flight to go on")

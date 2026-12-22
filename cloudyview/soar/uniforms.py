@@ -2,7 +2,7 @@
 
 SceneState is the field and the surface under it; ViewState is one frame's
 camera, sun and look. pack_uniforms turns the pair, and the row of the
-host that holds the field's textures, into the 22 rows of four float32 that shader/uniforms.wgsl declares. The browser packs the same block
+host that holds the field's textures, into the 23 rows of four float32 that shader/uniforms.wgsl declares. The browser packs the same block
 in web/soar/uniforms.js, and tests/app/test_uniform_parity.py compares the two
 byte for byte, so the arithmetic here is written to match the JavaScript:
 the order of operations, where float64 narrows to float32, and which
@@ -30,8 +30,8 @@ from .tiers import CITY_ROOF_DENSITY_RANGE
 
 
 # Rows of vec4<f32> in the block (shader/uniforms.wgsl lists what each holds).
-UNIFORM_ROWS = 22
-UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 352
+UNIFORM_ROWS = 23
+UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 368
 # Where two slots sit in the block, as (row, column), for the passes that
 # write them into a packed block themselves.
 SLOT_TILE_CELL = (15, 0)
@@ -193,7 +193,7 @@ class SceneState:
     """Everything about the field, independent of where the camera is.
 
     `surface` is what the world stands on: "ocean" or "city". The city adds
-    no uniform rows. The block is the same 352 bytes over either surface; the
+    no uniform rows. The block is the same 368 bytes over either surface; the
     city REINTERPRETS a few rows, and the fields keep their ocean names
     because the slots are the ocean's. Under "city":
 
@@ -329,7 +329,7 @@ class ViewState:
 
 
 def pack_uniforms(state: SceneState, view: ViewState, *,
-                  field) -> np.ndarray:
+                  field, tone_mapped: bool = True) -> np.ndarray:
     """The uniform block, row for row with web/soar/uniforms.js and with the
     Uniforms struct in shader/uniforms.wgsl, which says what each slot is.
 
@@ -337,7 +337,10 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     fieldbricks.FieldStore's shape, from the host that holds the field's
     textures.
 
-    Returns (22, 4) float32. Every unwritten slot stays zero, which is what
+    `tone_mapped` is whether the picture is tone mapped or linear radiance:
+    what the drawing module's TONE_MAP is compiled as (SoarRenderer.tone_map).
+
+    Returns (23, 4) float32. Every unwritten slot stays zero, which is what
     the absent nest rows require.
 
     Over the city the layout is the same and a handful of rows change
@@ -497,6 +500,7 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
                          f"nz); got {field}")
     u[21, :3] = field
     u[21, 3] = view.cloud_stride
+    u[22, 0] = 1.0 if tone_mapped else 0.0
     return u
 
 

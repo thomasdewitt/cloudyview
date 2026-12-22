@@ -238,12 +238,9 @@ export class Renderer {
     }
     // The light cache (binding 7) starts as a 1x1x1 zero stand-in, like the
     // nest's. Every march reads its green channel, the cloud overhead, for
-    // the sky visibility. Whether the sun's optical depth is read from its
-    // red channel is the tier's choice (QUALITY_PRESETS.lightCache), with
-    // lightCacheMode as a whole-session override for A/B ("auto" follows
-    // the tier; "on"/"off" force). The flag packed into the block is wanted
-    // AND baked: while a bake for a new sun is unfinished the march goes to
-    // the sun itself. The green channel does not depend on the sun, and a
+    // the sky visibility. The sun's optical depth is read from its red channel
+    // once it is baked: while a bake for a new sun is unfinished the march goes
+    // to the sun itself. The green channel does not depend on the sun, and a
     // re-bake rewrites the same texture, so it stays right through one.
     this._lightTauDummy = device.createTexture({
       label: "soar-light-tau-dummy", size: [1, 1, 1], dimension: "3d",
@@ -273,7 +270,6 @@ export class Renderer {
     this.iceMode = false;
     this._lightTauTex = null;
     this._lightBake = null;           // in-flight bake state, or null
-    this.lightCacheMode = "auto";
     // Advanced-panel override for the parked sample count; null follows
     // the tier's parkedFrames.
     this.parkedSppOverride = null;

@@ -339,7 +339,7 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
     start one, and the slots the hosts address by name sit where the struct
     puts them."""
     slots, nbytes = _struct_slots()
-    assert nbytes == sh.UNIFORM_NBYTES == 22 * 16
+    assert nbytes == sh.UNIFORM_NBYTES == 23 * 16
     assert _python_block({}, {}).nbytes == nbytes
     row, col = sh.SLOT_LENS_DT
     assert slots["lens_dt"] == 4 * row + col
@@ -376,6 +376,29 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
     assert tuple(u[at:at + 3]) == FIELD_SHAPE
     assert tuple(u[slots["water_reflectance"]:slots["water_reflectance"] + 3]) \
         == tuple(np.float32(sh.DEFAULT_OCEAN_REFLECTANCE))
+
+
+def test_both_hosts_say_whether_the_picture_is_tone_mapped():
+    """The city's surface passes are compiled once for the frame and for the
+    exposure meter and read from the block which of the two they draw for
+    (u.tone_mapped), so a host that left it out would meter the city by its
+    own exposure, or show it as the meter sees it."""
+    at = _struct_slots()[0]["tone_mapped"]
+    state, view = sh.SceneState(**BASE_SCENE), sh.ViewState(**BASE_VIEW)
+    ours = [sh.pack_uniforms(state, view, field=FIELD_SHAPE, **k).ravel()
+            for k in ({}, {"tone_mapped": True}, {"tone_mapped": False})]
+    assert [float(u[at]) for u in ours] == [1.0, 1.0, 0.0]
+    views = [{**_js_view({}), **k}
+             for k in ({}, {"toneMapped": True}, {"toneMapped": False})]
+    theirs = json.loads(subprocess.run(
+        ["node", "--input-type=module", "-e",
+         'import { packUniforms } from "%s";'
+         "console.log(JSON.stringify(%s.map((v) =>"
+         " Array.from(packUniforms(%s, v)))));"
+         % (UNIFORMS_JS.as_uri(), json.dumps(views), json.dumps(_js_state({})))],
+        capture_output=True, text=True, check=True).stdout)
+    for u, v in zip(ours, theirs):
+        assert np.array_equal(u, np.float32(v))
 
 
 def test_roof_density_tables_agree():

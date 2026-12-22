@@ -94,8 +94,23 @@ on RCE, whose cells are tall, one level had 3958 and the next 4, where the
 light is 1230 on both. The new one puts light at the height where it flew, and
 is smooth. Above the box, where no cell is, the two agree (z rms 1.14).
 
-It hardly showed: the march divides the grid's light by the profile's at the
-same height, so the comb cancelled but for the light's direction. Over four
-views each of RCE, Utah and stratified, the pictures' means move by at most
-0.3 %, and the median of a row of pixels by at most 1.3 %. The demos' lights are the old
-walk's, and need no new bake for this.
+What it did to pictures depends on the field. The march divides the grid's light
+by the profile's at the same height, so most of the comb cancels but for the
+light's direction. The new light over the old, four views each (the demo's own,
+level toward the sun and away, and down from above):
+
+| | mean of a picture | median of a row of pixels |
+|---|---|---|
+| RCE | -0.1 to +0.3 % | -0.4 to +1.3 % |
+| Utah | 0.0 to +0.1 % | -0.7 to +1.1 % |
+| stratified | -0.1 to +0.1 % | -0.9 to +0.5 % |
+| TWP-ICE, toward the sun | **-5.0 %** | **-10 to -3 %** |
+| TWP-ICE, the other three | -0.4 to +0.2 % | -1.5 to +2.5 % |
+
+Against the path tracer (256 samples a pixel, 240 x 136), TWP-ICE toward the sun
+is 9.3 % too bright by the old light and 3.8 % by the new; its opening view is
+1.1 and 0.9 % too dark. The demos' lights were made by the old walk. TWP-ICE's is
+worth making again; the others gain little.
+
+What is left of witness's error on that view is not the bake's: the band of
+pixels at the horizon is 20 % too bright, the sea at the bottom 13 % too dark.
