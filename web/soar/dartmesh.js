@@ -70,7 +70,6 @@ const KEEL = 0.018;                 // wing fold, out from the centre crease
 const PAPER_THICKNESS = 0.00010;    // 80 gsm, near enough
 
 export const SEMI_SPAN = HALF_W - KEEL;        // 0.087 m
-export const LENGTH = SHEET_L;
 
 // Where the local origin sits along the sheet. A dart carries its mass in the
 // folded nose, so this is well forward of the midpoint.

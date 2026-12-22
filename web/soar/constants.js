@@ -30,7 +30,6 @@ export const LIGHT_TRANSFER_SPLIT_STRENGTH = 1.0;
 export const LIGHT_TRANSFER_FULL_ELEVATION_DEG = 45.0;
 export const LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG = 55.0;
 
-export const AERIAL_PERSPECTIVE_STRENGTH = 1.0;
 export const AERIAL_BETA_PER_KM = 0.035;
 export const AERIAL_SCALE_HEIGHT_M = 1500.0;
 // Whether the aerial haze thins with height at all. Off by default: at a
@@ -186,9 +185,7 @@ export const CITY_START_CAMERA = {
 // where R returns it to.
 export const CITY_DEFAULT_SPEED = 20.0;
 
-export const PERIODIC_AIR_TAU_CUTOFF = 3.912023005428146;  // -ln(0.02)
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
-export const STEP_VOXEL_FACTOR = 2.0;
 
 // The library defaults are 0.0 (exact legacy marching); the app opts in, and
 // the browser ships the app's values. The coarser light march is most of what

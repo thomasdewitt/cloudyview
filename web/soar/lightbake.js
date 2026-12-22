@@ -1310,14 +1310,6 @@ export class BakedLight {
     }
   }
 
-  /** Raise unless this light was baked in `air` (witnessAir's). */
-  requireAir(air) {
-    if (!sameAir(air, this.air)) {
-      throw new Error(`this lighting was made in other air: ` +
-                      `${JSON.stringify(this.air)}; asked for ${JSON.stringify(air)}`);
-    }
-  }
-
   /** Raise unless a march over the floor `windSpeed` (null black, else
    *  the sea's wind) may read this light: only the floor it was made over
    *  (lightbake.py require_floor). */

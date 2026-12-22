@@ -186,10 +186,10 @@ history gives part of back. The last columns are a frame in flight at 1920 x
 
 | | march's scale | history's scale | step no shorter than, at a distance | one light for the air per optical depth of | grid toward the sun | Radeon 610M | RTX 5080 |
 |---|---|---|---|---|---|---|---|
-| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 219 to 1136 | 3 to 12 |
-| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half | 62 to 301 | 1 to 3.7 |
-| Low | 0.25 | 0.6 | 0.6° | 0.2 | half | 14 to 76 | 0.3 to 1.4 |
-| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter | 5 to 23 | 0.2 to 0.6 |
+| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 183 to 1028 | 3 to 12 |
+| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half | 50 to 197 | 1 to 5.2 |
+| Low | 0.25 | 0.6 | 0.6° | 0.2 | half | 12 to 62 | 0.3 to 1.4 |
+| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter | 5 to 16 | 0.2 to 1 |
 
 (The Radeon 610M is a very small integrated card, two compute units.) In
 flight the sea's reflection is read from a table of the light that comes down on

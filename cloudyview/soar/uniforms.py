@@ -83,11 +83,6 @@ TONE_MAP_WHITE_POINT_LIMITS = (4.0, 40.0)
 DEFAULT_CONTRAST = 1.0
 CONTRAST_LIMITS = (0.5, 1.6)
 
-# A periodic domain's light march leaves only through the domain top, so the
-# sun must be above the horizon. pack_uniforms raises for a sun at or below
-# 0 degrees, and its message asks for at least this.
-MIN_SUN_ELEVATION_DEG = 0.5
-
 
 # --- night, for the city ----------------------------------------------------
 #
@@ -110,12 +105,6 @@ NIGHT_MOON_DISC = (4.0, 4.2, 4.6)               # u.sky_disc: the disc itself
 def _unit_interval(name: str, value: float) -> float:
     if not (0.0 <= float(value) <= 1.0):
         raise ValueError(f"{name} must be in [0, 1]; got {value}.")
-    return float(value)
-
-
-def _non_negative(name: str, value: float) -> float:
-    if not (float(value) >= 0.0) or not math.isfinite(float(value)):
-        raise ValueError(f"{name} must be finite and >= 0; got {value}.")
     return float(value)
 
 
