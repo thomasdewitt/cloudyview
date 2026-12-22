@@ -166,6 +166,109 @@ views, with .05 it has .8; what those cost on the Radeon is not measured
   frames of two seeds can follow each other by up to .7, either way. Over 48
   seeds the mean comes out as evenly as it did before.
 
+## The grid toward the sun, by lines
+
+The light's optical depth toward the sun is kept in a grid, filled anew when the
+sun moves. Each texel used to be marched to the sun by itself (`lm_tau`, "places"
+below). Now (`lm_tau_lines`) a column of texels is one straight line to the sun,
+leaning as the sun does, and one march down it leaves every texel its own depth
+along that line: nothing is passed from one line to another, so a shadow stays
+where it is. A reader finds the line through a point from its height.
+
+Seconds a fill, half resolution, Python host, each card behind its lock; places
+filled once, lines once or twice. The first five are the demos' own suns:
+
+| | sun | Radeon, places | Radeon, lines | 5080, places | 5080, lines |
+|---|---|---|---|---|---|
+| DYCOMS | 30.5° | 1.12 | .03 | 0.018 | 0.002 |
+| twpice | 70° | 5.5 | .17 | 0.07 | 0.005 |
+| stratified | 4.5° | 15.5 | .31 (limit 4) | 0.15 | 0.005 |
+| congestus | 51.5° | 21.2 | .66 | 0.22 | 0.016 |
+| Utah | 45.5° | 71.8 | 1.29 | 0.59 | 0.019 |
+| twpice | 4° | not run | .73 | 0.29 | 0.013 |
+| congestus | 5° | not run | 1.23 | 2.6 | 0.026 |
+| Utah | 8° | not run | 2.15 | 4.8 | 0.03 |
+
+**Low suns** (1737c33). Between two levels the grid is read as if even, so a line
+that crosses many texels there blurs. Past `LINES_SHEAR` = 3 texels the grid takes
+half the texels along the side of the box the sun is more along and twice the
+levels, over again until a line crosses fewer: the same memory. Tried at limits of
+4, 2 and 1 on eight field and sun pairs, 4.5 to 30 degrees: the cloud's RMS is least
+where a line crosses 1 to 2 texels, up to a quarter more at 3.6 to 3.9 and up to
+40 % more under .7; air and floor are the better the more it crosses. Places are
+left only where lines would not fit a texture 2048 wide.
+
+**How far from a march.** The sun's beam exp(-tau) read from the grid less the
+same marched, at 65,536 random points (`sun_grid.py points`): RMS, places → lines.
+
+| | sun | air | cloud | floor |
+|---|---|---|---|---|
+| congestus | 51.5° | .0225 → .0213 | .0164 → .0152 | .0462 → .0339 |
+| congestus | 14° | .0307 → .0241 | .0166 → .0139 | .0790 → .0348 |
+| congestus | 5° | .0347 → .0231 | .0121 → .0128 | .0738 → .0268 |
+| Utah | 45.5° | .0130 → .0118 | .0090 → .0077 | .0373 → .0245 |
+| Utah | 14° | .0149 → .0136 | .0066 → .0068 | .0461 → .0219 |
+| Utah | 8° | .0116 → .0087 | .0060 → .0062 | .0337 → .0136 |
+| stratified | 4.5° | .0099 → .0060 | .0082 → .0058 | .0482 → .0128 |
+| stratified | 3° | .0118 → .0056 | .0090 → .0055 | .0550 → .0113 |
+| stratified | 1.5° | .0132 → .0047 | .0103 → .0057 | .0342 → .0058 |
+| DYCOMS | 30.5° | .0096 → .0081 | .0092 → .0084 | .0017 → .0014 |
+| DYCOMS | 5° | .0306 → .0190 | .0088 → .0081 | all .0000 |
+| DYCOMS | 2.5° | .0390 → .0267 | .0092 → .0083 | all .0000 |
+| twpice | 70° | .0136 → .0127 | .0134 → .0119 | .0196 → .0178 |
+| twpice | 12° | .0332 → .0286 | .0167 → .0128 | .0562 → .0420 |
+| twpice | 4° | .0575 → .0473 | .0230 → .0209 | .1291 → .0974 |
+
+Lines are nearer in the air (1.06 to 2.8 times) and on the floor (1.1 to 5.9) in
+every row. In the cloud they are up to 1.8 times nearer, but 3 to 6 % further off
+in three: congestus at 5 degrees, Utah at 14 and 8. Both grids shade the floor a
+little too much in the mean (-.0001 to -.015), lines by up to .0012 more than places
+in nine of the thirteen rows with a lit floor.
+
+In pictures against one that marches to the sun from every point, sea included
+(at 5afb278, the demos' own suns, whose lines cross less than a texel a level;
+mean / RMS, 0 where the seeds do not resolve it): congestus down30 clear
+-.93 % / 4.5 % → -.52 / 1.1, cloud -.20 / .16 → -.13 / .24; its opening cloud -.047 / .36 → -.042 / 0; Utah down30 clear -.31 / 2.0 →
+-.22 / 0, cloud -.31 / .28 → -.24 / .29; Utah opening clear -.35 / 2.2 → -.25 / 0, cloud
+-.26 / .86 → -.24 / .59; DYCOMS down30 clear -.17 / 1.9 → -.20 / 0, cloud -.013 / 0 →
+-.018 / .09. The cloud's own light moves by .1 % at most, toward the march but in
+that last. The stratified field has no such picture: 3824 voxels to its sun, over
+the bound of 2000.
+
+**Open sides.** Past each side the grid has 1 texel more than a line crosses
+between two levels (at half resolution 512 → 516 on twpice, 1.6 % more memory;
+tiled fields none), and a line's depth stops at the wall it leaves by. The beam's
+mean error in the last texel by the sun's wall, places → lines
+(`sun_grid_walls.py`: 40 x 40 x 24 voxels, sun in the east):
+
+| sun | 70 | 45 | 30 | 22 | 15 | 10 |
+|---|---|---|---|---|---|---|
+| random blocks | .154 → .105 | .126 → .067 | .117 → .062 | .115 → .061 | .113 → .067 | .111 → .057 |
+| uniform slabs | .082 → .071 | .044 → .048 | .037 → .078 | .034 → .095 | .033 → .108 | .032 → .112 |
+
+**The slabs are where lines are worse.** The clear air just outside a sunlit
+vertical cloud face, under a low sun, reads shade that is not there: the level
+below a point has its line already in the cloud. It is not an effect of the wall,
+and in the slabs' middle and on the shaded side lines are as good or better (at 10
+degrees .042 → .014 and .033 → .002).
+
+At a low sun (8 degrees, twpice's 256 x 256 cut, open sides, `glimpse` at Low) the
+two pictures differ by .0045 RMS and .039 at most of full scale, smoothly, with no
+shadow moved.
+
+**Frames** cost the same: Low on the Radeon, lines over places, .99 to 1.004 on
+twpice and DYCOMS. On congestus the grid filled second in the process gave frames 6
+to 13 % quicker, whichever it was.
+
+**The hang on the 5080** (LIGHT's find, `quick-light.md`): code that asks the grid's
+size and samples it at a place worked out from the answer. The hosts hand the size
+over instead. At 296b3ed the march and its fills went 150 s on congestus (278 fills,
+3336 frames of 960 x 540) and 150 s on twpice (572 and 6864) with no Xid.
+
+Tried and left: depths passed on from one line's march to another's, or a line read
+off its neighbours (a shadow moves); keeping places under low suns (up to 160 times
+the time, and further off in air and on the floor); a limit of 4 texels (above).
+
 ## What decides the time on the Radeon
 
 - **Registers.** A shader of up to 128 vector registers runs 8 waves a SIMD;
@@ -232,9 +335,21 @@ The longest ray in 55 million over Utah (160 cameras, some level, along an axis
 or on the box's edge; two sea modes, three distance steps) takes 3577 turns of
 the loop, against a limit of a million; no NaN.
 
+The grid by lines, on f0ab533 (the low suns with 8313cdb merged), on the 5080:
+`tests/app` and lint (753 and 1 skipped), library and tooling (409); `test_lightmarch.py` (87), the browser's
+march and quick light against Python's, the latter with a sun of 12 degrees too
+(38), the hops, bricks, the sea's table, the stretched grid, the air and the volume's
+reads (59); `tint_check.mjs` 641 modules, none failed. `test_lightmarch.py` on the
+Radeon too, before that merge. New tests hold each texel to its own depth marched on
+the CPU, points between levels by an open field's walls, and a line through thin
+cloud in every voxel. Not run: the goldens, and the long run again with the low
+suns' layout.
+
 ## Scripts
 
 `march_lab.py` times or pictures several forms of the march in turn, other
 commits' shaders among them; `march_errors.py` compares its pictures;
 `../2026-12-18-witness-perf/tier_profile.py` has the counters and the "read
-taken out" variants for the march as it is now.
+taken out" variants for the march as it is now. `sun_grid.py` times the
+grid of lines and that of places, holds both to a march at points and in pictures,
+and runs fills and frames over and over; `sun_grid_walls.py` is the walls' table.
