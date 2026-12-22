@@ -85,3 +85,33 @@ def test_back_to_the_start_page(tab, demos):
     tab.page.wait_for_url("**/soar/")            # without the ?demo that flew it
     tab.page.wait_for_selector("#viewer", state="hidden")
     assert choices(tab)
+
+
+def test_a_long_compile_is_counted_off(tab):
+    """The city's programs take a graphics driver that has not met them from a
+    quarter of a minute to over half of one: the loading screen says how far
+    it is. Here each program is slow, one after another."""
+    tab.page.add_init_script("""{
+      const build = GPUDevice.prototype.createRenderPipelineAsync;
+      let last = Promise.resolve();
+      GPUDevice.prototype.createRenderPipelineAsync = function (...of) {
+        const built = build.apply(this, of);
+        last = last.then(() => new Promise((done) => { setTimeout(done, 150); }));
+        return last.then(() => built);
+      };
+    }""")
+    tab.visit("cyberpunk")
+    tab.page.locator(".hero .own:visible").first.click()
+    counted = re.compile(r"Compiling the shaders… \((\d+) of (\d+)\)")
+    seen = []
+    while len(seen) < 3:
+        tab.until("/\\(\\d+ of \\d+\\)/.test(document.getElementById('loading-stage').textContent)"
+                  " || document.getElementById('loading').hidden", "a count", 60)
+        found = counted.search(tab.page.locator("#loading-stage").text_content())
+        assert found and not tab.js("document.getElementById('loading').hidden"), seen
+        done, of = map(int, found.groups())
+        assert 0 <= done <= of and of > 1
+        if not seen or done > seen[-1]:
+            seen.append(done)
+    assert seen == sorted(seen)
+    tab.loaded()
