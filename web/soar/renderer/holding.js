@@ -34,8 +34,10 @@ export const holding = {
    * stepping stones and then at the scale it is held at, the hold scale or
    * the flight's where that is finer; at that scale the march a held view
    * ends on (K.WITNESS_HELD: High's steps, the same at every distance), the
-   * sea still read from its table; and then real facets on the sea. So a
-   * card that cannot afford the last settles as sharp as was asked for, and
+   * sea still read from its table, by way of the same with a short distance
+   * step (K.WITNESS_HELD_LOD_DEGREES) where the tier flew with a longer one;
+   * and then real facets on the sea. So a card that cannot afford the last
+   * settles as sharp as was asked for, and
    * every tier that can ends on the real picture, High and one held no
    * sharper than it flew too. All on the tier's own grid: a held view is not
    * worth filling it again for. A rung is priced at the most its march can
@@ -50,6 +52,9 @@ export const holding = {
       ...preset.holdRungs.filter((s) => s.scale > flight && s.scale < scale)
         .map((s) => ({ scale: s.scale, witness: own })),
       ...(scale > flight ? [{ scale, witness: own }] : []),
+      ...(own.lodDegrees > K.WITNESS_HELD_LOD_DEGREES
+        ? [{ scale, witness: { ...held, sea: own.sea,
+                               lodDegrees: K.WITNESS_HELD_LOD_DEGREES } }] : []),
       { scale, witness: { ...held, sea: own.sea } },
       { scale, witness: held },
     ];

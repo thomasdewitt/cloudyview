@@ -25,12 +25,14 @@ TIERS = ["minimal", "low", "medium", "high"]
 # The decided table: render scale, step, ray on, the distance step's angle in
 # degrees, the air's cells, grid rule; no near march in any. Each tier at half
 # the scale of the one above it (2026-12-21,
-# benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
+# benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"), with longer
+# steps far off and longer cells of the air below High (2026-12-22,
+# benchmarking/2026-12-22-lighter-flight/results.md).
 DECIDED = {
     "high": (1.0, 1.0, 4.0, 0.3, 0.05, 500, "fit"),
-    "medium": (0.5, 1.0, 4.0, 0.3, 0.1, 500, "half"),
-    "low": (0.25, 1.0, 4.0, 0.6, 0.2, 500, "half"),
-    "minimal": (0.125, 1.0, 4.0, 1.2, 0.2, 500, "small"),
+    "medium": (0.5, 1.0, 4.0, 0.6, 0.2, 1500, "half"),
+    "low": (0.25, 1.0, 4.0, 1.2, 0.5, 1500, "half"),
+    "minimal": (0.125, 1.0, 4.0, 1.8, 0.5, 1500, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -75,25 +77,26 @@ _JS = textwrap.dedent("""
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
       ratios: K.WITNESS_COST_RATIO_TO_NEXT, saves: K.WITNESS_LOD_SAVES,
-      seaSaves: K.WITNESS_SEA_SAVES,
+      seaSaves: K.WITNESS_SEA_SAVES, airSaves: K.WITNESS_AIR_SAVES,
       holdMax: K.HOLD_MAX_FRAME_MS,
       sliders: Object.fromEntries(INPUT.tiers.map((t) => [t, INPUT.holds.map(
         (hold) => ({ hold, flight: K.QUALITY_PRESETS[t].witness.renderScale,
                      ladder: underWitness(t, hold).ladder }))])),
       climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
-      glimpseClimb: escalateQualityTier("minimal", 6.0),
+      glimpseClimb: escalateQualityTier("minimal", 7.0),
+      witnessClimb: escalateQualityTier("minimal", 7.0, K.WITNESS_COST_RATIO_TO_NEXT),
     }));
 """)
 
 
 @pytest.fixture(scope="module")
 def js():
-    # DYCOMS's opening view, the whole frame at 3840 x 2160 (four times
-    # tier_times.jsonl's, 2026-12-21): Minimal, Low and Medium on an RTX 5080;
-    # Minimal at 1920 x 1080 on an integrated Radeon; then a frame glimpse's
-    # table climbs from, and High.
-    climbs = [["minimal", 0.9], ["low", 2.3], ["medium", 7.7], ["minimal", 12.4],
-              ["minimal", 6.0], ["high", 1.0]]
+    # DYCOMS's opening view, the whole frame at 3840 x 2160 (four times its
+    # ms at 1920 x 1080, benchmarking/2026-12-22-lighter-flight/results.md):
+    # Minimal, Low and Medium on an RTX 5080; Minimal and Low at 1920 x 1080 on
+    # an integrated Radeon; High.
+    climbs = [["minimal", 0.72], ["low", 1.7], ["medium", 5.0], ["minimal", 5.6],
+              ["low", 17.3], ["high", 1.0]]
     src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
                  "renderer": (SOAR / "renderer.js").as_posix(),
                  "uniforms": (SOAR / "uniforms.js").as_posix(),
@@ -157,8 +160,9 @@ def test_a_held_view_keeps_the_tiers_grid(js):
     than the one below it, or as sharp with a shorter distance step or with
     real facets on the sea, one of the three at a time, and is priced at the
     most it can cost over the one below: the pixels, the steps, what the
-    distance step it drops saved, and what the sea's table did."""
-    saves = js["saves"]
+    distance step and the longer cells of the air it drops saved, and what the
+    sea's table did."""
+    saves, air = js["saves"], js["airSaves"]
     for tier in TIERS:
         rungs = js["built"][tier]["ladder"]
         assert all(r["witness"]["grid"] == js["witness"][tier]["grid"] for r in rungs), tier
@@ -172,6 +176,8 @@ def test_a_held_view_keeps_the_tiers_grid(js):
             want = ((rung["scale"] / below["scale"]) ** 2
                     * below["witness"]["stepVoxels"] / rung["witness"]["stepVoxels"]
                     * saves[str(lod_below)] / saves[str(lod)]
+                    * air[str(below["witness"]["airDtau"])]
+                    / air[str(rung["witness"]["airDtau"])]
                     * (js["seaSaves"] if facets else 1.0))
             assert rung["costRatio"] == pytest.approx(want, rel=1e-12), tier
 
@@ -179,17 +185,19 @@ def test_a_held_view_keeps_the_tiers_grid(js):
 def test_a_held_view_drops_the_distance_step_last(js):
     """Every tier flies with a distance step, and what is held ends without.
     The ladder first sharpens to the hold scale with the tier's own sampling
-    and then drops the step at that scale, so a card that cannot afford the
-    last rung settles on a picture sharper than it flew, which keeps the
-    distance step. Last of all the sea's reflection goes from its table to
+    and then drops the step at that scale, a long one by way of a short one, so
+    a card that cannot afford the last rung settles on a picture sharper than
+    it flew, which keeps a distance step. Last of all the sea's reflection goes from its table to
     real facets. High, held at the scale it flies at, has the last two."""
     shape = {tier: [(r["scale"], r["witness"]["lodDegrees"], r["witness"]["sea"])
                     for r in js["built"][tier]["ladder"]] for tier in TIERS}
-    assert shape["minimal"] == [(0.125, 1.2, "table"), (0.25, 1.2, "table"),
-                                (0.25, 0, "table"), (0.25, 0, "guided")]
-    assert shape["low"] == [(0.25, 0.6, "table"), (0.5, 0.6, "table"),
-                            (0.5, 0, "table"), (0.5, 0, "guided")]
-    assert shape["medium"] == [(0.5, 0.3, "table"), (1.0, 0.3, "table"),
+    assert shape["minimal"] == [(0.125, 1.8, "table"), (0.25, 1.8, "table"),
+                                (0.25, 0.6, "table"), (0.25, 0, "table"),
+                                (0.25, 0, "guided")]
+    assert shape["low"] == [(0.25, 1.2, "table"), (0.5, 1.2, "table"),
+                            (0.5, 0.6, "table"), (0.5, 0, "table"),
+                            (0.5, 0, "guided")]
+    assert shape["medium"] == [(0.5, 0.6, "table"), (1.0, 0.6, "table"),
                                (1.0, 0, "table"), (1.0, 0, "guided")]
     assert shape["high"] == [(1.0, 0.3, "table"), (1.0, 0, "table"),
                              (1.0, 0, "guided")]
@@ -203,15 +211,16 @@ def test_a_still_is_a_held_view_at_half_the_step(js):
 
 def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
     """The table as constants.js says it was got. On DYCOMS's opening at
-    3840 x 2160 on an RTX 5080 the gate climbs from Minimal (0.9 ms) and from
-    Low (2.3 ms; Medium predicted at 10.6, timed 7.7) and stops at Medium
-    (High predicted at 28.5, which it is); from the integrated Radeon's
-    Minimal (12.4 ms) it does not climb. By glimpse's ratios 6 ms at Minimal
-    would climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
-    does not (29): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 4.4, "low": 4.9, "medium": 3.6}
-    assert js["climbs"] == ["low", "medium", None, None, None, None]
-    assert js["glimpseClimb"] == "low"
+    3840 x 2160 on an RTX 5080 the gate climbs from Minimal (0.72 ms) and from
+    Low (1.7 ms; Medium predicted at 7.5, timed 5.0) and stops at Medium (High
+    predicted at 27.5, timed 26.3, over the 25 ms gate); an integrated Radeon
+    at 1920 x 1080 climbs from Minimal (5.6 ms; Low predicted at 18.5, timed
+    17.3) and stops at Low. By glimpse's ratios 7 ms at Minimal would stay
+    (4.0 x 7 = 28 ms) where by witness's it climbs (23): the renderer drawing
+    picks the table."""
+    assert js["ratios"] == {"minimal": 3.3, "low": 4.4, "medium": 5.5}
+    assert js["climbs"] == ["low", "medium", None, "low", None, None]
+    assert js["glimpseClimb"] is None and js["witnessClimb"] == "low"
 
 
 _FILL_JS = textwrap.dedent("""
@@ -667,7 +676,7 @@ def test_a_capture_is_marched_without_the_distance_step():
         pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
     video = json.loads(proc.stdout)["video"]
     assert video["ended"] == "ready"
-    assert video["flown"]["lodDegrees"] == 1.2
+    assert video["flown"]["lodDegrees"] == 1.8
     assert video["captured"] == {**video["flown"], "lodDegrees": 0, "sea": "guided"}
     assert video["back"] == video["flown"]
 

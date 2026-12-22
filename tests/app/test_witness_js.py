@@ -93,7 +93,8 @@ def test_the_constants_are_pythons():
     sky = {"places": "PLACES", "azimuths": "AZIMUTHS", "rings": "RINGS",
            "rays": "RAYS", "lodDegrees": "LOD_DEGREES",
            "stepVoxels": "STEP_VOXELS", "nearVoxels": "NEAR_VOXELS",
-           "plane": "PLANE"}
+           "plane": "PLANE", "openMargin": "OPEN_MARGIN",
+           "openPlaces": "OPEN_PLACES"}
     got = run_node("""
         console.log(JSON.stringify({
           seaSky: SK.SEA_SKY, seaModes: SK.SEA_MODES,
@@ -214,7 +215,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         close_at=0.0123 if sea else lm.CLOSE_AT,
         tau_lines=lm.SunLines((0.0123, -0.0456), (37, 29), 3, 17) if sea else None,
         sea_sky=({"sea_sky": 2, "sea_sky_azimuths": 32, "sea_sky_rays": 4,
-                  "sea_sky_height": 602.5} if sea and air else None),
+                  "sea_sky_height": 602.5, "sea_sky_margin": 0.375} if sea and air else None),
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,

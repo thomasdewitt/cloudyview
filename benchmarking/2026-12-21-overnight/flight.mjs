@@ -6,7 +6,7 @@
 //        --out temp/flight/a --vary "now|medium|" --vary "short|medium|renderer.reproject.lifetimeS=0.1" \
 //        [--renderer witness] [--fps 30] [--size 1280x720] [--crop X,Y,W,H] \
 //        [--camera X,Y,Z,AZ,EL] [--speed M_PER_S] [--yaw DEG_PER_S] [--strafe] \
-//        [--moving 30] [--keep 2] [--refs 128] [--web web]
+//        [--moving 30] [--keep 2] [--refs 128] [--web web] [--demos DIR]
 //
 // A --look is the same with a tier's own settings (renderScale, the march's, and
 // historyScale), put into the tier before it is set, as cost.mjs takes them.
@@ -50,7 +50,9 @@ const refs = Number(option("--refs", "128"));
 if (!out || !vary.length) { console.error("flight.mjs: --out DIR --vary name|tier|sets"); process.exit(2); }
 mkdirSync(out, { recursive: true });
 
-const server = await serveTree(option("--web", "web"));
+const demos = option("--demos", null);   // a demo set in place of the tree's own
+const server = await serveTree(option("--web", "web"),
+                               demos ? { mounts: { "/soar/demos": demos } } : {});
 let tab = null;
 const done = async (code) => { await tab?.close(); server.close(); process.exit(code); };
 try {

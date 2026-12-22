@@ -607,8 +607,10 @@ export const LIGHT_CACHE_SHARE = 2;
 // half the scale of the one above it, a quarter of the rays, which spaces them
 // evenly in what a frame costs, about four times a tier, and leaves the
 // history to make up for the scale. What else differs was found not to show in
-// flight and to save time (2026-12-21,
-// benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
+// flight, or to show less than the fewer rays that would save as much, and to
+// save time (2026-12-21, benchmarking/2026-12-21-overnight/sea-and-tiers.md,
+// "The tiers"; the angles and the air's cells below High longer since
+// 2026-12-22, benchmarking/2026-12-22-lighter-flight/results.md).
 //
 //   renderScale    the march's scale in flight
 //   stepVoxels     the step through cloud
@@ -669,7 +671,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityHoldRenderScale: 1.0, cityCloudStride: 2,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 1500, sea: "table", grid: "half" },
   },
   low: {
     name: "low", label: "Low",
@@ -682,7 +684,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityHoldRenderScale: 0.7, cityCloudStride: 3,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -700,7 +702,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityHoldRenderScale: 0.5, cityCloudStride: 2,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
@@ -708,6 +710,11 @@ export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
 // same step at every distance and real facets on the sea.
 export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
                                             lodDegrees: 0, sea: "guided" });
+// A tier that flies with a longer distance step than this (degrees) is held
+// with this one, and the rest of WITNESS_HELD's march, before it is held with
+// none (renderer/holding.js): what the last costs is then told from a frame
+// not far below it, and a card that cannot afford it settles nearer to it.
+export const WITNESS_HELD_LOD_DEGREES = 0.6;
 
 // Which renderer a scene opens with where it can: "glimpse", or "witness"
 // where the scene has a lighting (meta.json's "lights") and no land.
@@ -974,22 +981,23 @@ export const CITY_COST_RATIO_TO_NEXT = {
 };
 // witness's: the whole frame in Chrome at 1920 x 1080, each tier's over the
 // one below it, over three views each of DYCOMS, stratified, congestus and
-// TWP-ICE (benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"):
+// TWP-ICE (benchmarking/2026-12-22-lighter-flight/results.md):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.0 to 3.1        2.5 to 4.4
-//     low -> medium      1.9 to 3.9        3.0 to 4.9
-//     medium -> high     2.0 to 3.6        3.2 to 5.2
+//     minimal -> low     1.3 to 2.6        2.5 to 3.3
+//     low -> medium      2.6 to 3.1        3.4 to 4.4
+//     medium -> high     3.4 to 5.5        3.9 to 5.9
 //
 // Four times the rays for each step, less what a frame costs besides them,
-// which shows on the 5080, whose Minimal is .2 to 1 ms.
+// which shows on the 5080, whose Minimal is .1 to .5 ms, and more for what
+// Medium's longer steps save over High's.
 // Of each the largest on a card that may have to decide there: at Minimal and
 // Low the Radeon's, a slow card's, at Medium the 5080's. A field or a card
 // that is dearer still is stepped back from by the probe and the governor.
 export const WITNESS_COST_RATIO_TO_NEXT = {
-  minimal: 4.4,
-  low: 4.9,
-  medium: 3.6,
+  minimal: 3.3,
+  low: 4.4,
+  medium: 5.5,
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
@@ -1011,39 +1019,47 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
-// been found to make a frame than none: that Radeon in Chrome, DYCOMS, each at
-// the scale a tier with it is held at (0.3 at 1, 0.6 at a half, 1.2 at a
-// quarter; benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"). An
-// angle a tier is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.3, 1.2: 6.0 };
+// been found to make a frame than none: that Radeon in Chrome, over three views
+// each of DYCOMS, stratified, congestus and TWP-ICE, at a quarter of the scale,
+// a half and 1 (at a quarter and a half from 1.2 degrees up), the most of them
+// DYCOMS's (benchmarking/2026-12-22-lighter-flight/results.md). An angle a tier
+// is to have needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.9, 1.2: 6.8, 1.8: 8.1 };
+// The same for the air's cells, by their longest optical depth (airDtau; those
+// of 0.05 are 500 m high, the others 1500): the most of them stratified's, whose
+// low sun has most air in its light.
+export const WITNESS_AIR_SAVES = { 0.05: 1.0, 0.2: 1.4, 0.5: 1.5 };
 // The most times shorter the sea's table has been found to make a frame than
-// a real facet's ray on from every pixel of the sea: stratified, looking 30
-// degrees down, at a quarter of the scale on that Radeon (130 and 24 ms); 5.0
-// at most on an RTX 5080 (the same record).
-export const WITNESS_SEA_SAVES = 5.5;
+// a real facet's ray on from every pixel of the sea: TWP-ICE, looking 30
+// degrees down, at half the scale on that Radeon (308 and 54 ms, the same
+// record).
+export const WITNESS_SEA_SAVES = 5.7;
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
  * { scale, witness }: its render scale and its march's settings. By the work:
  * the pixels, the steps of whichever ray's shorten more, what `below`'s
- * distance step saves that `above`'s does not, and the ray on from the sea
- * where only `above` traces one. A longer distance step above
- * is not counted in its favour, since the saving is a most, not a least.
+ * distance step and its air's cells save that `above`'s do not, and the ray on
+ * from the sea where only `above` traces one. Longer ones above are not
+ * counted in its favour, since the saving is a most, not a least.
  * Rays are not counted: each is a submit of its own.
  */
 export function witnessCostAtMost(below, above) {
-  const saves = ({ witness: { lodDegrees } }) => {
-    const s = WITNESS_LOD_SAVES[lodDegrees];
+  const recorded = (table, name, key, what) => {
+    const s = table[key];
     if (!(s >= 1)) {
-      throw new Error(`no saving recorded for a distance step of ${lodDegrees} ` +
-                      "degrees: measure it and add it to WITNESS_LOD_SAVES");
+      throw new Error(`no saving recorded for ${what}: measure it and add it to ${name}`);
     }
     return s;
   };
+  const lod = ({ lodDegrees }) => recorded(WITNESS_LOD_SAVES, "WITNESS_LOD_SAVES", lodDegrees,
+                                           `a distance step of ${lodDegrees} degrees`);
+  const air = ({ airDtau }) => recorded(WITNESS_AIR_SAVES, "WITNESS_AIR_SAVES", airDtau,
+                                        `cells of the air ${airDtau} deep`);
   const b = below.witness, a = above.witness;
   return (above.scale / below.scale) ** 2
     * Math.max(b.stepVoxels / a.stepVoxels, b.onStepVoxels / a.onStepVoxels)
-    * Math.max(1.0, saves(below) / saves(above))
+    * Math.max(1.0, lod(b) / lod(a)) * Math.max(1.0, air(b) / air(a))
     * (b.sea === "table" && a.sea !== "table" ? WITNESS_SEA_SAVES : 1.0);
 }
 

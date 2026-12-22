@@ -1027,7 +1027,7 @@ export class LightMarcher {
       }
       sea = { windSpeed, fov, down: light.air ? light.seaDown : null };
       const table = this.seaSky;
-      seaSky ??= seaSkyParams(mode, table?.settings ?? null, table?.height);
+      seaSky ??= seaSkyParams(mode, table);
     }
     const b = this.geom;
     let air = null;

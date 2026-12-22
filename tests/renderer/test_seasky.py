@@ -2,7 +2,7 @@
 witness's march reads the sea's reflection from. A ray guided by it is a real
 facet's in the mean, whatever is in the table; and the table alone, which soar
 flies with, is the same picture to a few percent, under broken cloud and off
-the edge of an open field. The browser's twin is held to this host by
+the edge of an open field, where it goes on past the field's own extent. The browser's twin is held to this host by
 test_witness_browser.py."""
 
 import numpy as np
@@ -85,8 +85,8 @@ def test_the_last_azimuth_is_the_first(march):
     if march.sea_sky is None:
         march.sea_sky = seasky.SeaSky(march)
     table = march.sea_sky.read()
-    assert table.shape == (seasky.RINGS, seasky.AZIMUTHS + 1, seasky.PLACES,
-                           seasky.PLACES, 3)
+    places = seasky.PLACES if march.field.periodic else seasky.OPEN_PLACES
+    assert table.shape == (seasky.RINGS, seasky.AZIMUTHS + 1, places, places, 3)
     assert np.isfinite(table).all() and (table > 0).all()
     np.testing.assert_array_equal(table[:, -1], table[:, 0])
     assert (table[:, 1] != table[:, 0]).any()

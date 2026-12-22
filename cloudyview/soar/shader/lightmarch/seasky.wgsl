@@ -15,9 +15,11 @@
 // same cloud, however far off they left the sea, so that between two of the
 // table's directions the cloud is in its place and not doubled. Texel
 // (x, y, z): the place, over the field's extent (repeating with it when it
-// is tiled), and z = ring (azimuths + 1) + azimuth, the azimuths' last the
-// first again. Ring i of n has the vertical cosine lm_sea_sky_up(i / (n - 1)),
-// close by the horizon. The colour is the radiance over lm.flux_scale.
+// is tiled; when it is open, over lm.sea_sky_margin of the extent more on
+// each side, and past that the table's edge is read), and
+// z = ring (azimuths + 1) + azimuth, the azimuths' last the first again. Ring
+// i of n has the vertical cosine lm_sea_sky_up(i / (n - 1)), close by the
+// horizon. The colour is the radiance over lm.flux_scale.
 //
 // Each texel is the mean of lm.sea_sky_rays rays through its place's square
 // and its directions' cell, marched as the way on from the sea is but in
@@ -38,9 +40,6 @@
 //
 // LM_SEA_TRACED reads no table (a light without air has none): one facet by
 // its own chances, as the tracer draws it, for tests.
-//
-// Off an open field's edge there is no cell to read: a way on that crosses
-// the plane outside the field's extent is traced in both.
 
 const LM_SEA_TRACED: u32 = 0u;
 const LM_SEA_TABLE: u32 = 1u;
@@ -61,15 +60,16 @@ fn lm_sea_sky_up(f: f32) -> f32 {
     return r * r;
 }
 
-// The table's light for a ray from `at_sea` along `dir`, up: the radiance,
-// and 1 in w where the table holds the ray's place (0 off an open field).
-fn lm_sea_sky_at(at_sea: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+// The table's light for a ray from `at_sea` along `dir`, up.
+fn lm_sea_sky_at(at_sea: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let dims = vec3<f32>(textureDimensions(lm_sea_sky, 0));
     let columns = f32(lm.sea_sky_azimuths) + 1.0;
     let rings = dims.z / columns;
     let up = max(dir.z, LM_SEA_SKY_LOW * LM_SEA_SKY_LOW);
     let place = at_sea.xy + dir.xy * (lm.sea_sky_height / up);
-    let uv = (place - u.bmin.xy) / (u.bmax.xy - u.bmin.xy);
+    // @domain: the margin is 0 or more
+    let uv = ((place - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) + lm.sea_sky_margin)
+           / (1.0 + 2.0 * lm.sea_sky_margin);
     // atan2 of a ray straight up is any azimuth, and there all are the same.
     let around = fract(atan2(dir.y, dir.x + select(0.0, 1e-20, dir.x == 0.0))
                        / MC_TWO_PI) * (columns - 1.0);
@@ -82,15 +82,12 @@ fn lm_sea_sky_at(at_sea: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
                                vec3<f32>(uv, at / dims.z), 0.0).rgb;
     let b = textureSampleLevel(lm_sea_sky, lm_air_grid_samp,
                                vec3<f32>(uv, (at + columns) / dims.z), 0.0).rgb;
-    let inside = PERIODIC_DOMAIN
-        || (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)));
-    return vec4<f32>(mix(a, b, ring - lo) * lm.flux_scale,
-                     select(0.0, 1.0, inside));
+    return mix(a, b, ring - lo) * lm.flux_scale;
 }
 
 // The way on from the sea by the table (the head of the file). `sea` is
 // mc_sea_surface's normal and slope variance there. In LM_SEA_TABLE the
-// light of the facets drawn is added to the carry; the way on is zero when
+// light of the facets drawn is added to the carry and the way on is zero:
 // nothing is left to trace.
 fn lm_sea_by_table(at_sea: vec3<f32>, sea: vec4<f32>, toward: vec3<f32>,
                    carry: ptr<function, LmCarry>,
@@ -112,14 +109,14 @@ fn lm_sea_by_table(at_sea: vec3<f32>, sea: vec4<f32>, toward: vec3<f32>,
             continue;
         }
         let sky = lm_sea_sky_at(at_sea, one.dir);
-        if (lm.sea_sky == LM_SEA_TABLE && sky.w > 0.0) {
-            light = light + one.thr * sky.rgb;
+        if (lm.sea_sky == LM_SEA_TABLE) {
+            light = light + one.thr * sky;
             continue;
         }
         // A reservoir of one, each way on's chance its light's share: the
         // number that decided one draw, stretched over what it left open,
         // decides the next.
-        let w = max(dot(one.thr * sky.rgb, LM_LUMINANCE),
+        let w = max(dot(one.thr * sky, LM_LUMINANCE),
                     1e-9 * lm.flux_scale);
         whole = whole + w;
         let chance = w / whole;
@@ -174,7 +171,8 @@ fn lm_sea_sky_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         let dir = vec3<f32>(sqrt(max(1.0 - up * up, 0.0))
                             * vec2<f32>(cos(a), sin(a)), up);
         // From the sea, back along the way from the plane.
-        let over = u.bmin.xy + at * (u.bmax.xy - u.bmin.xy);
+        let over = u.bmin.xy + (u.bmax.xy - u.bmin.xy)
+                 * (at * (1.0 + 2.0 * lm.sea_sky_margin) - lm.sea_sky_margin);
         let origin = vec3<f32>(over - dir.xy * (lm.sea_sky_height / up),
                                u.surface_z);
         var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),

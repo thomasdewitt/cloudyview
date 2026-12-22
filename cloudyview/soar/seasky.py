@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import time
+from typing import Optional
 
 import numpy as np
 
@@ -18,6 +19,11 @@ PLACES = 48
 AZIMUTHS = 32
 RINGS = 16
 RAYS = 4
+# An open field's: how far past each of its sides the places go, over its
+# extent (LmParams.sea_sky_margin), and how many there are a side then. The
+# sea out there reflects the field from beside it, or clear sky.
+OPEN_MARGIN = 0.5
+OPEN_PLACES = 72
 # The angle the fill's steps are at least as long as, seen from the sea
 # (degrees), and its step near the sea (voxels): a texel's cell is 11 degrees
 # across.
@@ -36,13 +42,16 @@ class SeaSky:
     """The table for one marcher's light. `tex` is the texture, `seconds`
     what filling it took."""
 
-    def __init__(self, marcher, *, places: int = PLACES,
+    def __init__(self, marcher, *, places: Optional[int] = None,
                  azimuths: int = AZIMUTHS, rings: int = RINGS,
                  rays: int = RAYS, lod_degrees: float = LOD_DEGREES,
                  step_voxels: float = STEP_VOXELS, plane: float = PLANE,
                  near_voxels: float = NEAR_VOXELS):
         self.marcher = marcher
-        self.places, self.azimuths, self.rings = places, azimuths, rings
+        tiled = marcher.field.periodic
+        self.margin = 0.0 if tiled else OPEN_MARGIN
+        self.places = (PLACES if tiled else OPEN_PLACES) if places is None else places
+        self.azimuths, self.rings = azimuths, rings
         self.rays = rays
         self.lod_degrees, self.step_voxels = lod_degrees, step_voxels
         self.near_voxels = near_voxels
@@ -56,7 +65,7 @@ class SeaSky:
         by `mode` (MODES)."""
         return {"sea_sky": MODES.index(mode),
                 "sea_sky_azimuths": self.azimuths, "sea_sky_rays": self.rays,
-                "sea_sky_height": self.height}
+                "sea_sky_height": self.height, "sea_sky_margin": self.margin}
 
     def _fill(self):
         from .lightmarch import (CAPPED_NBYTES, EVEN_WRITTEN_WORD,

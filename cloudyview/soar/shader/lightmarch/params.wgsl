@@ -239,12 +239,14 @@ struct LmParams {
     // The sea's sky (lightmarch/seasky.wgsl), with air and the sea: what
     // lm_meet_sea takes from it (LM_SEA_TRACED, LM_SEA_TABLE or
     // LM_SEA_GUIDED), how many azimuths it has, the rays a texel of it is the
-    // mean of, and the height above the floor (m) of the plane its places
-    // lie in.
+    // mean of, the height above the floor (m) of the plane its places lie
+    // in, and how far past each side of the field they go, over its extent
+    // (0 for a tiled one, which they repeat with).
     sea_sky: u32,
     sea_sky_azimuths: u32,
     sea_sky_rays: u32,
     sea_sky_height: f32,
+    sea_sky_margin: f32,
     // How the grid of the optical depth toward the sun lies where it is of
     // lines to the sun (volume.wgsl's SunLines, lm_tau_lines); no levels
     // where it is of places (lm_tau).

@@ -32,6 +32,7 @@ const looks = argv.flatMap((a, i) => (a === "--look" ? [argv[i + 1]] : [])).map(
 });
 const demo = option("--demo", "dycoms");
 const [W, H] = option("--window", "1920x1080").split("x").map(Number);
+const kind = option("--renderer", "witness");   // or glimpse, by day
 const views = option("--views", "opening,under,down30").split(",");
 const rounds = Number(option("--rounds", "3"));
 const out = option("--out", null);
@@ -60,10 +61,11 @@ try {
     localStorage.setItem("soar.mode", "research");
     localStorage.setItem("soar.tutorialDone", "1");
     localStorage.setItem("soar.tutorialResearchDone", "1"); true`);
-  await tab.goto(`${server.base}/soar/?demo=${demo}&renderer=witness&tier=minimal`);
+  await tab.goto(`${server.base}/soar/?demo=${demo}&renderer=${kind}&tier=minimal`);
   await tab.waitFor(`(() => { const L = document.getElementById("loading");
     if (L.classList.contains("failed") && !L.hidden) throw new Error(L.innerText);
-    return window.soar?.scene && L.hidden && window.soar.renderer.witnessActive; })()`, 600000);
+    return window.soar?.scene && L.hidden && window.soar.renderer.screen !== null
+      && window.soar.renderer.rendererKind === ${JSON.stringify(kind)}; })()`, 600000);
   await tab.eval(`(async () => {
     const s = window.soar, R = s.renderer, d = s.device;
     s._capturing = true;
@@ -85,7 +87,7 @@ try {
       if (historyScale !== undefined) preset.historyScale = historyScale;
       s.setQualityTier(tier === "minimal" ? "low" : "minimal");
       s.setQualityTier(tier);
-      await R.witness.gridReady; await R.witness.seaReady;
+      await R.screen.gridReady; await R.screen.seaReady;
       while ((R._pendingPipelines?.size ?? 0) > 0) await new Promise((ok) => setTimeout(ok, 20));
       const c = s.camera;
       R.resetAccumulation();
@@ -115,7 +117,7 @@ try {
       preset.witness = was.witness; preset.historyScale = was.historyScale;
       ms.sort((a, b) => a - b);
       return { ms: ms[ms.length >> 1], least: ms[0], run: n, skipped,
-               render: [R._targets.w, R._targets.h], divisor: R.witness.tauDivisor };
+               render: [R._targets.w, R._targets.h], divisor: R.screen.tauDivisor };
     };
     return true; })()`);
   console.log(`# ${demo} on ${adapter}, ${W}x${H}`);

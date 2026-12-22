@@ -184,6 +184,9 @@ the 5080 over DYCOMS High is 28, 19 and 12.6 ms. Longer cells of the air at
 Medium (0.05 to 0.2 in optical depth) and Minimal's step of 1.5 voxels save
 nothing any more: the march's own speedups of this night took that time already.
 
+(Medium, Low and Minimal have had longer steps far off and longer cells since
+2026-12-22: `../2026-12-22-lighter-flight/results.md`.)
+
 The table, then: each tier at half the scale of the one above it, the angle and
 the grid where they save and do not show, one step length for all, and every
 held view ending on High's march with no angle and real facets.

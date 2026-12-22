@@ -222,17 +222,18 @@ def test_a_held_view_counts_the_distance_step(js):
     """Held, Minimal ends sampled as High is, without the distance step it
     flew with, and the ladder counts what that step saved: its rungs
     together are that many times the ladder of a Minimal that flew without
-    one. On the Radeon the last rung is past the cap from the rung below
-    it, at the most that rung can cost, so the held view settles there,
-    with the distance step."""
+    one. On a card of that Radeon's speed then the rung without it is past the
+    cap, at the most it can cost, so the held view settles on the one below,
+    with the short distance step."""
     plain, stepped = js["plainLadder"], js["shippedLadder"]
-    # Each begins at the flight, sharpens, drops the step (nothing, where
-    # there was none) and ends with the sea's real facets.
-    assert len(plain) == len(stepped) == 4
+    # Each begins at the flight, sharpens, drops the step (by way of a short
+    # one, or nothing, where there was none) and ends with the sea's real
+    # facets.
+    assert (len(plain), len(stepped)) == (4, 5)
     assert stepped == js["lonelyLadder"]
-    assert math.prod(stepped) == pytest.approx(js["saves"]["1.2"] * math.prod(plain))
-    assert STEPPED_MINIMAL * stepped[1] <= js["holdMax"]
-    assert STEPPED_MINIMAL * stepped[1] * stepped[2] > js["holdMax"]
+    assert math.prod(stepped) == pytest.approx(js["saves"]["1.8"] * math.prod(plain))
+    assert STEPPED_MINIMAL * math.prod(stepped[:3]) <= js["holdMax"]
+    assert STEPPED_MINIMAL * math.prod(stepped[:4]) > js["holdMax"]
 
 
 def test_an_angle_nobody_has_timed_is_refused(js):
