@@ -719,7 +719,7 @@ export const QUALITY_PRESETS = {
     haze: 1.0905,        // 8 km
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
-    cityHoldRenderScale: 0.5, cityCloudStride: 3,
+    cityHoldRenderScale: 0.5, cityCloudStride: 2,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
     witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, sea: "table", grid: "small" },
   },
@@ -1078,7 +1078,7 @@ export const AUTO_TIER_COST_RATIO_TO_NEXT = {
 // integrated Radeon 610M at 1920 x 1080, by GPU timestamps
 // (benchmarking/2026-12-21-overnight/city.md).
 export const CITY_COST_RATIO_TO_NEXT = {
-  minimal: 3.2,
+  minimal: 2.4,
   low: 2.8,
   medium: 5.3,
 };
