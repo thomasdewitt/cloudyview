@@ -453,8 +453,14 @@ export const REPROJECT_DEFAULT = true;
 export const REPROJECT_LIFETIME_S = 0.5;
 export const REPROJECT_LIFETIME_MAX_S = 1.0;
 // How far, in history pixels, one motion per pixel may misplace the
-// contributions it does not fit before the history is let go.
-export const REPROJECT_DRIFT_BUDGET_PX = 1.0;
+// contributions it does not fit before the history is let go. At 1 a frame in
+// flight was further from the picture it stands for than at a quarter, at
+// every tier, over cloud and over the sea: soft, and behind (what the sea
+// shows changes with the angle it is seen at). High, rms in 8-bit levels at 1
+// and at 0.25: congestus 2.95 and 1.70 over the sea, 1.05 and 0.73 ahead,
+// DYCOMS 3.05 and 1.89, stratified 5.26 and 4.04
+// (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
+export const REPROJECT_DRIFT_BUDGET_PX = 0.25;
 // The width (history pixels, one sigma) of the kernel a march sample is
 // spread over where its ray landed.
 export const REPROJECT_SPLAT_SIGMA = 0.5;
@@ -1125,9 +1131,10 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
 export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
-// The most times shorter the sea's table can make a frame than a ray on from
-// every pixel of the sea: that ray was a third to nine tenths of a frame's
-// time over the demos' views.
+// The most times shorter the sea's table has been found to make a frame than
+// a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
+// 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that
+// Radeon (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
 export const WITNESS_SEA_SAVES = 10.0;
 
 /**
