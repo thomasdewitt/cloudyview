@@ -135,8 +135,9 @@ def test_every_host_binds_what_the_shader_declares():
 
 def test_every_host_lays_out_the_surface_group():
     """Group 1 is the traced surface (uniforms.wgsl): what the march reads of
-    it, which each host lays out by hand, and what the surface's own passes
-    read of each other, which both take from the manifest."""
+    it, which each host lays out by hand, what the surface's own passes read
+    of each other, which both take from the manifest, and the cloud layer
+    (city/cloudlayer.wgsl), which one more layout of each host has."""
     source = SHADER.read_text()
     declared = {int(n) for n in re.findall(
         r"@group\(1\)\s*@binding\((\d+)\)", source)}
@@ -150,9 +151,12 @@ def test_every_host_lays_out_the_surface_group():
     b = py.index("        ])", a)
     py_numbers = {int(n) for n in re.findall(r'"binding":\s*(\d+)', py[a:b])}
     passes = {int(n) for p in surface_passes("city") for n in p["reads"]}
+    layer = int(re.search(r"@binding\((\d+)\) var cloud_layer", source)[1])
+    assert f'texture({layer}, "uint")' in js
+    assert f"({layer}, uint)" in py
     for label, numbers in (("renderer.js surfaceLayout", js_numbers),
                            ("SoarRenderer _surface_layout", py_numbers)):
-        assert numbers == declared - passes, (
+        assert numbers == declared - passes - {layer}, (
             f"{label} lays out {sorted(numbers)} and the passes read "
             f"{sorted(passes)}; the shader's @group(1) declares "
             f"{sorted(declared)}")

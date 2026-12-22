@@ -202,9 +202,11 @@ struct Uniforms {
     // Row 21. The outer field's size in voxels, (nx, ny, nz), as floats,
     // from the host that holds the field's textures. The shader reads the
     // field's size here and never from binding 1, whose size under
-    // FIELD_BRICKS is the atlas's. Then a spare, packed 0.
+    // FIELD_BRICKS is the atlas's. Then how many pixels apart, each way, the
+    // rays of the city's cloud layer are (city/cloudlayer.wgsl); 0 where the
+    // march draws the picture itself.
     field_dims: vec3<f32>,
-    field_spare: f32,
+    cloud_stride: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;

@@ -1,4 +1,5 @@
-// The cloud march: fs_main, one view ray per fragment.
+// The cloud march: one view ray per fragment (fs_main draws the picture with
+// it, and city/cloudlayer.wgsl the clouds alone).
 //
 // The ray is intersected with the volume (in a periodic domain, with its z
 // slab and a range cap) and marched front to back. Each step that holds
@@ -81,8 +82,36 @@ fn guide_rho(t: f32) -> f32 {
     return GUIDE_UNIT_M / max(t, GUIDE_MIN_T);
 }
 
+// The stretch of a ray the march covers: where it enters the volume and
+// leaves it, empty (x > y) for a ray that misses.
+fn march_span(dir: vec3<f32>) -> vec2<f32> {
+    // safe_inv_dir, not 1.0 / dir: an axis-aligned ray would divide by zero
+    // (see safe_inv_dir).
+    let inv_dir = safe_inv_dir(dir);
+    if (PERIODIC_DOMAIN) {
+        // Tiled domain: only the z slab bounds the march. In place of a
+        // horizontal exit there is the range cap (periodic_march_cap).
+        let tz0 = (u.bmin.z - u.cam_origin.z) * inv_dir.z;
+        let tz1 = (u.bmax.z - u.cam_origin.z) * inv_dir.z;
+        return vec2<f32>(
+            max(min(tz0, tz1), 0.0),
+            min(max(tz0, tz1), periodic_march_cap(u.cam_origin.z, dir)));
+    }
+    let hit = ray_box(u.cam_origin, inv_dir);
+    return vec2<f32>(max(hit.x, 0.0), hit.y);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
+    return march(frag_pos, false);
+}
+
+// The march of pixel frag_pos's ray. `layer`, a constant at both calls, asks
+// for the cloud alone, up to the surface: its light in `color`, untoned and
+// over nothing, with the opacity in alpha; and in `guide` the cloud's own
+// moments, whether or not the module carries a guide.
+fn march(frag_pos: vec4<f32>, layer: bool) -> MarchOut {
+    let moments = MOTION_GUIDE || layer;
     let g_hg = CLOUD_G;
     let exposure = u.exposure;
     let jitter_on = u.march_jitter;
@@ -96,27 +125,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     let strat_pixel = cr.strat_pixel;
     let dir = cr.dir;
 
-    // safe_inv_dir, not 1.0 / dir: an axis-aligned ray would divide by zero
-    // (see safe_inv_dir).
-    let inv_dir = safe_inv_dir(dir);
-    let periodic_on = PERIODIC_DOMAIN;
-    var t_near: f32;
-    var t_far: f32;
-    if (periodic_on) {
-        // Tiled domain: only the z slab bounds the march. In place of a
-        // horizontal exit there is the range cap (periodic_march_cap).
-        let tz0 = (u.bmin.z - u.cam_origin.z) * inv_dir.z;
-        let tz1 = (u.bmax.z - u.cam_origin.z) * inv_dir.z;
-        t_near = max(min(tz0, tz1), 0.0);
-        t_far = min(
-            max(tz0, tz1),
-            periodic_march_cap(u.cam_origin.z, dir)
-        );
-    } else {
-        let hit = ray_box(u.cam_origin, inv_dir);
-        t_near = max(hit.x, 0.0);
-        t_far = hit.y;
-    }
+    let span = march_span(dir);
+    let t_near = span.x;
+    let t_far = span.y;
 
     // Under CITY there is no ocean plane. The surface below is the traced
     // city, an opaque floor at t_city that goes through the same guards.
@@ -146,7 +157,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // behind it is seen through it. Only a veil in front of the surface
     // counts.
     var veil = Veil(vec3<f32>(0.0), 1.0, 1e30);
-    if (CITY) {
+    if (CITY && !layer) {
         veil = veil_unpack(textureLoad(veil_buf, vec2<i32>(frag_pos.xy), 0));
     }
     // When the steam is drawn after the accumulation the veil holds only its
@@ -154,7 +165,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // that depth, t_front, and returns it in alpha for fs_steam_live.
     // Otherwise alpha is 1.
     let steam_live = city_steam_live();
-    var veil_pending = CITY && (veil.trans < 1.0 || steam_live)
+    var veil_pending = CITY && !layer && (veil.trans < 1.0 || steam_live)
         && veil.t < t_surface;
     var t_front = 1.0;
 
@@ -309,7 +320,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // The periodic march can cover many domain widths, so it has a larger
     // step cap.
     let max_view_steps = select(MAX_VIEW_STEPS, MAX_VIEW_STEPS_PERIODIC,
-                                periodic_on);
+                                PERIODIC_DOMAIN);
 
     // The pre-march's weight: the sine of the angle between the sightline
     // and the vertical, i.e. how much of the hemisphere the sightline
@@ -348,6 +359,9 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 veil_pending = false;
             }
             if (CITY && t >= t_city) {
+                if (layer) {
+                    break;
+                }
                 col = col + transmittance * city_rgb;
                 if (MOTION_GUIDE) {
                     let rho = guide_rho(t_city);
@@ -839,7 +853,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
                 col = col + aer_in * aer;
             }
 
-            if (MOTION_GUIDE) {
+            if (moments) {
                 let w = transmittance * (1.0 - step_atten);
                 let rho = guide_rho(t + 0.5 * dt);
                 guide_m1 = guide_m1 + w * rho;
@@ -854,6 +868,10 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     // is exactly zero from THIN_TAU_END up.
     let thin_x = min(tau_view / THIN_TAU_END, 1.0);
     col = col + (1.0 - thin_x * thin_x * thin_x) * thin_col;
+    if (layer) {
+        return MarchOut(vec4<f32>(col, 1.0 - transmittance),
+                        vec4<f32>(guide_m1, guide_m2, 0.0, 0.0));
+    }
 
     // The water, for rays that leave or miss the box without becoming
     // opaque: it was hit, the ray still carries light, and the march did not

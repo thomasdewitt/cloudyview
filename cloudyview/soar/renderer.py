@@ -59,6 +59,8 @@ SURFACE_FORMAT = "rgba32float"
 # shader/passes.wgsl): half-float radiance and opacity and an f32 depth,
 # packed as uints so that no float conversion touches the bits.
 VEIL_FORMAT = "rgba32uint"
+# The night city's cloud layer (city/cloudlayer.wgsl).
+CLOUD_LAYER_FORMAT = "rgba32uint"
 
 # Folds one pass's sample into the running mean:
 # mean = prev * prev_weight + sample * sample_weight.
@@ -480,6 +482,15 @@ class SoarRenderer:
         ])
         self._march_pipeline_layout = d.create_pipeline_layout(
             bind_group_layouts=[self._ray_layout, self._surface_layout])
+        # The picture over a layer of clouds (city/cloudlayer.wgsl): the
+        # surface, the veil and the layer.
+        uint = {"sample_type": "uint", "view_dimension": "2d"}
+        self._over_clouds_layout = d.create_bind_group_layout(entries=[
+            {"binding": b, "visibility": wgpu.ShaderStage.FRAGMENT,
+             "texture": texture}
+            for b, texture in ((0, unfilterable), (2, uint), (7, uint))])
+        self._over_clouds_pipeline_layout = d.create_pipeline_layout(
+            bind_group_layouts=[self._ray_layout, self._over_clouds_layout])
         # A surface traced before the march (the city): its passes, and the
         # table they read. None over the sea.
         self._graph = self._table = None
@@ -594,6 +605,24 @@ class SoarRenderer:
         return self._pipeline_for("fs_main", SAMPLE_FORMAT, self._view_spec(view),
                                   layout=self._march_pipeline_layout)
 
+    def _cloud_layer(self, targets, stride: int) -> dict:
+        """The cloud layer of these targets, a marched ray every `stride`
+        pixels, and the group the picture is drawn with."""
+        layer = targets["clouds"]
+        if layer is None or layer["stride"] != stride:
+            size = tuple(-(-n // stride) for n in targets["size"])
+            tex = self._make_target(size, CLOUD_LAYER_FORMAT)
+            layer = targets["clouds"] = {
+                "stride": stride, "size": size, "texture": tex,
+                "group": self.device.create_bind_group(
+                    layout=self._over_clouds_layout, entries=[
+                        {"binding": 0,
+                         "resource": targets["surface"].create_view()},
+                        {"binding": 2,
+                         "resource": targets["veil"].create_view()},
+                        {"binding": 7, "resource": tex.create_view()}])}
+        return layer
+
     def _view_spec(self, view: "ViewState") -> dict:
         """The compile-time switches `view` asks for: its lighting method."""
         return self._spec(light_cache=view.light_cache,
@@ -629,6 +658,7 @@ class SoarRenderer:
                 "graph": graph,
                 "graph_groups": self._graph.bind(graph) if graph else [],
                 "surface": graph.get("surface"), "veil": graph.get("veil"),
+                "clouds": None,
                 # Group 1 for the march: this size's final surface and veil.
                 "surface_group": self._group1(
                     graph.get("surface", self._surface_dummy),
@@ -877,26 +907,44 @@ class SoarRenderer:
 
     def _draw_march(self, targets, bind_group, view, size, submit_budget_s,
                     timestamps=None) -> None:
-        """This frame's sample: the march, over the surface."""
-        pipeline = self._ray_pipeline_for(view)
-        sample = targets["sample"].create_view()
+        """This frame's sample: the march, over the surface, or a layer of
+        clouds marched for some of the pixels and the picture drawn from it
+        (view.cloud_stride)."""
 
-        def encode(enc, rows):
-            y, count = rows
-            desc = {} if timestamps is None else {
-                "timestamp_writes": timestamps("march")}
-            rp = enc.begin_render_pass(color_attachments=[
-                {"view": sample, "load_op": "clear" if y == 0 else "load",
-                 "store_op": "store", "clear_value": (0.0, 0.0, 0.0, 1.0)}],
-                **desc)
-            rp.set_pipeline(pipeline)
-            rp.set_bind_group(0, bind_group)
-            rp.set_bind_group(1, targets["surface_group"])
-            rp.set_scissor_rect(0, y, size[0], count)
-            rp.draw(3)
-            rp.end()
+        def draw(slot, texture, texture_size, pipeline, group):
+            target = texture.create_view()
 
-        self._draw_banded("march", size, submit_budget_s, encode)
+            def encode(enc, rows):
+                y, count = rows
+                desc = {} if timestamps is None else {
+                    "timestamp_writes": timestamps(slot)}
+                rp = enc.begin_render_pass(color_attachments=[
+                    {"view": target, "load_op": "clear" if y == 0 else "load",
+                     "store_op": "store", "clear_value": (0.0, 0.0, 0.0, 1.0)}],
+                    **desc)
+                rp.set_pipeline(pipeline)
+                rp.set_bind_group(0, bind_group)
+                rp.set_bind_group(1, group)
+                rp.set_scissor_rect(0, y, texture_size[0], count)
+                rp.draw(3)
+                rp.end()
+
+            self._draw_banded(slot, texture_size, submit_budget_s, encode)
+
+        surface = targets["surface_group"]
+        if not view.cloud_stride:
+            draw("march", targets["sample"], size,
+                 self._ray_pipeline_for(view), surface)
+            return
+        spec = self._view_spec(view)
+        layer = self._cloud_layer(targets, view.cloud_stride)
+        draw("clouds", layer["texture"], layer["size"],
+             self._pipeline_for("fs_clouds", CLOUD_LAYER_FORMAT, spec,
+                                layout=self._march_pipeline_layout), surface)
+        draw("over clouds", targets["sample"], size,
+             self._pipeline_for("fs_over_clouds", SAMPLE_FORMAT, spec,
+                                layout=self._over_clouds_pipeline_layout),
+             layer["group"])
 
     # -- rendering ---------------------------------------------------------
 
