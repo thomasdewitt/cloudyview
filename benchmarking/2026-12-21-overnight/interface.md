@@ -145,7 +145,7 @@ Radeon 610M: Utah coarse 2.9 s and DYCOMS 3.2 s to the first picture, a new sun 
 back 5.0 and 2.8 s. A file with a nest (made from the TWP-ICE test field): both questions, the flight on Glimpse's old
 march, Witness greyed with the reason, another sun, ice detection and a still.
 
-## And on the joined tree, 22 December, 02:23 to WHEN
+## And on the joined tree, 22 December, 02:23 to 03:15
 
 8313cdb, with the grid toward the sun by lines, and this branch's fixes as they were made. The same walk, all ten demos,
 then each demo once more with every frame it drew kept and compared (960 x 540): the opening, the sun dragged, the haze,
@@ -168,8 +168,17 @@ Sixty frames a second right after every opening. No card lost and no Xid line ov
 pictures at the demo's own sun are within 9 of 255 in the mean (TWP-ICE; the others within 4). Frames that stood alone,
 unlike the one before and the one after, there were none.
 
-Also walked: an own file tiled and not, with its light computed for Witness; stills by the three renderers and videos by
-Glimpse and Witness; the city and back; Basic, "Fly less" and "Fly more". REST
+Also walked, in Chrome: an own file tiled and not, with its light computed for Witness; a nested one; stills by the three
+renderers and videos by Glimpse and Witness; the city and back; Basic, "Fly less" and "Fly more".
+
+In Firefox, at 1440 x 820: Utah coarse and DYCOMS with all of the table's steps (first picture cold 3.7 and 4.0 s, again
+1.3 and 1.6 s, a new sun 1.1 and 0.9 s); an own file tiled and not, its light for Witness, ice detection; and a still by
+each of the three renderers, their mean colours within 1 of 255 of Chrome's. Tiling the own file took 8.2 s there and
+1.6 s in Chrome: once each, not looked into. No video was made in Firefox on this tree.
+
+Then 81f6792, which has the grid toward the sun faster again: Utah coarse, stratified, RCE (CM1) and congestus frame by
+frame, no frame alone; RCE (SAM), TWP-ICE and Utah by the table's steps, cold 2.1, 2.4 and 5.5 s. `tests/ui` was on the
+card all that time.
 
 What it found:
 
@@ -198,4 +207,5 @@ What it found:
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.
+- The nested file's walk under Glimpse's old march is Chrome's alone.
 - Safari and Windows have not been tried. Firefox was driven by hand-written scripts, not by `tests/ui`.
