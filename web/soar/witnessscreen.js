@@ -452,11 +452,9 @@ export class WitnessScreen {
   /** Settled when the grid is the one the settings ask for (at once where
    *  it is); rejects where filling it failed. */
   get gridReady() { return this._gridRun ?? Promise.resolve(); }
-  /** Whether the grid is being filled. */
+  /** Whether the grid is being filled: a frame drawn meanwhile shares the
+   *  card with the fill. */
   get gridFilling() { return this._gridRun !== null; }
-  /** Whether the grid or the full table of what the sea reflects is being
-   *  filled: a frame drawn meanwhile shares the card with the fill. */
-  get filling() { return this.gridFilling || this._seaRun !== null; }
 
   /**
    * Fill the grid at `divisor` where it is not, in the background:
