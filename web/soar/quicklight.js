@@ -43,6 +43,7 @@ export const AZIMUTHS = 8;
 export const REACH = 0.4;
 export const PROFILE_POINTS = 128;
 export const COPIES = 4;
+export const BLOCK = 2;
 export const COLUMNS_MOST = 128;
 
 // The time a job may take on the card (s).
@@ -61,10 +62,16 @@ export const USES = {
   ql_restrict: [0, 5, 6, 7], ql_prolong: [0, 7],
   ql_emit: [0, 4, 7, 11], ql_shrink: [9, 11],
   ql_profile: [0, 4, 8, 9, 10, 18],
-  ql_gather: [0, 4, 8, 9, 10, 12, 13], ql_grid: [0, 4, 8, 9, 10, 14],
+  ql_gather: [0, 4, 8, 9, 10, 13, 20], ql_flux: [0, 4, 10, 12, 13, 19],
+  ql_grid: [0, 4, 8, 9, 10, 14],
 };
 
 const product = (a) => a.reduce((n, v) => n * v, 1);
+
+/** The blocks of the march's cells along x, y and z (quicklight.py's
+ *  block_dims). */
+export const blockDims = ([cx, cy, cz]) =>
+  [Math.ceil(cx / BLOCK), Math.ceil(cy / BLOCK), cz];
 
 /** The volume's cells along x, y and z (quicklight.py's volume_dims). */
 export function volumeDims(shape, extent) {
@@ -195,9 +202,14 @@ export function passes(dims, cellDims, gridDims) {
   }
   todo.push(...column(Math.floor(ORDERS / 2)));
   const [cx, cy, cz] = cellDims;
-  for (let x = 0; x < cx; x++) {
-    todo.push(pass("ql_gather", groups([cz, cy, 1], [4, 4, 1]),
-                   cz * cy * sectors * 1.5e-5, { first: x }));
+  const [bx, by] = blockDims(cellDims);
+  for (let x = 0; x < bx; x++) {
+    todo.push(pass("ql_gather", groups([cz, by, 1], [4, 4, 1]),
+                   cz * by * sectors * 1.5e-5, { first: x }));
+  }
+  for (let x = 0; x < cx; x += 4) {
+    todo.push(pass("ql_flux", groups([cz, cy, 4], [4, 4, 4]), 4 * cz * cy * 6e-5,
+                   { first: x }));
   }
   const [gx, gy, gz] = gridDims;
   for (let x = 0; x < gx; x += 4) {
@@ -239,7 +251,8 @@ async function compile(field, source) {
     9: { texture: { sampleType: "float", viewDimension: "3d" } },
     10: { sampler: { type: "filtering" } },
     11: volume, 12: volume, 13: { buffer: { type: "read-only-storage" } },
-    14: volume };
+    14: volume, 19: { texture: { sampleType: "float", viewDimension: "3d" } },
+    20: volume };
   const out = {};
   await Promise.all(Object.entries(USES).map(async ([name, uses]) => {
     const layout = d.createBindGroupLayout({ label: name, entries: uses.map((binding) => ({
@@ -370,7 +383,8 @@ export class QuickLight {
     const emission = volume("quicklight-emission", dims, { mipLevelCount: COPIES });
     const fluxTex = volume("witness-flux", [...cellDims].reverse());
     const gridTex = volume("the air's grid", gridDims);
-    const own = [...Object.values(buffers), emission];
+    const around = volume("quicklight-around", blockDims(cellDims));
+    const own = [...Object.values(buffers), emission, around];
     await closeAllocations(d, "the quick light", 16 * (cells + 3 * every),
                            [...own, fluxTex, gridTex]);
     try {
@@ -379,6 +393,7 @@ export class QuickLight {
       shared[9] = emission.createView();
       shared[10] = this.sampler;
       shared[12] = fluxTex.createView();
+      shared[19] = shared[20] = around.createView();
       shared[13] = { buffer: this.majorantBuf };
       shared[14] = gridTex.createView();
       const copies = Array.from({ length: COPIES }, (_, m) =>

@@ -17,11 +17,18 @@
 // The flux of scattered light per cell, over ql.flux_scale; a is 1 in the
 // cells near cloud, the ones that are made.
 @group(2) @binding(12) var ql_flux_out: texture_storage_3d<rgba16float, write>;
+// The flux from every sector together, the mean over a block of QL_BLOCK x
+// QL_BLOCK x 1 cells, (x, y, z), and 1 where a cell of the block is near
+// cloud. It changes slowly: taken at every cell instead, for four times the
+// work, the even term is 0.3 to 2.4 % rms another (quick-light.md).
+@group(2) @binding(19) var ql_around: texture_3d<f32>;
+@group(2) @binding(20) var ql_around_out: texture_storage_3d<rgba16float, write>;
 // The march's cells' majorants (bricks.wgsl).
 @group(2) @binding(13) var<storage, read> ql_majorant: array<f32>;
 // The air's grid's flux, (x, y, level) as the march reads it (lm_air_grid).
 @group(2) @binding(14) var ql_air_out: texture_storage_3d<rgba16float, write>;
 
+const QL_BLOCK: u32 = 2u;
 const QL_LENGTH: f32 = 100.0;
 const QL_STEPS: u32 = 96u;
 // The coarsest copy a ray reads: past it a copy has too few cells over the
@@ -227,24 +234,54 @@ fn ql_spread(n: u32) -> vec3<f32> {
     return fract(0.5 + f32(n) * vec3<f32>(0.8191725134, 0.6710436067, 0.5497004779));
 }
 
-// The flux in the march's cells near cloud, over (cz, cy) and a slab of the
-// cells along x from ql.first.
+// Whether cell c is near cloud: the ones whose flux the march can read.
+fn ql_wanted(c: vec3<u32>) -> bool {
+    return ql_majorant[ql_flat(c, ql.cell_dims)] > -1.0;
+}
+
+// ql_around, a row of blocks along y and z at the block x of ql.first on.
 @compute @workgroup_size(4, 4, 1)
 fn ql_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let block = vec3<u32>(gid.z + ql.first, gid.y, gid.x);
+    if (any(block >= textureDimensions(ql_around_out))) {
+        return;
+    }
+    let low = vec3<u32>(block.xy * QL_BLOCK, block.z);
+    let size = min(vec2<u32>(QL_BLOCK), ql.cell_dims.xy - low.xy);
+    var wanted = false;
+    for (var i = 0u; i < size.x * size.y; i = i + 1u) {
+        wanted = wanted || ql_wanted(low + vec3<u32>(i % size.x, i / size.x, 0u));
+    }
+    var flux = vec4<f32>(0.0);
+    if (wanted) {
+        for (var s = 0u; s < ql_sectors(); s = s + 1u) {
+            let part = ql_spread(s) * vec3<f32>(vec2<f32>(size), 1.0);
+            flux = flux + vec4<f32>(ql_flux_from(ql_cell_point(low, part), s), 0.0);
+        }
+        flux.a = 1.0;
+    }
+    textureStore(ql_around_out, block, flux);
+}
+
+// The flux in the march's cells near cloud, a slab of them along x from
+// ql.first: what comes from around, and what is still near the beam, which
+// changes from cell to cell as the depth toward the sun does.
+@compute @workgroup_size(4, 4, 4)
+fn ql_flux(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = vec3<u32>(gid.z + ql.first, gid.y, gid.x);
     if (any(c >= ql.cell_dims)) {
         return;
     }
     let texel = vec3<u32>(c.z, c.y, c.x);
-    if (ql_majorant[ql_flat(c, ql.cell_dims)] <= -1.0) {
+    if (!ql_wanted(c)) {
         textureStore(ql_flux_out, texel, vec4<f32>(0.0));
         return;
     }
-    let voxels = vec3<f32>(f32(ql.cell_voxels));
-    var flux = vec3<f32>(0.0);
-    for (var s = 0u; s < ql_sectors(); s = s + 1u) {
-        flux = flux + ql_flux_from(ql_cell_point(c, ql_spread(s)), s);
-    }
+    let blocks = vec3<f32>(textureDimensions(ql_around, 0))
+               * vec3<f32>(f32(QL_BLOCK), f32(QL_BLOCK), 1.0);
+    // The cell's own block is made, so a is over a half.
+    let around = textureSampleLevel(ql_around, ql_emission_samp,
+                                    (vec3<f32>(c) + 0.5) / blocks, 0.0);
     var near = 0.0;
     for (var i = 0u; i < 8u; i = i + 1u) {
         let part = (vec3<f32>(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u))
@@ -252,7 +289,8 @@ fn ql_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         near = near + 0.125 * ql_near_beam(ql_cell_point(c, part));
     }
     let centre = ql_cell_point(c, vec3<f32>(0.5));
-    flux = max(flux + near * ql_beam(centre.z), vec3<f32>(0.0));
+    let flux = max(around.rgb / max(around.a, 0.5) + near * ql_beam(centre.z),
+                   vec3<f32>(0.0));
     textureStore(ql_flux_out, texel, vec4<f32>(flux, 1.0));
 }
 

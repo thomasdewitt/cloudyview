@@ -53,6 +53,9 @@ REACH = 0.4
 PROFILE_POINTS = 128
 # The volume's copies, each half as fine, that the gather reads.
 COPIES = 4
+# The light from all around is made for blocks of so many of the march's cells a
+# side in x and y (gather.wgsl's QL_BLOCK).
+BLOCK = 2
 # The most columns of the air's grid a side, GRID_M wide where that is fewer.
 COLUMNS_MOST = 128
 
@@ -73,7 +76,8 @@ USES = {
     "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
     "ql_emit": (0, 4, 7, 11), "ql_shrink": (9, 11),
     "ql_profile": (0, 4, 8, 9, 10, 18),
-    "ql_gather": (0, 4, 8, 9, 10, 12, 13), "ql_grid": (0, 4, 8, 9, 10, 14)}
+    "ql_gather": (0, 4, 8, 9, 10, 13, 20),
+    "ql_flux": (0, 4, 10, 12, 13, 19), "ql_grid": (0, 4, 8, 9, 10, 14)}
 
 
 def params_layout():
@@ -98,6 +102,12 @@ def volume_dims(shape, extent) -> tuple:
         if best is None or nx * ny * nz <= VOLUME_CELLS:
             best = (nx, ny, nz)
     return best
+
+
+def block_dims(cell_dims) -> tuple:
+    """The blocks of the march's cells along x, y and z."""
+    cx, cy, cz = cell_dims
+    return -(-cx // BLOCK), -(-cy // BLOCK), cz
 
 
 def multigrid_levels(dims) -> list:
@@ -218,10 +228,14 @@ def _passes(dims, cell_dims, grid_dims) -> list:
             todo += cycle()
         todo += emission()
     todo += column(ORDERS // 2)
-    cx, cy, cz = cell_dims
-    todo += [_Pass("ql_gather", _groups((cz, cy, 1), (4, 4, 1)),
-                   cz * cy * sectors * 1.5e-5, {"first": x})
-             for x in range(cx)]
+    bx, by, cz = block_dims(cell_dims)
+    todo += [_Pass("ql_gather", _groups((cz, by, 1), (4, 4, 1)),
+                   cz * by * sectors * 1.5e-5, {"first": x})
+             for x in range(bx)]
+    cx, cy, _ = cell_dims
+    todo += [_Pass("ql_flux", _groups((cz, cy, 4), (4, 4, 4)),
+                   4 * cz * cy * 6e-5, {"first": x})
+             for x in range(0, cx, 4)]
     gx, gy, gz = grid_dims
     todo += [_Pass("ql_grid", (1, -(-gy // 4), -(-gz // 4)),
                    4 * gy * gz * sectors * 3e-5, {"first": x})
@@ -246,7 +260,8 @@ class QuickLight:
         kinds = {0: {"buffer": {"type": "uniform", "has_dynamic_offset": True}},
                  9: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  10: {"sampler": {"type": "filtering"}},
-                 11: volume, 12: volume, 14: volume,
+                 11: volume, 12: volume, 14: volume, 20: volume,
+                 19: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  13: {"buffer": {"type": "read-only-storage"}}}
         self.layouts, self.pipelines = {}, {}
         for name, uses in USES.items():
@@ -345,6 +360,9 @@ class QuickLight:
         shared[10] = self.sampler
         air = d.create_texture(size=grid_dims, dimension="3d",
                                format=VOLUME_FORMAT, usage=textures)
+        around = d.create_texture(size=block_dims(cell_dims), dimension="3d",
+                                  format=VOLUME_FORMAT, usage=textures)
+        shared[19] = shared[20] = around.create_view()
         shared[12] = flux.create_view()
         shared[14] = air.create_view()
         copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
@@ -367,7 +385,7 @@ class QuickLight:
             profile_radiance=radiance,
             air_grid=f.read_texture(air, np.float16, 4)[..., :3]
             .transpose(2, 1, 0, 3).astype(np.float32))
-        for resource in (*held, emission, flux, air):
+        for resource in (*held, emission, around, flux, air):
             resource.destroy()
         made.stats["sun"] = {"seconds": time.perf_counter() - t0}
         return made
