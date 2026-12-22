@@ -64,15 +64,17 @@ fn lm_cell_at(q: vec3<f32>) -> LmCell {
     return LmCell(c, textureLoad(lm_hops, c.zyx, 0).r);
 }
 
-// The side in cells of the cube a hop code stands for (bricks.wgsl's
-// br_hop_side).
-fn lm_hop_side(code: u32) -> i32 {
-    return i32(select((2u + (code & 1u)) << (max(code >> 1u, 1u) - 1u), code,
-                      code < 2u));
+// The box a hop code over 0 stands for, in cells along each axis (bricks.wgsl's
+// head): 2^k high, and 1, 2 or 4 times as wide.
+fn lm_hop_box(code: u32) -> vec3<i32> {
+    let k = ((code - 1u) * 11u) >> 5u;             // (code - 1) / 3
+    let high = 1i << k;
+    let wide = high << (code - 1u - 3u * k);
+    return vec3<i32>(wide, wide, high);
 }
 
 // How far along d from p (inside the box, wrapped when tiled) the ray stays
-// in empty cells: past the cube of them with p's cell at its corner, on the
+// in empty cells: past the box of them with p's cell at its corner, on the
 // side d goes to; or 0 when p's cell has cloud.
 fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
@@ -83,9 +85,9 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let up = d > vec3<f32>(0.0);
     let octant = dot(select(vec3<u32>(0u), vec3<u32>(4u, 8u, 16u), up),
                      vec3<u32>(1u));
-    let side = lm_hop_side((cell.hops >> octant) & 15u);
-    // The cube's far faces.
-    let face = cell.at + select(vec3<i32>(1 - side), vec3<i32>(side), up);
+    let box = lm_hop_box((cell.hops >> octant) & 15u);
+    // Its far faces.
+    let face = cell.at + select(vec3<i32>(1) - box, box, up);
     var ahead = u.bmin + vec3<f32>(face) * lm.cell_size;
     if (UNEVEN_LEVELS) {
         ahead.z = level_cell_face_z(face.z, lm.cell_voxels);
@@ -98,6 +100,28 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     var to_face = max((ahead - q) * safe_inv_dir(d), vec3<f32>(0.0));
     to_face = select(to_face, vec3<f32>(MC_FAR), abs(d) <= vec3<f32>(1e-9));
     return min(min(to_face.x, to_face.y), to_face.z);
+}
+
+// lm_empty_run from where the ray is at t on, and from its end again, up to
+// LM_HOPS boxes or the field's end at t1: a box is one read, where a turn of
+// the march's loop is many times that.
+fn lm_empty_ahead(origin: vec3<f32>, d: vec3<f32>, t: f32, t1: f32) -> f32 {
+    // Just past a box's face, to be in the cell beyond it. (No cell is
+    // passed over by it: it counts only when that cell is empty.)
+    let past = 1e-3 * lm.cell_size.x;
+    var run = 0.0;
+    for (var n = 0u; n < LM_HOPS; n = n + 1u) {
+        let over = select(past, 0.0, n == 0u);
+        let more = lm_empty_run(origin + d * (t + run + over), d);
+        if (more <= 0.0) {
+            break;
+        }
+        run = run + over + more;
+        if (t + run >= t1) {
+            break;
+        }
+    }
+    return run;
 }
 
 // The march's step at p, seen from near by: lm.step for a camera ray,

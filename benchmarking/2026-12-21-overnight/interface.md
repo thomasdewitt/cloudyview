@@ -62,11 +62,22 @@ Input and layout:
 
 - Ctrl, Cmd and Alt shortcuts were flight keys too: Ctrl+R started a recording, Ctrl+Shift+I read the ice.
 - A demo's download could not be cancelled.
+- A choice made from the keyboard dropped the focus, so the next Tab began at the panel's top. It stays on the choice.
+- Back from a panel that was scrolled down opened the main menu scrolled down as far.
 - The tutorial could not get past "Press Z for zen mode" where zen is refused (a Witness light for a field that is not
   periodic, as TWP-ICE's): Escape went back to its first prompt. The key press clears it now.
 - In a small window the tutorial pointed at rows that were scrolled out of the menu, and the menu was squeezed to its
   first line. The menu moves up for the prompt, and the row is scrolled into view.
 - The Fullscreen button lay over the minimap; it is at the top left. The quality panel was cut off in a small window.
+
+## Checked
+
+- `tests/app`, `library`, `lint`, `tooling`: pass at 9a587221 (monte-carlo-core d4236125 merged in).
+- `tests/ui` without `test_every_demo`: 130 of 130 at c9335f8. `test_every_demo`: 20 of 20 at b7887fb, three small
+  commits earlier.
+- `tests/renderer`, in parts between b7887fb and c9335f8: all but the eight golden images, which await the new look.
+- `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass; before d4236125.
+- Firefox 162 by script: mouse, keys, fullscreen, a still and a video at c9335f8; Witness, Behold and an own file earlier.
 
 ## Left
 

@@ -1,39 +1,54 @@
 // witness's march: one ray through the cloud and the air about it.
 
-// What a ray carries along: its radiance and its transmittances (the
-// similarity-scaled cloud's, the thinned cloud's and the exact one, each
-// times the air's); and, with MOTION_GUIDE, the motion guide of what the
+// What a ray carries along: its radiance; its transmittance, the
+// similarity-scaled cloud's times the air's; the cloud's optical depth it has
+// come through, its droplets' part and its crystals', which tells the
+// transmittance the first scattering is seen through from that one
+// (lm_first_more); and, with MOTION_GUIDE, the motion guide of what the
 // camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
 // GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
-// floor's. `share` is the part of its transmittances that is no measure of
+// floor's. `share` is the part of its transmittance that is no measure of
 // how far the ray is worth following: 1, but for the way on from the sea
 // in air, where it is the share of the facets drawn that gave a way
 // (lm_meet_sea).
+//
+// (These, and what else lm_ray keeps from turn to turn, are few on purpose: a
+// card runs as many rays side by side as it has registers for, and what a turn
+// needs that can be worked out again is not kept.)
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
-    thinned: vec3<f32>,
-    exact: vec3<f32>,
+    cloud: vec2<f32>,
     guide: vec3<f32>,
     share: f32,
 };
 
+// By how much the cloud's extinction for the first scattering is over the
+// similarity-scaled one, over the exact one: for the cloud thinned by c
+// (lm.through 0), as it is (1), or exact (2). Never under 0: a phase
+// function's mean cosine is more than its peak's share.
+fn lm_first_more(albedo: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
+    if (lm.through == 0u) {
+        return albedo * (g - lm.peak_share);
+    }
+    return select(albedo * g, vec3<f32>(0.0), lm.through == 1u);
+}
+
 // One ray, carrying `held_carry` in and out: what it gathers is added to
-// the carry's radiance and its transmittances are dimmed by what it crosses.
-// Returns the cloud's optical depth along it (up to where it was closed, if
-// it was: lm.close_at), and how far along it met the sea (-1 if it did not). The sun's disc is seen only by a `camera` ray.
+// the carry's radiance and its transmittance is dimmed by what it crosses.
+// (Closed in cloud, lm.close_at, it has the depth up to where it was.)
+// Returns how far along it met the sea, or -1. The sun's disc is seen only by
+// a `camera` ray.
 // `before` is how far the light has still to go from `origin` to the camera
 // (0 for the camera's ray; the camera's way to the sea for the ray on).
 fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
-          before: f32, held_carry: ptr<function, LmCarry>) -> vec2<f32> {
+          before: f32, held_carry: ptr<function, LmCarry>) -> f32 {
     var carry = *held_carry;
     // What the leg begins with: 1 for the camera's ray, the facet's weight
     // for the ray on from the sea.
     // @domain: held over 0, since the step's length divides by it
     let begun_s = max(max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z),
                       1e-30);
-    let begun_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
-    var depth = 0.0;
     let air = lm.air_on != 0u;
     let sea = lm.sea_on != 0u;
     // Where the ray leaves the air: the floor, or (up) wherever the
@@ -68,18 +83,19 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
     let forward_liquid = lm.liquid_albedo * lm.liquid_g;
     let forward_ice = lm.ice_albedo * lm.ice_g;
-    // The air along this ray (read only with air), and its open cell.
-    let ray_air = lm_ray_air(dir);
+    // What the first scattering is seen through is thinner than what the ray
+    // carries by this, times the cloud's extinction, for droplets and crystals.
+    let more_liquid = lm_first_more(lm.liquid_albedo, lm.liquid_g);
+    let more_ice = lm_first_more(lm.ice_albedo, lm.ice_g);
+    // Where the air's J is read along this ray, and its open cell.
+    let air_uv = lm_air_uv(dir);
     var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), bitcast<u32>(jitter),
                          jitter);
-    // How far along the ray the air has been taken, and how far it is to be
-    // before the march goes on: the march goes over empty cells first, and
-    // takes the air of all it went over at once, when it comes to cloud or to
-    // the end of the air's cell.
+    // How far along the ray the air has been taken. The march goes ahead over
+    // empty cells, and the air follows, a cell of its own a turn: what is
+    // left of the last when the march has come to cloud, which waits for it.
     var aired = 0.0;
-    var wanted = 0.0;
     if (air) {
-        wanted = select(t_end, t0, t1 > t0);
         lm_air_open(origin.z, dir.z, 0.0, carry.scaled, &cell);
     }
     // One loop does it all, each turn at most one of each kind of work, in
@@ -100,20 +116,21 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     var going = true;
     var a = t0;
     // The step in cloud the ray has come to (LM_STEP): its length, where along
-    // the ray and where in the field it is read, and the extinction there.
+    // the ray its light is read, and the extinction there.
     var dt = 0.0;
     var t = 0.0;
-    var p = origin;
     var sigma = 0.0;
-    // Along the ray, the stretch of cells last found empty (none yet).
-    var clear_from = 1.0;
+    // The steps' shares of a read of the light, since the last read.
+    var lit_due = fract(jitter * 4093.0);
+    // How far along the ray the cells last found empty go. (They begin before
+    // any read of a later step.)
     var clear_to = 0.0;
     for (var n = 0u; going; n = n + 1u) {
         if (n == LM_VIEW_STEPS) {
             atomicAdd(&lm_capped[1], 1u);
             break;
         }
-        if (stage == LM_SEEK && aired >= wanted) {
+        if (stage == LM_SEEK) {
             // The less of the leg's light is left, the longer the step: by
             // the root of it, which is the step's length that costs the
             // least for a given noise (a step's part of the noise goes as
@@ -154,47 +171,43 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 || (t >= t1 && (reads < 2.0
                     || a + fract(jitter * reads) / reads * dt >= t1))) {
                 stage = LM_LAST;
-                wanted = t_end;
             } else {
-                p = origin + dir * t;
+                let own = t;
                 var run = 0.0;
+                // Whether the cells ahead are empty is not asked while the ray
+                // is in cloud: the step after its last there finds out.
+                let inside = sigma > 0.0;
                 sigma = 0.0;
-                if (t < t1) {
-                    run = lm_empty_run(p, dir);
-                    if (run <= 0.0) {
-                        sigma = sample_sigma(p);
+                if (own < t1) {
+                    if (!inside) {
+                        run = lm_empty_ahead(origin, dir, own, t1);
                     }
-                } else {
-                    // p is past the box: the light is read at the first read.
-                    p = origin + dir * (a + fract(jitter * reads) / reads * dt);
+                    if (run <= 0.0) {
+                        sigma = sample_sigma(origin + dir * own);
+                    }
                 }
                 var lit = sigma > 0.0;
                 for (var i = 1.0; i < reads; i = i + 1.0) {
                     let ti = a + fract(jitter + i / reads) * dt;
                     // Not past the box, and not where the cells are known
                     // empty: this step's run from p, or the last hop's.
-                    if (ti >= t1 || (run > 0.0 && ti >= t && ti <= t + run)
-                        || (ti >= clear_from && ti <= clear_to)) {
+                    if (ti >= t1 || (run > 0.0 && ti >= own && ti <= own + run)
+                        || ti <= clear_to) {
                         continue;
                     }
-                    let pi = origin + dir * ti;
-                    let here = sample_sigma(pi);
+                    let here = sample_sigma(origin + dir * ti);
                     if (here > 0.0 && !lit) {
-                        p = pi;
+                        t = ti;
                         lit = true;
                     }
                     sigma = sigma + here;
                 }
                 sigma = sigma / reads;
                 if (run > 0.0) {
-                    if (t > clear_to) {
-                        clear_from = t;
-                    }
-                    clear_to = t + run;
+                    clear_to = own + run;
                 }
                 if (sigma > 0.0) {
                     stage = LM_STEP;
-                    wanted = a;
                 } else if (run > 0.0) {
                     // Past the empty cells, to the first step beyond them.
                     var b = a + dt * max(1.0, ceil(run / dt));
@@ -204,26 +217,28 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                         // lies on from a step's first, for the longest step
                         // in it.
                         let kept = run - (1.0 - 1.0 / LM_LONG_READS)
-                                 * (before + t + run) * lm.lod_tan;
+                                 * (before + own + run) * lm.lod_tan;
                         b = a + dt;
                         if (kept > 0.0) {
                             b = lm_hop_end(a, before + a, near, jitter, kept);
                         }
                     }
                     a = b;
-                    if (air && a >= cell.end) {
-                        wanted = min(a, t1);
-                    }
                 } else {
                     a = a + dt;
                 }
             }
         }
-        if (air && aired < wanted) {
-            aired = lm_air_stretch(origin, dir, aired, min(cell.end, wanted),
-                                   &cell, &carry);
+        if (air) {
+            // Up to the step in cloud, or the ray's end; and while the march
+            // goes ahead, each cell it has left behind.
+            let due = min(cell.end, select(t_end, a, stage == LM_STEP));
+            if (aired < due && (stage != LM_SEEK || a >= cell.end)) {
+                aired = lm_air_stretch(origin, dir, aired, due, &cell, &carry);
+            }
         }
         if (stage == LM_STEP && (!air || aired >= a)) {
+            let p = origin + dir * t;
             var here = LmAirHere(vec3<f32>(0.0), vec3<f32>(0.0));
             if (air) {
                 here = lm_air_here(p.z);
@@ -233,59 +248,35 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             if (lm.has_ice != 0u) {
                 ice = clamp(ice_fraction_at(p), 0.0, 1.0);
             }
-            var tau_sun = 0.0;
-            if (lm.direct_tau != 0u) {
-                tau_sun = lm_tau_toward(p, u.sun_dir);
-            } else {
-                tau_sun = lm_tau_sun(p);
-            }
             let c = lm_thin(ice);
-            // The beam, through the cloud and the air above.
-            var thin = vec3<f32>(1.0);
-            if (lm.beam_thinned != 0u) {
-                thin = c;
-            }
-            let beam = exp(-(thin * tau_sun + here.sun));
-            let flux = lm_flux_at(p);
             let k = sigma * (1.0 - mix(forward_liquid, forward_ice, ice)) + k_air;
-            let k_thinned = sigma * c + k_air;
-            let k_exact = vec3<f32>(sigma) + k_air;
-            let even = lm.even_gain * sigma * mix(even_liquid, even_ice, ice)
-                     * flux / LM_FOUR_PI;
-            let first = lm.first_gain * sigma * mix(p_liquid, p_ice, ice)
-                      * lm.sun_irradiance * beam;
+            let k_first = k + sigma * mix(more_liquid, more_ice, ice);
             // What the step holds of each: its length seen through itself,
             // times what the ray carries.
+            let seen = exp(-(more_liquid * carry.cloud.x
+                             + more_ice * carry.cloud.y));
             var held = carry.scaled * lm_held(k, dt);
-            var held_first = held;
-            if (lm.through == 0u) {
-                held_first = carry.thinned * lm_held(k_thinned, dt);
-            } else if (lm.through == 2u) {
-                held_first = carry.exact * lm_held(k_exact, dt);
-            }
-            carry.scaled = carry.scaled * exp(-k * dt);
-            carry.thinned = carry.thinned * exp(-k_thinned * dt);
-            if (lm.through == 2u) {
-                carry.exact = carry.exact * exp(-k_exact * dt);
-            }
+            var held_first = carry.scaled * seen * lm_held(k_first, dt);
+            let spent = exp(-k * dt);
+            let left_first = carry.scaled * seen * exp(-k_first * dt);
+            carry.scaled = carry.scaled * spent;
             if (MOTION_GUIDE && camera) {
                 // The step's opacity, the cloud's alone, at its sample's
                 // distance.
+                let depth = carry.cloud.x + carry.cloud.y;
                 let w = exp(-depth) - exp(-(depth + sigma * dt));
                 let rho = guide_rho(t);
                 carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
             }
-            depth = depth + sigma * dt;
+            carry.cloud = carry.cloud + sigma * dt * vec2<f32>(1.0 - ice, ice);
             a = a + dt;
             aired = a;
-            wanted = a;
             stage = LM_SEEK;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
-            let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
-            if (left_s <= lm.close_at * begun_s
-                && left_t <= lm.close_at * begun_t) {
+            if (left_s <= lm.close_at * begun_s) {
                 // Deep in cloud, with lm.close_at of the leg's light left:
-                // the ray is closed. The rest of it is taken as going on
+                // the ray is closed. (What the first scattering is seen
+                // through has fallen as far before.) The rest of it is taken as going on
                 // through cloud and light like this point's, where each
                 // term's integral is what the ray carries times the term
                 // over its extinction (lm_held's limit for a long step):
@@ -297,33 +288,54 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 // where the cloud beyond is nothing like this point
                 // (benchmarking/2026-12-18-witness-perf/results.md).
                 held = held + carry.scaled / k;
-                if (lm.through == 0u) {
-                    held_first = held_first + carry.thinned / k_thinned;
-                } else if (lm.through == 1u) {
-                    held_first = held_first + carry.scaled / k;
-                } else {
-                    held_first = held_first + carry.exact / k_exact;
-                }
+                held_first = held_first + left_first / k_first;
                 // The depth is the cloud's up to where the ray fell
                 // under its share, not to the end of the step that took it
                 // there: a step by lm.lod_tan is long, and a ray the air
                 // has all but spent is closed by its first step in cloud.
-                depth = depth - sigma * min(dt, min(
-                    lm_past(carry.scaled, k, lm.close_at * begun_s),
-                    lm_past(carry.thinned, k_thinned, lm.close_at * begun_t)));
+                carry.cloud.x = carry.cloud.x - sigma * min(dt,
+                    lm_past(carry.scaled, k, lm.close_at * begun_s));
                 going = false;
                 carry.scaled = vec3<f32>(0.0);
             }
-            carry.radiance = carry.radiance + held * even + held_first * first;
+            // What the step sends on for a flux of 1, and for the whole beam.
+            let of_flux = held * (lm.even_gain * sigma / LM_FOUR_PI)
+                        * mix(even_liquid, even_ice, ice);
+            let of_beam = held_first * (lm.first_gain * sigma)
+                        * mix(p_liquid, p_ice, ice) * exp(-here.sun);
+            // The light there is read only so often where a step adds little to
+            // the pixel, and counts for as many steps then: `share` is a
+            // read's part that a step has, and one is due whenever the shares
+            // have added up to one more. They go by the ray's way alone, not by
+            // what was read, so that the mean over the draws is that of reading
+            // at every step. The cloud is read at every step.
+            // @domain: held at LM_LIT_LEAST, over 0
+            let share = clamp(dot(vec2<f32>(of_flux.y, of_beam.y), LM_LIT_LIKELY)
+                              / LM_LIT, LM_LIT_LEAST, 1.0);
+            lit_due = lit_due + share;
+            if (lit_due >= 1.0) {
+                lit_due = lit_due - 1.0;
+                var tau_sun = 0.0;
+                if (lm.direct_tau != 0u) {
+                    tau_sun = lm_tau_toward(p, u.sun_dir);
+                } else {
+                    tau_sun = lm_tau_sun(p);
+                }
+                let thin = select(vec3<f32>(1.0), c, lm.beam_thinned != 0u);
+                carry.radiance = carry.radiance
+                    + (of_flux * lm_flux_at(p)
+                       + of_beam * lm.sun_irradiance * exp(-thin * tau_sun))
+                      / share;
+            }
             if (air) {
                 lm_air_gather(held * k_air, t, &cell);
             }
         }
         // The ray's end: the box's for one without air, or t_end. (A ray out
         // of the air has gone all of its way: MC_FAR.)
-        let last = stage == LM_LAST && (!air || aired >= wanted);
+        let last = stage == LM_LAST && (!air || aired >= t_end);
         if (air && (aired >= cell.end || last || !going)) {
-            lm_air_close(origin, dir, vec2<f32>(t0, t1), ray_air, &cell,
+            lm_air_close(origin, dir, vec2<f32>(t0, t1), air_uv, &cell,
                          &carry);
             // A ray with less than lm.cutoff left goes on one time in
             // LM_CHANCE, with that many times as much, so that the mean is
@@ -337,8 +349,6 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                                   < lm.cutoff * carry.share) {
                 if (lm_air_draw(&cell) * LM_CHANCE < 1.0) {
                     carry.scaled = carry.scaled * LM_CHANCE;
-                    carry.thinned = carry.thinned * LM_CHANCE;
-                    carry.exact = carry.exact * LM_CHANCE;
                 } else {
                     going = false;
                 }
@@ -356,6 +366,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     if (lm.sky_on != 0u && !air) {
         carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
     }
+    let depth = carry.cloud.x + carry.cloud.y;
     if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         // The disc is some 46000 times as bright as a sunlit white wall, so
@@ -383,5 +394,5 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     if (sea && going && dir.z < 0.0) {
         t_sea = t_end;
     }
-    return vec2<f32>(depth, t_sea);
+    return t_sea;
 }

@@ -69,7 +69,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tests"))
 
 VIEWS_FILE = REPO / "benchmarking/2026-12-17-browser-lighting/tier_views.json"
-TIER_ORDER = ("minimal", "low", "medium", "high", "max")
+TIER_ORDER = ("minimal", "low", "medium", "high")
 FULL_GRID_MAX_BYTES = 2 ** 30
 # A frame the host renders in less than this is timed again without the
 # host's waits (tight_ms): one dispatch of the whole picture, which on a
@@ -99,66 +99,64 @@ def replace_once(source: str, old: str, new: str) -> str:
 
 # The camera's leg counts into lm_n[0..3], the ray on from the sea into
 # lm_n[4..7]: steps in cloud, steps in a cell with cloud where the sample is
-# clear, jumps past empty cells, and steps through clear air.
+# clear, jumps past empty cells, and cells of the air whose light is read.
 COUNT_PATCHES = [
     ("@group(2) @binding(0) var<uniform> lm: LmParams;",
      "@group(2) @binding(0) var<uniform> lm: LmParams;\n"
      "var<private> lm_n: array<f32, 8>;\nvar<private> lm_leg: u32 = 0u;\n"
      "var<private> lm_d: array<f32, 4>;"),
-    ("            if (run > 0.0 && sigma <= 0.0) {\n                // Past the empty cells",
-     "            if (run > 0.0 && sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
-     "                // Past the empty cells"),
-    ("            if (sigma <= 0.0) {\n                if (air) {",
-     "            if (sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 1u] += 1.0;\n"
-     "                if (air) {"),
-    ("            var ice = 0.0;\n            if (lm.has_ice != 0u) {\n"
-     "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
-     "            var tau_sun = 0.0;",
-     "            lm_n[lm_leg * 4u] += 1.0;\n"
+    ("                    a = b;\n",
+     "                    lm_n[lm_leg * 4u + 2u] += 1.0;\n"
+     "                    a = b;\n"),
+    ("                } else {\n                    a = a + dt;\n",
+     "                } else {\n                    lm_n[lm_leg * 4u + 1u] += 1.0;\n"
+     "                    a = a + dt;\n"),
+    ("            let k_air = here.k;\n",
+     "            let k_air = here.k;\n"
+     "            lm_n[lm_leg * 4u] += 1.0;\n"),
+    ("                lit_due = lit_due - 1.0;\n",
+     "                lit_due = lit_due - 1.0;\n"
+     "                if (lm_leg == 0u) { lm_d[0] += 1.0; }\n"),
+    ("            let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);\n",
+     "            let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);\n"
      "            if (lm_leg == 0u) {\n"
-     "                let n_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);\n"
-     "                let n_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);\n"
-     "                lm_d[0] += f32(n_t < 3e-3);\n"
-     "                lm_d[1] += f32(n_t < 0.02);\n"
-     "                lm_d[2] += f32(n_s < 0.02);\n"
-     "                lm_d[3] += f32(n_s < 0.05);\n"
-     "            }\n"
-     "            var ice = 0.0;\n            if (lm.has_ice != 0u) {\n"
-     "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
-     "            var tau_sun = 0.0;"),
-    ("        let k = lm_molecules(z) + vec3<f32>(lm_haze(z));\n"
-     "        let most = max(max(k.x, k.y), k.z);\n"
-     "        let h = min(min(lm.air_dtau",
-     "        lm_n[lm_leg * 4u + 3u] += 1.0;\n"
-     "        let k = lm_molecules(z) + vec3<f32>(lm_haze(z));\n"
-     "        let most = max(max(k.x, k.y), k.z);\n"
-     "        let h = min(min(lm.air_dtau"),
-    ("        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);",
+     "                lm_d[1] += f32(left_s < 0.05);\n"
+     "                lm_d[2] += f32(left_s < 0.02);\n"
+     "            }\n"),
+    ("        if (n == LM_VIEW_STEPS) {\n",
+     "        if (lm_leg == 0u) { lm_d[3] += 1.0; }\n"
+     "        if (n == LM_VIEW_STEPS) {\n"),
+    ("    let p = origin + dir * (*cell).at;\n",
+     "    lm_n[lm_leg * 4u + 3u] += 1.0;\n"
+     "    let p = origin + dir * (*cell).at;\n"),
+    ("        let t_sea = lm_ray(origin, d, jitter, leg == 0u, before, &carry);",
      "        lm_leg = leg;\n"
-     "        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);"),
+     "        let t_sea = lm_ray(origin, d, jitter, leg == 0u, before, &carry);"),
 ]
+COUNT_OUT = ("        lm_out[pixel] = lm_out[pixel]\n"
+             "                      + vec4<f32>(s.carry.radiance, s.depth) / f32(n * n);\n"
+             "    }\n")
 
 
 def count_patches(leg: int):
     k = 4 * leg
     return COUNT_PATCHES + [
-        ("    lm_out[pixel] = sum / f32(n * n);",
-         f"    lm_out[pixel] = vec4<f32>(lm_n[{k}], lm_n[{k + 1}], "
-         f"lm_n[{k + 2}], lm_n[{k + 3}]) / f32(n * n);")]
+        (COUNT_OUT,
+         f"    }}\n    lm_out[pixel] = vec4<f32>(lm_n[{k}], lm_n[{k + 1}], "
+         f"lm_n[{k + 2}], lm_n[{k + 3}]) / f32(n * n);\n")]
 
 
-# The camera's leg's steps in cloud that begin with the first scattering's
-# transmittance (the thinned one) under 3e-3 and under 0.02, and with the
-# even term's (the scaled one) under 0.02 and under 0.05.
+# The camera's leg: the steps in cloud whose light is read, those that end
+# with under 0.05 and under 0.02 of the ray's light left, and the turns of
+# lm_ray's loop.
 COUNT_DEEP = COUNT_PATCHES + [
-    ("    lm_out[pixel] = sum / f32(n * n);",
-     "    lm_out[pixel] = vec4<f32>(lm_d[0], lm_d[1], lm_d[2], lm_d[3]) "
-     "/ f32(n * n);")]
+    (COUNT_OUT,
+     "    }\n    lm_out[pixel] = vec4<f32>(lm_d[0], lm_d[1], lm_d[2], lm_d[3]) "
+     "/ f32(n * n);\n")]
 COUNT_NAMES = {
     "count_cam": ("cloud", "clear_in_cell", "hops", "air"),
     "count_on": ("cloud", "clear_in_cell", "hops", "air"),
-    "count_deep": ("first_under_3e-3", "first_under_0.02",
-                   "even_under_0.02", "even_under_0.05"),
+    "count_deep": ("lit", "under_0.05", "under_0.02", "turns"),
 }
 
 
@@ -181,45 +179,23 @@ VARIANTS = {
     # which moves where a ray stops a little).
     "ice_const": [(
         "            var ice = 0.0;\n            if (lm.has_ice != 0u) {\n"
-        "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n"
-        "            var tau_sun = 0.0;",
-        "            var ice = 0.0;\n            var tau_sun = 0.0;")],
-    # The air's light: a constant, with neither the beam in clear air (the
-    # depth toward the sun there) nor the ratio worked out (the air still
+        "                ice = clamp(ice_fraction_at(p), 0.0, 1.0);\n            }\n",
+        "            var ice = 0.0;\n")],
+    # The air's light: a constant, with no read in its cells (the air still
     # dims).
     "airlight_none": [(
-        "    let m = lm_molecules(z);\n"
-        "    let h = lm_haze(z) * lm.haze_albedo;\n"
-        "    let first = (m * ray.rayleigh + h * ray.haze) * beam;\n"
-        "    let rest = (m * at.molecules + h * at.haze) * ratio;\n"
-        "    return lm.first_gain * first + lm.even_gain * rest;",
-        "    return vec3<f32>(1e-6);"),
-        ("        let beam = lm.sun_irradiance * lm_air_sun(p.z) * lm_cloud_beam(p, in_box);\n"
-         "        let at = lm_air_at(p.z, ray, levels);\n"
-         "        let light = lm_air_light(p.z, ray, at, beam,\n"
-         "                                 lm_air_grid_ratio(p, at.profile));",
-         "        var at: LmAirAt;\n"
-         "        let light = lm_air_light(p.z, ray, at, vec3<f32>(1.0), vec3<f32>(1.0));"),
-        ("                    let beam = lm.sun_irradiance * sun_air\n"
-         "                             * lm_cloud_beam(p, true);\n"
-         "                    let at = lm_air_at(p.z, ray_air, &levels);\n"
-         "                    air_light = lm_air_light(\n"
-         "                        p.z, ray_air, at, beam,\n"
-         "                        lm_air_ratio(lm_flux_at(p), at.profile));",
-         "                    var at: LmAirAt;\n"
-         "                    air_light = lm_air_light(p.z, ray_air, at, vec3<f32>(1.0), vec3<f32>(1.0));"),
-        ("                let at = lm_air_at(p.z, ray_air, &levels);\n"
-         "                air_light = lm_air_light(p.z, ray_air, at,\n"
-         "                                         lm.sun_irradiance * beam,\n"
-         "                                         lm_air_ratio(flux, at.profile));",
-         "                var at: LmAirAt;\n"
-         "                air_light = lm_air_light(p.z, ray_air, at, vec3<f32>(1.0), vec3<f32>(1.0));")],
+        "    let p = origin + dir * (*cell).at;\n    let in_box",
+        "    (*carry).radiance = (*carry).radiance + (*cell).weight * 1e-6;\n"
+        "    (*cell).weight = vec3<f32>(0.0);\n"
+        "    if (lm.levels != 0u) {\n        return;\n    }\n"
+        "    let p = origin + dir * (*cell).at;\n    let in_box")],
+    # Every step's light read, none skipped by its share (LM_LIT).
+    "lit_all": [("const LM_LIT_LEAST: f32 = 0.25;",
+                 "const LM_LIT_LEAST: f32 = 1.0;")],
     # No ray on from the sea: the camera's leg alone.
     "no_onward": [(
-        "        if (met.y < 0.0) {\n            break;\n        }\n"
-        "        before = before + met.y;",
-        "        if (met.y < 0.0 || true) {\n            break;\n        }\n"
-        "        before = before + met.y;")],
+        "        if (t_sea < 0.0) {\n            break;\n        }\n",
+        "        if (t_sea < 0.0 || true) {\n            break;\n        }\n")],
     "count_cam": count_patches(0),
     "count_on": count_patches(1),
     "count_deep": COUNT_DEEP,
@@ -360,7 +336,6 @@ def run_witness(args, presets, spec, out):
         on_step = w["onStepVoxels"] if args.step is None else (
             args.step * w["onStepVoxels"] / w["stepVoxels"])
         size = (max(1, round(W * scale)), max(1, round(H * scale)))
-        sub = {1: 1, 4: 2}[w["rays"]]
         for name in args.views:
             v = spec["views"][name]
             view = ViewState(camera_position=v["position"],
@@ -368,11 +343,12 @@ def run_witness(args, presets, spec, out):
                              fov=args.fov, output_size=size, render_size=size,
                              sun_azimuth=sun["azimuth"],
                              sun_elevation=sun["elevation"])
-            kw = dict(sub=sub, step_voxels=step, on_step_voxels=on_step,
+            kw = dict(sub=1, step_voxels=step, on_step_voxels=on_step,
                       near_voxels=w["nearVoxels"],
                       wind_speed=scene.DEFAULT_WIND_SPEED,
                       **{"sea": w["sea"], "lod_degrees": w["lodDegrees"],
-                         "close_at": w["closeAt"], **args.set})
+                         "close_at": w["closeAt"], "air_dtau": w["airDtau"],
+                         "air_dz": w["airDz"], **args.set})
             row = dict(renderer="witness", demo=args.demo, tier=tier,
                        view=name, size=list(size), window=[W, H],
                        divisor=divisor, step=step, on_step=on_step,

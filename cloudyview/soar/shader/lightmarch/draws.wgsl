@@ -10,15 +10,28 @@
 // any other, which is what a history of the last few frames needs. In whole
 // words (mod 2^32), so that the millionth sample is placed as finely as the
 // first.
+//
+// A sample keeps only what its numbers are made from, and makes them where it
+// draws: they would lie by through the whole march (lightmarch/ray.wgsl's
+// LmCarry says why that costs).
 struct LmDraws {
-    // Independent numbers (transport.wgsl's stream), for what has no axis.
-    rng: vec4<u32>,
-    // The pixel's place on each axis: the camera leg's steps and the way
-    // on's (x), the facets' two (y, z), which facet (w).
-    place: vec4<u32>,
-    // Which of the pixel's samples this is.
+    pixel: u32,
+    // The sample's stream of independent numbers, and which of the pixel's
+    // samples it is.
+    stream: u32,
     index: u32,
 };
+
+// Independent numbers (transport.wgsl's stream), for what has no axis.
+fn lm_draws_rng(draws: LmDraws) -> vec4<u32> {
+    return mc_stream(draws.pixel, draws.stream, lm.seed);
+}
+
+// The pixel's place on each axis: the camera leg's steps and the way on's (x),
+// the facets' two (y, z), which facet (w).
+fn lm_draws_place(draws: LmDraws) -> vec4<u32> {
+    return mc_stream(draws.pixel, LM_PLACE, lm.seed);
+}
 
 // The stream a pixel's places come from, apart from those of its frames.
 const LM_PLACE: u32 = 0xffffffffu;

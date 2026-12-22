@@ -72,7 +72,8 @@ def _lumps(shape, seed, lumps):
     ((48, 33, 21), 5), ((64, 48, 17), 5), ((32, 32, 32), 5),
     # An axis shorter than a brick, sides a voxel over whole bricks, and
     # enough bricks for several layers of the atlas.
-    ((20, 7, 40), 2), ((65, 49, 33), 8), ((130, 96, 70), 60),
+    ((20, 7, 40), 2), ((7, 20, 40), 2), ((65, 49, 33), 8),
+    ((130, 96, 70), 60),
     # Clear air alone.
     ((40, 20, 33), 0)])
 def test_the_browser_packs_what_python_packs(tmp_path, shape, lumps):

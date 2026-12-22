@@ -55,13 +55,15 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # The tally's cell, in voxels a side (the majorant grid's brick).
 CELL_VOXELS = 4
 LANE_NBYTES = 128
-STATUS_NBYTES = 48
+STATUS_NBYTES = 44
 WORKGROUP = 64
 # Threads of a per-cell pass per row of its dispatch (LB_ROW).
 ROW = 1 << 21
-DEFAULT_LANES = 1 << 20
-# Events a lane takes per dispatch.
-STEPS = 32
+# The most photons in flight at once. A round of the default count's has some
+# five times as many, so its last photons are a small share of its time.
+DEFAULT_LANES = 1 << 18
+# Rounds of lb_walk a lane takes per dispatch.
+STEPS = 8
 # A round's tickets: the counter, past its end by up to a lane each, stays
 # in 32 bits.
 MAX_ROUND_PHOTONS = 1 << 31
@@ -78,10 +80,12 @@ REACH_CAP = 32
 # is UNIT_HEADROOM times the source's reference irradiance (a deep, bright
 # cloud's is a few) reaches UNIT_TARGET in a round, a sixteenth of the
 # counters' range. A round whose largest counter passes UNIT_CEILING lowers
-# the unit for the next; a counter that wraps raises.
+# the unit for the next; one past COUNTER_HALF, half its range, raises, since
+# another may have wrapped (shader/lightbake.wgsl: Integer tallies).
 UNIT_HEADROOM = 16.0
 UNIT_TARGET = 2.0 ** 28
 UNIT_CEILING = 2.0 ** 30
+COUNTER_HALF = 2.0 ** 31
 # The optical depth toward the sun: one texel per this many voxels a side
 # (the light cache's divisor), marched at this many voxels a step.
 # The air's profile: levels of this height (m) from the floor, this many
@@ -95,9 +99,6 @@ UNIT_CEILING = 2.0 ** 30
 LEVEL_DZ = 250.0
 LEVELS = 160
 LEVEL_COPIES = 8
-# lightbake.wgsl LB_PROFILE_PIECES: the most pieces a stretch of air is cut
-# into for its tally; a stretch that needs more voids the bake.
-PROFILE_PIECES = 65536
 # The largest share of a source's photons that may be cut off at
 # lightbake.wgsl's LB_MAX_EVENTS. Without air in a tiled field a photon all
 # but level above the cloud may truly go on that long, one in many millions;
@@ -240,6 +241,15 @@ def round_params(p: np.ndarray, *, source: str, per_round: int, first: int,
     return p
 
 
+def require_room(largest, what: str) -> None:
+    """Raise where a round's largest counter is past half its range: another
+    may have wrapped (shader/lightbake.wgsl: Integer tallies)."""
+    if largest >= COUNTER_HALF:
+        raise RuntimeError(
+            f"{what}: a tally counter came to {int(largest)}, past half its "
+            f"range, so another may have wrapped; the result is void")
+
+
 class _Reader:
     """A thread that reads buffers from the device for a caller who waits
     at most WAIT_LIMIT_S for each."""
@@ -329,10 +339,14 @@ class FieldOnDevice:
         digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
                                          self.periodic, self.z_levels)
         def check(slab):
-            if not np.all(np.isfinite(slab)) or np.any(slab < 0):
+            # A half's bits from 0x7c00 on are the infinities, the NaNs and
+            # everything with a sign: one look at the largest passes a field
+            # as it should be, many times faster than three comparisons.
+            if (slab.view(np.uint16).max() >= 0x7C00
+                    and (not np.all(np.isfinite(slab)) or np.any(slab < 0))):
                 raise ValueError("the extinction field must be finite and "
                                  "non-negative in half precision")
-            digest.update(slab.tobytes())
+            digest.update(np.ascontiguousarray(slab))
         # Every voxel in one texture, or the field's bricks that hold cloud
         # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
         # switch FIELD_BRICKS of the modules that sample it. The
@@ -1123,8 +1137,10 @@ class LightBaker:
                                      usage=self.storage_usage)
                      for _ in range(2)]
         status = d.create_buffer(size=STATUS_NBYTES, usage=self.storage_usage)
-        tally = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
-                 for _ in range(3)]
+        # A cell's three counters lie side by side in one of the three
+        # (shader/lightbake.wgsl).
+        tally = [d.create_buffer(size=-(-self.cells // 3) * 12,
+                                 usage=self.storage_usage) for _ in range(3)]
         sums = [d.create_buffer(size=self.cells * 4, usage=self.storage_usage)
                 for _ in range(4)]
         # The air's grid follows the profile's words in the same buffer.
@@ -1252,10 +1268,10 @@ class LightBaker:
                     self._per_cell(enc, "lb_fold", fold_group, scene)
                     d.queue.submit([enc.finish()])
                     words = self._read(status, np.uint32)
-                    if words[11] != self.cells:
+                    if words[10] != self.cells:
                         # A job the driver ends part-way is reported done.
                         raise RuntimeError(
-                            f"{int(words[11])} of the {self.cells} cells "
+                            f"{int(words[10])} of the {self.cells} cells "
                             f"were folded in round {r} of the {source}'s "
                             f"bake (lightbake.wgsl lb_fold); the result is "
                             f"void")
@@ -1264,19 +1280,14 @@ class LightBaker:
                             f"{int(words[3])} tally counters wrapped in "
                             f"round {r} of the {source}'s bake (unit "
                             f"{unit:.4g}); the result is void")
-                    if words[10]:
-                        raise RuntimeError(
-                            f"{int(words[10])} stretches of air in round {r} "
-                            f"of the {source}'s bake needed more than "
-                            f"{PROFILE_PIECES} pieces for their tally "
-                            f"(lightbake.wgsl lb_profile); the result is void")
+                    require_room(words[9], f"round {r} of the {source}'s bake")
                     events += int(words[6]) + (int(words[7]) << 32)
                     violations += int(words[4])
                     cut += int(words[8])
                     if cut > CUT_SHARE_MAX * total:
                         raise RuntimeError(
                             f"{cut} of the {source}'s {total} photons were "
-                            f"still in flight after the most events one may "
+                            f"still in flight after the most steps one may "
                             f"take (lightbake.wgsl LB_MAX_EVENTS), by round "
                             f"{r}; the result is void")
                     largest = max(largest, int(words[9]))
@@ -1286,6 +1297,8 @@ class LightBaker:
                         both = self._read(level_buf, np.uint32)
                         counts = both[:level_words].reshape(LEVEL_COPIES, -1)
                         top = int(counts.max())
+                        require_room(both.max(), f"the air's light in round "
+                                                 f"{r} of the {source}'s bake")
                         level_rounds.append(
                             counts.astype(np.float64).sum(axis=0) / level_unit)
                         if top > UNIT_CEILING or 0 < top < UNIT_TARGET / 64:

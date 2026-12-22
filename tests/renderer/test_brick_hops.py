@@ -16,9 +16,8 @@ def device():
 
 def codes(cloud: np.ndarray, periodic: bool) -> np.ndarray:
     """Each brick's eight codes in a u32, by counting the bricks with cloud in
-    every cube of every side: off the grid there is none, but around a tiled
-    side."""
-    pad = max(bricks.HOP_SIDES)
+    every box: off the grid there is none, but around a tiled side."""
+    pad = max(wide for wide, _ in bricks.HOP_BOXES)
     around = np.pad(cloud, ((pad, pad), (pad, pad), (0, 0)),
                     mode="wrap" if periodic else "constant")
     around = np.pad(around, ((0, 0), (0, 0), (pad, pad)))
@@ -30,16 +29,14 @@ def codes(cloud: np.ndarray, periodic: bool) -> np.ndarray:
     out = np.zeros(cloud.shape, np.uint32)
     for octant in range(8):
         code = np.zeros(cloud.shape, np.uint32)
-        empty = np.ones(cloud.shape, bool)
-        for k, side in enumerate(bricks.HOP_SIDES, 1):
+        for k, (wide, high) in enumerate(bricks.HOP_BOXES, 1):
             low = np.stack([at[a] if octant >> a & 1 else at[a] + 1 - side
-                            for a in range(3)])
+                            for a, side in enumerate((wide, wide, high))])
             held = sum((-1) ** (3 - i - j - m)
-                       * counts[low[0] + i * side, low[1] + j * side,
-                                low[2] + m * side]
+                       * counts[low[0] + i * wide, low[1] + j * wide,
+                                low[2] + m * high]
                        for i in (0, 1) for j in (0, 1) for m in (0, 1))
-            empty &= held == 0
-            code[empty] = k
+            code[held == 0] = k
         out |= code << np.uint32(4 * octant)
     return out
 
@@ -48,7 +45,7 @@ def codes(cloud: np.ndarray, periodic: bool) -> np.ndarray:
 @pytest.mark.parametrize("dims, share", [
     ((12, 10, 9), 0.05), ((40, 37, 15), 0.003), ((4, 6, 5), 0.1),
     ((7, 5, 6), 0.0)])
-def test_the_codes_are_the_largest_empty_cubes(device, dims, share, periodic):
+def test_the_codes_are_the_last_empty_boxes(device, dims, share, periodic):
     import wgpu
     cloud = np.random.default_rng(3).random(dims) < share
     majorants = np.where(cloud, 0.02, -1.0).astype(np.float32)

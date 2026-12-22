@@ -280,7 +280,8 @@ def main():
                       near_voxels=w["nearVoxels"],
                       wind_speed=scene.DEFAULT_WIND_SPEED,
                       **{"lod_degrees": w["lodDegrees"],
-                         "close_at": w["closeAt"], **s})
+                         "close_at": w["closeAt"], "air_dtau": w["airDtau"],
+                         "air_dz": w["airDz"], **s})
             plans.append((name, divisor, kw))
         # Arms on the same grid together, so each grid is filled once.
         plans.sort(key=lambda p: p[1])

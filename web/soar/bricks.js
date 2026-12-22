@@ -14,9 +14,8 @@ const WORKGROUP = 64;
 // 65535 a dimension may have.
 const ROW = 1 << 21;
 const REACH_CAP = 32;           // bricks.wgsl's BR_REACH_CAP
-// The hop codes past 0, and the side in bricks of the cube each stands for
-// (bricks.wgsl, the head's; br_hop_side).
-export const HOP_SIDES = Object.freeze([1, 2, 3, 4, 6, 8, 12, 16, 24, 32]);
+// The hop codes past 0 (bricks.wgsl's head; bricks.py HOP_BOXES).
+const HOP_CODES = 15;
 // The most reads of the field, or of the grid, in one submit: bricks.py's
 // SUBMIT_READS says why (a driver resets the device under a job of 2 s).
 export const SUBMIT_READS = 1 << 29;
@@ -71,9 +70,10 @@ export class BrickBuilder {
       br_brick_max: layout([0, uni], [1, rw], [3, rw]),
       br_reach: layout([0, uni], [2, rw], [3, rw]),
       br_reach_finish: layout([0, uni], [1, rw], [2, rw]),
-      br_hop_first: layout([0, uni], [1, rw], [3, rw]),
-      br_hop_grow: layout([0, uni], [2, rw], [3, rw]),
-      br_hop_out: layout([0, uni], [2, rw], [4, { storageTexture: {
+      br_hop_first: layout([0, uni], [1, rw], [3, rw], [5, rw]),
+      br_hop_wide: layout([0, uni], [2, rw], [3, rw], [5, rw]),
+      br_hop_tall: layout([0, uni], [2, rw], [3, rw], [5, rw]),
+      br_hop_out: layout([0, uni], [5, rw], [4, { storageTexture: {
         access: "write-only", format: "r32uint", viewDimension: "3d" } }]),
     };
     b.pipelines = {};
@@ -194,7 +194,7 @@ export class BrickBuilder {
   hops(majorantBuf, dims, { submitReads = SUBMIT_READS } = {}) {
     const d = this.device;
     const count = dims[0] * dims[1] * dims[2];
-    const held = [0, 1].map(() => d.createBuffer({
+    const [codes, ...held] = [0, 1, 2].map(() => d.createBuffer({
       label: "brick-hops", size: count * 4, usage: GPUBufferUsage.STORAGE }));
     const tex = d.createTexture({
       label: "brick-hops", size: [dims[2], dims[1], dims[0]], dimension: "3d",
@@ -208,15 +208,19 @@ export class BrickBuilder {
     const perBrick = this._passes(params, block, count, submitReads);
     let [src, dst] = held;
     perBrick("br_hop_first", this._group("br_hop_first", {
-      0: params, 1: majorantBuf, 3: src }), 1);
-    for (let code = 2; code <= HOP_SIDES.length; code++) {
-      perBrick("br_hop_grow", this._group("br_hop_grow", {
-        0: params, 2: src, 3: dst }), 27, { code });
+      0: params, 1: majorantBuf, 3: src, 5: codes }), 1);
+    // The boxes 1 high, then each height's from the last's.
+    for (let code = 2; code <= HOP_CODES; code++) {
+      if (code > 3 && code % 3 === 2) continue;   // made with the one before it
+      const [name, reads] = code > 3 && code % 3 === 1
+        ? ["br_hop_tall", 6] : ["br_hop_wide", 9];
+      perBrick(name, this._group(name, {
+        0: params, 2: src, 3: dst, 5: codes }), reads, { code });
       [src, dst] = [dst, src];
     }
     perBrick("br_hop_out", this._group("br_hop_out", {
-      0: params, 2: src, 4: tex.createView() }), 1);
-    retireAfterSubmittedWork(d, ...held, params);
+      0: params, 5: codes, 4: tex.createView() }), 1);
+    retireAfterSubmittedWork(d, ...held, codes, params);
     return tex;
   }
 }

@@ -94,19 +94,20 @@ fn lm_sea_sky_at(at_sea: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
 // nothing is left to trace.
 fn lm_sea_by_table(at_sea: vec3<f32>, sea: vec4<f32>, toward: vec3<f32>,
                    carry: ptr<function, LmCarry>,
-                   draws: ptr<function, LmDraws>) -> vec3<f32> {
+                   draws: LmDraws) -> vec3<f32> {
     var light = vec3<f32>(0.0);
     var on = McSeaOnward(vec3<f32>(0.0), vec3<f32>(1.0));
     var whole = 0.0;
     var kept = 1.0;
-    let pick = lm_lattice((*draws).place.w, (*draws).index, LM_LATTICE_PICK);
+    let place = lm_draws_place(draws);
+    let pick = lm_lattice(place.w, draws.index, LM_LATTICE_PICK);
     var left = pick;
     for (var k = 0u; k < LM_SEA_LOOKS; k = k + 1u) {
-        let i = (*draws).index * LM_SEA_LOOKS + k;
+        let i = draws.index * LM_SEA_LOOKS + k;
         let one = mc_sea_off_facet(
             sea.xyz, toward, sea.w, vec3<f32>(1.0), 1.0,
-            lm_lattice((*draws).place.y, i, LM_LATTICE_2.x),
-            lm_lattice((*draws).place.z, i, LM_LATTICE_2.y));
+            lm_lattice(place.y, i, LM_LATTICE_2.x),
+            lm_lattice(place.z, i, LM_LATTICE_2.y));
         if (all(one.dir == vec3<f32>(0.0))) {
             continue;
         }
@@ -139,8 +140,6 @@ fn lm_sea_by_table(at_sea: vec3<f32>, sea: vec4<f32>, toward: vec3<f32>,
     let part = whole / (kept * looks);
     (*carry).share = part;
     (*carry).scaled = (*carry).scaled * on.thr * part;
-    (*carry).thinned = (*carry).thinned * on.thr * part;
-    (*carry).exact = (*carry).exact * on.thr * part;
     return on.dir;
 }
 
@@ -178,8 +177,8 @@ fn lm_sea_sky_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         let over = u.bmin.xy + at * (u.bmax.xy - u.bmin.xy);
         let origin = vec3<f32>(over - dir.xy * (lm.sea_sky_height / up),
                                u.surface_z);
-        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
-                            vec3<f32>(1.0), vec3<f32>(0.0), 1.0);
+        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),
+                            vec3<f32>(0.0), 1.0);
         lm_ray(origin, dir, mc_rand(&rng), false, 0.0, &carry);
         sum = sum + carry.radiance;
     }

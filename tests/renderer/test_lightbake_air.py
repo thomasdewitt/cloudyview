@@ -334,8 +334,10 @@ def test_light_leaving_the_box_past_the_tiles_side_is_back_in_it(device,
     grid, se = light.air_grid, light.air_grid_se
     assert grid.shape[:2] == (10, 10) and light.air_grid_cell == (100.0, 100.0)
     levels = grid.shape[2]
+    # The two take points of the photons' ways of their own (LbWay), so they
+    # agree within their noise, some 0.4 % here.
     np.testing.assert_allclose(grid.mean(axis=(0, 1)),
-                               light.profile[:levels], rtol=2e-3)
+                               light.profile[:levels], rtol=2e-2)
     lum = grid @ lbk.LUM
     for k in range(4):                  # the levels under the box
         columns = lum[:, :, k].mean(axis=1)
@@ -402,17 +404,11 @@ def test_thin_air_over_long_stretches_is_single_scattering(device):
     # Molecules alone at a thousandth of their extinction (optical depth
     # 2e-4 overall in blue): the profile holds light scattered once, within
     # a part in a thousand, and a photon's stretches run for tens to
-    # thousands of km. lb_profile found each piece's level and column from a
-    # point a millimetre ahead; far along a long stretch the millimetre was
-    # lost in the rounding of t or of the height, a ray coming down near
-    # level stopped on a bound, and its loop ran to its cap (65,536 pieces)
-    # and left the rest untallied: 13 stretches here, and a stratified bake
-    # 40 times slow. The cap is now counted and raises, so that loop fails
-    # here. What it lost is light within some 5 degrees of level, where in
-    # air this thin a photon's path in its level runs to thousands of km and
-    # the estimate has too heavy a tail to compare in a test. Compared: the
-    # light more than 14.5 degrees from level (the profile's direction bins
-    # with |mu| >= 0.25).
+    # thousands of km. Within some 5 degrees of level, in air this thin, a
+    # photon's path in its level runs to thousands of km and the estimate has
+    # too heavy a tail to compare in a test. Compared: the light more than
+    # 14.5 degrees from level (the profile's direction bins with |mu| >=
+    # 0.25).
     air = atmosphere.Air(haze_dry=0.0, relative_humidity=0.6,
                          rayleigh=tuple(1e-3 * np.asarray(atmosphere.RAYLEIGH)))
     sigma = np.zeros((16, 16, 8), np.float32)
@@ -441,17 +437,38 @@ def test_thin_air_over_long_stretches_is_single_scattering(device):
             assert abs(ratio - 1) < 0.05, (channel, a, b, ratio)
 
 
-# lb_profile alone, on stretches made by hand: a test's entry point joined to
-# the bake's own shader, one lane at a time, its tally read back.
-PROFILE_KERNEL = """
-@compute @workgroup_size(1)
-fn lb_test_profile(@builtin(global_invocation_id) gid: vec3<u32>) {
-    var ln = lb_lanes[gid.x];
-    var rng = ln.rng;
-    lb_profile(&ln, &rng, ln.air_t);
-    lb_lanes[gid.x].tau = u.surface_z;
+# The tally of a way (LbWay) alone, on stretches made by hand: a test's entry
+# point joined to the bake's own shader. Every invocation tallies the same
+# stretch with a stream of its own, so the counters' mean is held to its exact
+# lengths.
+WAY_KERNEL = """
+@compute @workgroup_size(64)
+fn lb_test_way(@builtin(global_invocation_id) gid: vec3<u32>) {
+    var ln = lb_lanes[0];
+    ln.photon = gid.x;
+    var rng = mc_stream(gid.x, 0u, 5u);
+    var way = LbWay(0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0u,
+                    vec4<f32>(0.0), vec4<f32>(0.0));
+    if (ln.air_t > 0.0) {
+        // In two parts, as a walk's steps come.
+        for (var i = 0u; i < 2u; i = i + 1u) {
+            let part = ln.air_t * select(0.7, 0.3, i == 0u);
+            let x = lb_way_grow(&way, &rng, &ln, part, true);
+            if (x >= 0.0) {
+                way.w = lb_weight_at(&ln, ln.s + x, false);
+            }
+            ln.pos = ln.pos + ln.dir * part;
+            ln.s = ln.s + part;
+        }
+    } else {
+        lb_way_up(&ln, &rng, &way);
+    }
+    if (way.length > 0.0) {
+        lb_way_tally(&ln, &rng, &way);
+    }
 }
 """
+WAYS = 1 << 16              # invocations
 # Two periods: one of a few columns, and one as wide as stratified's (102.4
 # km) in columns that are not a round number of metres.
 PERIODS = {
@@ -460,7 +477,6 @@ PERIODS = {
     "wide": dict(period=(102400.0, 102400.0), lo=(-50.0, -50.0),
                  dims=(102, 102, 16)),
 }
-PROFILE_UNIT = 64.0         # counts a metre, in the profile and the grid
 
 
 def unit(*v):
@@ -472,11 +488,11 @@ def profile_stretches(cfg):
     """(name, start, direction, length): level, and a float's spacing from
     level, near the top and near the ground; grazing down from just above
     the top; starting on a level's and two columns' bounds at once, each
-    way; straight up. Starts are placed by their fraction of the period."""
+    way; and, with no length, leaving for good, straight up and slanting.
+    Starts are placed by their fraction of the period."""
     lo = np.asarray(cfg["lo"], np.float32)
     cell = (np.asarray(cfg["period"], np.float32)
             / np.asarray(cfg["dims"][:2], np.float32))
-    far = np.float32(1e30)
 
     def at(fx, fy, z):
         return np.array([lo[0] + fx * cfg["period"][0],
@@ -495,10 +511,11 @@ def profile_stretches(cfg):
          at(0.95, 0.9, 249.95), unit(math.cos(0.3), math.sin(0.3), 6e-8),
          3e6),
         ("grazing down from above the top", at(0.97, 0.6, 40000.5),
-         unit(math.cos(1.0), math.sin(1.0), -6.1e-4), far),
+         unit(math.cos(1.0), math.sin(1.0), -6.1e-4), 3e7),
         ("on three bounds, going up", on, unit(0.48, 0.36, 0.8), 3000.0),
         ("on three bounds, going down", on, unit(-0.48, -0.36, -0.8), 3000.0),
-        ("straight up", at(0.31, 0.47, 10.0), np.array([0.0, 0.0, 1.0]), far),
+        ("straight up", at(0.31, 0.47, 10.0), np.array([0.0, 0.0, 1.0]), 0.0),
+        ("up at a slant", at(0.31, 0.47, 2010.0), unit(0.8, 0.5, 0.33), 0.0),
     ]
 
 
@@ -563,13 +580,13 @@ def profile_exact(start, d, length, cfg):
 @gpu
 @pytest.mark.parametrize("which", sorted(PERIODS))
 def test_the_air_tally_by_level_and_column(device, which):
-    """lb_profile's walk against the exact length of a stretch in each
-    level and each column of the grid, and in all of them together: the
-    cases its old loop got wrong (a ray at or within a float's spacing of
-    level, far along it; grazing down from above the profile's top; a wide
-    tiled period crossed many times) and the edges of the walk (a start on
-    bounds, each way; straight up). Weight 1 a metre: molecules of the same
-    extinction in every channel, so no colour is favoured."""
+    """What a way adds to the profile and the grid (lb_way_grow,
+    lb_way_tally, lb_way_up), on average over its points, against the exact
+    length of a stretch in each level and each column of the grid: level and
+    all but level rays, far along them; grazing down from above the
+    profile's top; a wide tiled period crossed many times; a start on
+    bounds, each way; out by the top. Weight 1 a metre: molecules of the
+    same extinction in every channel, so no colour is favoured."""
     from cloudyview.soar import shader
     cfg = PERIODS[which]
     field = field_on(device, np.zeros((16, 16, 8), np.float32), periodic=True)
@@ -580,12 +597,12 @@ def test_the_air_tally_by_level_and_column(device, which):
     module = d.create_shader_module(code=shader.specialize(
         shader.assemble_program("lightbake"), periodic=True,
         nested=False, uneven_levels=False,
-        field_bricks=field.store.bricks) + PROFILE_KERNEL)
+        field_bricks=field.store.bricks) + WAY_KERNEL)
     pipeline = d.create_compute_pipeline(
         layout=d.create_pipeline_layout(bind_group_layouts=[
             field.scene_layout, field.empty_layout,
             baker.layouts["lb_step"]]),
-        compute={"module": module, "entry_point": "lb_test_profile"})
+        compute={"module": module, "entry_point": "lb_test_way"})
 
     levels, bins = lbk.LEVELS, lbk.MU_BINS * lbk.PHI_BINS
     nx, ny, gl = cfg["dims"]
@@ -602,18 +619,15 @@ def test_the_air_tally_by_level_and_column(device, which):
     p[46:48] = cfg["lo"]
     p[48] = lbk.LEVEL_DZ
     ints[49] = levels
-    p[50] = PROFILE_UNIT
     p[52:54] = np.asarray(cfg["period"]) / np.asarray(cfg["dims"][:2])
-    p[54] = PROFILE_UNIT
     ints[55] = level_words
     ints[56:59] = cfg["dims"]
-    d.queue.write_buffer(baker.params_buf, 0, p.tobytes())
     storage = baker.storage_usage
     lane_buf = d.create_buffer(size=lbk.LANE_NBYTES, usage=storage)
     status = d.create_buffer(size=lbk.STATUS_NBYTES, usage=storage)
     level_buf = d.create_buffer(size=4 * (level_words + 3 * nx * ny * gl),
                                 usage=storage)
-    tallies = [d.create_buffer(size=baker.cells * 4, usage=storage)
+    tallies = [d.create_buffer(size=baker.cells * 4 + 8, usage=storage)
                for _ in range(3)]
     phases = d.create_buffer_with_data(
         data=lbk.phase_buffer([scattering.liquid(), None]),
@@ -624,12 +638,18 @@ def test_the_air_tally_by_level_and_column(device, which):
         8: field.dummy_2d, 9: baker.sky_sampler, 17: level_buf})
 
     for name, start, direction, length in profile_stretches(cfg):
+        heading = direction.astype(np.float32)
+        whole = length or (lbk.LEVEL_DZ * levels - start[2]) / heading[2]
+        want_level, _, want_cell, _, _, _ = profile_exact(
+            start, heading, whole, cfg)
+        # Counts a metre: all the ways together, on one counter, are well
+        # inside its range.
+        per_m = 2.0 ** 29 / (WAYS * whole)
+        p[50] = p[54] = per_m
+        d.queue.write_buffer(baker.params_buf, 0, p.tobytes())
         lane = np.zeros(lbk.LANE_NBYTES // 4, np.float32)
-        lw = lane.view(np.uint32)
         lane[0:3] = start
-        lane[4:7] = direction.astype(np.float32)
-        lw[16:20] = (0x9E3779B9, 0x243F6A88, 0xB7E15162, 0x12345678)
-        lw[21] = 1                          # tallied
+        lane[4:7] = heading
         lane[24:27] = 1.0                   # w0
         lane[28] = start[2]                 # z0
         lane[31] = length                   # air_t: the stretch's length
@@ -642,13 +662,11 @@ def test_the_air_tally_by_level_and_column(device, which):
         cp.set_bind_group(0, scene)
         cp.set_bind_group(1, field.empty_group)
         cp.set_bind_group(2, group)
-        cp.dispatch_workgroups(1, 1, 1)
+        cp.dispatch_workgroups(WAYS // 64, 1, 1)
         cp.end()
         d.queue.submit([enc.finish()])
         words = np.frombuffer(d.queue.read_buffer(status), np.uint32)
-        assert words[3] == 0 and words[10] == 0, (name, words)
-        assert np.frombuffer(d.queue.read_buffer(lane_buf),
-                             np.float32)[3] == 0.0       # the floor at z = 0
+        assert words[3] == 0, (name, words)
         counts = np.frombuffer(d.queue.read_buffer(level_buf), np.uint32)
         prof = counts[:level_words].reshape(lbk.LEVEL_COPIES, stride)[
             :, :3 * levels * bins].reshape(
@@ -656,29 +674,26 @@ def test_the_air_tally_by_level_and_column(device, which):
                                                    dtype=np.float64)
         grid = counts[level_words:].reshape(nx, ny, gl, 3).astype(np.float64)
         for c in range(3):
-            got_level = prof[:, c] / PROFILE_UNIT
-            got_cell = grid[..., c] / PROFILE_UNIT
-            want_level, n_level, want_cell, n_cell, whole, t_far = (
-                profile_exact(start, direction.astype(np.float32), length,
-                              cfg))
-            # Each piece rounds to a count either way, and each bound's
-            # distance is a float32's: a few of its spacings far out.
-            far = 8.0 * float(np.spacing(np.float32(max(t_far, 1.0))))
-            bad = np.abs(got_level - want_level) > (
-                (n_level + 2) / PROFILE_UNIT + 2 * far)
-            assert not bad.any(), (name, c, np.flatnonzero(bad)[:5],
-                                   got_level[bad][:5], want_level[bad][:5])
-            bad = np.abs(got_cell - want_cell) > (
-                (n_cell + 2) / PROFILE_UNIT + 2 * far * np.maximum(n_cell, 1))
-            assert not bad.any(), (name, c, np.argwhere(bad)[:5],
-                                   got_cell[bad][:5], want_cell[bad][:5])
-            total = got_level.sum()
-            assert abs(total - whole) <= (n_level.sum() + 2) / PROFILE_UNIT \
-                + 2 * far, (name, c, total, whole)
-            in_grid = want_level[:gl].sum()
-            assert abs(got_cell.sum() - in_grid) <= (
-                n_cell.sum() + 2) / PROFILE_UNIT + 2 * far * max(
-                n_cell.sum(), 1), (name, c, got_cell.sum(), in_grid)
+            for got, want in ((prof[:, c], want_level),
+                              (grid[..., c], want_cell)):
+                got = got / (WAYS * per_m)
+                # A way's one point falls in a part of its length with that
+                # part's share as the chance; more points, evenly set,
+                # scatter less. And a bound may be a few float32 spacings
+                # off, a way's length out, or as far as the height's spacing
+                # moves it along a ray all but level.
+                share = np.clip(want / whole, 0.0, 1.0)
+                sigma = whole * np.sqrt(
+                    (share * (1 - share) + 1.0 / WAYS) / WAYS)
+                off = 16.0 * float(np.spacing(np.float32(whole)))
+                if heading[2] != 0.0:
+                    off += float(np.spacing(start[2])) / abs(heading[2])
+                bad = np.abs(got - want) > 5.5 * sigma + off
+                assert not bad.any(), (name, c, np.argwhere(bad)[:5],
+                                       got[bad][:5], want[bad][:5])
+                total = 5.5 * whole * math.sqrt(1.0 / WAYS) + off
+                assert abs(got.sum() - want.sum()) <= total, (
+                    name, c, got.sum(), want.sum())
 
 
 @gpu

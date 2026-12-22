@@ -14,7 +14,7 @@
 // test of the sea against the tracer (test_lightmarch.py:
 // test_the_sea_is_the_tracers and the glint under a thin cloud).
 fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
-               draws: ptr<function, LmDraws>) -> vec3<f32> {
+               draws: LmDraws) -> vec3<f32> {
     let toward = -dir;
     let sea = mc_sea_surface(at_sea, dir, true, lm.pixel_angle, lm.sea_alpha2);
     let lit = mc_sea_sunlit(u.water_reflectance, sea.xyz, toward, u.sun_dir,
@@ -37,14 +37,11 @@ fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
     }
     // The tracer's own draw: off a facet, by the facets' chances, or without
     // air out of the water too.
-    var rng = (*draws).rng;
+    var rng = lm_draws_rng(draws);
     let on = mc_sea_onward(u.water_reflectance, sea.xyz, toward, sea.w,
                            vec3<f32>(1.0),
                            select(MC_SEA_REFLECT_SHARE, 1.0, lm.air_on != 0u),
                            &rng);
-    (*draws).rng = rng;
     (*carry).scaled = (*carry).scaled * on.thr;
-    (*carry).thinned = (*carry).thinned * on.thr;
-    (*carry).exact = (*carry).exact * on.thr;
     return on.dir;
 }
