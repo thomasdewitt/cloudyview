@@ -33,14 +33,14 @@
 
 import { LIGHT_CACHE_SHARE, UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
-import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 import { fromHalf, toHalves } from "./half.js";
 import { thinnest, uneven } from "./levels.js";
-import { BrickBuilder } from "./bricks.js";
+import { brickBuilder } from "./bricks.js";
+import { marchPrograms, screenPipeline } from "./marchprograms.js";
 import { SEA_SKY, fillSeaSky, seaSkyParams } from "./seasky.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
-import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
+import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3, fieldForm,
          requireFloor, sunDirection } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
@@ -254,6 +254,11 @@ function airKernel(phase, points) {
   AIR_KERNELS.set(key, kernel);
   return kernel;
 }
+
+/** The makers of airScattered's tables for haze of asymmetry `hazeG`, a
+ *  tenth of a second each the first time: marchwarm.js makes them early. */
+export const airKernels = (hazeG) =>
+  ["molecules", hazeG].map((phase) => () => airKernel(phase, BIN_POINTS));
 
 /**
  * J, the light the air scatters per unit of its extinction, from the bake's
@@ -678,9 +683,9 @@ export function requireField(light, field) {
 const OF_THE_FIELD = [
   "field", "device", "sources", "paramsLayout", "geom", "hasIce", "meta", "phase",
   "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
-  "upLayout", "pipeline", "evenPipeline", "tauPipeline", "upPipeline",
+  "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "upPipeline",
   "seaSkyPipeline", "phaseBuf", "fluxSampler", "skySampler", "airSampler",
-  "gridSampler", "_screen", "_screenLayoutHeld"];
+  "gridSampler", "screenLayout", "_screens"];
 
 export class LightMarcher {
   /** The word of lm_capped that a fill's texels are counted in. */
@@ -760,8 +765,7 @@ export class LightMarcher {
     m.phase = light.phase;
     m.hasIce = f.iceView !== null;
     m.meta = meta;
-    const bricks = await BrickBuilder.create(d, sources.bricks,
-                                             { periodic: f.periodic });
+    const bricks = await brickBuilder(d, sources.bricks, { periodic: f.periodic });
     openAllocations(d);
     // The majorants are wanted only for how far a ray may hop.
     const ownsMajorants = majorantBuf === null;
@@ -775,52 +779,7 @@ export class LightMarcher {
     if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
     await closeAllocations(d, "witness's grid of the empty cells", geom.cells * 4 * 4,
                            m.hopsTex);
-    const module = d.createShaderModule({
-      label: "lightmarch",
-      code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
-                                              lightCache: false,
-                                              unevenLevels: f.uneven,
-                                              fieldBricks: f.store.bricks }),
-    });
-    const vis = GPUShaderStage.COMPUTE;
-    const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
-    const uni = { buffer: { type: "uniform" } };
-    const ro = { buffer: { type: "read-only-storage" } };
-    const rw = { buffer: { type: "storage" } };
-    const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
-    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
-    const samp = { sampler: { type: "filtering" } };
-    const store = { storageTexture: { access: "write-only", format: "rgba16float",
-                                      viewDimension: "3d" } };
-    // What lm_ray reads (marchEntries), then what each program writes.
-    const ray = [
-      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, hops),
-      entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
-      entry(6, samp), entry(10, ro), entry(11, tex3d),
-      entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)];
-    m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
-      ...ray, entry(7, rw), entry(17, tex3d)] });
-    m.seaSkyLayout = d.createBindGroupLayout({ label: "lm_sea_sky_fill",
-                                               entries: [...ray, entry(18, store)] });
-    m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
-      entry(0, uni), entry(1, tex3d), entry(8, store), entry(15, rw)] });
-    m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
-      entry(0, uni), entry(4, hops), entry(9, rw), entry(15, rw)] });
-    m.upLayout = d.createBindGroupLayout({ label: "lm_up_fill", entries: [
-      entry(0, uni), entry(11, tex3d), entry(12, samp), entry(15, rw),
-      entry(16, { storageTexture: { access: "write-only", format: "rgba16float",
-                                    viewDimension: "2d" } })] });
-    const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
-      label: entryPoint,
-      layout: d.createPipelineLayout({
-        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, lay] }),
-      compute: { module, entryPoint },
-    });
-    [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline,
-     m.seaSkyPipeline] = await Promise.all([
-      pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
-      pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout),
-      pipeline("lm_sea_sky_fill", m.seaSkyLayout)]);
+    Object.assign(m, await marchPrograms(d, fieldForm(f), sources.march));
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: wrap, addressModeW: wrap,
@@ -844,8 +803,6 @@ export class LightMarcher {
                                   usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(m.phaseBuf, 0, tables);
     await closeAllocations(d, "witness's phase functions", tables.byteLength, m.phaseBuf);
-    m._screen = new Map();
-    m._screenLayoutHeld = m._screenLayout();
     await m._begin(light, tauDivisor, { onProgress });
     if (lit) await m.take(light);
     return m;
@@ -1392,6 +1349,7 @@ export class LightMarcher {
   async render(view, opts = {}) {
     const { budgetS = BUDGET_S, ...marchOpts } = opts;
     const d = this.device;
+    const pipeline = await this.pixelPipeline();
     const [w, h] = view.outputSize;
     const sea = (marchOpts.windSpeed ?? null) !== null;
     requireFloor(this.floorWind, marchOpts.windSpeed ?? null);
@@ -1422,7 +1380,7 @@ export class LightMarcher {
         const t1 = performance.now();
         const enc = d.createCommandEncoder({ label: "lm_pixel" });
         const cp = enc.beginComputePass();
-        cp.setPipeline(this.pipeline);
+        cp.setPipeline(pipeline);
         cp.setBindGroup(0, scene);
         cp.setBindGroup(1, this.field.layouts.emptyGroup);
         cp.setBindGroup(2, group);
@@ -1469,66 +1427,11 @@ export class LightMarcher {
    * linear radiance). The pipeline, or a promise of it while it compiles; a
    * build that failed is thrown again by every later request.
    */
-  screenPipeline({ toneMap, guide, formats }) {
-    const key = `${toneMap}|${guide}|${formats.join("+")}`;
-    const held = this._screen.get(key);
-    if (held) {
-      if (held.error) throw held.error;
-      return held.pipeline ?? held.promise;
-    }
-    const d = this.device;
-    const f = this.field;
-    const module = d.createShaderModule({
-      label: `lm_screen(${key})`,
-      code: specializeShader(this.sources.march, {
-        periodic: f.periodic, nested: false, lightCache: false,
-        unevenLevels: f.uneven, fieldBricks: f.store.bricks,
-        toneMap, motionGuide: guide }),
-    });
-    const entry = { pipeline: null, promise: null, error: null };
-    entry.promise = d.createRenderPipelineAsync({
-      label: `lm_screen(${key})`,
-      layout: d.createPipelineLayout({
-        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, this._screenLayoutHeld] }),
-      vertex: { module, entryPoint: "vs_main" },
-      fragment: { module, entryPoint: "lm_screen",
-                  targets: formats.map((format) => ({ format })) },
-      primitive: { topology: "triangle-list" },
-    }).then((pipeline) => {
-      entry.pipeline = pipeline;
-      return pipeline;
-    }, (err) => {
-      entry.error = new Error(`witness's march on screen (${key}) failed to ` +
-                              `build: ${err?.message || err}`);
-      console.error(`soar: ${entry.error.message}`);
-      throw entry.error;
-    });
-    this._screen.set(key, entry);
-    return entry.promise;
-  }
-
-  /** lm_screen's group 2: lm_pixel's, seen from the fragment stage,
-   *  without its output (binding 7). */
-  _screenLayout() {
-    const vis = GPUShaderStage.FRAGMENT;
-    const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
-    const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
-    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
-    const samp = { sampler: { type: "filtering" } };
-    const ro = { buffer: { type: "read-only-storage" } };
-    return this.device.createBindGroupLayout({
-      label: "lm_screen", entries: [
-        entry(0, { buffer: { type: "uniform" } }), entry(1, tex3d), entry(2, samp),
-        entry(3, ro), entry(4, hops),
-        entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
-        entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
-        entry(13, tex3d), entry(14, samp),
-        entry(15, { buffer: { type: "storage" } }), entry(17, tex3d)] });
-  }
+  screenPipeline(variant) { return screenPipeline(this, variant); }
 
   /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
   screenGroup(paramsBuf, { beamThinned = true } = {}) {
-    return this.device.createBindGroup({ label: "lm_screen", layout: this._screenLayoutHeld,
+    return this.device.createBindGroup({ label: "lm_screen", layout: this.screenLayout,
       entries: [...this.marchEntries(paramsBuf, { beamThinned }),
                 { binding: 17, resource: this._seaSkyView() }] });
   }

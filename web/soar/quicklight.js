@@ -16,14 +16,16 @@
 
 "use strict";
 
-import { BrickBuilder } from "./bricks.js";
+import { brickBuilder } from "./bricks.js";
 import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
-         describePhase, dot3, roundHalfEven } from "./lightbake.js";
+         describePhase, dot3, fieldForm, roundHalfEven,
+         witnessLayouts } from "./lightbake.js";
 import { airScattered, floorOf, floorWind, seaDown, sharedJobS } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
+import { formKey, once } from "./programcache.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 
@@ -219,31 +221,20 @@ export function passes(dims, cellDims, gridDims) {
   return todo;
 }
 
-/** One entry point's pipeline and layout per device and form of field: a
- *  light made again, or another field's, compiles nothing. */
-const PROGRAMS = new WeakMap();
-
-function programs(field, source) {
-  const d = field.device;
-  if (!PROGRAMS.has(d)) PROGRAMS.set(d, new Map());
-  const held = PROGRAMS.get(d);
-  const key = `${field.periodic}|${field.uneven}|${field.store.bricks}`;
-  if (!held.has(key)) {
-    const made = compile(field, source);
-    held.set(key, made);
-    // One that failed is tried again, and says so again.
-    made.catch(() => held.delete(key));
-  }
-  return held.get(key);
+/** Every entry point's pipeline and layout for fields of `form` (fieldForm),
+ *  kept for the device (programcache.js): a light made again, or another
+ *  field's, compiles nothing. */
+export function quickPrograms(device, form, source) {
+  return once(device, `quicklight|${formKey(form)}`, () => compile(device, form, source));
 }
 
-async function compile(field, source) {
-  const d = field.device;
+async function compile(d, form, source) {
+  const layouts = witnessLayouts(d);
   const module = d.createShaderModule({
     label: "quicklight",
     code: specializeShader(source, {
-      periodic: field.periodic, nested: false, lightCache: false,
-      unevenLevels: field.uneven, fieldBricks: field.store.bricks }) });
+      periodic: form.periodic, nested: false, lightCache: false,
+      unevenLevels: form.uneven, fieldBricks: form.bricks }) });
   const volume = { storageTexture: { access: "write-only", format: VOLUME_FORMAT,
                                      viewDimension: "3d" } };
   const kinds = {
@@ -261,7 +252,7 @@ async function compile(field, source) {
     const pipeline = await d.createComputePipelineAsync({
       label: name,
       layout: d.createPipelineLayout({
-        bindGroupLayouts: [field.layouts.scene, field.layouts.empty, layout] }),
+        bindGroupLayouts: [layouts.scene, layouts.empty, layout] }),
       compute: { module, entryPoint: name } });
     out[name] = { layout, pipeline };
   }));
@@ -285,8 +276,8 @@ export class QuickLight {
     q.meta = phase.meta;
     const [named, made, bricks] = await Promise.all([
       describePhase(phase, field.iceView !== null),
-      programs(field, sources.quick),
-      BrickBuilder.create(q.device, sources.bricks, { periodic: field.periodic })]);
+      quickPrograms(q.device, fieldForm(field), sources.quick),
+      brickBuilder(q.device, sources.bricks, { periodic: field.periodic })]);
     q.phase = named;
     q.programs = made;
     openAllocations(q.device);

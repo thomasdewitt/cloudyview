@@ -7,6 +7,12 @@ import * as K from "../constants.js";
 import { GUIDE_FORMAT } from "../reproject.js";
 import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
 
+/** The march on screen (LightMarcher.screenPipeline) as a frame draws it, with
+ *  the motion guide beside it where `guide`, and as the meter reads it. */
+export const FRAME_VARIANT = (guide) => ({
+  toneMap: true, guide, formats: guide ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
+export const METER_VARIANT = { toneMap: false, guide: false, formats: [ACCUM_FORMAT] };
+
 export const witness = {
   /** "glimpse", or "witness" once a lighting is held and chosen. */
   get rendererKind() { return this._rendererKind; },
@@ -107,17 +113,14 @@ export const witness = {
 
   /** witness's pipeline for the frame's sample as the frame asks for it. */
   _witnessPipeline(witness) {
-    return witness.pipeline({
-      toneMap: true, guide: this.reproject.on,
-      formats: this.reproject.on ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
+    return witness.pipeline(FRAME_VARIANT(this.reproject.on));
   },
 
   /** Compile what `screen` draws with, before it is asked for: the frame's
    *  pipeline and the meter's. */
   async prepareScreen(screen) {
     await Promise.all([this._witnessPipeline(screen),
-                       screen.pipeline({ toneMap: false, guide: false,
-                                         formats: [ACCUM_FORMAT] })]);
+                       screen.pipeline(METER_VARIANT)]);
   },
 
   /** Read witness's capped loops, without holding up the frame; whatever

@@ -6,6 +6,7 @@
 import * as K from "../constants.js";
 import { packUniforms, meterSize } from "../uniforms.js";
 import { ACCUM_FORMAT } from "./formats.js";
+import { METER_VARIANT } from "./witness.js";
 import { isPending } from "./pipelines.js";
 
 export const meter = {
@@ -67,8 +68,7 @@ export const meter = {
       const witness = this.screen;
       if (witness) {
         // witness's linear radiance, one unjittered ray a meter pixel.
-        const pipeline = witness.pipeline({ toneMap: false, guide: false,
-                                            formats: [ACCUM_FORMAT] });
+        const pipeline = witness.pipeline(METER_VARIANT);
         if (isPending(pipeline)) {
           pipeline.catch(() => {});
           return null;

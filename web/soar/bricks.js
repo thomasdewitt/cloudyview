@@ -4,6 +4,7 @@
 
 "use strict";
 
+import { once } from "./programcache.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -218,4 +219,11 @@ export class BrickBuilder {
     retireAfterSubmittedWork(d, ...held, params);
     return tex;
   }
+}
+
+/** BrickBuilder.create's builder, kept for the device (programcache.js): it
+ *  holds programs and nothing of a field. */
+export function brickBuilder(device, source, { periodic }) {
+  return once(device, `bricks|${Boolean(periodic)}`,
+              () => BrickBuilder.create(device, source, { periodic }));
 }

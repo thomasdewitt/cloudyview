@@ -620,7 +620,8 @@ async function demoPacking(baseUrl, volume) {
  * ?surface= (main.js), which stands a demo on the sea.
  */
 export async function loadDemoScene(device, baseUrl, surface, progress,
-                                    { surfaceKind: forcedSurface = null } = {}) {
+                                    { surfaceKind: forcedSurface = null,
+                                      onField = null } = {}) {
   progress?.("Downloading the cloud field…", 0);
   const meta = await (await fetch(`${baseUrl}/meta.json`)).json();
   const surfaceKind = forcedSurface ?? meta.surface ?? "ocean";
@@ -656,6 +657,15 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
   // throw before the Scene takes ownership has to give it back.
   let nestDummy = null;
   try {
+    const { bmin, bmax } = meta.volume;
+    const periodic = meta.periodic ?? true;
+    // The bake's levels' heights (tools/prebake_demos.py). One from before they
+    // were written has none, and all three renderers read it on even levels;
+    // `--levels-only` there adds them.
+    const zLevels = meta.volume.z_levels ?? evenLevels(shape[2], bmin[2], bmax[2]);
+    // All of the field but its values: what draws it can be got ready.
+    onField?.({ store, bmin, bmax, periodic, zLevels, city: surfaceKind === "city" });
+
     // The volume ships gzipped. It is fp16 either way — the texture is
     // r16float — so this is purely wire size, and DecompressionStream means
     // a dumb static host works without any Content-Encoding negotiation.
@@ -697,17 +707,11 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     const surfaceTile = await surface(surfaceKind);
     nestDummy = createNestDummy(device);
 
-    const bmin = meta.volume.bmin;
-    const bmax = meta.volume.bmax;
     const scene = new Scene(device, {
       store,
       shape,
       bmin, bmax,
-      // The bake's levels' heights (tools/prebake_demos.py). One from before
-      // they were written has none, and all three renderers read it on even
-      // levels; `--levels-only` there adds them.
-      zLevels: meta.volume.z_levels ??
-        evenLevels(shape[2], bmin[2], bmax[2]),
+      zLevels,
       oceanView: surfaceTile.view,
       oceanFifDx: surfaceTile.dx,
       oceanTileExtent: surfaceTile.tileExtent,
@@ -733,7 +737,7 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       // preference: TWP-ICE is a 102 km crop out of a larger run, and
       // wrapping it repeats a squall line. Older bakes have no `periodic`
       // key and every one of them tiled, so absent means true.
-      periodicDefault: meta.periodic ?? true,
+      periodicDefault: periodic,
       title: meta.title,
       description: meta.description,
       sourceName: meta.source,

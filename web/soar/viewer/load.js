@@ -14,12 +14,34 @@ import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
 import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
+import { fieldForm } from "../lightbake.js";
+import { warmMarch } from "../marchwarm.js";
+import { witnessProblem } from "../witnessscreen.js";
+import { FRAME_VARIANT, METER_VARIANT } from "../renderer/witness.js";
 import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
 const CITY_URL = "city";
 
+/** Whether a moving picture is built from the ones before it: ?reproject=0|1
+ *  overrides REPROJECT_DEFAULT, for comparing the two ways. */
+function reprojects() {
+  const asked = new URLSearchParams(location.search).get("reproject");
+  return asked === null ? K.REPROJECT_DEFAULT : asked !== "0";
+}
+
 export const load = {
+  /**
+   * Begin to compile what draws `field` by day, of which only the form need be
+   * known (a Scene, or what loadDemoScene's onField is told). What fails here
+   * is asked for again, and says so, when the first picture needs it.
+   */
+  _warmFor(field, periodic) {
+    if (witnessProblem(field)) return;
+    warmMarch(this.device, fieldForm(field, periodic),
+              [FRAME_VARIANT(reprojects()), METER_VARIANT]).catch(() => {});
+  },
+
   /**
    * Release everything the current field owns, once the GPU has finished with
    * it. Destroying a texture that submitted commands still reference is legal
@@ -106,7 +128,8 @@ export const load = {
           // Cyberpunk mode flies the same demos every other mode does and
           // stands them on the city; the landing page is what decides that,
           // so it arrives with the source rather than being read here.
-          { surfaceKind: source.surfaceKind ?? null });
+          { surfaceKind: source.surfaceKind ?? null,
+            onField: (field) => this._warmFor(field, field.periodic) });
         sun = scene.sun ?? null;
       } else {
         const { loadFileScene } = await import("../ingest/index.js");
@@ -118,16 +141,14 @@ export const load = {
           });
       }
 
+      this._warmFor(scene, scene.periodicDefault ?? true);
       renderer = new Renderer(this.device, this.shaders, scene,
                               { canvasFormat: this.canvasFormat,
                                 lensSource: this.lensSource,
                                 mathSource: this.mathSource,
                                 surfaceGraphs: this.surfaceGraphs });
-      // ?reproject=0|1 overrides REPROJECT_DEFAULT, for comparing the two
-      // ways of building a moving picture. Before init(), which compiles
-      // the march the answer selects.
-      const reproject = new URLSearchParams(location.search).get("reproject");
-      if (reproject !== null) renderer.reproject.on = reproject !== "0";
+      // Before init(), which compiles the march the answer selects.
+      renderer.reproject.on = reprojects();
       if (scene.periodicDefault === false) renderer.setPeriodic(false);
       // Choose the tier BEFORE init(), because init() is what compiles and
       // validates the shader, and the shader is specialized on the tier's

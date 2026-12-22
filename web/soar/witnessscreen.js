@@ -72,9 +72,13 @@ export function witnessProblem(scene) {
 const SHADERS = new URL("./shader/", import.meta.url);
 const PHASE = new URL("./phase/default.json", import.meta.url).href;
 
-/** What every screen is made with: [the shaders' sources, the phase package]. */
+let loaded = null;
+
+/** What every screen is made with: [the shaders' sources, the phase package].
+ *  Read once; a read that failed is tried again. */
 export function loadMarch() {
-  return Promise.all([loadWitnessSources(SHADERS), loadPhasePackage(PHASE)]);
+  return (loaded ??= Promise.all([loadWitnessSources(SHADERS), loadPhasePackage(PHASE)])
+    .catch((err) => { loaded = null; throw err; }));
 }
 
 // The photons the sun screen offers a lighting, the reader's choice: a
@@ -225,7 +229,7 @@ export function lightingWait(runs, photons) {
  * drawn and a Cancel is heard, before more work on the main thread; or 50
  * ms, for a tab that is hidden and draws no frames.
  */
-function browserTurn() {
+export function browserTurn() {
   return new Promise((resolve) => {
     setTimeout(resolve, 50);
     requestAnimationFrame(() => setTimeout(resolve, 0));
