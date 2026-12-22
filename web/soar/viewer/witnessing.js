@@ -171,9 +171,9 @@ export const witnessing = {
    * light (quickscreen.js), for which the scene's ice is read where it has
    * any; else the stored sun shadows of its own march, which are baked a few
    * planes a frame from here on, the march going to the sun itself meanwhile.
-   * `progress(message, share)`.
+   * `sharing` where frames are drawn meanwhile. `progress(message, share)`.
    */
-  async _makeGlimpseLight(progress = null, { onShare = null } = {}) {
+  async _makeGlimpseLight(progress = null, { sharing = false, onShare = null } = {}) {
     const { scene, renderer: r } = this;
     if (!r.glimpseIsQuick) {
       await r.allocateLightCache();
@@ -188,7 +188,7 @@ export const witnessing = {
     r.onWitnessProblem = (message) => this.ui.say(message, 10);
     r.onWitnessGrid = (event) => this._witnessGridEvent(event);
     await r.lightGlimpse(this._viewKwargs(), {
-      floor: wantedWitnessFloor(),
+      floor: wantedWitnessFloor(), sharing,
       onProgress: (share) => {
         progress?.("Lighting the cloud…", share);
         onShare?.(share);
@@ -212,7 +212,7 @@ export const witnessing = {
     const { renderer: r } = this;
     if (!r.glimpseIsQuick || r.witnessActive) return;
     try {
-      await this._makeGlimpseLight();
+      await this._makeGlimpseLight(null, { sharing: true });
       if (this.renderer === r && !r.iceModeActive) r.releaseLightCache();
     } catch (err) {
       if (this.renderer === r) this._glimpseLightEvent(err);
@@ -254,7 +254,7 @@ export const witnessing = {
     fill.promise = (async () => {
       try {
         say(0);
-        await this._makeGlimpseLight(null, {
+        await this._makeGlimpseLight(null, { sharing: !this._capturing,
           onShare: (share) => { asked(); say(share); } });
         asked();
         if (r.lightBakePending) {

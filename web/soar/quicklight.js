@@ -22,7 +22,7 @@ import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./g
 import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
          describePhase, dot3, roundHalfEven } from "./lightbake.js";
-import { airScattered, floorOf, floorWind, seaDown } from "./lightmarch.js";
+import { airScattered, floorOf, floorWind, seaDown, sharedJobS } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -138,7 +138,7 @@ export function passes(dims, cellDims, gridDims) {
 
   const column = (orders) => [
     ...Array.from({ length: orders }, () => [
-      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 30.0),
+      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 2.5),
       pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 0 }),
       pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 1 })]).flat(),
     pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.0)];
@@ -333,11 +333,13 @@ export class QuickLight {
 
   /**
    * The outline `light` with its light in it. `tauTex` is the grid of the
-   * optical depth toward its sun (LightMarcher.tauTex). onJob(share) after
-   * every job on the card and between the steps on the page; what it throws
-   * ends the making, and its memory is given back.
+   * optical depth toward its sun (LightMarcher.tauTex). In
+   * jobs of BUDGET_S on the card, or with `sharing` of what leaves the card to
+   * the frames drawn meanwhile (sharedJobS). onJob(share) after every job on
+   * the card and between the steps on the page; what it throws ends the
+   * making, and its memory is given back.
    */
-  async fill(light, tauTex, { budgetS = BUDGET_S, onJob = null } = {}) {
+  async fill(light, tauTex, { sharing = false, onJob = null } = {}) {
     const t0 = performance.now();
     const f = this.field;
     const d = this.device;
@@ -385,7 +387,7 @@ export class QuickLight {
                           f.uniforms(light.sunAzimuth, light.sunElevation));
       const scene = f.sceneGroup(tauTex.createView(), this.uniformBuf);
       const jobs = await this._run(passes(dims, cellDims, gridDims), params, shared,
-                                   copies, scene, { budgetS, onJob });
+                                   copies, scene, { sharing, onJob });
       const words = new Float32Array(await this._read(buffers[1]));
       const made = await airOf(light, words, params, this.layout, onJob);
       own.forEach((r) => r.destroy());
@@ -397,10 +399,10 @@ export class QuickLight {
     }
   }
 
-  /** Run `todo` in jobs of about `budgetS` of the card's own time, each sized
+  /** Run `todo` in jobs of so much of the card's own time (fill), each sized
    *  by what the last one's cost came to in time. Resolves to the jobs'
    *  times (s). */
-  async _run(todo, params, shared, copies, scene, { budgetS, onJob }) {
+  async _run(todo, params, shared, copies, scene, { sharing, onJob }) {
     const d = this.device;
     const f = this.field;
     const slot = SLOT / 4;
@@ -435,6 +437,8 @@ export class QuickLight {
     let spent = 0;
     let at = 0;
     let perCost = 1e-3;                     // s per unit of cost, to begin
+    let budgetS = sharing ? sharedJobS(0) : BUDGET_S;
+    let from = performance.now();
     try {
       while (at < todo.length) {
         const begun = at;
@@ -464,6 +468,8 @@ export class QuickLight {
         spent += cost;
         // No more than 8 times quicker from one job to the next.
         perCost = Math.max(took / cost, perCost / 8);
+        if (sharing) budgetS = sharedJobS((tAhead - from) / 1000);
+        from = tDone;
         onJob?.(spent / whole);
       }
     } finally {

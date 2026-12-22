@@ -11,7 +11,8 @@
 // field as tools/witness_parity.mjs takes it. `asks` is a list of { sunAzimuth,
 // sunElevation, hazeDry, margin }: the first light is made with the marcher,
 // the next each beside the one before (LightMarcher.beside), as the app does
-// when the sun is moved. Every one is drawn in `view` (packUniforms' view, its
+// when the sun or the haze is moved: under the same sun with the same grid of
+// the depth toward it. Every one is drawn in `view` (packUniforms' view, its
 // sun the light's).
 // lights.json: { adapter, results: { label: [ { params, flux, grid, j,
 // profile, seaDown, radiance, jobs, seconds } ] }, errors }.
@@ -98,16 +99,18 @@ async (input) => {
       const t0 = performance.now();
       const light = quick.outline({ ...ask, windSpeed: c.windSpeed,
         air: LB.witnessAir({ hazeDry, relativeHumidity: BH.DEFAULT_RELATIVE_HUMIDITY }) });
+      const sameTau = march?.light.sunAzimuth === light.sunAzimuth &&
+                      march.light.sunElevation === light.sunElevation;
       const next = march
-        ? await march.beside(light, { lit: false })
+        ? await march.beside(light, { lit: false, sameTau, sharing: true })
         : await LM.LightMarcher.create(field, light, sources, phase,
                                        { majorantBuf: quick.majorantBuf, lit: false });
       const t1 = performance.now();
-      const filled = await quick.fill(light, next.tauTex);
+      const filled = await quick.fill(light, next.tauTex, { sharing: march !== null });
       const [flux, grid] = [await halves(filled.fluxTex), await halves(filled.gridTex)];
       const t2 = performance.now();
       await next.take(filled);
-      march?.destroy({ field: false });
+      march?.destroy({ field: false, tau: !sameTau });
       march = next;
       const seconds = { grid: (t1 - t0) / 1000, fill: filled.seconds,
                         take: (performance.now() - t2) / 1000 };

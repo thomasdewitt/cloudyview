@@ -53,8 +53,11 @@ fn ql_phases(c: f32) -> vec2<f32> {
     return vec2<f32>(mc_rayleigh(c), mc_hg(c, ql.haze_g));
 }
 
-// ql_kernel[out * QL_BINS + in]: the mean over the bins of the phase
-// functions times a bin's solid angle (both sides of the sun's plane).
+// ql_kernel[in * QL_BINS + out]: the mean over the bins of the phase
+// functions times a bin's solid angle (both sides of the sun's plane). In this
+// order the lanes of ql_scatter, a bin out each, read side by side; the other
+// way round each reads a row of its own, 15 times as slow on an integrated
+// Radeon.
 // Scaled so that what a bin sends out sums to what it scattered.
 @compute @workgroup_size(64)
 fn ql_kernel_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -62,8 +65,8 @@ fn ql_kernel_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (into >= QL_BINS * QL_BINS) {
         return;
     }
-    let b_out = into / QL_BINS;
-    let b_in = into % QL_BINS;
+    let b_in = into / QL_BINS;
+    let b_out = into % QL_BINS;
     var sum = vec2<f32>(0.0);
     for (var i = 0u; i < QL_SUB * QL_SUB; i = i + 1u) {
         let part = (vec2<f32>(f32(i / QL_SUB), f32(i % QL_SUB)) + 0.5)
@@ -125,14 +128,14 @@ fn ql_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn ql_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let at = gid.x + gid.y * QL_BINS;
     if (gid.x >= QL_BINS || gid.y >= ql.levels) {
         return;
     }
+    let at = gid.x + gid.y * QL_BINS;
     var molecules = vec3<f32>(0.0);
     var haze = vec3<f32>(0.0);
     for (var b = 0u; b < QL_BINS; b = b + 1u) {
-        let k = ql_kernel[gid.x * QL_BINS + b];
+        let k = ql_kernel[b * QL_BINS + gid.x];
         let l = ql_sky[gid.y * QL_BINS + b].rgb;
         molecules = molecules + k.x * l;
         haze = haze + k.y * l;

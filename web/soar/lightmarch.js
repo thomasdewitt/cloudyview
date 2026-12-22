@@ -31,7 +31,7 @@
 
 "use strict";
 
-import { UNIFORM_NBYTES } from "./constants.js";
+import { LIGHT_CACHE_SHARE, UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -116,6 +116,12 @@ export const GRID_FILL_DEADLINE_S = 10;
 // Python host's SUBMIT_BUDGET_S.
 export const GRID_FILL_JOB_S = 0.25;
 const THROUGH = ["thinned", "scaled", "exact"];
+
+/** The time on the card (s) a job may take that shares it with the frames,
+ *  where the last one waited `waitS` for the frames ahead of it:
+ *  LIGHT_CACHE_SHARE times as long as they took. */
+export const sharedJobS = (waitS) => Math.min(
+  GRID_FILL_JOB_S, Math.max(GRID_FILL_SLAB_S, LIGHT_CACHE_SHARE * waitS));
 
 /**
  * The planes the next slab of the grid's fill takes (LightMarcher._sunTau).
@@ -711,21 +717,24 @@ export class LightMarcher {
    * A marcher of the same field for another `light`, made as create makes it
    * but sharing what this one keeps for the field. The two stand side by side
    * until the caller lets one go, and the last one lets go of what they share:
-   * destroy({ field: false }) for the other.
+   * destroy({ field: false }) for the other. `pace` is _sunTau's. With
+   * `sameTau`, for a light under this one's sun, they share the grid of the
+   * depth toward it too: destroy({ field: false, tau: false }).
    */
-  async beside(light, { tauDivisor = this.tauDivisor, onProgress = null,
-                        lit = true, ...pace } = {}) {
+  async beside(light, { tauDivisor = this.tauDivisor, sameTau = false,
+                        onProgress = null, lit = true, ...pace } = {}) {
     if (light.phase !== this.phase) {
       throw new Error("this lighting was made with another phase package");
     }
     const m = new LightMarcher();
     for (const k of OF_THE_FIELD) m[k] = this[k];
     try {
-      await m._begin(light, tauDivisor, { onProgress, ...pace });
+      await m._begin(light, sameTau ? this.tauDivisor : tauDivisor,
+                     { like: sameTau ? this : null, onProgress, ...pace });
       if (lit) await m.take(light);
       return m;
     } catch (err) {
-      m.destroy({ field: false });
+      m.destroy({ field: false, tau: !sameTau });
       throw err;
     }
   }
@@ -844,8 +853,8 @@ export class LightMarcher {
 
   /** The start of a marcher for `light`: held to the field, its own
    *  parameters and counts, and the grid of the optical depth toward its sun
-   *  at `tauDivisor` voxels a texel (_sunTau's pace). */
-  async _begin(light, tauDivisor, pace) {
+   *  at `tauDivisor` voxels a texel (_sunTau's pace), or `like`'s. */
+  async _begin(light, tauDivisor, { like = null, ...pace }) {
     const m = this;
     const f = m.field;
     const d = m.device;
@@ -888,7 +897,11 @@ export class LightMarcher {
     d.queue.writeBuffer(m.uniformBuf, 0, f.uniforms(light.sunAzimuth, light.sunElevation));
     await closeAllocations(d, "witness's parameters", null,
                            [m.paramsBuf, m.cappedBuf, m.uniformBuf]);
-    m.tauTex = await m._sunTau(tauDivisor, pace);
+    if (like && (like.light.sunAzimuth !== light.sunAzimuth ||
+                 like.light.sunElevation !== light.sunElevation)) {
+      throw new Error("the grid of the depth toward the sun is another sun's");
+    }
+    m.tauTex = like ? like.tauTex : await m._sunTau(tauDivisor, pace);
   }
 
   /** Take `light` in, the whole of the one this marcher was begun for: its
@@ -1171,10 +1184,12 @@ export class LightMarcher {
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
    *  `slabS` of their own time on the card, and to `planS` for the whole
-   *  where it is given (tauSlabPlanes). onProgress(share) after each; what
-   *  it throws ends the fill, and its memory is given back. */
+   *  where it is given (tauSlabPlanes), or with `sharing` to what leaves the
+   *  card to the frames drawn meanwhile (sharedJobS). onProgress(share) after
+   *  each; what it throws ends the fill, and its memory is given back. */
   async _sunTau(tauDivisor = this.tauDivisor,
-                { slabS = BUDGET_S, planS = null, onProgress = null } = {}) {
+                { slabS = BUDGET_S, planS = null, sharing = false,
+                  onProgress = null } = {}) {
     const f = this.field;
     const d = this.device;
     const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
@@ -1226,9 +1241,10 @@ export class LightMarcher {
       const [tAhead, tDone] = await Promise.all([ahead, done]);
       x0 += n;
       slabs += 1;
-      planes = tauSlabPlanes({ n, ownS: (tDone - tAhead) / 1000,
-                               waitS: (tAhead - roundStart) / 1000, rest: cx - x0,
-                               elapsedS: (tDone - t0) / 1000, slabS, planS });
+      const waitS = (tAhead - roundStart) / 1000;
+      planes = tauSlabPlanes({ n, ownS: (tDone - tAhead) / 1000, waitS, rest: cx - x0,
+                               elapsedS: (tDone - t0) / 1000,
+                               slabS: sharing ? sharedJobS(waitS) : slabS, planS });
       roundStart = tDone;
       try {
         onProgress?.(x0 / cx);
@@ -1543,10 +1559,11 @@ export class LightMarcher {
 
   /** Let go of the light; and, unless `field` is false, of what the marchers
    *  of this field share (beside). */
-  destroy({ field = true } = {}) {
+  destroy({ field = true, tau = true } = {}) {
     retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf, this.uniformBuf,
                              this.fluxTex, this.profileBuf, this.airTex, this.gridTex,
-                             this.tauTex, this.evenTex, this.upTex, this.seaSky?.tex,
+                             tau ? this.tauTex : null, this.evenTex, this.upTex,
+                             this.seaSky?.tex,
                              ...(field ? [this.phaseBuf, this.hopsTex] : []));
   }
 }

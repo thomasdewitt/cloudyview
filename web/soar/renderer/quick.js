@@ -30,14 +30,14 @@ export const quick = {
   /**
    * Make glimpse's quick light for `view`'s sun and haze, the field tiled as
    * it is, and hold it; the scene's ice must have been read where it has any.
-   * `floor` is what is drawn below the field. onProgress(share); what it
-   * throws ends the making.
+   * `floor` is what is drawn below the field, `sharing` whether frames are
+   * drawn meanwhile. onProgress(share); what it throws ends the making.
    */
-  async lightGlimpse(view, { floor, onProgress = null }) {
+  async lightGlimpse(view, { floor, sharing = false, onProgress = null }) {
     for (;;) {
       const { periodic } = this;
       const screen = await QuickScreen.create(this.device, this.scene, view, {
-        periodic, floor, grid: this.witnessGridRule, onProgress });
+        periodic, floor, sharing, onProgress });
       await this.prepareScreen(screen);
       if (this._destroyed) {
         screen.destroy();
@@ -83,7 +83,7 @@ export const quick = {
   _retile() {
     const held = this.quick;
     if (!held || held.periodic === this.periodic || this._retiling) return;
-    this._retiling = this.lightGlimpse(held.asked, { floor: held.floor }).then(
+    this._retiling = this.lightGlimpse(held.asked, { floor: held.floor, sharing: true }).then(
       () => this.onGlimpseLight?.(null),
       (err) => { if (!this._destroyed) this.onGlimpseLight?.(err); })
       .finally(() => {

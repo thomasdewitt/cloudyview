@@ -11,6 +11,14 @@
 // dragged is seen moving; then the newest one asked for. A still or a video
 // waits for its own (lightFor).
 //
+// The first light of a sun is a draft, made and drawn with the coarsest grid of
+// the depth toward the sun, a texel a cell: the grid the tier asks for is most
+// of the work. That grid, and the light again from it, are made behind the
+// frames once no newer light is due. They sharpen the shadows, and bring a
+// light to what cv.glimpse makes: a draft's cloud is brighter by up to 13 % in
+// the mean or darker by 7 %, least where the voxels are small
+// (benchmarking/2026-12-21-overnight/quick-light.md).
+//
 // Another tiling is another field for the march, and so another screen
 // (renderer/quick.js).
 //
@@ -20,7 +28,6 @@
 
 "use strict";
 
-import * as K from "./constants.js";
 import { DEFAULT_RELATIVE_HUMIDITY } from "./behold.js";
 import { dryOfHaze } from "./hazescale.js";
 import { witnessAir } from "./lightbake.js";
@@ -30,18 +37,19 @@ import { NOT_WANTED, WitnessScreen, loadMarch, witnessProblem } from "./witnesss
 
 /** What of a view its light is made for: the sun, and glimpse's haze. */
 const askedBy = ({ sunAzimuth, sunElevation, haze }) => ({ sunAzimuth, sunElevation, haze });
-const same = (a, b) => a.sunAzimuth === b.sunAzimuth && a.haze === b.haze
+const sameSun = (a, b) => a.sunAzimuth === b.sunAzimuth
   && a.sunElevation === b.sunElevation;
+const same = (a, b) => sameSun(a, b) && a.haze === b.haze;
 
 export class QuickScreen extends WitnessScreen {
   /**
    * glimpse's march on `scene`, tiled as `periodic`, over `floor`, lit for
-   * `view`'s sun and haze ({ sunAzimuth, sunElevation, haze }), its grid of
-   * the depth toward the sun made as `grid` asks: WitnessScreen.create's
-   * arguments. The ice fraction must be on the scene already where it has one.
+   * `view`'s sun and haze ({ sunAzimuth, sunElevation, haze }); `sharing`
+   * where frames are drawn meanwhile. The ice fraction must be on the scene
+   * already where it has one.
    */
-  static async create(device, scene, view,
-                      { periodic, floor = "sea", grid, onProgress = null }) {
+  static async create(device, scene, view, { periodic, floor = "sea", sharing = false,
+                                             onProgress = null }) {
     const problem = witnessProblem(scene);
     if (problem) throw new Error(problem);
     const w = new QuickScreen();
@@ -53,10 +61,11 @@ export class QuickScreen extends WitnessScreen {
       const asked = askedBy(view);
       const light = w._outline(asked);
       const marcher = await LightMarcher.create(w.field, light, sources, phase, {
-        tauDivisor: K.witnessGridDivisor(grid, w.voxels), lit: false,
-        majorantBuf: w.quick.majorantBuf, onProgress: (share) => progress(share / 2) });
+        tauDivisor: light.cellVoxels, lit: false, majorantBuf: w.quick.majorantBuf,
+        sharing, onProgress: (share) => progress(share / 4) });
       w.marcher = marcher;
-      await w._fill(marcher, light, { onJob: (share) => progress((1 + share) / 2) });
+      await w._light(marcher, light, {
+        sharing, onJob: (share) => progress((1 + 3 * share) / 4) });
       w._took(marcher, asked);
     } catch (err) {
       w.marcher?.destroy();
@@ -82,10 +91,10 @@ export class QuickScreen extends WitnessScreen {
       margin: f.periodic ? 0.0 : f.bmax[2] / Math.tan(sunElevation * Math.PI / 180) });
   }
 
-  /** Make `light`'s light on `marcher`, whose grid of the depth toward its
-   *  sun stands: in jobs of `budgetS`, each told to onJob. */
-  async _fill(marcher, light, { onJob, ...pace }) {
-    await marcher.take(await this.quick.fill(light, marcher.tauTex, { onJob, ...pace }));
+  /** Make the light `marcher` was begun for, and light it. `sharing` and onJob
+   *  are QuickLight.fill's. */
+  async _light(marcher, outline, { sharing, onJob }) {
+    await marcher.take(await this.quick.fill(outline, marcher.tauTex, { sharing, onJob }));
     await this._firstSea(marcher, () => onJob(1));
   }
 
@@ -105,18 +114,19 @@ export class QuickScreen extends WitnessScreen {
     return { ...view, ...this._lit };
   }
 
+  /** Whether the light drawn with is `view`'s, and no draft. */
   litFor(view) {
     this._ask(view);
-    return same(this._lit, askedBy(view));
+    return same(this._lit, askedBy(view)) && !this._gridDue;
   }
 
   async lightFor(view) {
     const asked = askedBy(view);
     while (!this.litFor(view)) {
-      await this._gridRun;
       if (this._failed && same(this._failed, asked)) {
         throw new Error("the light for this sun and haze could not be made");
       }
+      await this._gridRun;
     }
     await this.seaReady;
   }
@@ -128,7 +138,7 @@ export class QuickScreen extends WitnessScreen {
     this._work();
   }
 
-  // --- the work behind the frames: one light or one grid at a time ----------
+  // --- the work behind the frames: one light at a time ---------------------
 
   _wantGrid(divisor) {
     this._gridWanted = divisor;
@@ -140,6 +150,7 @@ export class QuickScreen extends WitnessScreen {
       !(this._failed && same(this._asked, this._failed));
   }
 
+  /** Whether the light drawn with is from another grid than the one wanted. */
   get _gridDue() {
     return this._gridWanted !== this.tauDivisor && this._gridWanted !== this._gridFailed;
   }
@@ -152,9 +163,8 @@ export class QuickScreen extends WitnessScreen {
     const run = (async () => {
       try {
         while (!this._destroyed && (this._lightDue || this._gridDue)) {
-          // A light is made with the grid wanted, so it comes first.
-          if (this._lightDue) await this._relight();
-          else await this._regrid();
+          if (this._lightDue) await this._follow();
+          else await this._refine();
         }
       } finally {
         this._gridRun = null;
@@ -166,48 +176,59 @@ export class QuickScreen extends WitnessScreen {
     return run;
   }
 
-  async _relight() {
+  /** The light the newest view asks for: under another sun a draft, else from
+   *  the grid in hand. */
+  async _follow() {
     const asked = this._asked;
-    const go = () => { if (this._destroyed) throw NOT_WANTED; };
-    let next = null;
+    const sameTau = sameSun(asked, this._lit);
     try {
-      const light = this._outline(asked);
-      next = await this.marcher.beside(light, {
-        tauDivisor: this._gridWanted, lit: false, onProgress: go,
-        slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S });
-      await this._fill(next, light, { onJob: go, budgetS: GRID_FILL_SLAB_S });
-      go();
+      await this._relight(asked, { sameTau, tauDivisor: this.marcher.geom.cellVoxels, sharing: true });
     } catch (err) {
-      next?.destroy({ field: false });
-      if (err === NOT_WANTED) return;
       this._failed = asked;
       this.onLight?.(err);
       throw err;
     }
+  }
+
+  /** The light in hand made again from the grid wanted; left where another
+   *  light or grid is, meanwhile. */
+  async _refine() {
+    const tauDivisor = this._gridWanted;
+    try {
+      await this._relight(this._lit, {
+        tauDivisor, slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+        wanted: () => this._gridWanted === tauDivisor && !this._lightDue });
+    } catch (err) {
+      this._gridFailed = tauDivisor;
+      throw err;
+    }
+  }
+
+  /** Make the light for `asked` beside the one drawn with, and draw with it
+   *  from then on: from the grid in hand (`sameTau`), or one of `tauDivisor`
+   *  filled at LightMarcher.beside's pace. Left once `wanted` says no. */
+  async _relight(asked, { sameTau = false, wanted = () => true, ...grid }) {
+    const go = () => { if (this._destroyed || !wanted()) throw NOT_WANTED; };
     const old = this.marcher;
+    let next = null;
+    try {
+      const light = this._outline(asked);
+      next = await old.beside(light, { ...grid, sameTau, lit: false, onProgress: go });
+      await this._light(next, light, { sharing: true, onJob: go });
+      go();
+    } catch (err) {
+      next?.destroy({ field: false, tau: !sameTau });
+      if (err === NOT_WANTED) return;
+      throw err;
+    }
     const sea = this._seaRun;
     this._took(next, asked);
     this._bindGrid();
     this._fillSea();
     // The old one's table of the sea may be in the filling: it stops at its
     // next slab.
-    Promise.resolve(sea).then(() => old.destroy({ field: false }));
+    Promise.resolve(sea).then(() => old.destroy({ field: false, tau: !sameTau }));
     this.onLight?.(null);
-  }
-
-  async _regrid() {
-    const divisor = this._gridWanted;
-    const stop = () => {
-      if (this._destroyed || this._gridWanted !== divisor || this._lightDue) throw NOT_WANTED;
-    };
-    try {
-      await this.marcher.setTauDivisor(divisor, { onProgress: stop });
-    } catch (err) {
-      if (err === NOT_WANTED) return;
-      this._gridFailed = divisor;
-      throw err;
-    }
-    if (!this._destroyed) this._bindGrid();
   }
 
   destroy() {

@@ -170,7 +170,7 @@ def _passes(dims, cell_dims, grid_dims) -> list:
 
     def column(orders):
         return [p for _ in range(orders) for p in (
-            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 30.0),
+            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 2.5),
             _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 0}),
             _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 1}))
             ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0)]
