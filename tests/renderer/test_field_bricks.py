@@ -60,12 +60,13 @@ def views(shape, sun_az, sun_el, size=(96, 64)):
             v((top[0] - 10.0, top[1] - 10.0, top[2] - 20.0), 45.0, 10.0)]
 
 
-def close(a, b, what):
+def close(a, b, what, strays=0):
+    """`a` and `b` the same picture, but for `strays` pixels."""
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     scale = max(a.mean(), 1e-9)
-    worst = np.abs(a - b).max() / scale
+    off = (np.abs(a - b).max(axis=-1) / scale > 0.03).sum()
     assert abs(b.mean() / scale - 1.0) < 1e-4, what
-    assert worst < 0.03, (what, worst)
+    assert off <= strays, (what, off)
     assert np.quantile(np.abs(a - b), 0.99) / scale < 3e-3, what
 
 
@@ -100,7 +101,11 @@ def test_witness_through_bricks_is_witness(device, shape, periodic):
     assert np.array_equal(made[False][0], made[True][0])
     for k, (a, b) in enumerate(zip(made[False][1], made[True][1])):
         assert a.max() > 0
-        close(a, b, f"view {k}")
+        # Where the field's sides are not whole bricks a ray in some thousands
+        # takes another step at its edge: over 24 seeds, 0 to 2 of a view's
+        # 6144 pixels are off by more than 3 % of the mean.
+        close(a, b, f"view {k}",
+              strays=0 if all(n % 8 == 0 for n in shape) else 2)
 
 
 @gpu

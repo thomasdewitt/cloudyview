@@ -217,7 +217,8 @@ def test_a_held_view_counts_the_distance_step(js):
     it, at the most that rung can cost, so the held view settles there,
     with the distance step."""
     plain, stepped = js["plainLadder"], js["shippedLadder"]
-    assert len(plain) == 2 and len(stepped) == 3      # each begins at the flight
+    # Each begins at the flight and ends with the sea's real facets.
+    assert len(plain) == 3 and len(stepped) == 4
     assert stepped == js["lonelyLadder"]
     assert math.prod(stepped) == pytest.approx(js["saves"]["1.8"] * math.prod(plain))
     assert STEPPED_MINIMAL * stepped[1] <= js["holdMax"]

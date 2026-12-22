@@ -21,7 +21,7 @@ struct LmSample {
     depth: f32,
 };
 
-fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
+fn lm_sample(dir: vec3<f32>, draws: ptr<function, LmDraws>) -> LmSample {
     var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(1.0),
                         vec3<f32>(1.0), vec3<f32>(0.0), 1.0);
     var depth = 0.0;
@@ -29,7 +29,11 @@ fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
     var d = dir;
     var before = 0.0;
     for (var leg = 0u; leg < 2u; leg = leg + 1u) {
-        let met = lm_ray(origin, d, mc_rand(rng), leg == 0u, before, &carry);
+        // The two legs' steps begin at two places of one axis, half of it
+        // apart.
+        let jitter = lm_lattice((*draws).place.x + leg * 0x80000000u,
+                                (*draws).index, LM_LATTICE_1);
+        let met = lm_ray(origin, d, jitter, leg == 0u, before, &carry);
         if (leg == 0u) {
             depth = met.x;
         }
@@ -38,7 +42,7 @@ fn lm_sample(dir: vec3<f32>, rng: ptr<function, vec4<u32>>) -> LmSample {
         }
         before = before + met.y;
         origin = origin + d * met.y;
-        d = lm_meet_sea(origin, d, &carry, rng);
+        d = lm_meet_sea(origin, d, &carry, draws);
         if (all(d == vec3<f32>(0.0))) {
             break;
         }
@@ -55,6 +59,8 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pixel = y * lm.image_size.x + x;
     var rng = mc_stream(pixel, 0u, lm.seed);
+    var draws = LmDraws(mc_stream(pixel, 1u, lm.seed),
+                        mc_stream(pixel, LM_PLACE, lm.seed), 0u);
     let n = max(lm.sub, 1u);
     var sum = vec4<f32>(0.0);
     for (var j = 0u; j < n * n; j = j + 1u) {
@@ -63,7 +69,8 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cell = vec2<f32>(f32(j % n), f32(j / n));
         let at = vec2<f32>(f32(x), f32(y))
                + (cell + vec2<f32>(mc_rand(&rng), mc_rand(&rng))) / f32(n);
-        let s = lm_sample(lm_camera_ray(at), &rng);
+        draws.index = j;
+        let s = lm_sample(lm_camera_ray(at), &draws);
         sum = sum + vec4<f32>(s.carry.radiance, s.depth);
     }
     lm_out[pixel] = sum / f32(n * n);
@@ -81,9 +88,10 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     let cr = camera_ray(frag_pos);
     let px = vec2<u32>(frag_pos.xy);
-    var rng = mc_stream(px.y * u32(u.image_width) + px.x, cr.frame_index,
-                        lm.seed);
-    let s = lm_sample(cr.dir, &rng);
+    let pixel = px.y * u32(u.image_width) + px.x;
+    var draws = LmDraws(mc_stream(pixel, cr.frame_index, lm.seed),
+                        mc_stream(pixel, LM_PLACE, lm.seed), cr.frame_index);
+    let s = lm_sample(cr.dir, &draws);
     let relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
     var out: MarchOut;
     out.guide = vec4<f32>(0.0);

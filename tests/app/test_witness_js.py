@@ -28,7 +28,7 @@ from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightmarch as lm
 from cloudyview.soar import pathtracer as pt
-from cloudyview.soar import shader
+from cloudyview.soar import seasky, shader
 
 from tests.conftest import REPO
 
@@ -40,10 +40,12 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
 
 def run_node(body: str, payload) -> dict:
     """Run `body` as an ES module under node, with lightbake.js as LB,
-    lightmarch.js as LM, pathtracer.js as PT and `payload` as INPUT."""
+    lightmarch.js as LM, pathtracer.js as PT, seasky.js as SK and `payload`
+    as INPUT."""
     js = (f'import * as LB from "{(WEB / "lightbake.js").as_uri()}";\n'
           f'import * as LM from "{(WEB / "lightmarch.js").as_uri()}";\n'
           f'import * as PT from "{(WEB / "pathtracer.js").as_uri()}";\n'
+          f'import * as SK from "{(WEB / "seasky.js").as_uri()}";\n'
           'import { readFileSync } from "node:fs";\n'
           'const INPUT = JSON.parse(readFileSync(process.env.INPUT_FILE, '
           '"utf8"));\n'
@@ -88,8 +90,13 @@ def test_the_constants_are_pythons():
     march = ["STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
              "SUB", "CUTOFF", "CLOSE_AT", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
              "SUN_MARCH_MAX_VOXELS", "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
+    sky = {"places": "PLACES", "azimuths": "AZIMUTHS", "rings": "RINGS",
+           "rays": "RAYS", "lodDegrees": "LOD_DEGREES",
+           "stepVoxels": "STEP_VOXELS", "nearVoxels": "NEAR_VOXELS",
+           "plane": "PLANE"}
     got = run_node("""
         console.log(JSON.stringify({
+          seaSky: SK.SEA_SKY, seaModes: SK.SEA_MODES,
           bake: Object.fromEntries(INPUT.bake.map((k) => [k, LB[k]])),
           march: Object.fromEntries(INPUT.march.map((k) => [k, LM[k]])),
           defaults: [LB.DEFAULT_PHOTONS, LB.DEFAULT_ROUNDS] }));
@@ -100,6 +107,8 @@ def test_the_constants_are_pythons():
             if isinstance(want, tuple):
                 want = list(want)
             assert value == want, name
+    assert got["seaSky"] == {k: getattr(seasky, v) for k, v in sky.items()}
+    assert tuple(got["seaModes"]) == seasky.MODES
     import importlib
     witness = importlib.import_module("cloudyview.witness")
     assert got["defaults"] == [witness.DEFAULT_PHOTONS, witness.DEFAULT_ROUNDS]
@@ -203,6 +212,8 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         on_step_voxels=2.9 if sea else None,
         lod_degrees=1.3 if sea else 0.0,
         close_at=0.0123 if sea else lm.CLOSE_AT,
+        sea_sky=({"sea_sky": 2, "sea_sky_azimuths": 32, "sea_sky_rays": 4,
+                  "sea_sky_height": 602.5} if sea and air else None),
         air=None if air is None else {
             "desc": AIR_DESC, "level_dz": 125.0, "levels": 97,
             "air_dtau": 0.05, "air_dz": 250.0, "grid_top": 3812.5,
@@ -228,6 +239,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "onStepVoxels": 2.9 if sea else None,
         "lodDegrees": 1.3 if sea else 0.0,
         **({"closeAt": 0.0123} if sea else {}),
+        "seaSky": args["sea_sky"],
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,

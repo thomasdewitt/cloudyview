@@ -28,6 +28,7 @@ import { structLayout } from "./structs.js";
 import { fromHalf, toHalves } from "./half.js";
 import { thinnest, uneven } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
+import { SEA_SKY, fillSeaSky, seaSkyParams } from "./seasky.js";
 import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
          requireFloor, sunDirection } from "./lightbake.js";
@@ -45,12 +46,14 @@ export const CLOSE_AT = 3e-3;
 // QUALITY_PRESETS[tier].witness, beside its renderScale, rays and grid), by
 // the names params() takes them under: the camera ray's step, the march
 // toward the sun before the grid, the ray on from the sea's step (voxels),
-// the angle a far step is at least as long as (degrees; 0: none), and the
-// share of its leg's light under which a ray in cloud is closed.
+// the angle a far step is at least as long as (degrees; 0: none), the share
+// of its leg's light under which a ray in cloud is closed, and how the sea's
+// reflection is found (seasky.js SEA_MODES).
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
-  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt"]);
+  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt",
+   "sea"]);
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 250.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
@@ -375,7 +378,9 @@ export function paramsLayout(source) {
  * gridTop the top of the air's grid above the floor (m), whether or not the
  * march reads the grid, and `grid` null or the air grid's { lo, cell, dims }.
  * With air, `skyOn` says that lm_sky holds the table of the air above the
- * grid's top (lm_up_fill); the browser has no other sky.
+ * grid's top (lm_up_fill); the browser has no other sky. `seaSky` null, or
+ * what lm_meet_sea takes from the sea's sky and how the table lies
+ * (seasky.js seaSkyParams).
  */
 export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
@@ -383,6 +388,7 @@ export function marchParams(layout, {
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
+  seaSky = null,
 }) {
   const v = {};
   v.image_size = size;
@@ -397,6 +403,7 @@ export function marchParams(layout, {
     throw new Error(`closeAt is a share between 0 and 1; got ${closeAt}`);
   }
   v.close_at = closeAt;
+  if (seaSky !== null) Object.assign(v, seaSky);
   v.sun_irradiance = sunIrradiance;
   v.flux_scale = dot3(sunIrradiance, LUM);
   v.liquid_albedo = Array.from(liquidCoalbedo, (c) => 1.0 - c);
@@ -647,6 +654,9 @@ export function requireField(light, field) {
 }
 
 export class LightMarcher {
+  /** The word of lm_capped that a fill's texels are counted in. */
+  static TEXELS_WORD = EVEN_WRITTEN_WORD;
+
   /**
    * The march's pipelines for one light on `field` (a FieldOnDevice),
    * its flux and air on the GPU, its majorant grid and its grids. `light`
@@ -737,11 +747,16 @@ export class LightMarcher {
     const samp = { sampler: { type: "filtering" } };
     const store = { storageTexture: { access: "write-only", format: "rgba16float",
                                       viewDimension: "3d" } };
-    m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
+    // What lm_ray reads (marchEntries), then what each program writes.
+    const ray = [
       entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, ro),
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
-      entry(6, samp), entry(7, rw), entry(10, ro), entry(11, tex3d),
-      entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)] });
+      entry(6, samp), entry(10, ro), entry(11, tex3d),
+      entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)];
+    m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
+      ...ray, entry(7, rw), entry(17, tex3d)] });
+    m.seaSkyLayout = d.createBindGroupLayout({ label: "lm_sea_sky_fill",
+                                               entries: [...ray, entry(18, store)] });
     m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
       entry(0, uni), entry(1, tex3d), entry(8, store), entry(15, rw)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
@@ -756,9 +771,11 @@ export class LightMarcher {
         bindGroupLayouts: [f.layouts.scene, f.layouts.empty, lay] }),
       compute: { module, entryPoint },
     });
-    [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline] = await Promise.all([
+    [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline,
+     m.seaSkyPipeline] = await Promise.all([
       pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
-      pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout)]);
+      pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout),
+      pipeline("lm_sea_sky_fill", m.seaSkyLayout)]);
     // The top of the air's grid above the floor, where the table of the air
     // above it begins (lm_up_fill).
     m.gridTop = light.air ? light.levelDz * light.airGridDims[2] : 0.0;
@@ -824,6 +841,9 @@ export class LightMarcher {
     m.evenTex = await m._evenLight(m.tauTex);
     m.upTex = light.air ? await m._upTable() : null;
     m.group = null;
+    // The table of what the sea reflects (seasky.js): none until it is
+    // filled (fillSeaSky), and none without air or the sea.
+    m.seaSky = null;
     return m;
   }
 
@@ -858,7 +878,7 @@ export class LightMarcher {
     // The pass is submitted below; what it is made of is checked first.
     await closeAllocations(d, "the table of the air above the grid", null, tex);
     d.queue.submit([enc.finish()]);
-    await this._checkCapped("the table of the air above the grid");
+    await this.checkCapped("the table of the air above the grid");
     return tex;
   }
 
@@ -880,7 +900,7 @@ export class LightMarcher {
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
                  onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-                 tauDivisor = this.tauDivisor } = {}) {
+                 tauDivisor = this.tauDivisor, seaSky = null, sea: mode = "guided" } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -900,6 +920,8 @@ export class LightMarcher {
         throw new Error(`the sea needs the view's field of view; got ${fov}`);
       }
       sea = { windSpeed, fov, down: light.air ? light.seaDown : null };
+      const table = this.seaSky;
+      seaSky ??= seaSkyParams(mode, table?.settings ?? null, table?.height);
     }
     const b = this.geom;
     let air = null;
@@ -931,8 +953,31 @@ export class LightMarcher {
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
-      closeAt,
+      closeAt, seaSky,
     });
+  }
+
+  /**
+   * Fill the table of what the sea reflects by `settings` (seasky.js), in
+   * slabs of `slabS`, and draw with it from then on; until then with the one
+   * there was, if any. For a light in air over the sea alone: another has
+   * nothing to file. `planS` and onSlab() as _sunTau's onProgress.
+   */
+  async fillSeaSky(settings = SEA_SKY, { slabS = BUDGET_S, planS = null,
+                                         onSlab = null } = {}) {
+    if (!this.light.air || this.floorWind === null) {
+      throw new Error("the sea's sky is for a light in air over the sea");
+    }
+    const table = await fillSeaSky(this, settings, {
+      nextPlanes: (slab) => tauSlabPlanes({ ...slab, slabS, planS }), onSlab });
+    this.seaSky?.destroy();
+    this.seaSky = table;
+    return table;
+  }
+
+  /** What lm_meet_sea reads the table from: nothing while there is none. */
+  _seaSkyView() {
+    return (this.seaSky?.tex ?? this.field.dummy3d).createView();
   }
 
   /** The even term's light by cell (lm_even), from the flux and the grid
@@ -994,7 +1039,7 @@ export class LightMarcher {
       }
     }
     try {
-      await this._checkCapped("the even term's light",
+      await this.checkCapped("the even term's light",
                               { written: cx * cy * cz, word: EVEN_WRITTEN_WORD });
     } catch (err) {
       retireAfterSubmittedWork(d, tex);
@@ -1117,7 +1162,7 @@ export class LightMarcher {
     this.tauSlabs = slabs;
     retireAfterSubmittedWork(d, stage);
     try {
-      await this._checkCapped("the grid of the optical depth toward the sun",
+      await this.checkCapped("the grid of the optical depth toward the sun",
                               { written: Math.ceil(cz / 2) * cy * cx });
     } catch (err) {
       retireAfterSubmittedWork(d, tex);
@@ -1146,8 +1191,9 @@ export class LightMarcher {
    *  write that many: a job the driver ended part-way comes back as
    *  done (onSubmittedWorkDone resolves), and a grid with a part missing
    *  must not be drawn from. */
-  async _checkCapped(what, { written = null, word = WRITTEN_WORD } = {}) {
-    const counts = new Uint32Array(await this._read(this.cappedBuf));
+  async checkCapped(what, { written = null, word = WRITTEN_WORD,
+                            buffer = this.cappedBuf } = {}) {
+    const counts = new Uint32Array(await this._read(buffer));
     if (written !== null && counts[word] !== written) {
       const unit = word === WRITTEN_WORD ? "pairs of texels" : "cells";
       throw new Error(`${what}: ${counts[word]} of its ${written} ${unit} were ` +
@@ -1191,24 +1237,31 @@ export class LightMarcher {
     return out;
   }
 
-  /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
-   *  pixel). */
-  pixelGroup(out, { beamThinned = true } = {}) {
-    return this.device.createBindGroup({ label: "lm_pixel", layout: this.layout, entries: [
-      { binding: 0, resource: { buffer: this.paramsBuf } },
+  /** What lm_ray reads of group 2, over the parameters in `paramsBuf`. */
+  marchEntries(paramsBuf, { beamThinned = true, cappedBuf = this.cappedBuf } = {}) {
+    return [
+      { binding: 0, resource: { buffer: paramsBuf } },
       { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
       { binding: 2, resource: this.fluxSampler },
       { binding: 3, resource: { buffer: this.phaseBuf } },
       { binding: 4, resource: { buffer: this.majorantBuf } },
       { binding: 5, resource: this._skyView() },
       { binding: 6, resource: this.skySampler },
-      { binding: 7, resource: { buffer: out } },
       { binding: 10, resource: { buffer: this.profileBuf } },
       { binding: 11, resource: this.airTex.createView() },
       { binding: 12, resource: this.airSampler },
       { binding: 13, resource: this.gridTex.createView() },
       { binding: 14, resource: this.gridSampler },
-      { binding: 15, resource: { buffer: this.cappedBuf } }] });
+      { binding: 15, resource: { buffer: cappedBuf } }];
+  }
+
+  /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
+   *  pixel). */
+  pixelGroup(out, { beamThinned = true } = {}) {
+    return this.device.createBindGroup({ label: "lm_pixel", layout: this.layout, entries: [
+      ...this.marchEntries(this.paramsBuf, { beamThinned }),
+      { binding: 7, resource: { buffer: out } },
+      { binding: 17, resource: this._seaSkyView() }] });
   }
 
   /** The scene group for `view` (packUniforms' view, whose sun must be the
@@ -1235,6 +1288,9 @@ export class LightMarcher {
     const [w, h] = view.outputSize;
     const sea = (marchOpts.windSpeed ?? null) !== null;
     requireFloor(this.floorWind, marchOpts.windSpeed ?? null);
+    if (sea && this.light.air && (marchOpts.sea ?? "guided") !== "traced") {
+      if (this.seaSky === null) await this.fillSeaSky();
+    }
     const [scene, uniforms] = this.sceneFor(view, { sea });
     const out = d.createBuffer({ label: "witness-out", size: w * h * 16,
                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -1283,7 +1339,7 @@ export class LightMarcher {
     const seconds = (performance.now() - t0) / 1000;
     const pix = new Float32Array(await this._read(out));
     retireAfterSubmittedWork(d, out);
-    await this._checkCapped("the march");
+    await this.checkCapped("the march");
     const radiance = new Float32Array(w * h * 3);
     const depth = new Float32Array(w * h);
     for (let i = 0; i < w * h; i++) {
@@ -1361,27 +1417,15 @@ export class LightMarcher {
         entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
         entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
         entry(13, tex3d), entry(14, samp),
-        entry(15, { buffer: { type: "storage" } })] });
+        entry(15, { buffer: { type: "storage" } }), entry(17, tex3d)] });
     return this._screenLayoutHeld;
   }
 
   /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
   screenGroup(paramsBuf, { beamThinned = true } = {}) {
     return this.device.createBindGroup({ label: "lm_screen", layout: this._screenLayout(),
-      entries: [
-        { binding: 0, resource: { buffer: paramsBuf } },
-        { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
-        { binding: 2, resource: this.fluxSampler },
-        { binding: 3, resource: { buffer: this.phaseBuf } },
-        { binding: 4, resource: { buffer: this.majorantBuf } },
-        { binding: 5, resource: this._skyView() },
-        { binding: 6, resource: this.skySampler },
-        { binding: 10, resource: { buffer: this.profileBuf } },
-        { binding: 11, resource: this.airTex.createView() },
-        { binding: 12, resource: this.airSampler },
-        { binding: 13, resource: this.gridTex.createView() },
-        { binding: 14, resource: this.gridSampler },
-        { binding: 15, resource: { buffer: this.cappedBuf } }] });
+      entries: [...this.marchEntries(paramsBuf, { beamThinned }),
+                { binding: 17, resource: this._seaSkyView() }] });
   }
 
   /** The longest path toward the sun through the field, in voxels
@@ -1413,6 +1457,7 @@ export class LightMarcher {
                              this.fluxTex, this.profileBuf, this.airTex,
                              this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
                              ...(this.upTex ? [this.upTex] : []),
+                             ...(this.seaSky ? [this.seaSky.tex] : []),
                              ...(this.ownsMajorants ? [this.majorantBuf] : []));
   }
 }
