@@ -21,7 +21,7 @@ import * as K from "./constants.js";
 import { checkBox, evenLevels, heightTable, heightTableDummy,
          heightTableTexture, stepVoxel, uneven } from "./levels.js";
 import { worldToRelative } from "./camera.js";
-import { fromHalf, HAS_F16, toHalf } from "./half.js";
+import { fromHalf } from "./half.js";
 import { gzipTrailerTap } from "./lightfile.js";
 import { BRICK_SIDE, BRICK_VOXELS, brickCounts, checkIndex }
   from "./fieldbricks.js";

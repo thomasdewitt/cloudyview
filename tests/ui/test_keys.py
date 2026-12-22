@@ -119,6 +119,8 @@ def test_z_flies_itself_and_gives_the_flight_back(tab):
     assert tab.js("soar.zenOn")
     tab.escape()
     assert not tab.js("soar.zenOn") and tab.panel == "main"
+    assert tab.js("""!(document.querySelector("#toast.show")?.textContent ?? "")
+                     .startsWith("Zen mode")"""), "zen's line is still up"
 
 
 def test_p_opens_the_still_panel(tab):

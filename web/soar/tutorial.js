@@ -421,6 +421,8 @@ export class Tutorial {
         this.spot.hidden = true;
         this.spotLabel.hidden = true;
       } else {
+        // In a small window the menu scrolls, and the row may be out of it.
+        if (step.menuKey) target.scrollIntoView({ block: "nearest" });
         const r = target.getBoundingClientRect();
         const pad = 6;
         Object.assign(this.spot.style, {
