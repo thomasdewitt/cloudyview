@@ -315,6 +315,7 @@ export class Viewer {
     }
     const shaders = await loadShaders(new URL("./shader/", import.meta.url));
     this.shaders = shaders.modules;
+    this.surfaceGraphs = shaders.graphs;
     this.lensSource = shaders.lens;
     this.mathSource = shaders.math;
     this.hudSource = await (await fetch("hud.wgsl")).text();

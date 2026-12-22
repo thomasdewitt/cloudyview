@@ -38,8 +38,7 @@ for _p in (REPO, REPO / "tests", REPO / "tools"):
 from cloudyview.soar import renderer as soar_renderer          # noqa: E402
 from cloudyview.soar import shader                            # noqa: E402
 from cloudyview.soar.renderer import SoarRenderer             # noqa: E402
-from cloudyview.soar.surfaces import (SURFACE_STAGES,          # noqa: E402
-                                      surface_cell_m,
+from cloudyview.soar.surfaces import (surface_cell_m,          # noqa: E402
                                       surface_clock_period_s,
                                       surface_period_m)
 from cloudyview.soar.uniforms import (APP_LIGHT_MARCH_LOD_DEGREES,  # noqa: E402
@@ -125,7 +124,7 @@ class VariantRenderer(SoarRenderer):
             self._qread = device.create_buffer(
                 size=8 * self.MAX_TIMESTAMPS,
                 usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-        self.march_slot = len(SURFACE_STAGES.get(self.surface, ()))
+        self.march_slot = "march"
 
     # variants
     def add_variant(self, name: str, source: str, *, f32_output: bool = False):
@@ -142,7 +141,7 @@ class VariantRenderer(SoarRenderer):
         traced surface, which no ocean module reads)."""
         if name not in self._sources:
             raise KeyError(name)
-        if group1_texture is not None and self.surface in SURFACE_STAGES:
+        if group1_texture is not None and self._graph is not None:
             raise RuntimeError("group 1 binding 0 is the traced surface on "
                                f"{self.surface}; it cannot carry other data")
         self._variant = name
@@ -164,7 +163,7 @@ class VariantRenderer(SoarRenderer):
         return module
 
     def _pipeline_for(self, entry_point: str, target_format, spec: dict,
-                      layout=None):
+                      layout=None, depth_stencil=None):
         formats = ((target_format,) if isinstance(target_format, str)
                    else tuple(target_format))
         key = (self._variant, entry_point, formats, tuple(sorted(spec.items())))
@@ -176,7 +175,8 @@ class VariantRenderer(SoarRenderer):
                 vertex={"module": module, "entry_point": "vs_main"},
                 fragment={"module": module, "entry_point": entry_point,
                           "targets": [{"format": f} for f in formats]},
-                primitive={"topology": "triangle-list"})
+                primitive={"topology": "triangle-list"},
+                depth_stencil=depth_stencil)
             self._pipelines[key] = pipeline
         return pipeline
 
@@ -317,56 +317,24 @@ class VariantRenderer(SoarRenderer):
             out[slot] = out.get(slot, 0.0) + (ts[2 * k + 1] - ts[2 * k]) * 1e-6
         return out
 
-    def _draw_banded(self, slot, pipeline, groups, clears, size,
-                     submit_budget_s: float) -> None:
-        """The parent's banded pass, with a timestamp pair on each band while
-        GPU timing is on. The banding logic is the parent's, line for line."""
-        if not self._ts_on:
-            return super()._draw_banded(slot, pipeline, groups, clears, size,
-                                        submit_budget_s)
-        w, h = size
-        queue = self.device.queue
-        views = [tex.create_view() for tex, _ in clears]
-        enc = self.device.create_command_encoder()
-        enc.begin_render_pass(color_attachments=[
-            {"view": v, "load_op": "clear", "store_op": "store",
-             "clear_value": clear}
-            for v, (_, clear) in zip(views, clears)]).end()
-        queue.submit([enc.finish()])
-        band_rows = self._band_rows.get(
-            (size, slot), max(1, min(h, soar_renderer.INITIAL_BAND_PIXELS
-                                     // max(w, 1))))
-        y = 0
-        while y < h:
-            rows = min(band_rows, h - y)
-            if self._ts_next + 2 > self.MAX_TIMESTAMPS:
-                raise RuntimeError("out of timestamp queries")
-            k = self._ts_next
-            self._ts_next += 2
-            self._ts_slots.append(slot)
-            enc = self.device.create_command_encoder()
-            rp = enc.begin_render_pass(
-                color_attachments=[
-                    {"view": v, "load_op": "load", "store_op": "store"}
-                    for v in views],
-                timestamp_writes={"query_set": self._qs,
-                                  "beginning_of_pass_write_index": k,
-                                  "end_of_pass_write_index": k + 1})
-            rp.set_pipeline(pipeline)
-            for g, group in enumerate(groups):
-                rp.set_bind_group(g, group)
-            rp.set_scissor_rect(0, y, w, rows)
-            rp.draw(3)
-            rp.end()
-            t0 = time.perf_counter()
-            queue.submit([enc.finish()])
-            self.device._poll_wait()
-            elapsed = time.perf_counter() - t0
-            y += rows
-            per_row = max(elapsed, 1e-4) / rows
-            band_rows = int(max(1, min(2 * band_rows, h,
-                                       submit_budget_s / per_row)))
-        self._band_rows[(size, slot)] = band_rows
+    def _timestamps(self, slot):
+        """timestamp_writes for one pass of `slot`, or None when not timing."""
+        if not self._ts_on or self._ts_next + 2 > self.MAX_TIMESTAMPS:
+            if self._ts_on:
+                raise RuntimeError("more timed passes than MAX_TIMESTAMPS")
+            return None
+        k = self._ts_next
+        self._ts_next += 2
+        self._ts_slots.append(slot)
+        return {"query_set": self._qs, "beginning_of_pass_write_index": k,
+                "end_of_pass_write_index": k + 1}
+
+    def _draw_surface(self, *args):
+        super()._draw_surface(*args,
+                              self._timestamps if self._ts_on else None)
+
+    def _draw_march(self, *args):
+        super()._draw_march(*args, self._timestamps if self._ts_on else None)
 
 
 # -- scenes, looks and views -------------------------------------------------------

@@ -251,19 +251,19 @@ struct Uniforms {
 @group(0) @binding(11) var field_brick_index: texture_3d<u32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
-// of group 0. Its three bindings mean different things to different passes;
-// a pass that does not use one is given a 1x1 stand-in.
+// of group 0: these three for the march and the passes after it, each of
+// which is given a 1x1 stand-in for one it does not use. (The city's own
+// passes read each other's targets at the bindings from 3 on, city/hits.wgsl.)
 //
 // Binding 0, for fs_main: the opaque surface under the clouds (the traced
 // city) as the surface passes left it for this frame, (radiance, t) per
 // render pixel, with t = 1e30 on a miss. Read only under CITY.
 @group(1) @binding(0) var surface_buf: texture_2d<f32>;
-// Binding 1: the previous stage's output, for a pass that continues one:
-// the surface so far (fs_surface_refine, fs_surface_street), the previous
-// lens state (fs_lens_state), the accumulated image (fs_steam_live).
+// Binding 1: what a pass continues: the previous lens state (fs_lens_state),
+// the accumulated image (fs_steam_live).
 @group(1) @binding(1) var surface_plain: texture_2d<f32>;
 // Binding 2, the veil: one semi-transparent layer per pixel in front of the
-// surface (the city's steam), as the last surface stage left it:
+// surface (the city's steam), as its own pass left it:
 // premultiplied in-scattered radiance, opacity, and the depth the march
 // composites it at (veil_pack / veil_unpack). Read by fs_main only under
 // CITY.

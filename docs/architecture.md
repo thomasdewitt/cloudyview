@@ -47,7 +47,11 @@ cloudyview/               the Python package
     ocean/, city/         the surface tiles (binary, pre-baked)
     shader.py             joins the shader files into a module
     uniforms.py           the uniform block: SceneState, ViewState, pack_uniforms
-    surfaces.py           the surface tiles and their render stages
+    surfaces.py           the surface tiles
+    passgraph.py          the passes the city is drawn in (web/soar/passgraph.js
+                          is its twin), as the shader's manifest lists them
+    blocktable.py         the city's blocks, worked out once from its tile
+                          (web/soar/blocktable.js)
     tiers.py              the quality tiers' tables
     look.py               haze curves and the low-sun colour model
     renderer.py           SoarRenderer: the wgpu host
@@ -110,9 +114,14 @@ strengths; those are constants in the shader, next to the terms they scale.
 
 ## What a frame is
 
-1. **Surface stages** (the city only): the opaque city under each ray is
-   traced first, into its own target, in up to three passes (`fs_surface`,
-   `fs_surface_refine`, `fs_surface_street`). The sea needs none; it is a
+1. **The surface** (the city only): the opaque city under each ray is
+   traced and shaded first, into its own target, by a small deferred renderer:
+   one pass finds what each ray meets, and each kind of thing it can meet is
+   shaded by a pipeline of its own. The passes, and the textures between them,
+   are a list in `shader/manifest.json` that both hosts run; `city/passes.wgsl`
+   says what each does. The rays are walked over a table of the city's blocks
+   and a pyramid of their heights (`city/blocks.wgsl`), which the host has the
+   GPU work out once when the scene opens. The sea needs none of this; it is a
    plane, shaded at the end of the march.
 2. **The march** (`fs_main`): one ray per pixel through the volume. At each
    cloud sample it needs the optical depth toward the sun, and combines the
@@ -173,7 +182,7 @@ would remove.
 
 Over the night city the history is the whole output (half of it at
 Minimal), and the tiers fly at their own render scales: High 0.7, Medium
-0.5, Low 0.2, Minimal 0.125. The city's frame is its three surface passes,
+0.5, Low 0.2, Minimal 0.125. The city's frame is its surface passes,
 whose cost goes with the pixels marched, and its picture is the kind a
 history resolves best, so it marches fewer pixels than the day scene for a
 picture that is closer to the converged one than a full-size march without

@@ -1603,8 +1603,8 @@ fn cc_industry_sky_shade(h: CityHit, cc: CityCell, fp: f32) -> vec3<f32> {
 // beyond CITY_PROP_RANGE it adds the geometry's exact mean.
 //
 // "Drawn" is the core's own test (city_props_drawn) on the view ray; a
-// reflection traces no props at all (CITY_TRACE_PLAIN), so a warehouse seen
-// in one gets the mean at any range.
+// reflection meets no props at all, so a warehouse seen in one gets the mean
+// at any range.
 //
 // The sawtooth mean is view-dependent, and exactly so. In the tooth's own
 // (s, z) plane a ray descending with slope m = |dz| / |ds| against the
@@ -1970,9 +1970,8 @@ fn cc_industry_door_at(cc: CityCell, l: cc_industry_Lot, p: vec3<f32>,
 // The pixel's paint: a closed dock door's own where the pixel is on one,
 // the wall's everywhere else. Taken first thing in cc_industry_facade, one
 // paint a pixel, while little else is live: taken after the wall's look
-// and the doors', it raises the city's first stage from 128 registers
-// to 168 in the binary wgpu builds, fewer threads resident at once, which
-// costs every city pixel.
+// and the doors', it is held through both, and the registers that takes are
+// paid for by every pixel of the draw.
 fn cc_industry_wall_graffiti(cc: CityCell, h: CityHit, dir: vec3<f32>,
                              vc: f32, fp: f32, court: bool, face: i32)
         -> CityGraffitiPaint {

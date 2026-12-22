@@ -9,8 +9,7 @@ stand for what the prop shader draws: a lamp's spots (source and spill)
 integrated over the faces of the housing they land on, per face
 orientation, and the tank lamps' count per square metre of deck. Those
 constants are measured here, from the shader's own placement and its own
-spot function, by probe variants of the plain pass that walk the city's
-cells, and the shipped constants must match them:
+spot function, by probes that walk the city's cells, and the shipped constants must match them:
 
 1. MECH_RHO_AT: over the urban roofs with clutter, the tank lamps per
    square metre of summit deck (in the cell's own column, less the tier
@@ -51,15 +50,14 @@ from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import SOAR_DATA_FILE, build_soar_level, soar_gpu_adapter
+from tests.city.probe import CityProbe, require_city, sweep_view
 
 from tests.conftest import REPO as ROOT
 
 SHADER = ShaderModule("city")
 COMPONENT = ROOT / "cloudyview/soar/shader/city/components/rooftopworks.wgsl"
-ANCHOR = "    let city_o = city_camera_origin();\n    let chit = city_trace("
 
-# Module-scope helpers for the probes: one face's integral of a lamp's two
+# Module-scope helpers for the city: one face's integral of a lamp's two
 # spots, as the prop shader sums them (source + k x spill) at the footprint
 # PROBE_FP, by a midpoint sum over the face rectangle o + s e1 + t e2; with
 # PROBE_SQ, the integral of its square (the second moment, which sets how
@@ -175,7 +173,7 @@ CELL = """        let px = vec2<i32>(i32(clamp(0.5 + 0.7 * dir.x, 0.0, 1.0) * 40
         if (!d.ok) {
             return vec4<f32>(0.0);
         }
-        let cr = city_crown(cc, ci);
+        let cr = city_crown(cc);
         let bk = cc_rooftopworks_bulk(cc, ci, cr);
 """
 
@@ -262,7 +260,7 @@ PROBES = {
     "bulk": BULK.replace("LIFT", "false"),
     "bulk_lift": BULK.replace("LIFT", "true"),
 }
-# A footprint for the probes' fixture to build at first (any node will do).
+# A footprint for the city' fixture to build at first (any node will do).
 FP_HANDOFF = 2.0
 # The table's nodes.
 NODES = 8
@@ -273,84 +271,16 @@ W, H = 128, 72
 
 
 @pytest.fixture(scope="module")
-def probes():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import SceneState
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
-
-    source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, (
-        "surface_pass_city's opening moved; update ANCHOR")
-    level = build_soar_level()
-    built = {}
-
-    def get(key):
-        if key not in built:
-            # Each renderer holds a device; the table's nodes ask for dozens
-            # of builds, so only the latest few are kept.
-            while len(built) >= 6:
-                built.pop(next(iter(built)))
-                gc.collect()
-            name, fp, sq = key
-            r = SoarRenderer(periodic=True, surface="city",
-                             shader_source=source.replace(
-                                 ANCHOR, PROBES[name] + ANCHOR)
-                             + HELPERS.replace("FP_VALUE", f"{fp:.3f}")
-                             .replace("SQ_VALUE", "true" if sq else "false"))
-            r.upload_volume(level.sigma)
-            built[key] = r
-        return built[key]
-
-    meta = get(("mech", FP_HANDOFF, False)).surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    return get, state
+def city():
+    require_city()
+    return CityProbe()
 
 
-def _plain(r):
-    import wgpu
-    tex = r._targets["plain"]
-    row = math.ceil(W * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * H,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": H}, (W, H, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-    buf.unmap()
-    return a.reshape(H, row // 4)[:, :W * 4].reshape(H, W, 4)
-
-
-def _run(probes, name, fp=FP_HANDOFF, density=1.0, sq=False):
-    from cloudyview.soar.uniforms import ViewState
-    get, state = probes
-    view = ViewState(
-        camera_position=[80000.0, 55000.0, 300.0], azimuth=0.0,
-        elevation=0.0, fov=90.0, output_size=(W, H), render_size=(W, H),
-        jitter=False, subpixel=False, exposure=4.0,
-        sun_azimuth=310.0, sun_elevation=22.0, view_step_lod_degrees=0.0,
-        city_roof_density=density)
-    r = get((name, fp, sq))
-    r.render(state, view, frames=1)
-    out = _plain(r).astype(np.float64)
+def _run(city, name, fp=FP_HANDOFF, density=1.0, sq=False):
+    out = city.run(
+        sweep_view((W, H), city_roof_density=density), PROBES[name],
+        helpers=HELPERS.replace("FP_VALUE", f"{fp:.3f}")
+        .replace("SQ_VALUE", "true" if sq else "false")).astype(np.float64)
     assert np.isfinite(out).all(), f"{name} produced non-finite values"
     return out.reshape(-1, 4)
 
@@ -368,8 +298,8 @@ def _shipped(name):
     return np.float64(float(value))
 
 
-def _mech(probes, fp=FP_HANDOFF, density=1.0, sq=False):
-    out = _run(probes, "mech", fp, density, sq)
+def _mech(city, fp=FP_HANDOFF, density=1.0, sq=False):
+    out = _run(city, "mech", fp, density, sq)
     roofs = out[out[:, 0] > 0.0]
     assert len(roofs) > 1000, "too few roofs with clutter sampled"
     n = roofs[:, 1].sum()
@@ -379,8 +309,8 @@ def _mech(probes, fp=FP_HANDOFF, density=1.0, sq=False):
     return rho, s
 
 
-def _bulk(probes, lift, fp=FP_HANDOFF, sq=False):
-    out = _run(probes, "bulk_lift" if lift else "bulk", fp, sq=sq)
+def _bulk(city, lift, fp=FP_HANDOFF, sq=False):
+    out = _run(city, "bulk_lift" if lift else "bulk", fp, sq=sq)
     lamps = out[out[:, 0] > 0.0]
     assert len(lamps) > 100, "too few lit bulkheads sampled"
     return lamps.mean(axis=0)
@@ -410,10 +340,10 @@ def _within(name, measured, shipped):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("i", range(5))
-def test_tank_lamp_density(probes, i):
+def test_tank_lamp_density(city, i):
     d = list(_shipped("MECH_RHO_D")) + [float(_shipped("MECH_RHO_D4"))]
     at = list(_shipped("MECH_RHO_AT")) + [float(_shipped("MECH_RHO_AT4"))]
-    rho, _ = _mech(probes, density=d[i])
+    rho, _ = _mech(city, density=d[i])
     _within(f"MECH_RHO at density {d[i]:g}", rho, at[i])
 
 
@@ -427,18 +357,18 @@ def test_density_nodes_are_the_tiers():
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("i", range(NODES))
-def test_far_table_node(probes, i):
+def test_far_table_node(city, i):
     fp, mech, bulk, lift = _node(i)
-    _, s = _mech(probes, fp)
+    _, s = _mech(city, fp)
     _within(f"FAR_{i}_MECH.xy (fp {fp:g})", s, mech[:2])
-    _within(f"FAR_{i}_BULK (fp {fp:g})", _bulk(probes, False, fp), bulk)
-    _within(f"FAR_{i}_LIFT (fp {fp:g})", _bulk(probes, True, fp), lift)
+    _within(f"FAR_{i}_BULK (fp {fp:g})", _bulk(city, False, fp), bulk)
+    _within(f"FAR_{i}_LIFT (fp {fp:g})", _bulk(city, True, fp), lift)
     mech2, bulk2, lift2 = _node2(i)
-    _, s2 = _mech(probes, fp, sq=True)
+    _, s2 = _mech(city, fp, sq=True)
     _within(f"FAR_{i}_MECH2.xy (fp {fp:g})", s2, mech2[:2])
-    _within(f"FAR_{i}_BULK2 (fp {fp:g})", _bulk(probes, False, fp, sq=True),
+    _within(f"FAR_{i}_BULK2 (fp {fp:g})", _bulk(city, False, fp, sq=True),
             bulk2)
-    _within(f"FAR_{i}_LIFT2 (fp {fp:g})", _bulk(probes, True, fp, sq=True),
+    _within(f"FAR_{i}_LIFT2 (fp {fp:g})", _bulk(city, True, fp, sq=True),
             lift2)
     # The pad lights' share on the pad: each light 1 m in from its corner,
     # its spot widened to max(PAD_LAMP_SIG, 0.3 fp), so the square of the
