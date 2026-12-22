@@ -71,9 +71,9 @@ export const MARCH_SETTINGS = Object.freeze(
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 500.0;
 // The most texels in x or y that a line to the sun may cross between two levels
-// of the grid of the optical depth toward it for that grid to be of such lines
-// (sunLines).
-export const LINES_SHEAR = 4.0;
+// of the grid of the optical depth toward it: past that the grid takes twice the
+// levels and half the texels one way (sunLines).
+export const LINES_SHEAR = 3.0;
 // The widest a 3D texture may be in every browser, which such a grid's texels
 // past the sides of an open field must stay within (lightmarch.py).
 export const TEXTURE_SIDE = 2048;
@@ -99,7 +99,7 @@ export const BIN_POINTS = 8;
 export const J_MU_NODES = MU_BINS + 1;
 export const J_PHI_NODES = PHI_BINS + 1;
 // The grid of the optical depth toward the sun: the texture the march binds
-// as light_tau, which lm_tau fills a slab at a time through a buffer of
+// as light_tau, which lm_tau_lines or lm_tau fills a slab at a time through a buffer of
 // packed halves (lightmarch/params.wgsl lm_tau_out), and the most that buffer may
 // hold (bytes).
 export const TAU_FORMAT = "r16float";
@@ -109,18 +109,16 @@ export const TAU_SLAB_BYTES = 64 << 20;
 // field for another divisor) shares the card with the viewer's frames. Its
 // slabs are sized to GRID_FILL_SLAB_S of the fill's own time on the card,
 // and never so few planes that the rest would outlast GRID_FILL_PLAN_S at
-// the pace the frames leave it (tauSlabPlanes): with the even term after
-// it, the whole fill ends within GRID_FILL_DEADLINE_S, unless the frames
-// queued ahead of each slab cost more than the slab's buffer of planes
+// the pace the frames leave it (tauSlabPlanes), unless the frames queued
+// ahead of each slab cost more than the slab's buffer of planes
 // (TAU_SLAB_BYTES) can make up for.
 export const GRID_FILL_SLAB_S = 0.012;
 export const GRID_FILL_PLAN_S = 8;
-export const GRID_FILL_DEADLINE_S = 10;
 // The most of the card's own time a slab is sized to, whatever the plan
 // (s): a driver ends a job that has run two seconds, and the fence after
 // it returns as if the slab had been written. A card that cannot fill the
-// grid in GRID_FILL_PLAN_S at this takes longer than the deadline. The
-// Python host's SUBMIT_BUDGET_S.
+// grid in GRID_FILL_PLAN_S at this takes longer. The Python host's
+// SUBMIT_BUDGET_S.
 export const GRID_FILL_JOB_S = 0.25;
 const THROUGH = ["thinned", "scaled", "exact"];
 
@@ -329,11 +327,12 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
  * How the grid of the optical depth toward the sun lies where it is of lines to
  * the sun (lm_tau_lines): { shear, the texels a line goes in x and y toward the
  * sun per metre of height; ring, the grid's texels in x and y; past, those of
- * them past each side of a field that is not tiled; levels }. null where it is
- * to be of places (lm_tau): under a sun so low that a line crosses more than
- * LINES_SHEAR texels between two of the grid's levels, across which the grid is
- * read as if even; or where the texels it needs past an open field's sides
- * would not fit a texture (lightmarch.py's sun_lines).
+ * them past each side of a field that is not tiled; levels }. Under a sun so low
+ * that a line crosses more than LINES_SHEAR texels between two of the grid's
+ * levels, across which the grid is read as if even, it has half the texels along
+ * the side of the box the sun is more along and twice the levels, over again
+ * until a line does not. null where the grid is to be of places (lm_tau): where
+ * one of lines would not fit a texture (lightmarch.py's sun_lines).
  */
 export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivisor,
                            sunAzimuth, sunElevation }) {
@@ -341,18 +340,26 @@ export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivis
   if (toward[2] <= 0) return null;
   const ext = bmax.map((v, k) => v - bmin[k]);
   const texels = shape.map((n) => Math.ceil(n / tauDivisor));
-  const shear = [0, 1].map((k) => toward[k] / toward[2] * texels[k] / ext[k]);
-  let apart = ext[2] / texels[2];
+  // The furthest apart two of the field's levels are.
+  let level = ext[2] / shape[2];
   if (zLevels) {
-    let widest = 0;
+    level = 0;
     for (let i = 1; i < zLevels.length; i++) {
-      widest = Math.max(widest, zLevels[i] - zLevels[i - 1]);
+      level = Math.max(level, zLevels[i] - zLevels[i - 1]);
     }
-    apart = tauDivisor * widest;
   }
-  const crossed = Math.max(...shear.map(Math.abs)) * apart;
-  if (crossed > LINES_SHEAR) return null;
-  const past = periodic ? 0 : 1 + Math.ceil(crossed);
+  let shear;
+  let crossed;
+  for (;;) {
+    shear = [0, 1].map((k) => toward[k] / toward[2] * texels[k] / ext[k]);
+    crossed = shear.map((s) => Math.abs(s) * level * shape[2] / texels[2]);
+    if (Math.max(...crossed) <= LINES_SHEAR) break;
+    const along = crossed[0] >= crossed[1] ? 0 : 1;
+    texels[along] = Math.ceil(texels[along] / 2);
+    texels[2] *= 2;
+    if (texels[2] > TEXTURE_SIDE) return null;
+  }
+  const past = periodic ? 0 : 1 + Math.ceil(Math.max(...crossed));
   const ring = [texels[0] + 2 * past, texels[1] + 2 * past];
   if (past && Math.max(...ring) > TEXTURE_SIDE) return null;
   return { shear, ring, past, levels: texels[2] };
@@ -458,7 +465,7 @@ export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
-  sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
+  sunDisc, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
   seaSky = null, tauLines = null,
 }) {
@@ -492,7 +499,6 @@ export function marchParams(layout, {
   v.cutoff = CUTOFF;
   v.even_gain = evenGain;
   v.first_gain = firstGain;
-  v.direct_tau = directTau ? 1 : 0;
   v.beam_thinned = beamThinned ? 1 : 0;
   v.peak_share = peakShare;
   v.tau_per_cell = Math.floor(cellVoxels / tauDivisor);
@@ -1051,7 +1057,7 @@ export class LightMarcher {
       iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
       iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
-      directTau, beamThinned, evenGain, firstGain,
+      beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),
     });
@@ -1211,7 +1217,10 @@ export class LightMarcher {
     const d = this.device;
     let [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
     const lines = this._lines(tauDivisor);
-    if (lines !== null) [cx, cy] = lines.ring;
+    if (lines !== null) {
+      [cx, cy] = lines.ring;
+      cz = lines.levels;
+    }
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
@@ -1415,7 +1424,7 @@ export class LightMarcher {
   async render(view, opts = {}) {
     const { budgetS = BUDGET_S, ...marchOpts } = opts;
     const d = this.device;
-    const pipeline = await this.pixelPipeline();
+    const pipeline = await this.pixelPipeline(Boolean(marchOpts.directTau));
     const [w, h] = view.outputSize;
     const sea = (marchOpts.windSpeed ?? null) !== null;
     requireFloor(this.floorWind, marchOpts.windSpeed ?? null);
@@ -1517,6 +1526,10 @@ export class LightMarcher {
    *  image's size is otherwise the uniform block's there, camera_ray). */
   screenParams(width, opts = {}) {
     requireFloor(this.floorWind, opts.windSpeed ?? null);
+    if (opts.directTau) {
+      throw new Error("the march on screen reads the grid of the depth toward " +
+                      "the sun: directTau is for render()");
+    }
     return this.params([width, 1], { ...opts, sub: 1 });
   }
 

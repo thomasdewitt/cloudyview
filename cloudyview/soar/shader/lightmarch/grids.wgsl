@@ -70,6 +70,9 @@ fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
     var turn = vec2<f32>(0.0);
     var word = 0u;
     var steps = 0u;
+    // A march along the line takes lm.tau_steps at most (lm_tau_to); each level
+    // cuts a step or a hop in two, and a hop is found and then gone over.
+    let most = 2u * (lm.tau_steps + tex.x);
     for (var i = 0u; i < tex.x; i = i + 1u) {
         let k = tex.x - 1u - i;
         let z = lm_tau_height(k, tex.x);
@@ -93,7 +96,7 @@ fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
             s = max(span.x, 0.0);
             end = min(span.y, far);
         }
-        for (; s < end && tau <= LM_TAU_CAP && steps < lm.tau_steps;
+        for (; s < end && tau <= LM_TAU_CAP && steps < most;
              steps = steps + 1u) {
             if (clear > 0.0) {
                 let over = min(clear, end - s);
@@ -121,7 +124,7 @@ fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
             word = 0u;
         }
     }
-    if (steps == lm.tau_steps) {
+    if (steps == most) {
         atomicAdd(&lm_capped[0], 1u);
     }
     atomicAdd(&lm_capped[LM_WRITTEN], (tex.x + 1u) / 2u);
@@ -204,9 +207,10 @@ fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The flux the even term reads, per cell: the bake's, less the part of the
 // thinned beam that has scattered, E (exp(-c tau) - exp(-tau)), averaged
-// over the light_tau texels in the cell. One thread a cell, over (cz, cy)
-// and a slab of the cells along x from lm.row_base: the host sizes the
-// slabs so that no job is long (a driver ends one at 2 s).
+// over the places in the cell where a grid of places has its texels. One
+// thread a cell, over (cz, cy) and a slab of the cells along x from
+// lm.row_base: the host sizes the slabs so that no job is long (a driver
+// ends one at 2 s).
 @compute @workgroup_size(8, 8, 1)
 fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cells = vec3<u32>(gid.z + lm.row_base, gid.y, gid.x);   // (x, y, z)
@@ -226,24 +230,17 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (j.x >= tex.z || j.y >= tex.y || j.z >= tex.x) {
                     continue;
                 }
-                var held = j.xy;
+                var at = u.bmin + (vec3<f32>(j) + 0.5)
+                       / vec3<f32>(tex.zyx) * (u.bmax - u.bmin);
+                at.z = lm_tau_height(u32(j.z), u32(tex.x));
+                var tau = 0.0;
                 if (lm.tau_levels > 0.0) {
-                    // The line nearest the place at its level.
-                    let height = lm_tau_height(u32(j.z), u32(tex.x)) - u.bmin.z;
-                    let line = vec2<f32>(j.xy) + 0.5 + lm.tau_past
-                             - lm.tau_shear * height;
-                    held = vec2<i32>(line - floor(line / lm.tau_ring) * lm.tau_ring);
+                    tau = lm_tau_grid(at);
+                } else {
+                    tau = textureLoad(light_tau, vec3<i32>(j.zyx), 0).r;
                 }
-                let tau = textureLoad(light_tau,
-                                      vec3<i32>(j.z, held.y, held.x), 0).r;
                 var ice = 0.0;
                 if (lm.has_ice != 0u) {
-                    var at = u.bmin + (vec3<f32>(j) + 0.5)
-                           / vec3<f32>(tex.zyx) * (u.bmax - u.bmin);
-                    if (UNEVEN_LEVELS) {
-                        at.z = level_frac_height((f32(j.z) + 0.5)
-                                                 / f32(tex.x));
-                    }
                     ice = clamp(ice_fraction_at(at), 0.0, 1.0);
                 }
                 beam = beam + exp(-lm_thin(ice) * tau) - exp(-tau);

@@ -57,9 +57,9 @@ CLOSE_AT = 3e-3
 AIR_DTAU = 0.05
 AIR_DZ = 500.0
 # The most texels in x or y that a line to the sun may cross between two levels
-# of the grid of the optical depth toward it for that grid to be of such lines
-# (sun_lines).
-LINES_SHEAR = 4.0
+# of the grid of the optical depth toward it: past that the grid takes twice the
+# levels and half the texels one way (sun_lines).
+LINES_SHEAR = 3.0
 # The widest a 3D texture may be in every browser, which such a grid's texels
 # past the sides of an open field must stay within. (Its rows, padded to 256
 # bytes, then stay within Direct3D 12's 2 GiB too, for every field whose grid
@@ -269,7 +269,7 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  sun_irradiance, sun_half_angle_deg: float, sky_on: bool,
                  liquid_coalbedo, liquid_asymmetry, ice_coalbedo,
                  ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
-                 direct_tau: bool, beam_thinned: bool, even_gain: float,
+                 beam_thinned: bool, even_gain: float,
                  first_gain: float, sea: Optional[dict] = None,
                  air: Optional[dict] = None,
                  on_step_voxels: Optional[float] = None,
@@ -333,7 +333,6 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     v["cutoff"] = CUTOFF
     v["even_gain"] = even_gain
     v["first_gain"] = first_gain
-    v["direct_tau"] = 1 if direct_tau else 0
     v["beam_thinned"] = 1 if beam_thinned else 0
     v["peak_share"] = scattering.PEAK_SHARE
     v["tau_per_cell"] = cell_voxels // tau_divisor
@@ -378,25 +377,33 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
 def sun_lines(field, tau_divisor: int, sun_azimuth: float,
               sun_elevation: float) -> Optional[SunLines]:
     """How the grid of the optical depth toward the sun lies where it is of
-    lines to the sun (lm_tau_lines). None where it is to be of places
-    (lm_tau): under a sun so low that a line crosses more than LINES_SHEAR
-    texels between two of the grid's levels, across which the grid is read
-    as if even; or where the texels it needs past an open field's sides
-    would not fit a texture."""
+    lines to the sun (lm_tau_lines). Under a sun so low that a line crosses
+    more than LINES_SHEAR texels between two of the grid's levels, across
+    which the grid is read as if even, it has half the texels along the side
+    of the box the sun is more along and twice the levels, over again until
+    a line does not: lines side by side toward a low sun are close together,
+    and their texels along them far apart. None where the grid is to be of
+    places (lm_tau): where one of lines would not fit a texture."""
     toward = sun_direction(sun_azimuth, sun_elevation)
     if toward[2] <= 0:
         return None
     ext = np.subtract(field.bmax, field.bmin).astype(np.float64)
     texels = [-(-n // tau_divisor) for n in field.shape]
-    shear = tuple(float(toward[k] / toward[2] * texels[k] / ext[k])
-                  for k in range(2))
-    apart = ext[2] / texels[2]
-    if field.uneven:
-        apart = tau_divisor * float(np.max(np.diff(field.z_levels)))
-    crossed = max(abs(s) for s in shear) * apart
-    if crossed > LINES_SHEAR:
-        return None
-    past = 0 if field.periodic else 1 + math.ceil(crossed)
+    # The furthest apart two of the field's levels are.
+    level = (float(np.max(np.diff(field.z_levels))) if field.uneven
+             else ext[2] / field.shape[2])
+    while True:
+        shear = tuple(float(toward[k] / toward[2] * texels[k] / ext[k])
+                      for k in range(2))
+        crossed = [abs(s) * level * field.shape[2] / texels[2] for s in shear]
+        if max(crossed) <= LINES_SHEAR:
+            break
+        along = 0 if crossed[0] >= crossed[1] else 1
+        texels[along] = -(-texels[along] // 2)
+        texels[2] *= 2
+        if texels[2] > TEXTURE_SIDE:
+            return None
+    past = 0 if field.periodic else 1 + math.ceil(max(crossed))
     ring = tuple(n + 2 * past for n in texels[:2])
     if past and max(ring) > TEXTURE_SIDE:
         return None
@@ -447,10 +454,7 @@ class LightMarcher:
             raise ValueError("the field has an ice fraction: give the ice's "
                              "phase function")
         self.liquid, self.ice = liquid, ice
-        self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("lightmarch"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
-            field_bricks=f.store.bricks))
+        self.module = self._module()
         self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
             baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
         vis = wgpu.ShaderStage.COMPUTE
@@ -480,10 +484,8 @@ class LightMarcher:
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
         ]
         self.layout = d.create_bind_group_layout(entries=self.layout_entries)
-        self.pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                f.scene_layout, f.empty_layout, self.layout]),
-            compute={"module": self.module, "entry_point": "lm_pixel"})
+        self.pipeline = self._pixel_pipeline(self.module)
+        self._direct_pipeline = None    # render's, for its first direct_tau
         self.even_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 1, "visibility": vis,
@@ -733,7 +735,7 @@ class LightMarcher:
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
         lines = self.tau_lines
         if lines is not None:
-            cx, cy = lines.ring
+            (cx, cy), cz = lines.ring, lines.levels
         tex = d.create_texture(
             size=(cz, cy, cx), dimension="3d", format="r16float",
             usage=(wgpu.TextureUsage.TEXTURE_BINDING
@@ -862,13 +864,29 @@ class LightMarcher:
         return self.field.read_texture(self.tau_tex, np.float16, 1)[
             ..., 0].astype(np.float32)
 
+    def _module(self, direct_tau: bool = False):
+        """The march's shader for this field; with `direct_tau`, one that
+        marches to the sun from every point (DIRECT_TAU)."""
+        f = self.field
+        return self.device.create_shader_module(code=shader.specialize(
+            shader.assemble_program("lightmarch"),
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
+            field_bricks=f.store.bricks, direct_tau=direct_tau))
+
+    def _pixel_pipeline(self, module):
+        f, d = self.field, self.device
+        return d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, self.layout]),
+            compute={"module": module, "entry_point": "lm_pixel"})
+
     def read_hops(self) -> np.ndarray:
         """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
         codes of bricks.wgsl's head."""
         return self.field.read_texture(self.hops_tex, np.uint32, 1)[..., 0]
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
-                sun_disc=True, direct_tau=False, even_gain=1.0,
+                sun_disc=True, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
@@ -903,7 +921,7 @@ class LightMarcher:
             ice_coalbedo=ice.coalbedo if ice is not None else None,
             ice_asymmetry=ice.asymmetry if ice is not None else None,
             has_ice=f.ice_tex is not None, through=through,
-            sun_disc=sun_disc, direct_tau=direct_tau,
+            sun_disc=sun_disc,
             beam_thinned=beam_thinned, even_gain=even_gain,
             first_gain=first_gain,
             sea=(None if wind_speed is None
@@ -974,7 +992,8 @@ class LightMarcher:
         choice costs: `through` is what the first scattering is seen
         through ("thinned", "scaled" or "exact"); `beam_thinned` False
         scatters the exact beam and reads the flux as baked; `direct_tau`
-        marches toward the sun from each point all the way, and
+        marches toward the sun from each point all the way (a program of
+        its own, compiled for the first such picture), and
         `near_voxels` is how far it marches before reading the grid
         otherwise (0: the grid alone); either raises past
         SUN_MARCH_MAX_VOXELS (sun_path_voxels);
@@ -1041,13 +1060,19 @@ class LightMarcher:
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
-            direct_tau=direct_tau, even_gain=even_gain,
+            even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
             on_step_voxels=on_step_voxels, lod_degrees=lod_degrees,
             close_at=close_at, sea_sky=table)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
+        pipeline = self.pipeline
+        if direct_tau:
+            if self._direct_pipeline is None:
+                self._direct_pipeline = self._pixel_pipeline(
+                    self._module(direct_tau=True))
+            pipeline = self._direct_pipeline
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
         # SUBMIT_BUDGET_S: whole rows while 8 of them fit it, else columns
@@ -1065,7 +1090,7 @@ class LightMarcher:
                 t1 = time.perf_counter()
                 enc = d.create_command_encoder()
                 cp = enc.begin_compute_pass()
-                cp.set_pipeline(self.pipeline)
+                cp.set_pipeline(pipeline)
                 cp.set_bind_group(0, scene)
                 cp.set_bind_group(1, f.empty_group)
                 cp.set_bind_group(2, group)

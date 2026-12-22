@@ -32,8 +32,12 @@
 //                                   atlas and binding 11 says where each is
 //                                   (fieldbricks.wgsl). Without it binding 1
 //                                   holds every voxel
+//     const DIRECT_TAU: bool        witness's march marches to the sun from
+//                                   every point, for a picture to hold the
+//                                   grid of that depth to
+//                                   (lightmarch/sun.wgsl lm_tau_sun)
 //
-// A tenth switch, CITY (the surface under the clouds is the night city, not
+// An eleventh switch, CITY (the surface under the clouds is the night city, not
 // the sea), comes with the surface: city/layout.wgsl declares it true and
 // the stand-in city/absent.wgsl declares it false.
 //

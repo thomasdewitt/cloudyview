@@ -67,6 +67,10 @@ def cases():
                # from its table (lm_up_fill).
                dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
                     size=(48, 32), march=dict(seed=2, up=False)),
+               # And with the march to the sun from every point, a program of
+               # its own (DIRECT_TAU).
+               dict(camera=([1600.0, -2500.0, 300.0], 5.0, 10.0, 70.0),
+                    size=(48, 32), march=dict(seed=2, direct_tau=True)),
                dict(camera=([1600.0, 1200.0, 3500.0], 180.0, -60.0, 60.0),
                     size=(32, 32), march=dict(sub=1, near_voxels=0.0))]))
     # The same field lit over the sea, whose light reaches the cloud and the
@@ -150,7 +154,8 @@ def browser_case(c, light_file=None) -> dict:
 
 CAMEL = {"near_voxels": "nearVoxels", "step_voxels": "stepVoxels",
          "wind_speed": "windSpeed", "on_step_voxels": "onStepVoxels",
-         "lod_degrees": "lodDegrees", "close_at": "closeAt"}
+         "lod_degrees": "lodDegrees", "close_at": "closeAt",
+         "direct_tau": "directTau"}
 
 
 def view_of(c, v) -> ViewState:
@@ -299,10 +304,12 @@ def test_the_hosts_hand_the_march_the_same(both, label):
         table = march.sea_sky
         assert (table is not None) == ("wind_speed" in v["march"]
                                        and light.air is not None)
+        # direct_tau says which program marches, and is in no parameter.
+        said = {k: x for k, x in v["march"].items() if k != "direct_tau"}
         ours = march._params(view.output_size, fov=view.fov,
                              sea_sky=table and table.params("guided"),
                              **{"sub": lm.SUB, "step_voxels": lm.STEP_VOXELS,
-                                "seed": 0, **v["march"]})
+                                "seed": 0, **said})
         np.testing.assert_array_equal(words(theirs["params"]),
                                       ours.view(np.uint32))
 
@@ -349,10 +356,12 @@ def test_the_bands_of_a_picture_are_the_picture(both, label):
     the motion guide), in bands of 1, 3 and 5 pairs of rows spread over the
     picture, each band a submit of its own (web/soar/bands.js): the sample
     and the guide are the ones drawn in one pass, to the byte. A pixel's ray
-    does not depend on the scissor it is drawn under."""
+    does not depend on the scissor it is drawn under. The screen has no
+    march to the sun from every point (direct_tau)."""
     c, _, b = both[label]
-    assert len(b["bands"]) == len(c["views"])
-    for v, r in zip(c["views"], b["bands"]):
+    flown = [v for v in c["views"] if not v["march"].get("direct_tau")]
+    assert len(b["bands"]) == len(flown)
+    for v, r in zip(flown, b["bands"]):
         assert tuple(r["size"]) == tuple(v["size"])
         # The comparison says something: a picture of many values, and the
         # same when drawn whole a second time.
