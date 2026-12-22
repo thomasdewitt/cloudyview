@@ -377,11 +377,7 @@ export function watchDevice(device, { onLost, onError } = {}) {
   device.lost.then((info) => {
     // "destroyed" is our own teardown — not a failure.
     if (info.reason === "destroyed") return;
-    onLost?.(
-      info.message ||
-        "The GPU device was lost. This usually means a driver reset or an " +
-        "out-of-memory kill.",
-      info.reason);
+    onLost?.(info.message || "", info.reason);
   });
   device.addEventListener("uncapturederror", (event) => {
     console.error("WebGPU:", event.error);
@@ -389,4 +385,45 @@ export function watchDevice(device, { onLost, onError } = {}) {
               globalThis.GPUOutOfMemoryError !== undefined &&
                 event.error instanceof GPUOutOfMemoryError);
   });
+}
+
+/** How long (s) a card may leave its work unanswered before it is said to be
+ *  silent. The app's jobs are of a fraction of a second. */
+const SILENT_AFTER_S = 10;
+
+/**
+ * Watch that the card goes on answering. One that hangs draws nothing more,
+ * and the browser tells of it late (device.lost, once the driver gives it up)
+ * or not at all. onSilent(seconds) once nothing it was given has been finished
+ * for SILENT_AFTER_S, onAnswer() when something is after that.
+ *
+ * Counted in ticks of a second, not by the clock, which goes on while the
+ * computer sleeps, and none while the tab is hidden or `excused()`. The watch
+ * ends once `over()`, or when the device is lost.
+ */
+export function watchAnswers(device, { onSilent, onAnswer, excused, over }) {
+  let asked = false;
+  let unanswered = 0;
+  const timer = setInterval(() => {
+    if (over()) {
+      clearInterval(timer);
+      return;
+    }
+    if (document.hidden || excused()) {
+      unanswered = 0;
+      return;
+    }
+    if (asked) {
+      unanswered += 1;
+      if (unanswered === SILENT_AFTER_S) onSilent(SILENT_AFTER_S);
+      return;
+    }
+    asked = true;
+    unanswered = 0;
+    device.queue.onSubmittedWorkDone().then(() => {
+      const silent = unanswered >= SILENT_AFTER_S;
+      asked = false;
+      if (silent && !over()) onAnswer();
+    }, () => clearInterval(timer));
+  }, 1000);
 }

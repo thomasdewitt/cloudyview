@@ -17,6 +17,9 @@ installed Firefox 162 with `dom.webgpu.enabled` on (it is off by default there; 
 - **Haze** (item 2, the interface's half): one slider in kilometres, the distance at the ground over which light falls
   to 1/e, in the quality panel, on Witness's screen and for Behold. Witness's screen opens at the haze Glimpse flies.
   Behold starts at the view's haze and has no humidity slider: one humidity for all the air only scales the haze.
+  With Glimpse by day drawn by Witness's march: one default for every tier and both renderers (9.4 km), the slider's clear
+  end at the molecules' own 86 km, and no height switch or level of detail where that march draws. Under Witness the
+  quality panel states the lighting's haze; the slider it had there moved nothing.
 
 ## Found and fixed
 
@@ -51,13 +54,24 @@ Said wrongly or not at all:
 
 - A just-started Chrome answers the first request for an adapter with nothing, and the page said there was no GPU.
   It asks up to four times.
-- When the graphics card was lost, a raw error replaced the panel that says so and what to do.
+- When the graphics card was lost, a raw error replaced the panel that says so and what to do. That panel is in plain
+  words now, with "Reload the page" on it and the browser's own words in small print.
+- A card that hangs stops the picture, and the browser says so late or never. The page asks the card once a second in
+  flight; ten seconds without an answer put up a message with the way to reload, which goes if the card answers. "Back
+  to the start page" waited for the card without end; it waits three seconds.
 - A file that is not NetCDF gave "error - name not defined!".
 - "Fields up to 16384 × 16384 × 16384 cells (4398.0 billion voxels)" on Firefox. It states the longest axis.
 - "Recording…" stayed up after the recording had stopped, and "Zen mode. Z or Esc to leave." after zen. The video button never showed its note.
 - Behold could be picked in cyberpunk, to say that it cannot and to point at a switch there is none of. It is greyed.
 - A phone or tablet was not told that flying needs a keyboard and a mouse.
 
+- On an integrated card the automatic quality was a matter of luck. The probe tries its clock by waiting for an empty
+  queue; with Glimpse's light still being made behind the first frames, and then the sea's table, the queue is not empty
+  (5 to 12 ms where 2 are allowed), and it went by the page's beat instead, which in headless Chrome holds at any load.
+  Radeon 610M, 1440 x 820, one run each: Utah coarse got High, its queue up to 2 s behind, once with no answer in 4 s.
+  The clock is tried once neither is being made: the queue, 5.7 ms at Minimal, and it stays there.
+- The loading screen said "Ready." before Glimpse's light was made. A grid that could not be filled under Glimpse was
+  told as Witness's.
 - The city's first load sat on "Compiling the shader…" with the bar full. The loading screen counts: "(12 of 29)".
 
 Input and layout:
@@ -109,13 +123,40 @@ On a 50 Mbit/s line the 585 MB alone are a minute and a half.
 - An own file (`TWPICE_subvolume_256x256_5km.nc`) dropped on the start page flies in both browsers, after the question
   which variable is ice; a light of 1 million photons took 8 to 11 s; a still was saved. A text file is refused by name.
 
+## Walked again with Glimpse's new light, 22 December, 01:15 to 01:50
+
+197c9c2 with this branch's changes, Chrome 149, 1440 x 820, one run each; the card was shared at times. Cold is a new
+browser with an empty driver cache; "again" the same page after going back to the start page; "returning" a new browser
+with the driver's cache kept.
+
+| RTX 5080, first picture after the click | cold | again | returning | a new sun, until its light is whole |
+|---|---|---|---|---|
+| Utah coarse | 1.4 s | 1.0 s | 1.1 s | 0.7 s |
+| Marine congestus coarse | 1.8 s | 1.4 s | 1.5 s | 2.2 s |
+| RCE (CM1), RCE (DALES) | 1.6, 1.6 s | 1.1, 1.0 s | 1.2, 1.1 s | 2.2, 1.9 s |
+| RCE (SAM) | 6.6 s | 1.0 s | 1.3 s | 14.9 s |
+| DYCOMS | 1.8 s | 1.4 s | 1.4 s | 1.0 s |
+| Stratified | 2.2 s | 2.3 s | 1.7 s | 11.3 s |
+
+The three long ones have not been repeated on a quiet card. To Witness and back took 0.2 to 1.5 s, and the two pictures'
+means are within 4 of 255 (Utah's was not measured). No page threw and the card was not lost.
+
+Radeon 610M: Utah coarse 2.9 s and DYCOMS 3.2 s to the first picture, a new sun 17.1 and 9.0 s, Witness 7.5 and 2.3 s,
+back 5.0 and 2.8 s. A file with a nest (made from the TWP-ICE test field): both questions, the flight on Glimpse's old
+march, Witness greyed with the reason, another sun, ice detection and a still.
+
+Not walked yet, the 5080 being needed for the hang: TWP-ICE, congestus and Utah large, an own file tiled and not, stills and
+videos by each renderer, the city and back, Basic; and Firefox.
+
 ## Left
 
+- **The graphics card was lost once with Glimpse by day drawn by Witness's march**: `test_every_demo` on the large Utah
+  field, research mode, RTX 5080, 22:57, right after the page chose Medium (kernel: Xid 109, context switch timeout, from
+  Chrome). The cause is not known, and other work may have been on the card. The run was stopped there: of that test's 20
+  cases 5 ran, 3 passed, this one failed, and the next failed for want of a device. All 20 passed before that march.
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
   for a visitor's own nested file, which Glimpse's old march draws.
-- **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
-  for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.
