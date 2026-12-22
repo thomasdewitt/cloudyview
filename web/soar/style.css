@@ -865,7 +865,7 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
   color: var(--dim);
 }
 #loading .failure .advice { color: var(--ink); }
-#loading .failure button {
+#loading button {
   font-family: var(--mono);
   font-size: 0.8125rem;
   letter-spacing: 0.02em;
@@ -877,4 +877,5 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
   cursor: var(--cursor-dart-click);
   transition: border-color var(--transition-fast);
 }
-#loading .failure button:hover { border-color: var(--amber); }
+#loading button:hover { border-color: var(--amber); }
+#loading.failed #loading-cancel { display: none; }

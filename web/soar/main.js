@@ -32,6 +32,7 @@ const dom = {
   loading: el("loading"),
   stage: el("loading-stage"),
   bar: el("loading-bar"),
+  loadingCancel: el("loading-cancel"),
   failure: el("loading-failure"),
   failureTitle: el("failure-title"),
   failureBody: el("failure-body"),
@@ -87,6 +88,21 @@ dom.failureBack.addEventListener("click", async () => {
   dom.header.style.display = "";
   await endSession();
 });
+
+// Out of a load, which can be hundreds of megabytes on a slow line. The start
+// page again from nothing: a page that goes takes with it the downloads, the
+// workers and the textures half filled, which nothing else stops at once.
+// Without its query, or ?demo would begin the same load again.
+dom.loadingCancel.addEventListener("click", () => {
+  location.replace(location.pathname);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || dom.loading.hidden) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();       // the flight behind it is not asked
+  (dom.loading.classList.contains("failed") ? dom.failureBack
+                                            : dom.loadingCancel).click();
+}, { capture: true });
 
 // --- capability check -----------------------------------------------------
 
@@ -239,6 +255,12 @@ async function enterViewerOnce(source) {
   dom.header.style.display = "none";
   showLoading("Starting WebGPU…");
   let device = null;
+  // `session` rather than the module-level `viewer`: what watches a device
+  // must act on the viewer that owns THAT device, whatever has happened
+  // since. An old device dying is not a reason to stop a new session.
+  // `gone` once its device is: what fails after that fails because of it,
+  // and the panel goes on saying so.
+  const session = { viewer: null, gone: false };
   try {
     await (gpuProbe ??= probeGPU());   // the capability gate, run once
     // A FRESH adapter for every session: WebGPU adapters are single-use —
@@ -247,17 +269,15 @@ async function enterViewerOnce(source) {
     // second session after a Back — e.g. retrying a smaller demo after a
     // failed load — could never start until a reload.
     device = await acquireDevice(await acquireAdapter());
-    // `session` rather than the module-level `viewer`: this closure must act
-    // on the viewer that owns THIS device, whatever has happened since. An
-    // old device dying is not a reason to stop a new session.
-    const session = { viewer: null };
     watchDevice(device, {
       onLost: (message) => {
         // Stop FIRST. Every frame after this would call into a queue whose
         // device no longer exists, and Firefox does not treat that as an
         // error — it crashes the process ("Queue[Id] does not exist").
         if (session.viewer) session.viewer.stop = true;
-        if (session.viewer !== viewer) return;   // a session already replaced
+        // A session already replaced, or one whose panel is up already.
+        if (session.viewer !== viewer || session.gone) return;
+        session.gone = true;
         showFailure(
           "The GPU device was lost.", message,
           "Reload the page to start over. If it keeps happening on the same " +
@@ -275,7 +295,8 @@ async function enterViewerOnce(source) {
       onError: (message, outOfMemory) => {
         console.error("uncaptured:", message);
         if (session.viewer) session.viewer.stop = true;
-        if (session.viewer !== viewer) return;
+        if (session.viewer !== viewer || session.gone) return;
+        session.gone = true;
         if (outOfMemory) {
           showFailure(
             "The graphics card ran out of memory.", message,
@@ -294,7 +315,8 @@ async function enterViewerOnce(source) {
     const { boot } = await import("./viewer.js");
     viewer = await boot({
       device, source, progress,
-      onReady: hideLoading, onFailure: showFailure,
+      onReady: hideLoading,
+      onFailure: (...said) => { if (!session.gone) showFailure(...said); },
       // The loader asks questions (which group, what units) and those are
       // menu panels, which live under this overlay.
       setLoadingVisible: (visible) => { dom.loading.hidden = !visible; },
@@ -309,6 +331,7 @@ async function enterViewerOnce(source) {
     // with it; a failure before boot leaves the device here to release.
     if (viewer) await endSession();
     else device?.destroy();
+    if (session.gone) return;
     if (err?.cancelled) {
       // Back on the group/units question during the very first load. There
       // is no viewer to return to, so this is a quiet walk back to the start

@@ -60,6 +60,38 @@ def test_a_file_that_is_not_netcdf(tab, tmp_path):
     back(tab)
 
 
+@pytest.mark.parametrize("way", ["button", "Escape"])
+def test_a_load_can_be_cancelled(tab, demos, way):
+    """Hundreds of megabytes, on a slow line: back at the start page, and the
+    next one loads."""
+    name = demos.field_file(demos.small)
+    tab.page.route(f"**/{demos.small}/{name}*", lambda route: None)   # never comes
+    tab.visit("research", f"?demo={demos.small}")
+    cancel = tab.page.locator("#loading-cancel")
+    cancel.wait_for()
+    cancel.click() if way == "button" else tab.page.keyboard.press("Escape")
+    tab.page.wait_for_url("**/soar/")            # without the ?demo
+    tab.page.wait_for_selector("#rail button")
+    assert tab.page.locator("#landing").is_visible()
+    tab.page.unroute_all()
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
+
+
+def test_the_graphics_card_lost_in_flight(new_tab, own_chrome, demos):
+    """A driver reset, or the card taken away: the page says that, not what
+    failed because of it, and the next flight starts."""
+    tab = new_tab(browser=own_chrome).fly(demos.small)
+    own_chrome.new_browser_cdp_session().send("Browser.crashGpuProcess")
+    failure(tab)
+    time.sleep(1)                                # for whatever fails after it
+    words = tab.page.locator("#loading-failure").inner_text()
+    assert "The GPU device was lost." in words and "Reload the page" in words
+    back(tab)
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
+
+
 def test_a_demo_whose_file_is_gone_then_one_that_is_there(tab, demos):
     """After a failed load the next one starts from nothing."""
     name = demos.field_file(demos.small)
