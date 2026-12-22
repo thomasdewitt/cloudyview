@@ -24,8 +24,8 @@
 // fog, clouds and the tone map downstream treat it like any other.
 //
 // Linear consumers get the plain area mean, which is what they average:
-// TONE_MAP false (witness's linear return, the auto-exposure meter, any
-// HDR output), where it does not depend on the exposure, so the meter
+// u.tone_mapped 0 (the auto-exposure meter, any HDR output), where it does
+// not depend on the exposure, so the meter
 // never chases its own setting through the far city; and a facade seen in
 // a reflection, whose radiance is weighted into the ground's before
 // anything is shown.
@@ -46,6 +46,13 @@ const CITY_WIN_ROWS_BLEND: f32 = 4.0;
 const CITY_OPENING_AO: f32 = 0.6;
 // The per-bay covers' fade (m of foreshortened footprint).
 const CITY_COVER_LOD: vec2<f32> = vec2<f32>(1.6, 6.5);
+
+// Whether the picture is shown, or averaged as light by whoever asked for it.
+// From the block and not from TONE_MAP: the surface passes are the city's
+// longest compile, and one set of them serves the frame and the meter.
+fn city_picture_shown() -> bool {
+    return u.tone_mapped > 0.5;
+}
 
 // The display curve on exposed radiance: tone_map without its contrast
 // pivot (an affine map, which commutes with an average), its highlight
@@ -721,7 +728,7 @@ fn city_windows_seen(cc: CityCell, f: CityFace, st: CityShellStyle,
                      fp_filter: f32, l_wall: vec3<f32>, l_plant: vec3<f32>,
                      refl: vec3<f32>, through: f32, cover: f32,
                      fog: vec4<f32>, direct: bool) -> vec3<f32> {
-    let shown = direct && TONE_MAP;
+    let shown = direct && city_picture_shown();
     // The glass is recessed behind its opening, as the shell builds it: the
     // ray that crosses the opening at a wall point meets the glass `off`
     // further along, and sees it only if that point is still inside the

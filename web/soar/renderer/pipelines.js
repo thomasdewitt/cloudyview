@@ -81,20 +81,22 @@ export const pipelines = {
    * The traced surface's pipelines, in the order its passes draw them
    * (PassGraph.draws), each the pipeline itself or a promise of it while it
    * compiles; none over the sea. Every caller, the frame and the meter, goes
-   * through here. No lighting method reaches these passes, so one
-   * specialization serves every tier: switching tiers compiles none of them.
+   * through here. No lighting method reaches these passes, and whether the
+   * picture is tone mapped they read from the block (u.tone_mapped), so one
+   * set serves every tier and the meter. They are the city's longest compile,
+   * and Firefox draws nothing while it makes them.
    */
-  _surfacePipelines({ toneMap = true } = {}) {
+  _surfacePipelines() {
     if (!this.surfaceGraph) return [];
-    const spec = this._surfaceSpec(toneMap);
+    const spec = this._surfaceSpec();
     return this.surfaceGraph.draws.map(
       ({ entry, formats, layout, depthStencil }) =>
         this._pipeline(entry, formats, spec, { layout, depthStencil }));
   },
 
-  _surfaceSpec(toneMap = true) {
+  _surfaceSpec() {
     return this._shaderSpec({
-      toneMap, motionGuide: false,
+      motionGuide: false,
       lighting: { lightCache: false, aheadMarch: true, fineGradient: true } });
   },
 

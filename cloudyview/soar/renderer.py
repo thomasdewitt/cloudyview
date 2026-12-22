@@ -1008,8 +1008,8 @@ class SoarRenderer:
                                      "frame_index": view.frame_index + i,
                                      "subpixel": i >= 1,
                                      "jitter_scale": 1.0})
-            u = pack_uniforms(state, pass_view,
-                          field=self._store.shape)
+            u = pack_uniforms(state, pass_view, field=self._store.shape,
+                              tone_mapped=self.tone_map)
             queue.write_buffer(self._uniform_buf, 0, u.tobytes())
             prev_w = 0.0 if i == 0 else i / (i + 1.0)
             samp_w = 1.0 if i == 0 else 1.0 / (i + 1.0)

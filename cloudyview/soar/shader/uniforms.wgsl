@@ -207,6 +207,11 @@ struct Uniforms {
     // march draws the picture itself.
     field_dims: vec3<f32>,
     cloud_stride: f32,
+    // Row 22. 1.0 when the picture this draw goes into is tone mapped, 0.0
+    // when it is linear radiance: the host's copy of the TONE_MAP switch, for
+    // the passes compiled once for both (the city's surfaces;
+    // city_picture_shown). Three slots are left over.
+    tone_mapped: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;

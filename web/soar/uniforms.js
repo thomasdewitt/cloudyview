@@ -129,6 +129,10 @@ export function packUniforms(state, view) {
     haze = K.DEFAULT_HAZE,
     toneMapWhitePoint = K.DEFAULT_TONE_MAP_WHITE_POINT,
     contrast = K.DEFAULT_CONTRAST,
+    // Whether the picture is tone mapped or linear radiance (the exposure
+    // meter's): what the drawing module's TONE_MAP is compiled as. Mirrors
+    // pack_uniforms' `tone_mapped`.
+    toneMapped = true,
     hazeHeightDependent = K.DEFAULT_HAZE_HEIGHT_DEPENDENT,
     // The app's angles at DEFAULT_LOD_STRENGTH, matching the Python host's
     // ViewState.
@@ -342,6 +346,7 @@ export function packUniforms(state, view) {
   }
   row(20, periodic ? 1.0 : 0.0, lightCache ? 1.0 : 0.0, filterFootprint, 0.0);
   row(21, fieldShape[0], fieldShape[1], fieldShape[2], cloudStride);
+  row(22, toneMapped ? 1.0 : 0.0, 0.0, 0.0, 0.0);
   return u;
 }
 

@@ -76,8 +76,14 @@ speedups of the same night:
 | Radeon, DYCOMS, Minimal | 5.8 / 19.2 / 9.8 | 6.4 / 21.2 / 14.4 | 3.2 / 20.8 / 11.5 |
 | Radeon, DYCOMS, Low | 39 / 138 / 77 | 42 / 167 / 92 | 22 / 197 / 98 |
 
-So a guided ray is dearer than a plain one in flight, and the table is up to ten
-times cheaper than either (`WITNESS_SEA_SAVES`).
+So a guided ray is dearer than a plain one in flight, and the table was up to ten
+times cheaper than either. With the march as it is at the end of the night the
+table is 1.0 to 5.0 times cheaper than guided on the 5080 at High and 1.3 to 5.5
+on the Radeon (`WITNESS_SEA_SAVES`).
+
+The table itself takes .05 to .14 s on the 5080 and 4.2 to 4.5 s on the Radeon,
+behind the first frames; the small one a page starts with takes .02 to .04 s and
+.17 to .43 s.
 
 Tried and left:
 
@@ -131,3 +137,153 @@ looked into.
 **The renderer in files.** `renderer.js` is now a class over `renderer/*.js` by
 concern, with no line of a method changed; pinned stills hash the same before
 and after.
+
+## The tiers
+
+What a tier may differ in, scored in flight (`flight.mjs`, `flight.py`): four
+flights at 30 frames a second, each frame against the view held to convergence
+at the same camera, RMS in levels. "Ahead" is over congestus, "level" over DYCOMS
+at 200 m/s, "turning" over DYCOMS at 1500 m/s and 20 degrees a second, "low sun"
+over stratified.
+
+| | scale | step no shorter than | grid | ahead | level | turning | low sun |
+|---|---|---|---|---|---|---|---|
+| High | 1 | 0.15° | full | .71 | 1.88 | 2.15 | 3.99 |
+| | 1 | 0.3° | full | .74 | 1.88 | 2.15 | 4.03 |
+| Medium | .5 | 0.3° | full | 1.18 | 2.28 | 2.46 | 4.19 |
+| | .5 | 0.3° | half | 1.18 | 2.29 | 2.46 | 4.22 |
+| | .5 | 0.6° | half | 1.20 | 2.29 | 2.47 | 4.22 |
+| Low, before | .35 | 1.2° | half | 1.74 | 2.46 | 2.66 | 4.43 |
+| | .3 | 0.6° | half | 1.83 | 2.60 | 2.80 | 4.51 |
+| | .25 | 0.6° | half | 2.13 | 2.77 | 2.95 | 4.57 |
+| Minimal, before | .125 | 1.8° | small | 3.95 | 3.33 | 3.58 | 5.12 |
+| | .125 | 1.2° | small | 3.81 | 3.34 | 3.60 | 5.09 |
+| | .125 | 1.2°, step 1 | small | 3.84 | 3.34 | 3.60 | 5.09 |
+
+(Congestus's grid is at half whatever is asked: the full one is over the budget.)
+
+So the render scale is the one thing that shows. The angle, the grid and the
+step do not, at any scale, and the history hides most of the scale: from High
+to Medium a quarter of the rays is .1 to .5 of a level. Held, Medium on the half
+grid is .2 levels from the full one.
+
+What they save is not even over the cards and fields. On the Radeon over DYCOMS,
+opening view, whole frame: High 2891 ms with no angle, 1420 at 0.15, 870 at 0.3;
+Medium 310 on the full grid and 199 on the half. On congestus there the same
+three Highs are 771, 941 and 796, and the two Mediums 232 and 239: nothing. On
+the 5080 over DYCOMS High is 28, 19 and 12.6 ms. Longer cells of the air at
+Medium (0.05 to 0.2 in optical depth) and Minimal's step of 1.5 voxels save
+nothing any more: the march's own speedups of this night took that time already.
+
+The table, then: each tier at half the scale of the one above it, the angle and
+the grid where they save and do not show, one step length for all, and every
+held view ending on High's march with no angle and real facets.
+
+| | scale | step no shorter than | air's cells | grid |
+|---|---|---|---|---|
+| High | 1 | 0.3° | 0.05 | full where it fits |
+| Medium | 0.5 | 0.3° | 0.1 | half |
+| Low | 0.25 | 0.6° | 0.2 | half |
+| Minimal | 0.125 | 1.2° | 0.2 | half, or a quarter |
+
+Whole frame in flight, ms, as they ship (`cost.mjs`, 1920 x 1080), and each tier
+over the one below it. The least of each over one to four sittings: the box was
+shared through the night, and other work on it only ever lengthens a frame. The
+rows are in `tier_times.jsonl`. The march is the one of that evening; a faster one
+moves the times, and where it moves the steps between them the ratios below want
+timing again:
+
+    node benchmarking/2026-12-21-overnight/cost.mjs --cdp PORT --demo dycoms \
+        --views opening,under,down30 --rounds 3 --out FILE.jsonl --look "minimal|minimal|" \
+        --look "low|low|" --look "medium|medium|" --look "high|high|"
+
+| | Minimal | Low | Medium | High | times |
+|---|---|---|---|---|---|
+| 5080, DYCOMS, opening | 0.22 | 0.57 | 1.93 | 7.13 | 2.6, 3.4, 3.7 |
+| 5080, DYCOMS, under cloud | 0.23 | 0.65 | 2.19 | 7.32 | 2.8, 3.4, 3.3 |
+| 5080, DYCOMS, 30 degrees down | 0.18 | 0.34 | 1.06 | 3.20 | 1.9, 3.1, 3.0 |
+| 5080, stratified, opening | 0.33 | 1.13 | 3.53 | 12 | 3.5, 3.1, 3.3 |
+| 5080, stratified, under cloud | 0.45 | 1.13 | 3.56 | 11 | 2.5, 3.2, 3.2 |
+| 5080, stratified, 30 degrees down | 0.27 | 0.46 | 1.01 | 3.05 | 1.7, 2.2, 3.0 |
+| 5080, congestus, opening | 0.45 | 0.98 | 2.61 | 7.70 | 2.2, 2.6, 3.0 |
+| 5080, congestus, under cloud | 0.59 | 1.19 | 3.31 | 9.70 | 2.0, 2.8, 2.9 |
+| 5080, congestus, 30 degrees down | 0.57 | 0.88 | 2.14 | 6.00 | 1.6, 2.4, 2.8 |
+| 5080, TWP-ICE, opening | 0.53 | 1.43 | 3.62 | 12 | 2.7, 2.5, 3.3 |
+| 5080, TWP-ICE, under cloud | 0.57 | 1.41 | 3.68 | 12 | 2.5, 2.6, 3.1 |
+| 5080, TWP-ICE, 30 degrees down | 0.51 | 0.88 | 2.29 | 8.30 | 1.7, 2.6, 3.6 |
+| Radeon, DYCOMS, opening | 12 | 40 | 178 | 746 | 3.2, 4.5, 4.2 |
+| Radeon, DYCOMS, under cloud | 9.38 | 44 | 161 | 901 | 4.7, 3.6, 5.6 |
+| Radeon, DYCOMS, 30 degrees down | 6.66 | 22 | 88 | 357 | 3.4, 4.0, 4.0 |
+| Radeon, stratified, opening | 16 | 71 | 301 | 1136 | 4.5, 4.2, 3.8 |
+| Radeon, stratified, under cloud | 13 | 64 | 295 | 1069 | 4.9, 4.6, 3.6 |
+| Radeon, stratified, 30 degrees down | 5.00 | 14 | 62 | 219 | 2.8, 4.4, 3.5 |
+| Radeon, congestus, opening | 18 | 45 | 202 | 623 | 2.6, 4.5, 3.1 |
+| Radeon, congestus, under cloud | 11 | 42 | 228 | 733 | 3.6, 5.5, 3.2 |
+| Radeon, congestus, 30 degrees down | 9.54 | 23 | 103 | 332 | 2.4, 4.5, 3.2 |
+| Radeon, TWP-ICE, opening | 22 | 73 | 211 | 995 | 3.3, 2.9, 4.7 |
+| Radeon, TWP-ICE, under cloud | 23 | 76 | 229 | 927 | 3.3, 3.0, 4.0 |
+
+Before tonight the Radeon over DYCOMS's opening read 10.8, 58, 336 and 2891 ms:
+5.4, 5.8 and 8.6 times.
+
+**What the app picks.** The ratio a climb is priced by
+(`WITNESS_COST_RATIO_TO_NEXT`) was 7.0, 4.2 and 6.9 and is 4.9, 4.6 and 3.7. In
+flight a climb is now tried only where the card's own time for a frame and that
+ratio put the next tier inside the rate; before, holding
+the rate was enough, which says nothing of by how much, and a card found out by
+seconds of slow flight, and again after each wait. `settle.mjs` runs the app's own probe and governor over the
+times above, 40 s a view and back to the first:
+
+- 5080: High at 1920 x 1080 and at 2560 x 1440 on every field, without a move
+  after the first seconds. At 3840 x 2160 High on DYCOMS, Medium on the others
+  with High where the view is cheap.
+- Radeon: Minimal at 1920 x 1080, with Low looking down over DYCOMS and
+  stratified. At 3840 x 2160 witness is given up after 6 s for glimpse, as it is
+  meant to be where Minimal misses the rate.
+- Where the browser lets the queue be no clock (Firefox), there is only the beat
+  to go by, so a dearer tier is still tried and left within 1 to 3 s, once a view.
+
+Live in Chrome on the 5080 (`settle_live.mjs`, W held for 12 to 25 s): DYCOMS and
+stratified go from Minimal to High in 6 to 7.5 s and stay, DYCOMS at 3840 x 2160
+too. Congestus at
+2560 x 1440 stayed at Medium by the old ratios (6 to 9 ms a frame); by the new ones
+it starts at High and stays (15 ms). There the page had chosen the beat for its
+clock, on the others the queue.
+
+**What a held view may try.** It takes its next rung only where the most that can
+cost stays under 400 ms, and those mosts were an older march's. Timed again on the
+Radeon, a distance step saves 3.9 times at most at 0.3 degrees, 4.3 at 0.6 and 6.0
+at 1.2 (`WITNESS_LOD_SAVES` had 3.9, 6.5 and 11.1), and the sea's table 5.5 (10).
+So on that card a held view now goes further before it stops. By the old numbers
+High on the 5080 at 3840 x 2160 would have stopped short of real facets, some
+700 ms at the most they allowed for a frame that is about 120; now it is on them
+2.5 s after letting go (DYCOMS, live).
+
+**Held.** Every tier climbs to the hold scale by its own march, then drops the
+distance step, then takes real facets, one change at a time and each from the
+history. On the 5080 at 1280 x 720 that is done at the ninth held frame from High
+and the fourteenth from Medium. Grain over congestus at High is 1.21 levels in the
+last moving frame, .52 in the first held one, .30 at the eighth and .21 at the
+32nd; from Medium 1.17, .78, .41 and .22. No held frame is noisier than the one
+before it by more than .004, no speck comes in (0 to .3 in 10,000 pixels from the
+first held frame on), and where a rung changes the picture moves by .23 to .25 of
+a level, once .49 where Medium goes to full scale. DYCOMS at High: 2.96, 2.11,
+.92, .61, rising by .05 at most from one frame to the next, and moving by .8 and
+.7 at its rungs.
+In the live page the flights at 1920 x 1080 and 2560 x 1440 were on real facets
+within half a second of letting go.
+
+**Max.** It flew at more than one sample a frame, with settings of its own for
+the light, and nobody could fly it. Gone from the browser: the tier, the columns
+of the table only it used, and the loop over samples in the renderer. What a
+still used of it is `WITNESS_STILL`: a held view at half the step. Python's
+`glimpse --quality max` stays, as a still's recipe and for old tracks.
+
+Tried and left:
+
+- High at 0.15 degrees: 1.4 to 1.6 times the time of 0.3 over DYCOMS on the
+  Radeon, for a picture .04 levels closer at most.
+- Low at .3 of the scale: closer by .06 to .3 levels, and 59 ms on the Radeon over
+  DYCOMS's opening, 3 times below Medium and nearly 5 above Minimal.
+- The full grid at Medium: see the table. It also takes the memory and a refill
+  where the app moves between Medium and Low.

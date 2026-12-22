@@ -1428,7 +1428,7 @@ fn cc_rooftopworks_roof(cc: CityCell, h: CityHit, fp: f32, fp_filter: f32,
         hidden = cc_rooftopworks_bulk_hides(bk, h.pos, dir);
     }
     let lamps = far.a_m + far.a_b > 0.0;
-    let shown = direct && TONE_MAP;
+    let shown = direct && city_picture_shown();
     var fog = vec4<f32>(1.0, 0.0, 0.0, 0.0);
     if (lamps || (bk.sky_ok && !hidden)) {
         fog = city_fog_ab(h.pos - h.t * dir, dir, h.t, h.pos);
@@ -1987,10 +1987,11 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
             }
             if (share > 0.0) {
                 let fog = city_fog_ab(h.pos - h.t * dir, dir, h.t, h.pos);
+                let shown = city_picture_shown();
                 var acc = city_win_add(city_win_zero(), lit, share, fog,
-                                       TONE_MAP);
-                acc = city_win_add(acc, e, 1.0 - share, fog, TONE_MAP);
-                return city_windows_resolve(acc, fog, TONE_MAP);
+                                       shown);
+                acc = city_win_add(acc, e, 1.0 - share, fog, shown);
+                return city_windows_resolve(acc, fog, shown);
             }
         }
         return e;

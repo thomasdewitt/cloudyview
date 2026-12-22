@@ -492,7 +492,7 @@ export const REPROJECT_JITTER_SCALE = 1.0;
 
 // Rows of four floats in the uniform block; shader/uniforms.wgsl declares
 // what each holds.
-export const UNIFORM_ROWS = 22;
+export const UNIFORM_ROWS = 23;
 // DERIVED, never written out: as two independent literals, a row added to
 // one and not the other makes the packer and the buffer disagree, and every
 // draw fails validation with a black screen.
@@ -975,48 +975,34 @@ export const CITY_COST_RATIO_TO_NEXT = {
   low: 2.8,
   medium: 5.3,
 };
-// witness's, for the tiers as they are since 2026-12-20 (distance steps of
-// 1.8, 1.2 and 0.3 degrees in Minimal, Low and Medium): the whole frame in
-// Chrome at 1920 x 1080 and 100 degrees, the opening view of DYCOMS,
-// stratified, congestus and Utah, each tier's frame over the one below it
-// (benchmarking/2026-12-18-witness-perf/band_flight.mjs, the median of 3
-// to 7 frames; results.md, "The cost table with the usage gone", timed
-// again once the volume textures lost a usage that slowed every read):
+// witness's: the whole frame in Chrome at 1920 x 1080, each tier's over the
+// one below it, over three views each of DYCOMS, stratified, congestus and
+// TWP-ICE (benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.0 to 1.9        5.5 to 6.9
-//     low -> medium      2.9 to 4.5        3.5 to 7.1
-//     medium -> high     2.6 to 6.8        2.8 to 9.6
+//     minimal -> low     1.6 to 3.5        2.6 to 4.9
+//     low -> medium      2.2 to 3.4        2.9 to 4.6, once 5.5
+//     medium -> high     2.8 to 3.7        3.1 to 5.6
 //
-// The spread within a card is the field's: a distance step saves about ten
-// times on a flat layer seen to the horizon (DYCOMS) and about two on a
-// tower (congestus), so the step up to a tier with a smaller angle costs
-// that much more on the one than on the other, and no setting evens it.
-// On the 5080 Minimal and Low are mostly what does not shrink with the
-// march (2.2 to 4.5 ms whatever the field), so its first ratio says
-// nothing of a card that has to decide there, and its second is as loose
-// as that floor (DYCOMS: 4.0 in one sitting, 4.5 in the next, Low's frame
-// 2.4 and 2.2 ms).
-//
-// The table: minimal -> low the Radeon's largest, since a card deciding at
-// Minimal is a slow one; the other two the 5080's, the card whose frames
-// at those tiers are near the target. A slower card on a flat layer can so
-// land on a Medium 1.7 times dearer than predicted, or a High 1.4 times;
-// the probe steps back from a tier it climbed to that misses.
+// Four times the rays for each step, less what a frame costs besides them,
+// which shows on the 5080, whose Minimal is .2 to .6 ms.
+// Of each the largest on a card that may have to decide there: at Minimal and
+// Low the Radeon's, a slow card's, at Medium the 5080's. A field or a card
+// that is dearer still is stepped back from by the probe and the governor.
 export const WITNESS_COST_RATIO_TO_NEXT = {
-  minimal: 7.0,
-  low: 4.2,
-  medium: 6.9,
+  minimal: 4.9,
+  low: 4.6,
+  medium: 3.7,
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
-// is the same), and the page ends with it; a witness frame at Low is 1.3 to
-// 1.55 s on an integrated Radeon 610M, where one at Minimal is 0.34
-// (benchmarking/2026-12-18-witness-perf/results.md, "No job may run two
-// seconds"). So a tier is drawn only if the one below it, as just
-// measured, puts it under this at the most it can cost (witnessCostAtMost).
-// The ratios above cannot say that: they are a fast card's, for what is
-// worth flying, and the cadence clock and the governor climb without them.
+// is the same; benchmarking/2026-12-18-witness-perf/results.md, "No job may
+// run two seconds"), and the page ends with it; a witness frame at High is 0.2
+// to 1.1 s on an integrated Radeon 610M at 1920 x 1080 and four times that at
+// 3840 x 2160, where one at Minimal is 5 to 90 ms. So a tier is drawn only if
+// the one below it, as just measured, puts it under this at the most it can
+// cost (witnessCostAtMost). The ratios above cannot say that: they are for what
+// is worth flying, and where the queue is no clock a climb is made without them.
 // Half the 2 s is left for what that cannot see: the view flown into next may
 // cost more than the one measured. The 2 s are each job's own run; another
 // program's jobs only make it wait. A job cut off at the limit reads as one
@@ -1028,18 +1014,16 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
-// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low,
-// a long step reading the cloud at two points (the same record, "The tier
-// block"; 0.3, 0.6 and 1.2 as timed again on 2026-12-20, "Medium takes a
-// small distance step", the larger of the two sittings kept; a third
-// sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
-// tier is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
+// been found to make a frame than none: that Radeon in Chrome, DYCOMS, each at
+// the scale a tier with it is held at (0.3 at 1, 0.6 at a half, 1.2 at a
+// quarter; benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"). An
+// angle a tier is to have needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.3, 1.2: 6.0 };
 // The most times shorter the sea's table has been found to make a frame than
-// a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
-// 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that
-// Radeon (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
-export const WITNESS_SEA_SAVES = 10.0;
+// a real facet's ray on from every pixel of the sea: stratified, looking 30
+// degrees down, at a quarter of the scale on that Radeon (130 and 24 ms); 5.0
+// at most on an RTX 5080 (the same record).
+export const WITNESS_SEA_SAVES = 5.5;
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
