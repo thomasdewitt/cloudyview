@@ -19,7 +19,7 @@
 //
 // How much a band holds is measured, never assumed: from what a pixel of the
 // marches before with the same settings cost, and with none before, from a
-// search made before the first (renderer.js _probeWitnessCost) that begins
+// search made before the first (witnessbands.js _probeWitnessCost) that begins
 // at a fixed small number of pixels. The floor is one pair of rows; a card
 // on which that outlasts the driver is not helped here.
 
@@ -35,7 +35,7 @@
 // "The frame in bands").
 export const BAND_BUDGET_S = 0.25;
 // A band's pixels where nothing has been measured: the first band of the
-// search for a march's cost (renderer.js _probeWitnessCost).
+// search for a march's cost (renderer/witnessbands.js _probeWitnessCost).
 export const FIRST_BAND_PIXELS = 2048;
 // The most times its predecessor's size a band of that search takes: one
 // small band's time is a rough sample of the picture's.

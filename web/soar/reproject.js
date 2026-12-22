@@ -1,7 +1,7 @@
 // Reprojected history: what the picture is made of while the camera moves.
 //
 // A march is one noisy sample of the image, at the tier's render size. A
-// still camera averages them in place (renderer.js ACCUM_SHADER). A moving
+// still camera averages them in place (renderer/accumulation.js ACCUM_SHADER). A moving
 // one cannot: the pixel a ray lands on changes from frame to frame. This
 // pass keeps a history image at its own, finer size and, each frame,
 //
@@ -29,7 +29,7 @@
 // is what a pixel of the unreprojected renderer is.
 //
 // A held view is not this pass's picture. It is averaged in place, on the
-// grid it is marched on, exactly as a capture is (renderer.js ACCUM_SHADER).
+// grid it is marched on, exactly as a capture is (renderer/accumulation.js ACCUM_SHADER).
 // The history still takes every held frame (the two cameras are then one,
 // and the pass is a plain running average on the history's grid), for two
 // reasons: it is what the held view is shown from, in a shrinking share,

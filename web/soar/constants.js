@@ -513,7 +513,7 @@ export const LIGHT_CACHE_DIVISOR = 2;
 // of seconds without ever risking a watchdog-length pass.
 export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // The cache made again under witness, on the way back to glimpse, goes on
-// between witness's frames (renderer.js shareLightBake), for this many times
+// between witness's frames (lightcache.js shareLightBake), for this many times
 // as long as a frame takes. Measured at 1, 2 and 4 (2026-12-20,
 // benchmarking/2026-12-17-browser-lighting) on Utah on an integrated Radeon
 // 610M, witness at 50 ms a frame and the work itself 15 s: the change takes
@@ -814,7 +814,7 @@ export function applyEvenLadder() {
 // last writing the surface the march reads. The city: its boxes, the facade
 // shell (fs_surface_refine), the street (fs_surface_street).
 // soar/surfaces.py SURFACE_STAGES is the Python twin (pinned by
-// tests/app/test_surface_stages.py); renderer.js derives the rest from it.
+// tests/app/test_surface_stages.py); renderer/pipelines.js derives the rest from it.
 export const SURFACE_STAGES = {
   city: ["fs_surface", "fs_surface_refine", "fs_surface_street"],
 };

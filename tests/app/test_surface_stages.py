@@ -75,7 +75,8 @@ def test_every_chain_starts_at_a_first_stage():
 
 _JS = textwrap.dedent("""
     import * as K from "%s";
-    import { Renderer, surfaceStagePlan } from "%s";
+    import { Renderer } from "%s";
+    import { surfaceStagePlan } from "%s";
 
     function renderer(scene, tier) {
       const r = Object.create(Renderer.prototype);
@@ -92,7 +93,8 @@ _JS = textwrap.dedent("""
       }
     }
     console.log(JSON.stringify(out));
-""") % (CONSTANTS_JS.as_uri(), RENDERER_JS.as_uri())
+""") % (CONSTANTS_JS.as_uri(), RENDERER_JS.as_uri(),
+       (REPO / "web/soar/renderer/targets.js").as_uri())
 
 
 @pytest.fixture(scope="module")

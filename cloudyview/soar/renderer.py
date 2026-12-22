@@ -616,7 +616,7 @@ class SoarRenderer:
     def _ensure_targets(self, size):
         """This size's render targets, with the intermediate surfaces this
         surface's stage chain alternates between (surface_stage_plan). They
-        are made once per size and kept, as renderer.js _ensureSurfaceTarget
+        are made once per size and kept, as targets.js _ensureSurfaceTarget
         keeps the browser's."""
         entries = SURFACE_STAGES.get(self.surface, ())
         n_mid = min(max(len(entries) - 1, 0), 2)

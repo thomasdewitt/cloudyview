@@ -66,7 +66,8 @@ docs/
 
 The renderer is the WGSL under `cloudyview/soar/shader/`. A *host* compiles
 it, fills its uniform block, binds its textures and draws. There are two:
-JavaScript in the browser (`web/soar/renderer.js`) and Python through wgpu
+JavaScript in the browser (`web/soar/renderer.js`, its methods a file a
+concern under `web/soar/renderer/`) and Python through wgpu
 (`cloudyview/soar/renderer.py`, which `glimpse` and `soar TRACK.json` use).
 Because the shader is shared, a host can only differ from the other in what
 it hands the shader, and that is what the tests pin.

@@ -205,8 +205,8 @@ def surface_stage_plan(n: int) -> list:
     """Where each of `n` chained stages writes and what it reads, as
     (writes, reads): "final" is the surface the march reads, "a" and "b" the
     two intermediate textures the chain alternates between, and None means
-    the first stage reads nothing. web/soar/renderer.js surfaceStagePlan is
-    the browser's copy."""
+    the first stage reads nothing. web/soar/renderer/targets.js
+    surfaceStagePlan is the browser's copy."""
     plan = []
     for i in range(n):
         writes = "final" if i == n - 1 else "ab"[i % 2]

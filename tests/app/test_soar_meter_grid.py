@@ -28,7 +28,7 @@ from tests.conftest import REPO
 
 CONSTANTS_JS = REPO / "web" / "soar" / "constants.js"
 UNIFORMS_JS = REPO / "web" / "soar" / "uniforms.js"
-RENDERER_JS = REPO / "web" / "soar" / "renderer.js"
+RENDERER_JS = REPO / "web" / "soar" / "renderer" / "meter.js"
 
 # Window shapes: 16:9 desktop and capture, 16:10 laptop, 4:3, square,
 # portrait phone, and a sliver.
