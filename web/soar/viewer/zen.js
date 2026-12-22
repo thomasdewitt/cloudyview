@@ -58,7 +58,7 @@ export const zen = {
       this._lastTime = performance.now();
     }
     this.canvas.parentElement.classList.add("zen");
-    this.ui.say("Zen mode. Z or Esc to leave.", 4);
+    this.ui.say("Zen mode. Z or Esc to leave.", 4, "zen");
     this._wake("zen");
   },
 
@@ -67,6 +67,7 @@ export const zen = {
     const was = this._zen;
     if (!was) return;
     this._zen = null;
+    this.ui.unsay("zen");
     this.minimapMode = was.minimapMode;
     // witness, taken up during zen with a lighting for the field tiled,
     // keeps the tiling its lighting is for.

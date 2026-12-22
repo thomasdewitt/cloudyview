@@ -37,6 +37,7 @@ _JS = """
       canvas: {}, _disposed: false,
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
+      scene: {},
       renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: tier,
                   setQualityTier(t) { this.qualityTier = t; } } });
 
