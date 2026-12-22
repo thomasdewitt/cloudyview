@@ -369,6 +369,12 @@ export class UI {
   }
 
   open(name, context) {
+    // A choice in a panel builds the panel again. It stays scrolled to where
+    // it was, and the keyboard's focus stays on the choice.
+    const again = this.panel === name && !this.menu.hidden;
+    const top = again ? this.menu.scrollTop : 0;
+    const held = again ? this._controls().indexOf(document.activeElement) : -1;
+    const words = held < 0 ? null : document.activeElement.textContent;
     this._leaving(name);
     this.panel = name;
     this.menu.hidden = false;
@@ -394,6 +400,14 @@ export class UI {
       this.menu.append(el("div", "divider"));
       this.menu.append(item("Back to flying", null, () => this.app.resume()));
     }
+    this.menu.scrollTop = top;
+    const now = this._controls()[held];
+    if (now?.textContent === words) now?.focus({ preventScroll: true });
+  }
+
+  /** What the Tab key goes through in the open panel, in its order. */
+  _controls() {
+    return [...this.menu.querySelectorAll("button, input, summary")];
   }
 
   /**
