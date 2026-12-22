@@ -4,6 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { kmOfPlace, placeOfKm, spellKm } from "../hazescale.js";
 import { compassOf } from "../spectral.js";
 
 export const el = (tag, className, text) => {
@@ -39,6 +40,15 @@ export function sliderRow(label, { min, max, step, value, format, onInput }) {
   return row;
 }
 
+/** The haze, as a distance (hazescale.js): from `clearest` km at the left to
+ *  the haziest at the right. `onInput` is given km. */
+export function hazeRow(label, { km, clearest, onInput }) {
+  return sliderRow(label, {
+    min: 0, max: 1, step: 0.002, value: placeOfKm(km, clearest),
+    format: (p) => spellKm(kmOfPlace(p, clearest)),
+    onInput: (p) => onInput(kmOfPlace(p, clearest)),
+  });
+}
 
 /**
  * A row of mutually exclusive chips. An option may carry a third element,

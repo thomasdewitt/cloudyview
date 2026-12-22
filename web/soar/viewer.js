@@ -37,8 +37,6 @@ import { flyerShader } from "./flyer.js";
 import { capturing } from "./viewer/capturing.js";
 import { beholding } from "./viewer/beholding.js";
 import {
-  DEFAULT_HAZE as BEHOLD_DEFAULT_HAZE,
-  DEFAULT_RELATIVE_HUMIDITY as BEHOLD_DEFAULT_RELATIVE_HUMIDITY,
   DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
 } from "./behold.js";
 import { commands } from "./viewer/commands.js";
@@ -109,8 +107,9 @@ export class Viewer {
     // The photons the sun screen computes a lighting with
     // (witnessscreen.js PHOTON_CHOICES).
     this.lightingPhotons = DEFAULT_PHOTONS;
-    this.beholdHaze = BEHOLD_DEFAULT_HAZE;
-    this.beholdHumidity = BEHOLD_DEFAULT_RELATIVE_HUMIDITY;
+    // Behold's haze (km, hazescale.js) once moved by hand; null is the
+    // view's (viewer/beholding.js beholdAir).
+    this.beholdHazeKm = null;
     this.beholdWind = BEHOLD_DEFAULT_WIND_SPEED;
     this.beholdRun = null;
     this._beholdTracerFor = null;

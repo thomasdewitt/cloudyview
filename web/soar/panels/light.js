@@ -7,9 +7,10 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { PHOTON_CHOICES, SUN_SCREEN_HAZE_SLIDER, hazeDryOfSlider } from "../witnessscreen.js";
+import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
+import { PHOTON_CHOICES } from "../witnessscreen.js";
 import { compassOf } from "../spectral.js";
-import { el, item, segmented, sliderRow, sunWords } from "./widgets.js";
+import { el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
 
 /** sunWords as the start of a line. */
 const sunTitle = (azimuth, elevation) => {
@@ -232,42 +233,32 @@ export const lightPanels = {
     return foot;
   },
 
-  /** The sun screen's air: its dry haze at the ground, the quantity, range,
-   *  step and words of behold's row in the capture panel, and what glimpse
-   *  draws for it meanwhile (viewer/sunscreen.js sunScreenPreview); put in
-   *  the column `m`. */
+  /** The sun screen's air: its haze, as every haze slider says it, and a
+   *  line where glimpse's picture meanwhile cannot be as thick or as thin
+   *  (viewer/sunscreen.js sunScreenPreview); put in the column `m`. */
   _sunScreenAir(s, m) {
     const app = this.app;
-    const km = (d) => `${d < 10 ? d.toFixed(1) : d.toFixed(0)} km`;
-    const note = el("div", "row note");
     const held = el("div", "row warn");
     const refresh = () => {
-      const air = app.sunScreenAir;
       const p = app.sunScreenPreview;
-      note.textContent =
-        "Haze is the dry aerosol's extinction at sea level, per metre; the " +
-        `humidity (${Math.round(air.relative_humidity * 100)}%) swells it. ` +
-        `Light at the ground falls to 1/e in ${km(p.eFoldingKm)}, the ` +
-        "molecules included. Glimpse draws a haze about as thick, thinning " +
-        "with height as Witness's does.";
       // Empty, the row is not drawn (viewer.css .row.warn:empty).
       held.textContent = p.held
         ? `Glimpse's haze goes no ${p.held === "haziest" ? "thicker" : "thinner"}: ` +
-          `the picture here is held at 1/e in ${km(p.heldKm)}.`
+          `the picture here is held at ${spellKm(p.heldKm)}.`
         : "";
     };
-    const { min, max, step } = SUN_SCREEN_HAZE_SLIDER;
-    m.append(sliderRow("Dry haze at the ground", {
-      min, max, step, value: s.hazeDry * 1e5,
-      format: (v) => `${v.toFixed(1)}e-5`,
-      onInput: (v) => {
-        app.setSunScreenHaze(hazeDryOfSlider(v));
+    m.append(hazeRow("Haze", {
+      km: app.sunScreenPreview.eFoldingKm, clearest: CLEAR_AIR_KM,
+      onInput: (km) => {
+        app.setSunScreenHazeKm(km);
         refresh();
         this._refreshWitnessSun?.();
       },
     }));
     refresh();
-    m.append(note, held);
+    m.append(el("div", "row note",
+                "The distance at the ground over which light falls to 1/e. " +
+                "It thins with height."), held);
   },
 
   /** What the sun screen's Cancel puts back: glimpse alone, where witness
@@ -291,8 +282,10 @@ export const lightPanels = {
                   `For the sun at elevation ${c.recipe.sunElevation.toFixed(1)}°, ` +
                   `azimuth ${c.recipe.sunAzimuth.toFixed(0)}°, the field ` +
                   `${this.app.renderer.periodic ? "tiled" : "untiled"}: ` +
-                  `${c.recipe.photons.toLocaleString("en-US")} photons, in dry ` +
-                  `haze ${(c.recipe.air.haze_dry * 1e5).toFixed(1)}e-5 per metre.`));
+                  `${c.recipe.photons.toLocaleString("en-US")} photons, in a ` +
+                  `haze of ${spellKm(kmOfAir({
+                    hazeDry: c.recipe.air.haze_dry,
+                    relativeHumidity: c.recipe.air.relative_humidity }))}.`));
     }
     const stage = el("div", "row");
     const bar = el("div", "progress-bar");

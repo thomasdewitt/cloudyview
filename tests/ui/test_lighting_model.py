@@ -136,7 +136,7 @@ def test_witness_without_a_lighting_is_the_screen_that_computes_one(unlit):
     assert PREVIEW in unlit.words()
     assert "a million suits a laptop" in unlit.words()
     unlit.slide("Solar zenith", 30)
-    unlit.slide("Dry haze at the ground", 8)
+    unlit.slide("Haze", 0.7)
     unlit.button("Cancel").click()
     assert unlit.panel == "main" and unlit.sun == sun and unlit.drawn_by == "glimpse"
 

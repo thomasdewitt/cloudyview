@@ -4,9 +4,10 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { CLEAR_AIR_KM, kmOfAir } from "../hazescale.js";
 import { WIND_RANGE_M_S } from "../pathtracer.js";
 import {
-  advanced, choiceRow, el, inlineSwitch, item, segmented, sliderRow,
+  advanced, choiceRow, el, hazeRow, inlineSwitch, item, segmented, sliderRow,
 } from "./widgets.js";
 
 export const beholdPanel = {
@@ -39,20 +40,14 @@ export const beholdPanel = {
       (v) => Number(v) === app.beholdSpp,
       (v) => { app.beholdSpp = v; this.open("capture"); })));
 
-    // The air: behold.py's defaults, which few will change.
+    // The air is the view's and the wind behold.py's, until moved here.
     const [windLo, windHi] = WIND_RANGE_M_S;
     const air = advanced(
       "Advanced: the air and the sea", this._beholdAdvancedOpen,
       (open) => { this._beholdAdvancedOpen = open; },
-      sliderRow("Dry haze at the ground", {
-        min: 0, max: 20, step: 0.5, value: app.beholdHaze / 1e-5,
-        format: (v) => `${v.toFixed(1)}e-5`,
-        onInput: (v) => { app.beholdHaze = v * 1e-5; },
-      }),
-      sliderRow("Relative humidity", {
-        min: 0, max: 98, step: 1, value: Math.round(app.beholdHumidity * 100),
-        format: (v) => `${v.toFixed(0)}%`,
-        onInput: (v) => { app.beholdHumidity = v / 100; },
+      hazeRow("Haze", {
+        km: kmOfAir(app.beholdAir), clearest: CLEAR_AIR_KM,
+        onInput: (km) => { app.beholdHazeKm = km; },
       }),
       sliderRow("Wind over the sea", {
         min: Math.ceil(windLo * 10) / 10, max: windHi, step: 0.1,
@@ -61,8 +56,8 @@ export const beholdPanel = {
         onInput: (v) => { app.beholdWind = v; },
       }),
       el("div", "row note",
-         "Haze is the dry aerosol's extinction at sea level, per metre; " +
-         "the humidity swells it. The wind roughens the sea."));
+         "Haze is the distance at the ground over which light falls to 1/e. " +
+         "It starts at the view's. The wind roughens the sea."));
     if (busy) {
       for (const input of air.querySelectorAll("input")) {
         input.disabled = true;

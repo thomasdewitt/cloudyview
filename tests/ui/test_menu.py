@@ -16,7 +16,7 @@ PANELS = {
     "sun": ("sun", "Solar zenith"),
     "quality": ("quality", "Advanced"),
     "capture": ("capture", "Render in browser"),
-    "controls": ("controls", "strafe"),
+    "controls": ("controls", "Strafe"),
 }
 
 
@@ -131,5 +131,5 @@ def test_the_controls_panel_names_keys_that_work(tab):
     words = tab.open("controls", "controls").words()
     labels = tab.page.locator("#menu .row label").all_inner_texts()
     assert "G" not in labels and "K" not in labels
-    for key in ("W / S", "Space", "scroll"):
+    for key in ("W / S", "Space", "Scroll"):
         assert key in labels, words

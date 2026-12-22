@@ -73,19 +73,6 @@ const PHASE = new URL("./phase/default.json", import.meta.url).href;
 // the choice starts at lightbake.js's DEFAULT_PHOTONS, the middle.
 export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
 
-// The sun screen's dry haze at the ground, the same quantity, range and
-// step as behold's row in the capture panel (panels/behold.js): 0 to 20e-5 per metre in
-// steps of 0.5e-5, the slider moving in units of 1e-5.
-export const SUN_SCREEN_HAZE_SLIDER = Object.freeze({ min: 0, max: 20, step: 0.5 });
-
-/** The dry haze (m^-1) at slider position `v` (SUN_SCREEN_HAZE_SLIDER):
- *  v / 1e5, which is the double that "5e-5" parses to, so a slider at 5
- *  names the air the demos' lightings were made in to the bit. v * 1e-5
- *  misses that double at 15 of the 41 steps. */
-export function hazeDryOfSlider(v) {
-  return v / 1e5;
-}
-
 /**
  * The relative humidity witness's next lighting is made at: that of `like`,
  * the lighting held (the march's light), else behold's. One number for the
@@ -119,7 +106,7 @@ export function glimpsePreviewHaze(air) {
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
  * degrees) is made with: LightBaker.bake's options but the phase and the
  * progress. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
- * haze at the ground, `hazeDry` (m^-1, the sun screen's slider), at the
+ * haze at the ground, `hazeDry` (m^-1, from the sun screen's slider), at the
  * humidity of lightingHumidity. Where the case has a lighting already,
  * `like` (the march's light: a ready-made one, or one computed here), its
  * levels, rounds, seed and the sun's irradiance, so that only the sun, the

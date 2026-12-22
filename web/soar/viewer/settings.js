@@ -5,7 +5,7 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { mod360, HAZE_MIN } from "../spectral.js";
+import { mod360, hazeFromEFoldingKm, HAZE_MIN } from "../spectral.js";
 
 // Lens water's setting, per browser: default on. Storage can be missing or
 // refuse (a private window); the setting then simply is not remembered.
@@ -96,6 +96,13 @@ export const settings = {
     this.haze = haze;
     this.renderer.resetAccumulation();
     this._wake("haze");
+  },
+
+  /** Glimpse's haze by its distance at the ground (hazescale.js), held to
+   *  what glimpse draws. */
+  setHazeKm(km, options) {
+    this.setHaze(Math.min(K.HAZE_MAX, Math.max(HAZE_MIN, hazeFromEFoldingKm(km))),
+                 options);
   },
 
   /**

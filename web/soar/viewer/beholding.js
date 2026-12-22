@@ -23,6 +23,7 @@ import {
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
 import { airNumbers, beholdPicture, beholdExposure } from "../behold.js";
+import { hazeDryOfKm } from "../hazescale.js";
 import { imageDataToPng, download, timestampedName } from "../capture.js";
 import { uneven } from "../levels.js";
 
@@ -35,6 +36,14 @@ const BEHOLD_ROUNDS = 12;
 const FILM_SCALE = Math.max(...SUN_IRRADIANCE);
 
 export const beholding = {
+  /** The air behold traces in: the view's, at the haze chosen by hand where
+   *  one was. { hazeDry, relativeHumidity } */
+  get beholdAir() {
+    const air = this.flownAir;
+    return this.beholdHazeKm === null ? air
+      : { ...air, hazeDry: hazeDryOfKm(this.beholdHazeKm, air.relativeHumidity) };
+  },
+
   /**
    * Why behold cannot trace this scene at this size, or null when it can.
    * Facts about the scene, said as such; there is no fallback.
@@ -149,7 +158,7 @@ export const beholding = {
     };
     this.beholdRun = {
       scene: this.scene, status: "starting", size, spp: this.beholdSpp,
-      haze: this.beholdHaze, humidity: this.beholdHumidity,
+      haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
       wind: this.beholdWind, seed: 0, look,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
