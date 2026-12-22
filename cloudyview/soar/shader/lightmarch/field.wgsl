@@ -48,19 +48,33 @@ fn lm_cells_extent() -> vec3<f32> {
     return vec3<f32>(lm.cell_dims) * lm.cell_size;
 }
 
-// How far along d from p (inside the box, wrapped when tiled) the ray stays
-// in empty cells: past the cube of cells within the reach of p's cell, or 0
-// when p's cell has cloud.
-fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
-    let q = wrap_to_domain(p);
+// The cell of the majorant grid that p (inside the box, wrapped when tiled)
+// is in, and what the grid holds for it: its majorant, or minus its empty
+// reach.
+struct LmCell {
+    at: vec3<i32>,
+    held: f32,
+};
+
+fn lm_cell_at(q: vec3<f32>) -> LmCell {
     let dims = vec3<i32>(lm.cell_dims);
     var at = vec3<i32>(floor((q - u.bmin) / lm.cell_size));
     if (UNEVEN_LEVELS) {
         at.z = level_cell_z(q.z, lm.cell_voxels);
     }
     let c = clamp(at, vec3<i32>(0), dims - vec3<i32>(1));
-    let m = lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
-                        * lm.cell_dims.z + u32(c.z)];
+    return LmCell(c, lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
+                                 * lm.cell_dims.z + u32(c.z)]);
+}
+
+// How far along d from p (inside the box, wrapped when tiled) the ray stays
+// in empty cells: past the cube of cells within the reach of p's cell, or 0
+// when p's cell has cloud.
+fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let q = wrap_to_domain(p);
+    let cell = lm_cell_at(q);
+    let c = cell.at;
+    let m = cell.held;
     if (m > 0.0) {
         return 0.0;
     }

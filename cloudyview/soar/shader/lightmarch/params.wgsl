@@ -299,6 +299,11 @@ const LM_VIEW_STEPS: u32 = 1000000u;
 const LM_AIR_STEPS: u32 = 100000u;
 // The most points a long step reads the cloud at (lm_ray).
 const LM_LONG_READS: f32 = 2.0;
+// How many times its length near the cloud's face a step may grow to as the
+// ray's light is spent (lm_ray): the camera's, and the ray's on from the sea,
+// whose steps begin longer.
+const LM_GROW: f32 = 8.0;
+const LM_GROW_ON: f32 = 2.0;
 // lm_up_fill's steps, this many times finer than the march's through clear
 // air; and the transmittance at which it ends a ray.
 const LM_UP_FINE: f32 = 16.0;

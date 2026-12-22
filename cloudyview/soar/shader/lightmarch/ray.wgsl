@@ -29,7 +29,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     var carry = *held_carry;
     // What the leg begins with: 1 for the camera's ray, the facet's weight
     // for the ray on from the sea.
-    let begun_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
+    // @domain: held over 0, since the step's length divides by it
+    let begun_s = max(max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z),
+                      1e-30);
     let begun_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
     var depth = 0.0;
     let air = lm.air_on != 0u;
@@ -53,16 +55,21 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let t1 = min(span.y, t_end);
     // The air along this ray (read only with air).
     let ray_air = lm_ray_air(dir);
-    var levels: LmAirLevels;
-    levels.at = -1;
-    // How far along the ray the march has come.
-    var t_done = 0.0;
+    let box = vec2<f32>(t0, t1);
+    // The open cell of the air (none yet). Its two draws are the march's one
+    // cut in two: the high bits and the low.
+    var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0),
+                         fract(jitter * 256.0), jitter);
+    // How far along the ray the air has been taken: the march goes over empty
+    // cells first and takes the air of all it went over at once, when it
+    // comes to cloud or to the end of the air's cell.
+    var aired = 0.0;
     if (t1 > t0) {
         if (air) {
-            going = lm_air_segment(origin, dir, 0.0, t0, jitter, false,
-                                   ray_air, &levels, &carry);
+            going = lm_air_segment(origin, dir, 0.0, t0, box, ray_air, &cell,
+                                   &carry);
+            aired = t0;
         }
-        t_done = t0;
         // The scattering angle is the same all along the ray. The ray on
         // from the sea scatters the thinned beam by the rest without the
         // peak (the head of the file).
@@ -94,7 +101,16 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 atomicAdd(&lm_capped[2], 1u);
                 break;
             }
-            let near = lm_step_near(origin + dir * a, camera);
+            // The less of the leg's light is left, the longer the step: by
+            // the root of it, which is the step's length that costs the
+            // least for a given noise (a step's part of the noise goes as
+            // the light left times a power of its length). A ray's first
+            // steps in cloud, where its outline is, are the tier's.
+            let left = max(max(carry.scaled.x, carry.scaled.y),
+                           carry.scaled.z);
+            let near = lm_step_near(origin + dir * a, camera)
+                     * clamp(inverseSqrt(max(left / begun_s, 1e-6)), 1.0,
+                             select(LM_GROW_ON, LM_GROW, camera));
             let dt = max(near, (before + a) * lm.lod_tan);
             // Where a float32 t is so coarse that a step would not move it
             // (some 2^24 steps out), the march through the box ends: only a
@@ -181,40 +197,35 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                         b = lm_hop_end(a, before + a, near, jitter, kept);
                     }
                 }
-                t_done = min(b, t1);
-                if (air) {
-                    going = lm_air_segment(origin, dir, a, t_done, jitter,
-                                           true, ray_air, &levels, &carry);
-                }
                 a = b;
+                if (air && a >= cell.end) {
+                    going = lm_air_segment(origin, dir, aired, min(a, t1), box,
+                                           ray_air, &cell, &carry);
+                    aired = min(a, t1);
+                }
                 continue;
-            }
-            a = a + dt;
-            t_done = a;
-            var k_air = vec3<f32>(0.0);
-            var air_light = vec3<f32>(0.0);
-            var sun_air = vec3<f32>(1.0);
-            if (air) {
-                k_air = lm_molecules(p.z) + vec3<f32>(lm_haze(p.z));
-                sun_air = lm_air_sun(p.z);
             }
             if (sigma <= 0.0) {
-                if (air) {
-                    let beam = lm.sun_irradiance * sun_air
-                             * lm_cloud_beam(p, true);
-                    let at = lm_air_at(p.z, ray_air, &levels);
-                    air_light = lm_air_light(
-                        p.z, ray_air, at, beam,
-                        lm_air_ratio(lm_flux_at(p), at.profile));
-                    carry.radiance = carry.radiance
-                                   + carry.scaled * lm_held(k_air, dt) * air_light;
-                    let through = exp(-k_air * dt);
-                    carry.scaled = carry.scaled * through;
-                    carry.thinned = carry.thinned * through;
-                    carry.exact = carry.exact * through;
-                }
+                a = a + dt;
                 continue;
             }
+            var here = LmAirHere(vec3<f32>(0.0), vec3<f32>(0.0));
+            if (air) {
+                // (Spent in the air before the cloud, the ray ends.)
+                if (!lm_air_segment(origin, dir, aired, a, box, ray_air, &cell,
+                                    &carry)) {
+                    going = false;
+                    break;
+                }
+                if (a >= cell.end) {
+                    lm_air_close(origin, dir, box, ray_air, &cell, &carry);
+                    lm_air_open(p.z, dir.z, a, &cell);
+                }
+                here = lm_air_here(p.z);
+            }
+            let k_air = here.k;
+            a = a + dt;
+            aired = a;
             var ice = 0.0;
             if (lm.has_ice != 0u) {
                 ice = clamp(ice_fraction_at(p), 0.0, 1.0);
@@ -226,30 +237,27 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 tau_sun = lm_tau_sun(p);
             }
             let c = lm_thin(ice);
-            var beam = vec3<f32>(exp(-tau_sun));
+            // The beam, through the cloud and the air above.
+            var thin = vec3<f32>(1.0);
             if (lm.beam_thinned != 0u) {
-                beam = exp(-c * tau_sun);
+                thin = c;
             }
-            beam = beam * sun_air;
+            let beam = exp(-(thin * tau_sun + here.sun));
             let flux = lm_flux_at(p);
-            if (air) {
-                let at = lm_air_at(p.z, ray_air, &levels);
-                air_light = lm_air_light(p.z, ray_air, at,
-                                         lm.sun_irradiance * beam,
-                                         lm_air_ratio(flux, at.profile));
-            }
             let k = sigma * (1.0 - mix(forward_liquid, forward_ice, ice)) + k_air;
             let even = sigma * mix(even_liquid, even_ice, ice) * flux / LM_FOUR_PI;
             let first = sigma * mix(p_liquid, p_ice, ice)
                       * lm.sun_irradiance * beam;
-            carry.radiance = carry.radiance
-                + carry.scaled * lm_held(k, dt) * (lm.even_gain * even + air_light);
+            let weight = carry.scaled * lm_held(k, dt);
+            carry.radiance = carry.radiance + weight * lm.even_gain * even;
+            if (air) {
+                lm_air_gather(weight * k_air, t, &cell);
+            }
             if (lm.through == 0u) {
                 carry.radiance = carry.radiance + lm.first_gain * carry.thinned
                          * lm_held(sigma * c + k_air, dt) * first;
             } else if (lm.through == 1u) {
-                carry.radiance = carry.radiance + lm.first_gain * carry.scaled
-                         * lm_held(k, dt) * first;
+                carry.radiance = carry.radiance + lm.first_gain * weight * first;
             } else {
                 carry.radiance = carry.radiance + lm.first_gain * carry.exact
                          * lm_held(vec3<f32>(sigma) + k_air, dt) * first;
@@ -257,7 +265,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             let k_thinned = sigma * c + k_air;
             carry.scaled = carry.scaled * exp(-k * dt);
             carry.thinned = carry.thinned * exp(-k_thinned * dt);
-            carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
+            if (lm.through == 2u) {
+                carry.exact = carry.exact * exp(-(vec3<f32>(sigma) + k_air) * dt);
+            }
             if (MOTION_GUIDE && camera) {
                 // The step's opacity, the cloud's alone, at its sample's
                 // distance.
@@ -283,7 +293,10 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 // where the cloud beyond is nothing like this point
                 // (benchmarking/2026-12-18-witness-perf/results.md).
                 carry.radiance = carry.radiance
-                    + carry.scaled / k * (lm.even_gain * even + air_light);
+                    + carry.scaled / k * lm.even_gain * even;
+                if (air) {
+                    lm_air_gather(carry.scaled * k_air / k, t, &cell);
+                }
                 if (lm.through == 0u) {
                     carry.radiance = carry.radiance + lm.first_gain
                         * carry.thinned / (sigma * c + k_air) * first;
@@ -307,11 +320,14 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         }
     }
     if (air && going) {
-        going = lm_air_segment(origin, dir, t_done, t_end, jitter, false,
-                               ray_air, &levels, &carry);
+        going = lm_air_segment(origin, dir, aired, t_end, box, ray_air, &cell,
+                               &carry);
         if (going && up) {
             lm_up_light(dir, &carry);
         }
+    }
+    if (air) {
+        lm_air_close(origin, dir, box, ray_air, &cell, &carry);
     }
     if (lm.sky_on != 0u && !air) {
         carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
