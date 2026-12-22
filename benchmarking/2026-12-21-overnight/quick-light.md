@@ -115,14 +115,17 @@ the job left on it was always one of the light's.
 Every pass reads its own block of parameters. They were bound as one group a kind of pass, with the
 block's offset set as each pass was run (`hasDynamicOffset`, the only use of it in the app). Now each
 pass has a group of its own at a fixed offset. Utah convection, the light made over and over with frames
-drawn or without, 2026-12-22 from 00:19 to 00:36, the versions in turn, the card's lock held:
+drawn or without, 2026-12-22 from 00:19 to 00:41, the versions in turn, the card's lock held:
 
 | the offset | `ql_grid_point` | runs that hung | lights made |
 |---|---|---|---|
-| set as run | leaves its loop at the first point outside cloud | 5 of 5 | 2 to 4 before the hang (one not counted) |
+| set as run | leaves its loop at the first point outside cloud | 6 of 6 | 2 to 4 before the hang (two not counted) |
 | set as run | goes through all four points | 3 of 6 | 18, 25 and 26; 10 and 36 before the hang (one not counted) |
-| fixed | leaves its loop | 0 of 2 (no frames) | 40 and 42 |
+| fixed | leaves its loop | 0 of 3 | 40, 42 and 36 |
 | fixed | goes through all four | 0 of 2 (no frames) | 50 and 33 |
+
+The third row is the code as it is. It also made 44 lights on congestus, where the second row's had hung,
+and 20 in Utah through the app's own remaking on a change of the grid.
 
 Why is not known. The Python host set offsets the same way and never hung in some hundreds of lights,
 so it takes something of Chrome's besides; both hosts now bind alike. Going through all four points
