@@ -287,6 +287,10 @@ the time, and further off in air and on the floor); a limit of 4 texels (above).
 
 ## Tried and left
 
+(Many of these ratios were timed on the Radeon before 22:41, while another session's
+browser drew on it now and then: the forms took turns in one process, so take them
+as rough. The tables above were all timed after that.)
+
 Leans (moves the mean):
 
 - The air's light ratio from the coarse grid in cells with cloud: cloud +.3 %.
