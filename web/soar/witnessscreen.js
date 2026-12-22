@@ -32,8 +32,7 @@ import { SEA_MODES, SEA_SKY, SEA_SKY_FIRST } from "./seasky.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { HAZE_MIN, hazeEFoldingKm,
-         hazeFromEFoldingKm } from "./spectral.js";
+import { HAZE_MIN, hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -477,8 +476,9 @@ export class WitnessScreen {
    * still's: the march's own (lightmarch.js MARCH_SETTINGS: stepVoxels,
    * nearVoxels, onStepVoxels the ray on from the sea's step, lodDegrees the
    * angle a far step is as long as, closeAt the share of its leg's light
-   * under which a ray in cloud is closed, sea how the reflection is found)
-   * and `grid`, the grid's rule
+   * under which a ray in cloud is closed, airDtau and airDz the air's
+   * longest cells, sea how the reflection is found) and `grid`, the grid's
+   * rule
    * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
    * grid, it is filled in the background (gridReady), and drawn with from
    * the frame after; with `fillGrid` false it is only noted (grid.waiting),

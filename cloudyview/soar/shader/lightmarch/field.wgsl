@@ -48,36 +48,53 @@ fn lm_cells_extent() -> vec3<f32> {
     return vec3<f32>(lm.cell_dims) * lm.cell_size;
 }
 
-// How far along d from p (inside the box, wrapped when tiled) the ray stays
-// in empty cells: past the cube of cells within the reach of p's cell, or 0
-// when p's cell has cloud.
-fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
-    let q = wrap_to_domain(p);
-    let dims = vec3<i32>(lm.cell_dims);
+// The cell that p (inside the box, wrapped when tiled) is in, and its hops
+// (bricks.wgsl's head): 0 where it has cloud.
+struct LmCell {
+    at: vec3<i32>,
+    hops: u32,
+};
+
+fn lm_cell_at(q: vec3<f32>) -> LmCell {
     var at = vec3<i32>(floor((q - u.bmin) / lm.cell_size));
     if (UNEVEN_LEVELS) {
         at.z = level_cell_z(q.z, lm.cell_voxels);
     }
-    let c = clamp(at, vec3<i32>(0), dims - vec3<i32>(1));
-    let m = lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
-                        * lm.cell_dims.z + u32(c.z)];
-    if (m > 0.0) {
+    let c = clamp(at, vec3<i32>(0), vec3<i32>(lm.cell_dims) - vec3<i32>(1));
+    return LmCell(c, textureLoad(lm_hops, c.zyx, 0).r);
+}
+
+// The side in cells of the cube a hop code stands for (bricks.wgsl's
+// br_hop_side).
+fn lm_hop_side(code: u32) -> i32 {
+    return i32(select((2u + (code & 1u)) << (max(code >> 1u, 1u) - 1u), code,
+                      code < 2u));
+}
+
+// How far along d from p (inside the box, wrapped when tiled) the ray stays
+// in empty cells: past the cube of them with p's cell at its corner, on the
+// side d goes to; or 0 when p's cell has cloud.
+fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let q = wrap_to_domain(p);
+    let cell = lm_cell_at(q);
+    if (cell.hops == 0u) {
         return 0.0;
     }
-    let k = i32(-m);
-    var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * lm.cell_size;
-    var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * lm.cell_size;
+    let up = d > vec3<f32>(0.0);
+    let octant = dot(select(vec3<u32>(0u), vec3<u32>(4u, 8u, 16u), up),
+                     vec3<u32>(1u));
+    let side = lm_hop_side((cell.hops >> octant) & 15u);
+    // The cube's far faces.
+    let face = cell.at + select(vec3<i32>(1 - side), vec3<i32>(side), up);
+    var ahead = u.bmin + vec3<f32>(face) * lm.cell_size;
     if (UNEVEN_LEVELS) {
-        lo.z = level_cell_face_z(c.z - k, lm.cell_voxels);
-        hi.z = level_cell_face_z(c.z + k + 1, lm.cell_voxels);
+        ahead.z = level_cell_face_z(face.z, lm.cell_voxels);
     }
-    lo.z = max(lo.z, u.bmin.z);
-    hi.z = min(hi.z, u.bmax.z);
+    let held = clamp(ahead, u.bmin, u.bmax);
+    ahead.z = held.z;
     if (!PERIODIC_DOMAIN) {
-        lo = max(lo, u.bmin);
-        hi = min(hi, u.bmax);
+        ahead = held;
     }
-    let ahead = select(lo, hi, d > vec3<f32>(0.0));
     var to_face = max((ahead - q) * safe_inv_dir(d), vec3<f32>(0.0));
     to_face = select(to_face, vec3<f32>(MC_FAR), abs(d) <= vec3<f32>(1e-9));
     return min(min(to_face.x, to_face.y), to_face.z);
@@ -141,12 +158,17 @@ fn lm_hop_end(a: f32, far: f32, near: f32, jitter: f32, run: f32) -> f32 {
     return a + (f * exp(steps * grow) - far);
 }
 
-// (1 - exp(-k dt)) / k, per channel, without cancellation for small k dt.
+// 1 - exp(-x) per channel, without cancellation for small x.
+fn lm_spent(x: vec3<f32>) -> vec3<f32> {
+    return select(1.0 - exp(-x), x * (1.0 - x * (0.5 - x / 6.0)),
+                  x < vec3<f32>(1e-2));
+}
+
+// (1 - exp(-k dt)) / k, per channel, the same way.
 fn lm_held(k: vec3<f32>, dt: f32) -> vec3<f32> {
     let x = k * dt;
-    let series = dt * (1.0 - 0.5 * x + x * x / 6.0);
-    return select((1.0 - exp(-x)) / max(k, vec3<f32>(1e-30)), series,
-                  x < vec3<f32>(1e-3));
+    return select((1.0 - exp(-x)) / max(k, vec3<f32>(1e-30)),
+                  dt * (1.0 - x * (0.5 - x / 6.0)), x < vec3<f32>(1e-2));
 }
 
 // c = 1 - omega f per channel, for a point whose ice share is `ice`.

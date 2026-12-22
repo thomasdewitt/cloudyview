@@ -25,6 +25,7 @@ import numpy as np
 
 from .. import levels, scattering
 from . import seasky, shader
+from .bricks import BrickBuilder, brick_dims
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised,
                         sun_direction)
@@ -49,10 +50,12 @@ CUTOFF = 3e-3
 # A ray in cloud is closed when what it carries is under this share of what
 # its leg began with (lm.close_at; lightmarch/ray.wgsl, lm_ray).
 CLOSE_AT = 3e-3
-# Clear air is crossed in steps of at most this optical depth (its densest
-# channel) and this height (m).
+# The air's light is read once in every cell of the ray, of at most this
+# optical depth (its densest channel) and this height (m) for a ray with all
+# of its light (lightmarch/air.wgsl, lm_air_open): longer cells are noisier,
+# and the same in the mean.
 AIR_DTAU = 0.05
-AIR_DZ = 250.0
+AIR_DZ = 500.0
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
@@ -69,9 +72,8 @@ CAPPED_NBYTES = 32
 WRITTEN_WORD = 4
 EVEN_WRITTEN_WORD = 5
 # The loops the shader counts when they reach their caps (lm_capped).
-CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
-          "the air", "lm_ray's along the view ray", "lm_up_fill's through "
-          "the air above the grid")
+CAPPED = ("lm_tau_to's march toward the sun", "lm_ray's along the view ray",
+          "lm_up_fill's through the air above the grid")
 # The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 # lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
 UP_ROWS = 256
@@ -398,6 +400,8 @@ class LightMarcher:
             shader.assemble_program("lightmarch"),
             periodic=f.periodic, nested=False, uneven_levels=f.uneven,
             field_bricks=f.store.bricks))
+        self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
+            baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout_entries = [
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -407,7 +411,7 @@ class LightMarcher:
             {"binding": 3, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 5, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
@@ -483,7 +487,7 @@ class LightMarcher:
         self.tau_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 9, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
@@ -687,9 +691,7 @@ class LightMarcher:
         group = d.create_bind_group(layout=self.tau_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.params_buf,
                                         "offset": 0, "size": self.params_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 9, "resource": {"buffer": stage, "offset": 0,
                                         "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
@@ -795,6 +797,11 @@ class LightMarcher:
         return self.field.read_texture(self.tau_tex, np.float16, 1)[
             ..., 0].astype(np.float32)
 
+    def read_hops(self) -> np.ndarray:
+        """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
+        codes of bricks.wgsl's head."""
+        return self.field.read_texture(self.hops_tex, np.uint32, 1)[..., 0]
+
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
@@ -850,9 +857,7 @@ class LightMarcher:
             {"binding": 2, "resource": self.flux_sampler},
             {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
                                         "size": self.phase_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 5, "resource": self.sky_tex.create_view()},
             {"binding": 6, "resource": self.sky_sampler},
             {"binding": 10, "resource": {"buffer": self.profile_buf,
@@ -908,7 +913,7 @@ class LightMarcher:
         otherwise (0: the grid alone); either raises past
         SUN_MARCH_MAX_VOXELS (sun_path_voxels);
         the gains scale the even and the first terms (the air's too);
-        `air_dtau` and `air_dz` are the largest steps through clear air;
+        `air_dtau` and `air_dz` are the longest cells of the air (AIR_DTAU);
         `grid` False takes the air's light from the profile alone, without
         the air's grid; `up` False marches the air above the grid's top
         too, instead of reading it from its table (lm_up_fill);

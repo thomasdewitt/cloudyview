@@ -453,8 +453,14 @@ export const REPROJECT_DEFAULT = true;
 export const REPROJECT_LIFETIME_S = 0.5;
 export const REPROJECT_LIFETIME_MAX_S = 1.0;
 // How far, in history pixels, one motion per pixel may misplace the
-// contributions it does not fit before the history is let go.
-export const REPROJECT_DRIFT_BUDGET_PX = 1.0;
+// contributions it does not fit before the history is let go. At 1 a frame in
+// flight was further from the picture it stands for than at a quarter, at
+// every tier, over cloud and over the sea: soft, and behind (what the sea
+// shows changes with the angle it is seen at). High, rms in 8-bit levels at 1
+// and at 0.25: congestus 2.95 and 1.70 over the sea, 1.05 and 0.73 ahead,
+// DYCOMS 3.05 and 1.89, stratified 5.26 and 4.04
+// (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
+export const REPROJECT_DRIFT_BUDGET_PX = 0.25;
 // The width (history pixels, one sigma) of the kernel a march sample is
 // spread over where its ray landed.
 export const REPROJECT_SPLAT_SIGMA = 0.5;
@@ -653,11 +659,14 @@ export const LIGHT_CACHE_SHARE = 2;
 // is closed (closeAt; lightmarch/ray.wgsl lm_ray: the rest of the ray is taken
 // as going on through cloud like the point it stopped at, so a larger share
 // is fewer steps and a coarser brightness deep in cloud; where cloud is
-// does not move with it), how the sea's reflection is found (sea; seasky.js
-// SEA_MODES: in flight from the table of the light that comes down on the
-// sea, with no ray of its own, and in a still, a video and a held view's
-// last rung by a real facet's ray; WITNESS_HELD), and the grid's rule
-// (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
+// does not move with it), the longest cells of the air, in optical depth and
+// in metres of height (airDtau, airDz; lightmarch/air.wgsl: the air's light is
+// read once in each, and longer ones are noisier and the same in the mean:
+// benchmarking/2026-12-21-overnight/march.md), how the sea's reflection is
+// found (sea; seasky.js SEA_MODES: in flight from the table of the light that
+// comes down on the sea, with no ray of its own, and in a still, a video and a
+// held view's last rung by a real facet's ray; WITNESS_HELD), and the grid's
+// rule (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
 // then decides (witnessGridDivisor).
 // Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
@@ -670,7 +679,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "guided", grid: "fit" },
+    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "guided", grid: "fit" },
   },
   high: {
     name: "high", label: "High",
@@ -681,7 +690,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -692,7 +701,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, sea: "table", grid: "fit" },
+    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -704,7 +713,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, sea: "table", grid: "half" },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -721,7 +730,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
@@ -1133,9 +1142,10 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
 export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
-// The most times shorter the sea's table can make a frame than a ray on from
-// every pixel of the sea: that ray was a third to nine tenths of a frame's
-// time over the demos' views.
+// The most times shorter the sea's table has been found to make a frame than
+// a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
+// 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that
+// Radeon (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
 export const WITNESS_SEA_SAVES = 10.0;
 
 /**
