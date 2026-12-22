@@ -19,13 +19,33 @@ export const quality = {
       ? preset.cityRenderScale : preset.renderScale;
   },
 
+  /**
+   * How many pixels apart, each way, the night city's clouds are marched
+   * (city/cloudlayer.wgsl), or 0 where the march draws every pixel itself:
+   * by day, at the tiers that can (cityCloudStride 0), in a capture, and in
+   * a held view from its second rung on.
+   */
+  get cloudStride() {
+    if (!this.scene.city || !this.reproject.on || this._offline
+        || this._holdRung > 0) return 0;
+    return K.QUALITY_PRESETS[this.qualityTier].cityCloudStride;
+  },
+
+  /** What a view held at `tier` climbs to in this scene. */
+  _tierHoldScale(tier) {
+    const preset = K.QUALITY_PRESETS[tier];
+    if (this.witnessActive) return preset.holdRenderScale;
+    return this.scene.city && this.reproject.on
+      ? preset.cityHoldRenderScale : preset.holdRenderScale;
+  },
+
   get holdRenderScale() { return this._holdRenderScale; },
 
   get qualityIsCustom() {
     return this._flightRenderScale
         !== this._tierFlightScale(this.qualityTier)
       || this._holdRenderScale
-        !== K.QUALITY_PRESETS[this.qualityTier].holdRenderScale;
+        !== this._tierHoldScale(this.qualityTier);
   },
 
   /**
@@ -45,7 +65,7 @@ export const quality = {
     // Both scales come from the tier. A hand-set scale does not survive a
     // tier change, and never has — the tier is the coarser choice.
     this._flightRenderScale = this._tierFlightScale(tier);
-    this._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;
+    this._holdRenderScale = this._tierHoldScale(tier);
     this._applyEffectiveQuality();
     this.prefetchPipelines();
   },

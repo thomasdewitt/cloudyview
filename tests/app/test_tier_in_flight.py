@@ -35,7 +35,7 @@ _JS = """
     // glimpse by day, which draws with witness's march.
     const viewer = (kind, tier = "minimal") => ({
       ...autotier, _autoTier: true, qualityTier: tier, tierMeasured: {},
-      canvas: {}, _disposed: false,
+      canvas: {}, _disposed: false, scene: { city: false },
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
       renderer: { witnessActive: kind === "witness", qualityTier: tier,
