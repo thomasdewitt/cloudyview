@@ -459,13 +459,15 @@ class FieldOnDevice:
             raw.reshape(cx, cy, row)[:, :, :cz * texel]).view(dtype).reshape(
                 cx, cy, cz, channels)
 
-    def scene_state(self) -> SceneState:
+    def scene_state(self, surface_offset=None) -> SceneState:
         """The uniform block's field rows: the box (the steps are soar's,
-        which witness's programs do not read)."""
+        which witness's programs do not read), and where the sea's waves sit
+        (SceneState.surface_offset_m)."""
         small = min(self.voxel)
         return SceneState(bmin=list(self.bmin), bmax=list(self.bmax),
                           dt_view=0.5 * small, dt_light=0.5 * small,
-                          periodic=self.periodic, ocean_enabled=False)
+                          periodic=self.periodic, ocean_enabled=False,
+                          surface_offset_m=surface_offset)
 
     def cell_faces_z(self, per: int, count: int) -> np.ndarray:
         """The heights of the z faces of `count` cells of `per` levels
@@ -478,7 +480,8 @@ class FieldOnDevice:
         return self.bmin[2] + k * (self.voxel[2] * per)
 
     def write_uniforms(self, sun_azimuth: float, sun_elevation: float,
-                       view: Optional[ViewState] = None) -> None:
+                       view: Optional[ViewState] = None,
+                       surface_offset=None) -> None:
         if view is None:
             view = ViewState(
                 camera_position=list(self.bmin), azimuth=0.0, elevation=0.0,
@@ -487,7 +490,7 @@ class FieldOnDevice:
                 sun_elevation=float(sun_elevation))
         self.device.queue.write_buffer(
             self.uniform_buf, 0,
-            pack_uniforms(self.scene_state(), view,
+            pack_uniforms(self.scene_state(surface_offset), view,
                           field=self.store.shape).tobytes())
 
     def scene_group(self, light_tau=None, sea: bool = False):

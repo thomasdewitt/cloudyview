@@ -136,6 +136,12 @@ RAYLEIGH = tuple(float(v) for v in
 
 # --- the haze ----------------------------------------------------------------
 
+# The haze when none is given, in every renderer: H_d, the extinction of dry
+# haze at the ground (m^-1), and the relative humidity of the whole
+# atmosphere. Together, an optical depth from the ground to space of 0.14.
+DEFAULT_HAZE = 5e-5
+DEFAULT_RELATIVE_HUMIDITY = 0.8
+
 HAZE_HEIGHT_M = 1500.0
 HAZE_G = 0.7
 # The exponent of the haze's growth with humidity, and the humidity it is
@@ -155,6 +161,14 @@ def haze_growth(relative_humidity):
     if not np.all(np.isfinite(rh)) or np.any(rh < 0):
         raise ValueError("relative humidity is finite and not below 0")
     return (1.0 - np.minimum(rh, RH_CAP)) ** -HAZE_GROWTH
+
+
+def e_folding_m(haze_dry: float, relative_humidity: float) -> float:
+    """How far light goes along the ground in air of this dry haze and
+    humidity before 1/e of it is left (m), in the green channel. 3.912 times
+    it is the visibility, by Koschmieder's rule."""
+    return 1.0 / (RAYLEIGH[1]
+                  + haze_dry * float(haze_growth(relative_humidity)))
 
 
 def saturation_vapour_pressure(temperature_k):

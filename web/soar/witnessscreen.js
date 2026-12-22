@@ -28,9 +28,11 @@ import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
 import { CAPPED, LightMarcher, MARCH_SETTINGS, encodeScreen, floorWind,
          marchLightOf } from "./lightmarch.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
-import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
+import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED, RAYLEIGH,
+         hazeGrowth } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { HAZE_MIN, hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
+import { HAZE_MIN, aerialBetaPerKm, hazeEFoldingKm,
+         hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -113,6 +115,18 @@ export function glimpsePreviewHaze(air) {
   const drawn = held === "clearest" ? HAZE_MIN : held === "haziest" ? K.HAZE_MAX : haze;
   return { haze: drawn, eFoldingKm, held,
            heldKm: held ? hazeEFoldingKm(drawn) : null };
+}
+
+/**
+ * The dry haze at the ground (m^-1), as witness, behold and the commands take
+ * it, for a haze setting of glimpse's own march: the air with that setting's
+ * e-folding length along the ground, at the humidity witness's air has by
+ * default. A setting clearer than the molecules alone gives 0.
+ * soar/look.py's dry_of_haze.
+ */
+export function dryOfHaze(haze) {
+  const beta = aerialBetaPerKm(haze) * 1e-3;
+  return Math.max(beta - RAYLEIGH[1], 0.0) / hazeGrowth(DEFAULT_RELATIVE_HUMIDITY);
 }
 
 /**

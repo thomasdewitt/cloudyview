@@ -867,7 +867,8 @@ class LightMarcher:
                wind_speed: Optional[float] = None,
                on_step_voxels: Optional[float] = None,
                lod_degrees: float = 0.0,
-               close_at: float = CLOSE_AT) -> MarchResult:
+               close_at: float = CLOSE_AT,
+               surface_offset=None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -893,7 +894,8 @@ class LightMarcher:
         camera ray's, step_voxels). `lod_degrees` lets a step grow with its
         distance from the camera, as soar's lower tiers fly: no shorter
         than the distance times the angle's tangent (0: the same step at
-        every distance, as every still is made).
+        every distance, as every still is made). `surface_offset` is where
+        the sea's waves sit (SceneState.surface_offset_m).
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -922,7 +924,8 @@ class LightMarcher:
                 or abs(view.sun_elevation - light.sun_elevation) > 1e-6):
             raise ValueError("the view's sun is not the bake's")
         w, h = (int(v) for v in view.output_size)
-        f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view)
+        f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view,
+                         surface_offset=surface_offset)
         scene = f.scene_group(light_tau=self.tau_tex,
                               sea=wind_speed is not None)
         out = d.create_buffer(size=w * h * 16,

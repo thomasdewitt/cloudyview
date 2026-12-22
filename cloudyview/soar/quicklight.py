@@ -81,11 +81,11 @@ def params_layout():
 
 def volume_dims(shape, extent) -> tuple:
     """The volume's cells along x, y and z for a field of `shape` voxels over
-    `extent` metres: as many as VOLUME_CELLS allows, none finer than 3 voxels
-    in x and y or 2 levels in z, and about as tall as wide."""
+    `extent` metres: as many as VOLUME_CELLS allows, none finer than a
+    voxel in x and y or 2 levels in z, and about as tall as wide."""
     best = None
     for nx in SIDES:
-        if nx > max(shape[0] / 3, SIDES[0]):
+        if nx > max(shape[0], SIDES[0]):
             continue
         ny = min(SIDES, key=lambda n: abs(math.log(
             n / (nx * extent[1] / extent[0]))))

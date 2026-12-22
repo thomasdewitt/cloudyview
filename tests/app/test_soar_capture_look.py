@@ -22,6 +22,7 @@ import textwrap
 
 import pytest
 
+from cloudyview.soar.look import dry_of_haze
 from cloudyview.soar.tiers import QUALITY_PRESETS
 
 from tests.conftest import REPO
@@ -320,6 +321,11 @@ def test_a_parked_city_view_sharpens_and_a_hand_set_slider_wins(js):
     assert js["dayParked"] == 1.05
 
 
+def _flag(command, name):
+    words = command.split()
+    return float(words[words.index(name) + 1])
+
+
 @needs_node
 def test_metadata_and_command_record_what_was_marched(js):
     named = js["metaNamed"]
@@ -331,9 +337,13 @@ def test_metadata_and_command_record_what_was_marched(js):
     assert named["accumulate_frames"] == js["tables"]["parkedFrames"]["high"]
     cmd = js["cmdNamed"]
     assert "--quality high" in cmd
-    assert f"--haze {js['tables']['haze']['high']}" in cmd
+    # The command's haze is the dry haze of the same air, and by day it has
+    # no LOD, which only the night city's march takes.
+    assert _flag(cmd, "--haze") == pytest.approx(
+        dry_of_haze(js["tables"]["haze"]["high"]), rel=1e-9)
+    assert named["haze_dry"] == pytest.approx(_flag(cmd, "--haze"), rel=1e-9)
     assert "--exposure 1.75" in cmd
-    assert f"--lod {js['tables']['lod']['high']}" in cmd
+    assert "--lod" not in cmd
 
     custom = js["metaCustom"]
     assert custom["tier"] == "custom"
@@ -344,9 +354,8 @@ def test_metadata_and_command_record_what_was_marched(js):
     # The CLI has no "custom": the command names the preset and carries the
     # hand-set look as explicit flags.
     assert "--quality medium" in js["cmdCustom"]
-    assert "--haze 1.7" in js["cmdCustom"]
-    assert "--lod 1.3" in js["cmdCustom"]
-
+    assert _flag(js["cmdCustom"], "--haze") == pytest.approx(
+        dry_of_haze(1.7), rel=1e-9)
 
 
 @needs_node
