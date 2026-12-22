@@ -113,6 +113,12 @@ export class QuickScreen extends WitnessScreen {
     this._seenCapped = null;              // its counts begin at none
   }
 
+  /** Whose light the frames are drawn in: a finer grid's is the same one. */
+  get lightKey() {
+    const { sunAzimuth, sunElevation, haze } = this._lit;
+    return `${sunAzimuth}|${sunElevation}|${haze}`;
+  }
+
   /** What the last view asked for: { sunAzimuth, sunElevation, haze }. */
   get asked() { return this._asked; }
 

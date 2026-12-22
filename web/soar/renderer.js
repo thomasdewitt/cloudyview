@@ -752,6 +752,15 @@ export class Renderer {
       this._resetAccumulation({ keepHistory: Boolean(witness) });
     }
     this._accumMethod = methodKey;
+    // Under another sun or haze (quickscreen.js) the picture is another one:
+    // what the history holds of the last would show through it as outlines.
+    // It begins again from this frame, and a held view is carried over from
+    // that.
+    const lightKey = witness?.lightKey ?? null;
+    const relit = lightKey !== null && this._accumLight != null
+      && lightKey !== this._accumLight && !this._cameraMoving;
+    if (relit) this._resetAccumulation();
+    this._accumLight = lightKey;
     // The live steam's clock is kept out of the key, as the sampling flags
     // are: written back once the plan is made (the march does not read it;
     // fs_steam_live does).
@@ -769,7 +778,7 @@ export class Renderer {
         plan.subpixel = true;
         plan.jitterScale = this.reproject.jitterScale;
       }
-      hadHistory = Boolean(this._history?.valid);
+      hadHistory = relit || Boolean(this._history?.valid);
       history = this._reprojectionPlan(u, deltaSeconds, outputSize,
                                        renderSize, plan);
     } else if (this._history) {
