@@ -606,13 +606,11 @@ export const LIGHT_CACHE_SHARE = 2;
 // `haze` is the aerosol coordinate; the comment gives its sea-level
 // e-folding length.
 //
-// `witness` is the tier under witness (witnessscreen.js). From one tier to
-// the one below it the picture is marched at half the scale, a quarter of the
-// rays, and a step far from the camera may be twice as long: evenly spaced in
-// the march's work, about five times a tier, and most of it by the scale,
-// which the history makes up for in flight. The step's length is all but
-// invisible there and the scale is what shows, so the angles go as the size
-// of a march's pixel, some two of them at every tier (2026-12-21,
+// `witness` is the tier under witness (witnessscreen.js). Each tier marches at
+// half the scale of the one above it, a quarter of the rays, which spaces them
+// evenly in what a frame costs, about four times a tier, and leaves the
+// history to make up for the scale. What else differs was found not to show in
+// flight and to save time (2026-12-21,
 // benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
 //
 //   renderScale    the march's scale in flight
@@ -662,7 +660,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityHoldRenderScale: 1.0, cityCloudStride: 0,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.15, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -674,7 +672,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityHoldRenderScale: 1.0, cityCloudStride: 2,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "half" },
   },
   low: {
     name: "low", label: "Low",
@@ -705,7 +703,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityHoldRenderScale: 0.5, cityCloudStride: 3,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
@@ -1036,7 +1034,7 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // small distance step", the larger of the two sittings kept; a third
 // sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.15: 3.7, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
 // The most times shorter the sea's table has been found to make a frame than
 // a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
 // 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that

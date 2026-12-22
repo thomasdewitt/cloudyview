@@ -188,14 +188,14 @@ The history scale is the reprojected history's size as a fraction of the
 output's.
 
 Witness's (`QUALITY_PRESETS[tier].witness`). Each tier is flown at half the
-scale of the one above it and may step twice as far at a distance, so the work
-of a frame falls about evenly from one to the next, and what is lost is mostly
-sharpness, which the history gives back where the view moves slowly:
+scale of the one above it, a quarter of the rays, so that a frame's cost falls
+about evenly, some four times a tier. What is lost is sharpness, which the
+history gives part of back:
 
 | | render scale in flight | history scale | step no shorter than, at a distance | air's cells, optical depth | grid toward the sun |
 |---|---|---|---|---|---|
-| High | 1.0 | 1.0 | 0.15° | 0.05 | full where it fits |
-| Medium | 0.5 | 1.0 | 0.3° | 0.1 | full where it fits |
+| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits |
+| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half |
 | Low | 0.25 | 0.6 | 0.6° | 0.2 | half |
 | Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter |
 

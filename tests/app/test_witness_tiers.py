@@ -24,13 +24,13 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
 TIERS = ["minimal", "low", "medium", "high"]
 # The decided table: render scale, step, ray on, the distance step's angle in
 # degrees, the air's cells, grid rule; no near march in any. Each tier at half
-# the scale of the one above it and twice the angle (2026-12-21,
+# the scale of the one above it (2026-12-21,
 # benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
 DECIDED = {
-    "high": (1.0, 1.0, 4.0, 0.15, 0.05, 500, "fit"),
-    "medium": (0.5, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
+    "high": (1.0, 1.0, 4.0, 0.3, 0.05, 500, "fit"),
+    "medium": (0.5, 1.0, 4.0, 0.3, 0.1, 500, "half"),
     "low": (0.25, 1.0, 4.0, 0.6, 0.2, 500, "half"),
-    "minimal": (0.125, 1.5, 6.0, 1.2, 0.2, 1000, "small"),
+    "minimal": (0.125, 1.0, 4.0, 1.2, 0.2, 500, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -129,15 +129,14 @@ def test_every_tier_names_every_setting_of_the_march(js):
 
 
 def test_the_field_decides_the_grid_as_the_study_says(js):
-    """DYCOMS, TWP-ICE and stratified take the full grid in the top three
-    tiers, congestus and Utah the half; Low takes the half everywhere, and
-    Minimal a quarter on congestus and Utah only."""
+    """DYCOMS, TWP-ICE and stratified take the full grid at High, congestus
+    and Utah the half; Medium and Low take the half everywhere, and Minimal a
+    quarter on congestus and Utah only."""
     big = {"congestus", "Utah"}
     for name in FIELDS:
         got = js["divisors"][name]
-        top = 2 if name in big else 1
-        assert [got[t] for t in ("high", "medium")] == [top] * 2, name
-        assert got["low"] == 2, name
+        assert got["high"] == (2 if name in big else 1), name
+        assert got["medium"] == got["low"] == 2, name
         assert got["minimal"] == (4 if name in big else 2), name
     assert all(m and "witness's grid" in m for m in js["refused"])
 
@@ -190,7 +189,7 @@ def test_a_held_view_drops_the_distance_step_last(js):
                             (0.5, 0, "table"), (0.5, 0, "guided")]
     assert shape["medium"] == [(0.5, 0.3, "table"), (1.0, 0.3, "table"),
                                (1.0, 0, "table"), (1.0, 0, "guided")]
-    assert shape["high"] == [(1.0, 0.15, "table"), (1.0, 0, "table"),
+    assert shape["high"] == [(1.0, 0.3, "table"), (1.0, 0, "table"),
                              (1.0, 0, "guided")]
 
 
@@ -252,16 +251,16 @@ _FILL_JS = textwrap.dedent("""
     b._wantGrid(4);
     await run;
     out.last = [b.tauDivisor, b.calls, b.gridFilling];
-    // Medium on stratified's field, its full grid asked for without the
+    // High on stratified's field, its full grid asked for without the
     // fill (the auto tier's choice in flight): noted, not filled; then
     // asked again with it.
     const c = screen(null);
     Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
                        _gridAsked: 2 });
-    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
-    c.setSettings(medium, { fillGrid: false });
+    const high = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
+    c.setSettings(high, { fillGrid: false });
     out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
-    c.setSettings(medium);
+    c.setSettings(high);
     out.releasing = [c.gridFilling, c.grid.wanted, c.grid.waiting];
     await c.gridReady;
     out.released = [c.tauDivisor, c.grid.waiting, [...c.calls]];
@@ -377,10 +376,10 @@ _LEFT_JS = textwrap.dedent("""
     { // The app's own tiers, down and up again in a fill (the governor, the
       // camera moving): they hold the grid, and the fill goes on.
       const s = screen(2);
-      const { medium, low } = QUALITY_PRESETS;
-      s.w.setSettings(medium.witness);
+      const { high, medium } = QUALITY_PRESETS;
+      s.w.setSettings(high.witness);
       await step(s.log, 3);
-      for (const tier of [low, medium, low, medium]) {
+      for (const tier of [medium, high, medium, high]) {
         s.w.setSettings(tier.witness, { fillGrid: false });
         await step(s.log, 1);
       }
@@ -487,7 +486,7 @@ _HELD_JS = textwrap.dedent("""
     r.witness = { setSettings(s, o = {}) { asked.push([s.grid, o.fillGrid ?? true]); return false; } };
     const step = () => [asked.at(-1), r.witnessGridHeld];
     const out = {};
-    r.setQualityTier("medium", null, { holdGrid: true });   // the governor
+    r.setQualityTier("high", null, { holdGrid: true });     // the governor
     out.app = step();
     r.setRenderScale(0.5);                                   // a slider meanwhile
     out.slider = step();
