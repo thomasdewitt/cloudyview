@@ -17,8 +17,9 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 ## What is here
 
 - `peek <file.nc>`: quick 2D visual-albedo top view (matplotlib).
-- `glimpse <file.nc>`: Soar's own picture as a still: ray-marched on the GPU,
-  through wgpu.
+- `glimpse <file.nc>`: by day over the sea, witness's march in a light made
+  without photons (`soar/quicklight.py`). The night city and nested fields are
+  drawn by glimpse's own march (`soar/renderer.py`).
 - `witness <file.nc>`: bakes the light with photons from the sun
   (`soar/lightbake.py`), then marches each view through it
   (`soar/lightmarch.py`). One bake serves any number of views
@@ -31,11 +32,10 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 - Soar itself, the real-time fly-through, is a browser app under `web/soar/`:
   WebGPU, no build step, no Python at run time.
 
-glimpse and soar are one renderer: the WGSL under `cloudyview/soar/shader/`
-(`web/soar/shader` is a symlink to it), compiled by a Python host
-(`cloudyview/soar/renderer.py`) and a JavaScript host
-(`web/soar/renderer.js`). A change to the shader or to the uniform block is
-a change to both.
+Every renderer but peek is WGSL under `cloudyview/soar/shader/`
+(`web/soar/shader` is a symlink to it), run by a Python host
+(`cloudyview/soar/*.py`) and by its JavaScript twin of the same name
+(`web/soar/*.js`). A change to a shader's parameters is a change to both.
 
 Library API: `cv.load()` gives a `CloudField`; `cv.Camera`;
 `cv.peek` and `cv.glimpse` return arrays; `cv.witness` (with a light from
