@@ -14,13 +14,13 @@ import { packUniforms, renderTargetSize, SLOT } from "./uniforms.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { shaderVariantKey } from "./shader.js";
 import { BlockTable } from "./blocktable.js";
-import { PassGraph } from "./passgraph.js";
 import { HISTORY_AUX_FORMAT, RESOLVE_UNIFORM_FLOATS, resolveShader,
          defaultReprojection } from "./reproject.js";
 import { CAPPED_CHECK_FRAMES } from "./witnessscreen.js";
 import { SAMPLE_FORMAT, ACCUM_FORMAT, SURFACE_FORMAT, VEIL_FORMAT,
          LIGHT_CACHE_FORMAT } from "./renderer/formats.js";
 import { isPending } from "./renderer/pipelines.js";
+import { programsOf, shaderErrors } from "./renderer/programs.js";
 import { ACCUM_SHADER } from "./renderer/accumulation.js";
 import { presentShader, encodeOverlays } from "./renderer/present.js";
 import { quality } from "./renderer/quality.js";
@@ -62,8 +62,6 @@ export class Renderer {
     this.historyScaleOverride = null;
     this._history = null;
     this.device = device;
-    // Each surface's module source (shader.js loadShaders).
-    this.shaders = shaders;
     this.scene = scene;
     // Which march makes the frame's sample (renderer/quick.js `screen`):
     // glimpse's own, or witness's, lit by glimpse's quick light of the day
@@ -110,10 +108,8 @@ export class Renderer {
     this.motionResetTranslationM = K.DEFAULT_MOTION_RESET_TRANSLATION_FRACTION *
       Math.min(scene.bmax[0] - scene.bmin[0], scene.bmax[1] - scene.bmin[1]);
 
-    this._modules = new Map();
-    this._pipelines = new Map();
-    this._pendingPipelines = new Map();
-    this._failedPipelines = new Map();
+    this._programs = programsOf(device, shaders, surfaceGraphs);
+    this._programs.tryAgain();
     this._prefetchArmed = false;          // see prefetchPipelines
     this._targets = null;
     // Scratch for the per-frame accumulation weights; see drawFrame.
@@ -153,56 +149,8 @@ export class Renderer {
       addressModeU: "repeat", addressModeV: "repeat",
       magFilter: "linear", minFilter: "linear", mipmapFilter: "linear",
     });
-    const rayVis = GPUShaderStage.FRAGMENT;
-    this.rayLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: rayVis, buffer: {} },
-        { binding: 1, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 2, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 3, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "2d" } },
-        { binding: 4, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 5, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 6, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 7, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 8, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        // The levels' height tables (uniforms.wgsl), read with textureLoad.
-        { binding: 9, visibility: rayVis,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        { binding: 10, visibility: rayVis,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        // Where the field's bricks are, when it is stored as bricks.
-        { binding: 11, visibility: rayVis,
-          texture: { sampleType: "uint", viewDimension: "3d" } },
-      ],
-    });
-    // Group 1 of the march and of the passes that continue a picture: the
-    // traced surface and the veil, which the march reads, and between them
-    // the previous state of a pass that has one (lens water, live steam).
-    // They share this one layout, so every one sets group 1: stand-ins
-    // where it reads nothing.
-    this.surfaceLayout = device.createBindGroupLayout({
-      label: "soar-surface-layout",
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        // The veil (uniforms.wgsl veil_buf), read by the march.
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "uint", viewDimension: "2d" } },
-      ],
-    });
-    this.rayPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.rayLayout, this.surfaceLayout],
-    });
+    this.rayLayout = this._programs.rayLayout;
+    this.surfaceLayout = this._programs.surfaceLayout;
     this._surfaceDummy = device.createTexture({
       label: "soar-surface-dummy", size: [1, 1], format: SURFACE_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING,
@@ -221,30 +169,13 @@ export class Renderer {
       ],
     });
     // A surface that is traced before the march (the city): the table its
-    // passes read, and the passes, from the shader's manifest (shader.js
-    // loadShaders). Null over the sea.
+    // passes read, and the passes. Null over the sea.
     this.blockTable = null;
     this.surfaceGraph = null;
     if (scene.city) {
-      this.blockTable = new BlockTable(device, scene.cityCells.n);
-      this.surfaceGraph = new PassGraph(
-        device, "city", surfaceGraphs.city, this.rayLayout,
-        this.blockTable.layout);
-      // The picture over a layer of clouds marched for some of its pixels
-      // (city/cloudlayer.wgsl) reads the surface, the veil and the layer.
-      const texture = (binding, sampleType) => ({
-        binding, visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType, viewDimension: "2d" } });
-      this.overCloudsLayout = device.createBindGroupLayout({
-        label: "soar-over-clouds",
-        entries: [texture(0, "unfilterable-float"), texture(2, "uint"),
-                  texture(7, "uint")] });
-      this.overCloudsPipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [this.rayLayout, this.overCloudsLayout] });
-      // The live steam reads the picture so far and the table.
-      this.steamPipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [this.rayLayout, this.surfaceLayout,
-                           this.blockTable.layout] });
+      const { tableLayout, graph } = this._programs.city;
+      this.blockTable = new BlockTable(device, scene.cityCells.n, tableLayout);
+      this.surfaceGraph = graph;
     }
     // The light cache (binding 7) starts as a 1x1x1 zero stand-in, like the
     // nest's. Every march reads its green channel, the cloud overhead, for
@@ -418,20 +349,26 @@ export class Renderer {
    * valid, and reports the failure asynchronously — so the default symptom of
    * a broken shader or a mismatched layout is a black canvas and a line in
    * the console. This asks the questions up front and throws with the WGSL
-   * error text, which the failure panel then shows.
+   * error text (Programs.pipeline has its own), which the failure panel then
+   * shows.
    */
   async init() {
-    this._shaderModules.push(this._module(this._shaderSpec()));
-
-    const problems = [];
-    for (const module of this._shaderModules) {
-      const info = await module.getCompilationInfo?.();
-      for (const message of info?.messages ?? []) {
-        if (message.type !== "error") continue;
-        problems.push(
-          `line ${message.lineNum}:${message.linePos} — ${message.message}`);
-      }
+    // All that the first picture takes is asked for at once, and only then
+    // waited for: a program compiles beside the others. (By day the march is
+    // witness's, compiled with its light: lightGlimpse.)
+    const { qualityTier: tier } = this;
+    const first = this.glimpseIsQuick
+      ? [this._lensPipeline(this.lighting)] : this._tierPipelines(tier, false);
+    // What the frames after it take, once the bake they step has ended.
+    if (!this.glimpseIsQuick) {
+      this._ask(() => [this._bakePipeline(), ...this._tierPipelines(tier, true)]);
     }
+    const table = this.blockTable?.fill(this._programs.table(),
+                                        this.scene.oceanView, this.scene.oceanFifDx);
+    const made = Promise.all([...first, table]);
+    made.catch(() => {});               // said below, after the shader's own errors
+
+    const problems = (await Promise.all(this._shaderModules.map(shaderErrors))).flat();
     if (problems.length) {
       throw new Error(`The shader did not compile.\n${problems.join("\n")}`);
     }
@@ -439,17 +376,10 @@ export class Renderer {
     // The march only ever targets the float intermediate now; everything
     // reaches the canvas through the (dithering) present pass. Awaited, so a
     // pipeline that fails to build rejects here with its own message — and
-    // with it the scene's surface passes, which every march needs. (By day
-    // the march is witness's, compiled with its light: lightGlimpse.)
-    if (!this.glimpseIsQuick) await this._rayPipeline(SAMPLE_FORMAT, this.lighting);
-    for (const sp of this._surfacePipelines()) await sp;
-    await this.blockTable?.fill(this._module(this._surfaceSpec()),
-                                this.scene.oceanView, this.scene.oceanFifDx);
-    // Lens water's state step runs every live frame while the switch is on
-    // (the default): built here, not on the first frame that needs it.
-    await this._lensPipeline(this.lighting);
-    // Likewise the city's live steam, drawn on every live city frame.
-    if (this.scene.city) await this._steamPipeline(this.lighting);
+    // with it the scene's surface passes, which every march needs, lens
+    // water's state step, which runs every live frame while the switch is on
+    // (the default), and the city's live steam, drawn on every live frame.
+    await made;
     this.device.pushErrorScope("validation");
     this._blitPipeline(this.canvasFormat, true);
     this._blitPipeline(this.canvasFormat, false);
@@ -457,8 +387,6 @@ export class Renderer {
     if (error) {
       throw new Error(`Setting up the render pipelines failed: ${error.message}`);
     }
-    this._prefetchArmed = true;
-    this.prefetchPipelines();
   }
 
   /**

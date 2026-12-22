@@ -212,8 +212,8 @@ const cc_streetlife_FADE_START: f32 = 0.92;
 const cc_streetlife_GLOW_FRAC: f32 = 0.32; // cars carrying an underglow
 const cc_streetlife_GLOW_RAD: f32 = 1.1;
 const cc_streetlife_LAMP_RAD: f32 = 1.9;
-// cc_streetlife_pool returns the core's own asphalt RADIANCE — what city_shade
-// emits for the road, with no albedo applied at all. Everything here is a
+// cc_streetlife_pool returns the core's own asphalt RADIANCE — what
+// city_shade_ground emits for the road, with no albedo applied at all. Everything here is a
 // fraction of THAT, not of an irradiance, and the fractions are small on
 // purpose. A downtown avenue's pool runs near radiance 10, and at exposure 6
 // under a Reinhard with white point 15 anything past ~2.5 is white: the road

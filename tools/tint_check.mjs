@@ -97,6 +97,16 @@ const setup = `(async () => {
         code: () => S.specializeShader(shaders[surface], spec) });
     }
   }
+  // And as the app hands them over: each entry point with what it reaches and
+  // nothing else (shader.js only), so that nothing a program needs is left out.
+  for (const surface of Object.keys(shaders)) {
+    const declarations = S.declarationsOf(shaders[surface]);
+    for (const [, entry] of shaders[surface].matchAll(/^fn ((?:fs|cs)_\\w+)/gm)) {
+      jobs.push({ label: surface + " " + entry, code: () => S.specializeShader(
+        S.only(declarations, [entry]),
+        { periodic: true, nested: false, lightCache: true, fieldBricks: true }) });
+    }
+  }
   const F = await import(base + "flyer.js");
   for (const f of ["bird.wgsl", "dart.wgsl"]) {
     jobs.push({ label: f + " + shader/fieldbricks.wgsl",

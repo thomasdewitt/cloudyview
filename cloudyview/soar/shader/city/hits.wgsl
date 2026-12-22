@@ -98,7 +98,7 @@ fn city_class_depth(c: u32) -> f32 {
 }
 
 // A kind no class claims is a bug: it goes to the roofs' draw, which paints
-// it magenta (city_shade).
+// it magenta (city_shade_roof).
 fn city_class(hit: vec4<u32>) -> u32 {
     let kind = city_hit_kind(hit);
     if (kind == CITY_HIT_NONE) {

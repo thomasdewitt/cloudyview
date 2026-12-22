@@ -35,30 +35,6 @@ fn cc_cell_props_trace(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
     return cc_industry_props_trace(o, dir, inv_dir, t0, t1, ci, cc);
 }
 
-// Radiance at a component's hit, by the hit's class (hits.wgsl).
-fn cc_component_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32,
-                      which: u32) -> vec3<f32> {
-    if (which == CITY_CLASS_SKYWAY) {
-        return cc_skyway_shade(h, cc, dir, fp);
-    }
-    if (which == CITY_CLASS_ROOFTOPWORKS) {
-        return cc_rooftopworks_shade(h, cc, dir, fp);
-    }
-    if (which == CITY_CLASS_SKYBRIDGES) {
-        return cc_skybridges_shade(h, cc, dir, fp);
-    }
-    if (which == CITY_CLASS_STREETLIFE) {
-        return cc_streetlife_shade(h, cc, dir, fp);
-    }
-    if (which == CITY_CLASS_MANHOLESTEAM) {
-        return cc_manholesteam_shade(h, cc, dir, fp);
-    }
-    if (which == CITY_CLASS_INDUSTRY) {
-        return cc_industry_shade(h, cc, dir, fp);
-    }
-    return cc_streetfurniture_shade(h, cc, dir, fp);
-}
-
 fn cc_facade_detail(cc: CityCell, h: CityHit, dir: vec3<f32>,
                     uc: f32, vc: f32, fp: f32)
         -> vec3<f32> {

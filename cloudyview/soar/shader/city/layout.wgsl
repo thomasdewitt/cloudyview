@@ -143,7 +143,7 @@ const CITY_ASPHALT_ALBEDO: f32 = 0.035;
 const CITY_YARD_ALBEDO: f32 = 0.060;   // gravel, packed dirt, old concrete
 const CITY_SCRUB_ALBEDO: f32 = 0.050;  // dry scrub and bare soil
 // The city-lit cloud deck and sky as open fringe ground sees them (see the
-// ground branch of city_shade): a floor plus the wide glow, warm.
+// ground's shade, street.wgsl): a floor plus the wide glow, warm.
 const CITY_OPEN_SKY: vec3<f32> = vec3<f32>(0.060, 0.042, 0.030);
 const CITY_OPEN_SKY_BASE: f32 = 0.25;
 // Ground fog: exponential profile, uniform-in-z beyond its scale height
@@ -184,11 +184,12 @@ const CITY_MOON_BLOOM_W: f32 = 0.0008;
 // The city grows by COMPONENTS: small WGSL files under city/components/,
 // each owning one kind of thing (a street prop, a facade layer, an elevated
 // highway). A component is its file, its line in manifest.json, and its
-// calls in components/dispatch.wgsl. The core calls ten hooks, each a
+// calls in components/dispatch.wgsl. The core calls hooks, each a
 // dispatcher in dispatch.wgsl that calls every component implementing it;
-// a hook no component implements does nothing — except the shade
-// dispatcher, which returns magenta for a kind no component claims,
-// because an unclaimed hit kind is a bug and should look like one.
+// a hook no component implements does nothing. Shading has a draw per
+// component instead (passes.wgsl); a kind no component claims falls to the
+// roofs' draw and comes out magenta, because an unclaimed hit kind is a bug
+// and should look like one.
 //
 //   cc_extra_trace       geometry independent of the block grid (highways):
 //                        traced once per ray, nearest hit wins against the
@@ -201,8 +202,9 @@ const CITY_MOON_BLOOM_W: f32 = 0.0008;
 //                        furniture, the parked cars' hulls), below
 //                        CITY_FURNITURE_TOP, traced only by
 //                        fs_city_furniture out to city_near_reach.
-//   cc_component_shade   radiance at a component hit (kind >= 100; each
-//                        component owns kind_base .. kind_base+15).
+//   cc_<name>_shade      radiance at a component hit (kind >= 100; each
+//                        component owns kind_base .. kind_base+15), called
+//                        by the component's own draw (fs_city_shade_*).
 //   cc_facade_detail     additive facade emission (balconies, signage,
 //                        fire escapes) on top of the core's windows.
 //   cc_facade_cover      how much of the wall at a point a component's

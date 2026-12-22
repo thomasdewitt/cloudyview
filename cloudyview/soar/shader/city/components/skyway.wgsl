@@ -670,7 +670,7 @@ fn cc_skyway_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
     //
     // So: lateral-extent detail (lane-line widths) keeps `fp`; along-extent
     // detail that is thin — the joints —
-    // gets this. Clamped at 5x like `city_shade`'s window grid, because at
+    // gets this. Clamped at 5x like `city_shade_facade`'s window grid, because at
     // true grazing the exact factor stops meaning anything.
     //
     // Worth knowing when sizing any of these windows: `fp` is NOT the naive

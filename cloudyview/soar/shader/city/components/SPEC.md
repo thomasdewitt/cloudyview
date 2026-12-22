@@ -20,7 +20,7 @@ hook dispatchers in `dispatch.wgsl`.
    pixel — cheap. When in doubt, gate by `fp` (pixel footprint in
    m/px): detail that is sub-pixel must dissolve into its own mean, the
    way the core windows dissolve into blocks (see the octave ladder in
-   `city_shade`) — nothing may just vanish at a distance.
+   `city_shade_facade`) — nothing may just vanish at a distance.
 4. **Determinism.** No time, no state. Randomness comes from `pcg2d` /
    `city_rand4` seeded by cell indices or world-position lattices, so a
    thing is where it is on every frame and for every camera.
@@ -48,7 +48,7 @@ hook dispatchers in `dispatch.wgsl`.
 
 Read the core city files in `..`: `layout.wgsl` (the cell, its hashes and
 `city_box_hit`), `facade.wgsl` (the facade shell), `windows.wgsl`,
-`street.wgsl`, `shade.wgsl` (`city_shade`) and `passes.wgsl`. You may CALL
+`street.wgsl`, `shade.wgsl` (`city_shade_*`) and `passes.wgsl`. You may CALL
 any core `city_*` / `pcg2d` / `hash*` function (`pcg2d` is in
 `../../math.wgsl`) and read any `CITY_*` const and `u.*` uniform; you may
 not redefine them. The structs you exchange with the core:
@@ -78,8 +78,11 @@ not redefine them. The structs you exchange with the core:
 
 A component implements only the hooks it needs, and `dispatch.wgsl` calls
 each one from the dispatcher of that hook: `cc_cell_props_trace` calls every
-component's `cell_props` function and keeps the nearest hit,
-`cc_component_shade` picks the component by the range its hit `kind` falls in, and so on. Geometry
+component's `cell_props` function and keeps the nearest hit, and so on. The
+shade hook alone has no dispatcher: `passes.wgsl` has a draw per component,
+which shades the hits whose `kind` falls in its range and holds no other
+component's shading code, because a program takes as long to compile as all
+the code it can reach. Geometry
 hooks need a `kind_base`, a multiple of 100 no other component uses
 (streetlife 100, skyway 200, adscreens 400, skybridges 500, rooftopworks
 600, industry 700, streetfurniture 800, manholesteam 900).
@@ -185,7 +188,8 @@ That is the one sanctioned exception to "component hits use your own kinds".
 **Wet reflections do not see props.** The reflected ray off wet ground is
 traced by `city_trace` alone: no `cell_props`, `near_props` or `extra_trace`
 hook runs for it. A component's geometry therefore never appears in a puddle; its facade and
-window hooks do, because the reflected hit is shaded by `city_shade`.
+window hooks do, because the reflected hit is shaded as a facade seen directly is
+(`city_shade_facade`).
 
 ## The facade shell (core)
 

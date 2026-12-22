@@ -435,40 +435,46 @@ fn fs_city_mirror(@builtin(position) frag_pos: vec4<f32>) -> CityMirrorOut {
 // ray met; one that met nothing adds the mirror's own share alone
 // (fs_city_mirror_adds). city_wet_reflection's hits are buildings and
 // ground, so there are three more.
-fn city_mirrored(frag_pos: vec4<f32>, which: u32) -> vec4<f32> {
-    let xy = vec2<i32>(frag_pos.xy);
-    let cr = camera_ray(frag_pos);
-    let m = city_mirror_unpack(xy, cr);
-    if (which == CITY_CLASS_MIRROR_ADDS) {
-        return vec4<f32>(m.add, 1.0);
-    }
-    let l = city_fog(city_shade(m.hit, m.r, m.fp, m.fp_filter, false, which),
-                     m.ro, m.r, m.hit.t, m.hit.pos);
+fn city_mirror_at(frag_pos: vec4<f32>) -> CityWetReflection {
+    return city_mirror_unpack(vec2<i32>(frag_pos.xy), camera_ray(frag_pos));
+}
+
+fn city_mirror_look(m: CityWetReflection) -> CityLook {
+    return CityLook(m.hit, city_cell(m.hit.cell), m.ro, m.r, m.fp,
+                    m.fp_filter, false);
+}
+
+// `rgb`, what the reflected ray sees, as the street adds it.
+fn city_mirrored(m: CityWetReflection, rgb: vec3<f32>) -> vec4<f32> {
+    let l = city_fog(rgb, m.ro, m.r, m.hit.t, m.hit.pos);
     return vec4<f32>(m.add + m.weight * l, 1.0);
 }
 
 @fragment
 fn fs_city_mirror_adds(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_mirrored(p, CITY_CLASS_MIRROR_ADDS);
+    return vec4<f32>(city_mirror_at(p).add, 1.0);
 }
 
 @fragment
 fn fs_city_mirror_ground(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_mirrored(p, CITY_CLASS_GROUND);
+    let m = city_mirror_at(p);
+    return city_mirrored(m, city_shade_ground(city_mirror_look(m)));
 }
 
 @fragment
 fn fs_city_mirror_facade(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_mirrored(p, CITY_CLASS_FACADE);
+    let m = city_mirror_at(p);
+    return city_mirrored(m, city_shade_facade(city_mirror_look(m)));
 }
 
 @fragment
 fn fs_city_mirror_roof(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_mirrored(p, CITY_CLASS_ROOF);
+    let m = city_mirror_at(p);
+    return city_mirrored(m, city_shade_roof(city_mirror_look(m)));
 }
 
 // --- the picture ------------------------------------------------------------
@@ -476,84 +482,97 @@ fn fs_city_mirror_roof(@builtin(position) p: vec4<f32>)
 // Fogged radiance and distance, what the march composites. Pixels no draw
 // touches keep the clear value: nothing, at t = 1e30.
 
-fn city_shaded(frag_pos: vec4<f32>, which: u32) -> vec4<f32> {
-    let xy = vec2<i32>(frag_pos.xy);
+fn city_look(frag_pos: vec4<f32>) -> CityLook {
     let cr = camera_ray(frag_pos);
-    let city_o = city_camera_origin();
-    let h = city_hit_unpack(textureLoad(city_hits, xy, 0), city_o, cr.dir);
-    var rgb = city_fog(city_shade(h, cr.dir, cr.pixel_angle * h.t,
-                                  filter_pixel_angle() * h.t, true, which),
-                       city_o, cr.dir, h.t, h.pos);
-    if (which == CITY_CLASS_GROUND) {
-        rgb = rgb + textureLoad(city_reflected, xy, 0).rgb;
-    }
-    return vec4<f32>(rgb, h.t);
+    let o = city_camera_origin();
+    let h = city_hit_unpack(textureLoad(city_hits, vec2<i32>(frag_pos.xy), 0),
+                            o, cr.dir);
+    return CityLook(h, city_cell(h.cell), o, cr.dir, cr.pixel_angle * h.t,
+                    filter_pixel_angle() * h.t, true);
+}
+
+// `rgb`, the hit's radiance, as the eye is shown it.
+fn city_seen(k: CityLook, rgb: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(city_fog(rgb, k.o, k.dir, k.h.t, k.h.pos), k.h.t);
 }
 
 @fragment
 fn fs_city_shade_ground(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_GROUND);
+    let k = city_look(p);
+    let seen = city_seen(k, city_shade_ground(k));
+    let wet = textureLoad(city_reflected, vec2<i32>(p.xy), 0).rgb;
+    return vec4<f32>(seen.rgb + wet, seen.a);
 }
 
 @fragment
 fn fs_city_shade_facade(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_FACADE);
+    let k = city_look(p);
+    return city_seen(k, city_shade_facade(k));
 }
 
 @fragment
 fn fs_city_shade_roof(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_ROOF);
+    let k = city_look(p);
+    return city_seen(k, city_shade_roof(k));
 }
 
 @fragment
 fn fs_city_shade_relief(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_RELIEF);
+    let k = city_look(p);
+    return city_seen(k, city_shade_relief(k));
 }
 
 @fragment
 fn fs_city_shade_skyway(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_SKYWAY);
+    let k = city_look(p);
+    return city_seen(k, cc_skyway_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_rooftopworks(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_ROOFTOPWORKS);
+    let k = city_look(p);
+    return city_seen(k, cc_rooftopworks_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_skybridges(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_SKYBRIDGES);
+    let k = city_look(p);
+    return city_seen(k, cc_skybridges_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_streetlife(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_STREETLIFE);
+    let k = city_look(p);
+    return city_seen(k, cc_streetlife_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_manholesteam(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_MANHOLESTEAM);
+    let k = city_look(p);
+    return city_seen(k, cc_manholesteam_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_industry(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_INDUSTRY);
+    let k = city_look(p);
+    return city_seen(k, cc_industry_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 @fragment
 fn fs_city_shade_furniture(@builtin(position) p: vec4<f32>)
         -> @location(0) vec4<f32> {
-    return city_shaded(p, CITY_CLASS_FURNITURE);
+    let k = city_look(p);
+    return city_seen(k, cc_streetfurniture_shade(k.h, k.cc, k.dir, k.fp));
 }
 
 // --- the steam ----------------------------------------------------------------
@@ -717,7 +736,7 @@ struct CityWetReflection {
     ro: vec3<f32>,       // the reflected ray's origin and direction
     r: vec3<f32>,
     alpha: f32,          // the lobe's GGX width
-    fp: f32,             // city_shade's fp and fp_filter for the hit
+    fp: f32,             // CityLook's fp and fp_filter for the hit
     fp_filter: f32,      // (city_mirror_unpack works them out)
 }
 

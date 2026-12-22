@@ -22,7 +22,7 @@ export const steam = {
   _steamPipeline(lighting) {
     return this._pipeline("fs_steam_live", ACCUM_FORMAT,
                           this._shaderSpec({ lighting }),
-                          { layout: this.steamPipelineLayout });
+                          { layout: this._programs.city.steamPipelineLayout });
   },
 
   /** Give a target set the live image the steam is composited into (the

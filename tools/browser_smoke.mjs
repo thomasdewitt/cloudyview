@@ -151,7 +151,7 @@ const HELPERS = (base) => `(async () => {
     settled: () => {
       const s = window.soar;
       return s?.scene && s.renderer && !s._probe
-        && (s.renderer._pendingPipelines?.size ?? 0) === 0
+        && !s.renderer.compiling
         && s.renderer.litFor(s._viewKwargs());
     },
   };

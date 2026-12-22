@@ -127,7 +127,8 @@ export const targets = {
     targets.clouds = {
       stride, texture, view,
       group: this.device.createBindGroup({
-        label: "soar-over-clouds", layout: this.overCloudsLayout,
+        label: "soar-over-clouds",
+        layout: this._programs.city.overCloudsLayout,
         entries: [{ binding: 0, resource: views.surface },
                   { binding: 2, resource: views.veil },
                   { binding: 7, resource: view }],

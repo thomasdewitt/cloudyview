@@ -18,6 +18,7 @@ import { fieldForm } from "../lightbake.js";
 import { warmMarch } from "../marchwarm.js";
 import { witnessProblem } from "../witnessscreen.js";
 import { FRAME_VARIANT, METER_VARIANT } from "../renderer/witness.js";
+import { programsOf } from "../renderer/programs.js";
 import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
@@ -123,6 +124,9 @@ export const load = {
     let lit = null;
     try {
       const surface = (kind) => this._surfaceTile(kind);
+      const warmCity = () => programsOf(
+        this.device, this.shaders, this.surfaceGraphs).warmCity();
+      if (source.surfaceKind === "city") warmCity();
 
       if (source.kind === "demo") {
         scene = await loadDemoScene(
@@ -132,7 +136,10 @@ export const load = {
           // stands them on the city; the landing page is what decides that,
           // so it arrives with the source rather than being read here.
           { surfaceKind: source.surfaceKind ?? null,
-            onField: (field) => this._warmFor(field, field.periodic) });
+            onField: (field) => {
+              if (field.city) warmCity();
+              this._warmFor(field, field.periodic);
+            } });
         sun = scene.sun ?? null;
       } else {
         const { loadFileScene } = await import("../ingest/index.js");
@@ -172,8 +179,7 @@ export const load = {
       }
       progress("Compiling the shader…", 0.97);
       // The city's are some thirty programs, and a graphics driver that has
-      // not met them takes from a quarter of a minute (Chrome) to over half
-      // of one (Firefox, one after another): counted off while it lasts.
+      // not met them takes seconds: counted off while it lasts.
       const count = setInterval(() => {
         const [done, all] = renderer.programs;
         if (all > 1) progress(`Compiling the shaders… (${done} of ${all})`, 0.97);
@@ -331,6 +337,7 @@ export const load = {
     const witnessOpens = this._opensWithWitness(scene);
     if (!witnessOpens) await (lit ?? this._makeGlimpseLight(progress));
 
+    renderer.startPrefetch();
     this.tierMeasured = {};
     this._beginAutoTier();
 

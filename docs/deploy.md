@@ -12,8 +12,9 @@ writes `dist/soar/` — ~1.2 GB, laid out exactly as it must sit on
 the site. The repo tree matches the site tree: `web/soar/demos/` here is
 `/soar/demos/` there — literally, since 2026-08-19: `web/soar/demos` is a
 **symlink into the site repo** (`personal-webpage/soar/demos`), which is the
-canonical home of the baked set. Staging follows the link and copies the
-demos into `dist/` like any other opaque asset.
+canonical home of the baked set (on the Fedora box it is a folder of its own,
+below). Staging follows the link and copies the demos into `dist/` like any
+other opaque asset.
 
 Copy it into the site repo (the working directory is `personal-webpage`;
 the R2 bucket it deploys to is named `personal-website`) with

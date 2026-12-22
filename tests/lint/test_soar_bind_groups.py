@@ -78,7 +78,7 @@ def js_binding_lists():
     """
     source = _renderer_js()
     lists = {}
-    start = source.index("this.rayLayout = ")
+    start = source.index("this.rayLayout = device.createBindGroupLayout(")
     lists["rayLayout"] = {
         int(n) for n in
         re.findall(r"binding:\s*(\d+)", _call_block(source, start))}
@@ -143,7 +143,7 @@ def test_every_host_lays_out_the_surface_group():
         r"@group\(1\)\s*@binding\((\d+)\)", source)}
     assert declared, "no @group(1) bindings found — the regex has gone stale"
     js = _renderer_js()
-    start = js.index("this.surfaceLayout = ")
+    start = js.index("this.surfaceLayout = device.createBindGroupLayout(")
     js_numbers = {int(n) for n in
                   re.findall(r"binding:\s*(\d+)", _call_block(js, start))}
     py = SOAR_HOST.read_text()

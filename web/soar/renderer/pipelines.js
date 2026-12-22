@@ -4,7 +4,6 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { specializeShader, shaderVariantKey } from "../shader.js";
 import { GUIDE_FORMAT } from "../reproject.js";
 import { CLOUD_LAYER_FORMAT, SAMPLE_FORMAT } from "./formats.js";
 
@@ -43,19 +42,6 @@ export const pipelines = {
     };
   },
 
-  _module(spec) {
-    const key = shaderVariantKey(spec);
-    let module = this._modules.get(key);
-    if (!module) {
-      module = this.device.createShaderModule({
-        label: `raymarch(${key})`,
-        code: specializeShader(this.shaders[spec.surface], spec),
-      });
-      this._modules.set(key, module);
-    }
-    return module;
-  },
-
   /** The march pipeline for `lighting` at the current specialization. */
   _rayPipeline(targetFormat, lighting) {
     const spec = this._shaderSpec({ lighting });
@@ -73,104 +59,52 @@ export const pipelines = {
       this._pipeline(
         "fs_over_clouds",
         spec.motionGuide ? [targetFormat, GUIDE_FORMAT] : targetFormat, spec,
-        { layout: this.overCloudsPipelineLayout }),
+        { layout: this._programs.city.overCloudsPipelineLayout }),
     ];
   },
 
   /**
    * The traced surface's pipelines, in the order its passes draw them
-   * (PassGraph.draws), each the pipeline itself or a promise of it while it
-   * compiles; none over the sea. Every caller, the frame and the meter, goes
-   * through here. No lighting method reaches these passes, and whether the
-   * picture is tone mapped they read from the block (u.tone_mapped), so one
-   * set serves every tier and the meter. They are the city's longest compile,
-   * and Firefox draws nothing while it makes them.
+   * (Programs.cityPipelines); none over the sea. Every caller, the frame and
+   * the meter, goes through here.
    */
   _surfacePipelines() {
-    if (!this.surfaceGraph) return [];
-    const spec = this._surfaceSpec();
-    return this.surfaceGraph.draws.map(
-      ({ entry, formats, layout, depthStencil }) =>
-        this._pipeline(entry, formats, spec, { layout, depthStencil }));
+    return this.surfaceGraph
+      ? this._programs.cityPipelines(this._shaderSpec()) : [];
   },
 
-  _surfaceSpec() {
-    return this._shaderSpec({
-      motionGuide: false,
-      lighting: { lightCache: false, aheadMarch: true, fineGradient: true } });
+  /** A pipeline of the shader (Programs.pipeline). */
+  _pipeline(entryPoint, targetFormat, spec, options) {
+    return this._programs.pipeline(entryPoint, targetFormat, spec, options);
   },
 
-  /**
-   * A render pipeline of the shader — entry point `entryPoint` into
-   * `targetFormat`, for the specialization `spec` — as the pipeline itself
-   * once it is built, or a promise of it while it is compiling (isPending
-   * tells which). Every shader pipeline that can be compiled while
-   * flying goes through here, so they share one cache, one key and one
-   * failure rule.
-   *
-   * Compiled with createRenderPipelineAsync, and asked for ahead of need
-   * (prefetchPipelines), because the lighting method is a specialization: a
-   * tier switch, a bake finishing, or a light-cache toggle can each need a
-   * shader this session has not compiled yet, and a synchronous compile of
-   * fs_main is a visible stall — long ones on Metal. The live loop never
-   * waits on one (see drawFrame's waitForPipeline).
-   *
-   * A pipeline that fails to build is kept, per key, and THROWN by every
-   * later request for that key — synchronously, so the frame that needs it
-   * stops loudly — and never replaced by another pipeline: none would render
-   * the same picture. A failure in a prefetch the session never uses is
-   * logged when it happens and is otherwise harmless.
-   *
-   * Every compile is also a chance to meet a driver's compiler bugs: bug 22
-   * (docs/soar-bugs.md) is Firefox+NVIDIA segfaulting on compiling a
-   * specialization, and the lighting method multiplies the specializations a
-   * session compiles. Prefetch is kept to the tiers a session can actually
-   * reach next for that reason, not only for time.
-   */
-  _pipeline(entryPoint, targetFormat, spec,
-            { layout = this.rayPipelineLayout, depthStencil } = {}) {
-    // One format, or an array of them (which may be empty) for an entry
-    // point with another number of outputs.
-    const formats = [].concat(targetFormat);
-    const key = `${entryPoint}|${formats.join("+")}|${shaderVariantKey(spec)}`;
-    const ready = this._pipelines.get(key);
-    if (ready) return ready;
-    const failed = this._failedPipelines.get(key);
-    if (failed) throw failed;
-    let pending = this._pendingPipelines.get(key);
-    if (!pending) {
-      const module = this._module(spec);
-      pending = this.device.createRenderPipelineAsync({
-        label: `raymarch(${key})`,
-        layout,
-        vertex: { module, entryPoint: "vs_main" },
-        fragment: { module, entryPoint,
-                    targets: formats.map((format) => ({ format })) },
-        depthStencil,
-        primitive: { topology: "triangle-list" },
-      }).then((pipeline) => {
-        this._pipelines.set(key, pipeline);
-        this._pendingPipelines.delete(key);
-        return pipeline;
-      }, (err) => {
-        this._pendingPipelines.delete(key);
-        const failure = new Error(
-          `The raymarch shader (${key}) failed to build: ` +
-          `${err?.message || err}`);
-        this._failedPipelines.set(key, failure);
-        console.error(`soar: ${failure.message}`);
-        throw failure;
-      });
-      this._pendingPipelines.set(key, pending);
-    }
-    return pending;
+  /** All that a frame of glimpse's own march at `tier` can ask for, with its
+   *  light cache ready or not. */
+  _tierPipelines(tier, cacheReady) {
+    const lighting = this._lightingFor(tier, cacheReady);
+    const { city } = this.scene;
+    return [
+      this._rayPipeline(SAMPLE_FORMAT, lighting),
+      ...(city && this.reproject.on
+          && K.QUALITY_PRESETS[tier].cityCloudStride > 0
+        ? this._cloudLayerPipelines(SAMPLE_FORMAT, lighting) : []),
+      ...this._surfacePipelines(),
+      this._lensPipeline(lighting),
+      ...(city ? [this._steamPipeline(lighting)] : []),
+    ];
   },
 
-  /** How many of the march's pipelines are built, and how many were asked
+  /** How many of the shader's pipelines are built, and how many were asked
    *  for: [done, all]. */
-  get programs() {
-    const done = this._pipelines.size;
-    return [done, done + this._pendingPipelines.size];
+  get programs() { return this._programs.counts; },
+
+  /** Whether any is still compiling. */
+  get compiling() { return this._programs.pending.size > 0; },
+
+  /** The field has loaded: prefetch from here on. */
+  startPrefetch() {
+    this._prefetchArmed = true;
+    this.prefetchPipelines();
   },
 
   /**
@@ -183,10 +117,11 @@ export const pipelines = {
    * done or in flight are not repeated.
    */
   prefetchPipelines() {
-    // Not before init(): the constructor and the viewer's setup move the
-    // tier, periodicity and nest before the first frame, and prefetching for
-    // each passing state would compile variants no frame will use — each
-    // compile a chance at bug 22.
+    // Not before the field has loaded (startPrefetch): the constructor and
+    // the viewer's setup move the tier, periodicity and nest before the first
+    // frame, and prefetching for each passing state would compile variants no
+    // frame will use — each compile a chance at bug 22 — and those the first
+    // picture waits for would wait among them.
     if (!this._prefetchArmed) return;
     // Nor where witness's march draws: glimpse's own is compiled when a frame
     // first asks for it (ice detection).
@@ -199,40 +134,21 @@ export const pipelines = {
       .filter(Boolean);
     for (const tier of reachable) {
       for (const cacheReady of [true, false]) {
-        const lighting = this._lightingFor(tier, cacheReady);
-        try {
-          // A promise while compiling: its rejection is recorded (and
-          // logged) by _rayPipeline itself, so the prefetch just lets go.
-          const p = this._rayPipeline(SAMPLE_FORMAT, lighting);
-          if (isPending(p)) p.catch(() => {});
-          if (this.scene.city && this.reproject.on
-              && K.QUALITY_PRESETS[tier].cityCloudStride > 0) {
-            for (const cp of this._cloudLayerPipelines(SAMPLE_FORMAT,
-                                                       lighting)) {
-              if (isPending(cp)) cp.catch(() => {});
-            }
-          }
-          for (const sp of this._surfacePipelines()) {
-            if (isPending(sp)) sp.catch(() => {});
-          }
-          const lp = this._lensPipeline(lighting);
-          if (isPending(lp)) lp.catch(() => {});
-          if (this.scene.city) {
-            const stp = this._steamPipeline(lighting);
-            if (isPending(stp)) stp.catch(() => {});
-          }
-        } catch {
-          // Already failed and recorded; thrown again if it is ever needed.
-        }
+        this._ask(() => this._tierPipelines(tier, cacheReady));
       }
     }
     // The bake's one pipeline (see _bakePipeline): every tier bakes
     // on the first sun, and a sun change re-bakes.
+    this._ask(() => [this._bakePipeline()]);
+  },
+
+  /** Ask for what `list` gives, and let go: a failure is recorded, and thrown
+   *  by the frame or the bake that needs it. */
+  _ask(list) {
     try {
-      const bake = this._bakePipeline();
-      if (isPending(bake)) bake.catch(() => {});
+      for (const p of list()) if (isPending(p)) p.catch(() => {});
     } catch {
-      // Recorded; thrown by the bake that needs it.
+      // Already failed and recorded.
     }
   },
 };

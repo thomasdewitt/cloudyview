@@ -17,10 +17,40 @@ const TABLE_WORKGROUP = 8;
 /** How many values the pyramid over n by n blocks holds, down to one. */
 export const pyramidValues = (n) => (4 * n * n - 1) / 3;
 
+/** The shader's entry points that fill the table and the pyramid over it. */
+export const TABLE_ENTRIES = ["cs_city_table", "cs_city_tops"];
+
+/** What fills a table on `device`, with `module` holding TABLE_ENTRIES: the two
+ *  pipelines, and the layouts of their groups. */
+export async function tablePrograms(device, module) {
+  const visibility = GPUShaderStage.COMPUTE;
+  const sceneLayout = device.createBindGroupLayout({
+    label: "soar-city-table-scene",
+    entries: [
+      { binding: 0, visibility, buffer: { type: "uniform" } },
+      { binding: 3, visibility,
+        texture: { sampleType: "float", viewDimension: "2d" } }],
+  });
+  const none = device.createBindGroupLayout({ entries: [] });
+  const out = device.createBindGroupLayout({
+    label: "soar-city-table",
+    entries: [2, 3].map((binding) => ({
+      binding, visibility, buffer: { type: "storage" } })),
+  });
+  const layout = device.createPipelineLayout({
+    bindGroupLayouts: [sceneLayout, none, out] });
+  const [table, tops] = await Promise.all(
+    TABLE_ENTRIES.map((entryPoint) =>
+      device.createComputePipelineAsync({
+        label: `soar-${entryPoint}`, layout,
+        compute: { module, entryPoint } })));
+  return { sceneLayout, none, out, table, tops };
+}
+
 export class BlockTable {
-  /** The table of an n by n tile. `layout` and `group` are group 2 of the
-   *  passes that read it, `group` once fill() has resolved. */
-  constructor(device, n) {
+  /** The table of an n by n tile. `layout` (programs.js) and `group` are
+   *  group 2 of the passes that read it, `group` once fill() has resolved. */
+  constructor(device, n, layout) {
     if (n < 1 || (n & (n - 1)) !== 0) {
       throw new Error(`the city's tile must be a power of two blocks a side, `
                       + `for the pyramid over it; this one is ${n}.`);
@@ -28,18 +58,8 @@ export class BlockTable {
     this.device = device;
     this.n = n;
     this.buffers = [];
-    this.layout = this._layout(GPUShaderStage.FRAGMENT,
-                               { 0: "read-only-storage",
-                                 1: "read-only-storage" });
+    this.layout = layout;
     this.group = null;
-  }
-
-  _layout(visibility, types) {
-    return this.device.createBindGroupLayout({
-      label: "soar-city-table",
-      entries: Object.entries(types).map(([binding, type]) => ({
-        binding: Number(binding), visibility, buffer: { type } })),
-    });
   }
 
   _group(layout, bindings) {
@@ -50,9 +70,9 @@ export class BlockTable {
     });
   }
 
-  /** Work the table out from the tile, whose blocks are `cellM` metres:
-   *  `module` is the city's. Resolves once it is submitted. */
-  async fill(module, tileView, cellM) {
+  /** Work the table out from the tile, whose blocks are `cellM` metres, by
+   *  `programs` (tablePrograms). Resolves once it is submitted. */
+  async fill(programs, tileView, cellM) {
     const d = this.device;
     const n = this.n;
     const sizes = [n * n * BLOCK_BYTES, 4 * pyramidValues(n)];
@@ -67,23 +87,7 @@ export class BlockTable {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(uniforms, 4 * SLOT.TILE_CELL,
                         new Float32Array([cellM]));
-    const COMPUTE = GPUShaderStage.COMPUTE;
-    const sceneLayout = d.createBindGroupLayout({
-      label: "soar-city-table-scene",
-      entries: [
-        { binding: 0, visibility: COMPUTE, buffer: { type: "uniform" } },
-        { binding: 3, visibility: COMPUTE,
-          texture: { sampleType: "float", viewDimension: "2d" } }],
-    });
-    const none = d.createBindGroupLayout({ entries: [] });
-    const out = this._layout(COMPUTE, { 2: "storage", 3: "storage" });
-    const layout = d.createPipelineLayout({
-      bindGroupLayouts: [sceneLayout, none, out] });
-    const [table, tops] = await Promise.all(
-      ["cs_city_table", "cs_city_tops"].map((entryPoint) =>
-        d.createComputePipelineAsync({
-          label: `soar-${entryPoint}`, layout,
-          compute: { module, entryPoint } })));
+    const { sceneLayout, none, out, table, tops } = await programs;
     const encoder = d.createCommandEncoder();
     const pass = encoder.beginComputePass({ label: "soar-city-table" });
     pass.setBindGroup(0, d.createBindGroup({

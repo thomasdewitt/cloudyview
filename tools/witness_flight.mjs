@@ -336,7 +336,7 @@ try {
       c.azimuth = ${az}; c.elevation = ${el};
       window.soar._wake("witness_flight"); return true; })()`);
   }
-  await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0`, 300000);
+  await tab.waitFor(`!window.soar.renderer.compiling`, 300000);
 
   if (iceCheck) {
     const got = await tab.eval(`(async () => {

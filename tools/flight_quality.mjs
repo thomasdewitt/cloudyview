@@ -163,7 +163,7 @@ try {
             s.setRenderScale(Number(${JSON.stringify(flightScale)}));
           }
           await new Promise((ok) => setTimeout(ok, 50));
-          while ((R._pendingPipelines?.size ?? 0) > 0 || !R.litFor(s._viewKwargs())) {
+          while (R.compiling || !R.litFor(s._viewKwargs())) {
             if (R.lightBakePending) R.stepLightBake();
             await new Promise((ok) => setTimeout(ok, 20));
           }

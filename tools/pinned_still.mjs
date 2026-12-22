@@ -9,7 +9,7 @@
 // and diff the lines.
 //
 //   node tools/pinned_still.mjs --web DIR [--cdp PORT]
-//        [--scenes city,day] [--tiers high,low,max] [--size 640x360]
+//        [--scenes city,day] [--tiers high,low,minimal] [--size 640x360]
 //        [--save DIR] [--demos DIR]
 //
 // DIR is a checkout's web/ directory WITH soar/demos present (the symlink
@@ -41,7 +41,7 @@ const option = (name, fallback) => {
 const webDir = option("--web", null);
 const cdpPort = option("--cdp", "9333");
 const scenes = option("--scenes", "city,day").split(",");
-const tiers = option("--tiers", "high,low,max").split(",");
+const tiers = option("--tiers", "high,low,minimal").split(",");
 const [w, h] = option("--size", "640x360").split("x").map(Number);
 const saveDir = option("--save", null);
 // Extra query parameters for every soar page (a flag the viewer reads at
@@ -51,7 +51,7 @@ const q = (sep) => (query ? `${sep}${query}` : "");
 if (saveDir) mkdirSync(saveDir, { recursive: true });
 if (!webDir) {
   console.error("usage: node tools/pinned_still.mjs --web DIR [--cdp PORT] " +
-                "[--scenes city,day] [--tiers high,low,max] [--size WxH] " +
+                "[--scenes city,day] [--tiers high,low,minimal] [--size WxH] " +
                 "[--save DIR] [--demos DIR]");
   process.exit(2);
 }
@@ -89,7 +89,7 @@ try {
     await tab.waitFor(`(() => { const L = document.getElementById("loading");
       if (L.classList.contains("failed") && !L.hidden) throw new Error(L.innerText);
       return window.soar?.scene && L.hidden; })()`, 180000);
-    await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0
+    await tab.waitFor(`!window.soar.renderer.compiling
       && window.soar.renderer.litFor(window.soar._viewKwargs())`, 180000);
     for (const tier of tiers) {
       const r = await tab.eval(`(async () => {

@@ -115,6 +115,13 @@ is a set of files, an `absent` file and an entry in the manifest.
 What does not change while a program is in use is a constant at the head of its
 module, so that the branch not taken costs nothing.
 
+**A program takes as long to compile as all the code it can reach**, every call
+written out in place, and a visitor waits for it. So the city has a program for each
+class of thing it shades, holding no other's code; the browser hands each program
+only the source it reaches, compiles it once for the settings it cannot tell apart
+(`shader.js`: `only`, `switchesRead`), and keeps it for the graphics device
+(`renderer/programs.js`). `tests/lint/test_programs_own_source.py` holds this.
+
 **No job on the GPU may be long.** A driver resets the device under a job of
 about 2 s, and a page's own frames wait behind it. Everything that takes longer
 is cut into jobs by a time budget, from the measured rate of the jobs before

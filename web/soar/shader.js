@@ -187,3 +187,77 @@ export function shaderVariantKey(spec) {
           spec.aheadMarch !== false, spec.fineGradient !== false,
           Boolean(spec.unevenLevels), spec.fieldBricks].join("|");
 }
+
+const FIELD_FORM = ["periodic", "nested", "unevenLevels", "fieldBricks"];
+
+/** The switches an entry point's code reads (specializeShader's), for the
+ *  entries that read few of them; null where it may be any. Held to the shader
+ *  by tests/lint/test_switches_read.py. */
+export function switchesRead(entryPoint) {
+  switch (entryPoint) {
+    // The wet street sees the clouds; the rest of the city's passes see the
+    // city alone.
+    case "fs_city_mirror": return FIELD_FORM;
+    case "fs_lens_state": return FIELD_FORM;
+    case "fs_steam_live": return [];
+    case "fs_over_clouds": return ["periodic", "toneMap", "motionGuide"];
+    default: return entryPoint.startsWith("fs_city_") ? [] : null;
+  }
+}
+
+/** `spec` as far as `entryPoint` reads it, the rest as in `plain`: what its
+ *  program is compiled for, and once for all that differ in the rest. */
+export function specFor(entryPoint, spec, plain) {
+  const read = switchesRead(entryPoint);
+  if (!read) return spec;
+  const own = { ...plain, surface: spec.surface };
+  for (const name of read) own[name] = spec[name];
+  return own;
+}
+
+/**
+ * A module's source as its declarations, for `only` to pick from: in order,
+ * each with its text (comments dropped), the name it declares (null for a
+ * directive) and every name in it.
+ */
+export function declarationsOf(source) {
+  const text = source.replace(/\/\/[^\n]*/g, "");
+  const made = [];
+  let start = 0;
+  let depth = 0;
+  // A declaration ends at its closing brace, or at a semicolon outside one.
+  for (const { 0: mark, index } of text.matchAll(/[{};]/g)) {
+    if (mark === "{") depth += 1;
+    if (mark === "}") depth -= 1;
+    if (depth > 0) continue;
+    const one = text.slice(start, index + 1).trim();
+    start = index + 1;
+    if (one === ";") continue;           // after a struct
+    const [, name = null] =
+      /\b(?:fn|struct|alias|const|override|var(?:<[^>]*>)?)\s+(\w+)/.exec(one) ?? [];
+    made.push({ name, text: one, names: new Set(one.match(/[A-Za-z_]\w*/g)) });
+  }
+  return made;
+}
+
+/**
+ * The source of a module that holds `entryPoints` and what they reach, and
+ * nothing else. The city's module is a megabyte, which a browser's compiler
+ * goes through again for each of its thirty programs, however small.
+ */
+export function only(declarations, entryPoints) {
+  const byName = new Map(declarations.map((d) => [d.name, d]));
+  const reached = new Set();
+  const next = [...entryPoints];
+  for (const name of entryPoints) {
+    if (!byName.has(name)) throw new Error(`the shader has no entry point ${name}.`);
+  }
+  while (next.length) {
+    const d = byName.get(next.pop());
+    if (!d || reached.has(d)) continue;
+    reached.add(d);
+    next.push(...d.names);
+  }
+  return declarations.filter((d) => d.name === null || reached.has(d))
+    .map((d) => d.text).join("\n");
+}

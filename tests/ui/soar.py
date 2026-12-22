@@ -95,7 +95,7 @@ class Soar:
         be said (`hear`)."""
         self.until("""!soar._probe && soar._confirmTimer === null
                       && soar.renderer.litFor(soar._viewKwargs())
-                      && (soar.renderer._pendingPipelines?.size ?? 0) === 0""",
+                      && !soar.renderer.compiling""",
                    "the flight to settle", LOAD_S)
 
     # --- asking --------------------------------------------------------------

@@ -40,33 +40,60 @@ fn city_roof_albedo(cc: CityCell, h: CityHit, fp: f32) -> f32 {
     return base * mix(pattern, 1.0, smoothstep(0.08, 0.5 * w, fp));
 }
 
-// Surface radiance at a city hit, before fog. fp is the pixel footprint at
-// the hit (m/px): the analytic LOD that dissolves windows and lamp pools
-// into their means once they are sub-pixel, so the far city is smooth
-// glow rather than shimmer.
-// fp is the footprint the city's LOD runs on; fp_filter the true pixel's
-// (or a reflection lobe's), which a surface's texture is filtered over;
-// direct false for a surface seen in a reflection.
-// `which` is the hit's class (hits.wgsl), a constant at every call, so that
-// a shading draw compiles its own class's code and no other.
-fn city_shade(h: CityHit, dir: vec3<f32>, fp: f32, fp_filter: f32,
-              direct: bool, which: u32) -> vec3<f32> {
-    let cc = city_cell(h.cell);
-    if (which == CITY_CLASS_GROUND) {   // see THE STREET SURFACE
-        return city_ground_radiance(h.pos, h.cell, cc, dir, fp);
-    }
-    if (which > CITY_CLASS_RELIEF) {   // a component's: its shader's look
-        return cc_component_shade(h, cc, dir, fp, which);
-    }
-    let local_glow = city_glow_sample(h.pos.xy, 3.0);
-    let fill = CITY_SKYGLOW * (0.5 + 1.5 * local_glow);
-    if (which == CITY_CLASS_RELIEF) {
-        return city_shell_shade(h, cc, dir, fp, fill, local_glow);
-    }
-    if (which == CITY_CLASS_FACADE) {   // flat: past the shell's reach
-        let f = city_face_at_mass(cc, h.pos, h.normal);
-        return city_facade_flat(cc, f, h, dir, fp, fp_filter, direct, fill);
-    }
+// What a shading draw looks at: a hit, its block, and the ray that met it. fp
+// is the pixel's footprint at the hit (m/px): the analytic LOD that dissolves
+// windows and lamp pools into their means once they are sub-pixel, so the far
+// city is smooth glow rather than shimmer. fp is the footprint the city's LOD
+// runs on; fp_filter the true pixel's (or a reflection lobe's), which a
+// surface's texture is filtered over; direct is false for a surface seen in a
+// reflection.
+struct CityLook {
+    h: CityHit,
+    cc: CityCell,
+    o: vec3<f32>,
+    dir: vec3<f32>,
+    fp: f32,
+    fp_filter: f32,
+    direct: bool,
+}
+
+// Surface radiance at a hit, before fog: a function for each of the core's
+// classes (hits.wgsl), and for a component's class the component's own
+// (cc_*_shade). A shading draw (passes.wgsl) calls its class's by name. One
+// function for all, told the class by a constant, draws the same picture and
+// compiles for minutes: a compiler is then handed the whole city for each of
+// the fifteen draws, and drops all but one class of it only once it has read,
+// inlined and folded the rest.
+
+fn city_shade_ground(k: CityLook) -> vec3<f32> {   // see THE STREET SURFACE
+    return city_ground_radiance(k.h.pos, k.h.cell, k.cc, k.dir, k.fp);
+}
+
+// The city's glow over a hit, and the light a surface there gets from it.
+fn city_local_glow(h: CityHit) -> f32 {
+    return city_glow_sample(h.pos.xy, 3.0);
+}
+
+fn city_fill(local_glow: f32) -> vec3<f32> {
+    return CITY_SKYGLOW * (0.5 + 1.5 * local_glow);
+}
+
+fn city_shade_relief(k: CityLook) -> vec3<f32> {
+    let local_glow = city_local_glow(k.h);
+    return city_shell_shade(k.h, k.cc, k.dir, k.fp, city_fill(local_glow),
+                            local_glow);
+}
+
+fn city_shade_facade(k: CityLook) -> vec3<f32> {   // flat: past the shell
+    let f = city_face_at_mass(k.cc, k.h.pos, k.h.normal);
+    return city_facade_flat(k.cc, f, k.h, k.dir, k.fp, k.fp_filter, k.direct,
+                            city_fill(city_local_glow(k.h)));
+}
+
+fn city_shade_roof(k: CityLook) -> vec3<f32> {   // roofs, masts and beacons
+    let h = k.h;
+    let cc = k.cc;
+    let fill = city_fill(city_local_glow(h));
     let moon = u.sun_dir;
     if (h.kind == 4) {   // beacon
         return CITY_BEACON_COLOR;
@@ -76,7 +103,7 @@ fn city_shade(h: CityHit, dir: vec3<f32>, fp: f32, fp_filter: f32,
                + 0.04 * CITY_MOONLIGHT * max(dot(h.normal, moon), 0.0);
     }
     if (h.kind == 2) {   // roof
-        var alb = city_roof_albedo(cc, h, fp_filter);
+        var alb = city_roof_albedo(cc, h, k.fp_filter);
         // Parapet ring: the roof edge catches the street glow from below.
         // The ring belongs to whichever tier this roof is — pick the box
         // whose top the hit sits on.
@@ -104,7 +131,8 @@ fn city_shade(h: CityHit, dir: vec3<f32>, fp: f32, fp_filter: f32,
             alb = alb * 2.2;
         }
         let base = alb * (fill + CITY_MOONLIGHT * max(moon.z, 0.0));
-        return base + cc_roof_detail(cc, h, fp, fp_filter, dir, direct, base);
+        return base + cc_roof_detail(cc, h, k.fp, k.fp_filter, k.dir,
+                                     k.direct, base);
     }
     // A kind no class claims is a bug, and this is its colour.
     return vec3<f32>(1.0, 0.0, 1.0);

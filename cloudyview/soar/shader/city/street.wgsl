@@ -932,9 +932,9 @@ fn city_lamp_glint(p: vec3<f32>, dir: vec3<f32>, g: CityGround, fp: f32)
 // samples, stretched at grazing incidence, smear every sign and window into
 // the streaks of a wet street (the lamps have their own analytic term,
 // city_lamp_glint). This returns the sampled direction and its weight; the
-// call site in fs_main follows it with city_trace — without the component
-// prop hooks (see the note there) — and city_shade, fogged along its own
-// path. Past
+// call site, fs_city_mirror, follows it with city_trace — without the component
+// prop hooks (see the note there) — and a draw per class of what it meets
+// (fs_city_mirror_*), fogged along its own path. Past
 // CITY_REFL_LOD the sample is the environment estimate instead, and costs
 // no trace; a ray that finds no city within CITY_REFL_RANGE sees the sky.
 //
