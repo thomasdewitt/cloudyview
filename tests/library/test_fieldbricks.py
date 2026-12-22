@@ -21,7 +21,7 @@ def _field(shape, seed):
 
 
 @pytest.mark.parametrize("shape", [(48, 33, 21), (64, 48, 17), (32, 32, 32),
-                                   (20, 70, 40)])
+                                   (20, 70, 40), (7, 70, 60)])
 def test_bricks_hold_the_field(shape):
     s = _field(shape, sum(shape))
     used = fb.occupancy(s)
