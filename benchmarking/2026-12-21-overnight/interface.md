@@ -145,8 +145,51 @@ Radeon 610M: Utah coarse 2.9 s and DYCOMS 3.2 s to the first picture, a new sun 
 back 5.0 and 2.8 s. A file with a nest (made from the TWP-ICE test field): both questions, the flight on Glimpse's old
 march, Witness greyed with the reason, another sun, ice detection and a still.
 
-Not walked yet, the 5080 being needed for the hang: TWP-ICE, congestus and Utah large, an own file tiled and not, stills and
-videos by each renderer, the city and back, Basic; and Firefox.
+## And on the joined tree, 22 December, 02:23 to 03:15
+
+8313cdb, with the grid toward the sun by lines, and this branch's fixes as they were made. The same walk, all ten demos,
+then each demo once more with every frame it drew kept and compared (960 x 540): the opening, the sun dragged, the haze,
+the four tiers, Witness and back, a still, and flight. Other jobs were on the card for much of it, `tests/ui` for one,
+so the times are upper bounds.
+
+| RTX 5080 | cold | again | returning | a new sun, until its light is whole |
+|---|---|---|---|---|
+| Utah coarse | 2.0 s | 1.0 s | 1.1 s | 1.0 s |
+| Marine congestus coarse | 2.0 s | 1.3 s | 1.5 s | 1.8 s |
+| RCE (CM1), RCE (DALES) | 1.8, 1.9 s | 1.0, 0.9 s | 1.0, 0.9 s | 1.2, 0.8 s |
+| RCE (SAM) | 1.9 s | 1.1 s | 1.0 s | 1.1 s |
+| DYCOMS | 1.6 s | 1.3 s | 1.7 s | 1.0 s |
+| Stratified | 2.1 s | 1.8 s | 1.9 s | 4.8 s |
+| TWP-ICE | 3.0 s | 3.8 s | 3.5 s | 1.2 s |
+| Congestus | 3.6 s | 3.2 s | 3.4 s | 1.9 s |
+| Utah | 5.5 s | 5.6 s | 5.4 s | 7.8 s |
+
+Sixty frames a second right after every opening. No card lost and no Xid line over the ten. Glimpse's and Witness's
+pictures at the demo's own sun are within 9 of 255 in the mean (TWP-ICE; the others within 4). Frames that stood alone,
+unlike the one before and the one after, there were none.
+
+Also walked, in Chrome: an own file tiled and not, with its light computed for Witness; a nested one; stills by the three
+renderers and videos by Glimpse and Witness; the city and back; Basic, "Fly less" and "Fly more".
+
+In Firefox, at 1440 x 820: Utah coarse and DYCOMS with all of the table's steps (first picture cold 3.7 and 4.0 s, again
+1.3 and 1.6 s, a new sun 1.1 and 0.9 s); an own file tiled and not, its light for Witness, ice detection; and a still by
+each of the three renderers, their mean colours within 1 of 255 of Chrome's. Tiling the own file took 8.2 s there and
+1.6 s in Chrome: once each, not looked into. No video was made in Firefox on this tree.
+
+Then 81f6792, which has the grid toward the sun faster again: Utah coarse, stratified, RCE (CM1) and congestus frame by
+frame, no frame alone; RCE (SAM), TWP-ICE and Utah by the table's steps, cold 2.1, 2.4 and 5.5 s. `tests/ui` was on the
+card all that time.
+
+What it found:
+
+- Under another sun or haze the last light's picture showed through the new one for some ten frames, as outlines round
+  the clouds and dark patches on the sea, and as blocks for .3 s where the automatic quality was choosing meanwhile. The
+  frame history held it. It starts again there now. The first frame's mean distance from the settled picture (High, of
+  255): SAM RCE 11.8 before and 4.8 now, DYCOMS 14.4 and 1.4.
+- Picking a tier put the exposure back to its default, too bright until it was metered again (stratified, 171 to 174 where
+  158 is right). The metered one is kept.
+- Leaving a flight while its light was being made logged an error.
+- "Depth toward the sun: 0.00 GiB" for a small file: in MiB now.
 
 ## Left
 
@@ -156,7 +199,13 @@ videos by each renderer, the city and back, Basic; and Firefox.
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
   for a visitor's own nested file, which Glimpse's old march draws.
+- **A flight into the sun opens too bright.** Until the automatic quality has chosen, the exposure is the default 4.0; then
+  it is metered and glides down. Marine congestus coarse: mean 176 of 255 for 1.2 s, then down to 112 in another 1.5 s.
+  A still meters first (`_meterCaptureExposure`); the opening could too. It changes how every demo opens, so not done.
+- RCE (CM1) settles at Medium on the RTX 5080 since the joined tree, six loads of eight (Low and Minimal the other two,
+  with other work on the card; High before that tree): 8.4 to 8.5 ms at Medium by the probe, with 3.6 times that expected of High. What High takes there was not measured.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.
+- The nested file's walk under Glimpse's old march is Chrome's alone.
 - Safari and Windows have not been tried. Firefox was driven by hand-written scripts, not by `tests/ui`.
