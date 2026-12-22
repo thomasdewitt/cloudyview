@@ -28,7 +28,8 @@ export const ice = {
    * `progress(message, done)` hears how it goes. Used by ice detection and
    * by behold's capture, which traces the ice where the field has it.
    */
-  async readIceFraction(scene, progress) {
+  async readIceFraction(scene, progress, { renderer = this.renderer,
+                                           wanted = () => this.scene === scene } = {}) {
     if (scene.iceTexture) return;
     if (this._iceLoadingFor === scene) {
       throw new Error("the ice fraction is already being read; wait for it");
@@ -55,12 +56,12 @@ export const ice = {
       // Fenced: the upload's writes for this texture may still be queued,
       // and destroying under them crashes GPU processes rather than
       // raising (see gpu.retireAfterSubmittedWork).
-      if (this.scene !== scene) {
+      if (!wanted()) {
         retireAfterSubmittedWork(this.device, texture);
         return;
       }
       scene.attachIce(texture);
-      this.renderer.refreshBindGroup();
+      renderer.refreshBindGroup();
     } finally {
       // Only this request's own claim is released. A read that outlived its
       // field must not clear the flag a later scene's read set.

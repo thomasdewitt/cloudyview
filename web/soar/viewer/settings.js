@@ -188,8 +188,8 @@ export const settings = {
    *  every tier, the one witness and behold have by default, so that nothing
    *  changes with the model or the machine; where glimpse's own march draws
    *  the tier's, as a thick haze is what lets that march end early. */
-  tierHaze(tier) {
-    return this.renderer.glimpseIsQuick ? DAY_HAZE : K.QUALITY_PRESETS[tier].haze;
+  tierHaze(tier, renderer = this.renderer) {
+    return renderer.glimpseIsQuick ? DAY_HAZE : K.QUALITY_PRESETS[tier].haze;
   },
 
   /** Where the motion-smoothing slider sits, in its own units. */

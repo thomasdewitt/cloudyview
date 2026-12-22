@@ -442,7 +442,7 @@ export class QuickLight {
     const times = [];
     let spent = 0;
     let at = 0;
-    let perCost = 1e-3;                     // s per unit of cost, to begin
+    let perCost = 5e-4;                     // s per unit of cost, to begin
     let budgetS = sharing ? sharedJobS(0) : BUDGET_S;
     let from = performance.now();
     try {
@@ -472,9 +472,10 @@ export class QuickLight {
         const took = (tDone - tAhead) / 1000;
         times.push(took);
         spent += cost;
-        // No more than 8 times quicker from one job to the next.
-        perCost = Math.max(took / cost, perCost / 8);
-        if (sharing) budgetS = sharedJobS((tAhead - from) / 1000);
+        // A time read off the queue may come out short, and the kinds of pass
+        // differ: no more than 3 times quicker from one job to the next.
+        perCost = Math.max(took / cost, perCost / 3);
+        if (sharing) budgetS = Math.min(sharedJobS((tAhead - from) / 1000), BUDGET_S);
         from = tDone;
         onJob?.(spent / whole);
       }

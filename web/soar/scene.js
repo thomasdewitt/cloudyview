@@ -666,6 +666,11 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     // All of the field but its values: what draws it can be got ready.
     onField?.({ store, bmin, bmax, periodic, zLevels, city: surfaceKind === "city" });
 
+    // The small files come beside the volume, not after it.
+    const beside = Promise.all([
+      fetchBytes(`${baseUrl}/${meta.map.file ?? "map.bin"}`), surface(surfaceKind)]);
+    beside.catch(() => {});               // said where it is waited for
+
     // The volume ships gzipped. It is fp16 either way — the texture is
     // r16float — so this is purely wire size, and DecompressionStream means
     // a dumb static host works without any Content-Encoding negotiation.
@@ -701,10 +706,9 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       throw wrapped;
     }
 
-    const mapBytes = await fetchBytes(`${baseUrl}/${meta.map.file ?? "map.bin"}`);
     progress?.(surfaceKind === "city" ? "Raising the city…"
                : "Loading the ocean surface…", 0.95);
-    const surfaceTile = await surface(surfaceKind);
+    const [mapBytes, surfaceTile] = await beside;
     nestDummy = createNestDummy(device);
 
     const scene = new Scene(device, {

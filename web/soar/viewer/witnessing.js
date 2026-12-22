@@ -52,6 +52,10 @@ export function wantedWitnessFloor(search = location.search) {
   return asked;
 }
 
+/** The ready-made lightings `scene`'s demo names: [] for a file, or a demo
+ *  without any. */
+export const lightingsOf = (scene) => (scene?.demoMeta ? demoLights(scene.demoMeta) : []);
+
 /** Why witness is not flown where the case has no lighting made for it. */
 export const NO_LIGHTING =
   "no precomputed Witness photon density field exists";
@@ -59,11 +63,7 @@ export const NO_LIGHTING =
 const NOT_WANTED = new Error("glimpse is no longer wanted");
 
 export const witnessing = {
-  /** The lightings this scene's demo names: [] for a file, or a demo
-   *  without any. */
-  get sceneLightings() {
-    return this.scene?.demoMeta ? demoLights(this.scene.demoMeta) : [];
-  },
+  get sceneLightings() { return lightingsOf(this.scene); },
 
   /** Why witness cannot draw this scene with any lighting, or null when
    *  it can (a lighting may still have to be loaded or computed). */
@@ -173,21 +173,24 @@ export const witnessing = {
    * planes a frame from here on, the march going to the sun itself meanwhile.
    * `sharing` where frames are drawn meanwhile. `progress(message, share)`.
    */
-  async _makeGlimpseLight(progress = null, { sharing = false, onShare = null } = {}) {
-    const { scene, renderer: r } = this;
+  async _makeGlimpseLight(progress = null, {
+    sharing = false, onShare = null, scene = this.scene, renderer: r = this.renderer,
+    view = null, wanted = () => this.renderer === r } = {}) {
+    view ??= this._viewKwargs();
     if (!r.glimpseIsQuick) {
       await r.allocateLightCache();
-      r.startLightBake(this._viewKwargs());
+      r.startLightBake(view);
       return;
     }
     if (scene.hasIce && !scene.iceTexture) {
-      await this.readIceFraction(scene, (message, share) => progress?.(message, share));
+      await this.readIceFraction(scene, (message, share) => progress?.(message, share),
+                                 { renderer: r, wanted });
     }
-    if (this.renderer !== r) return;
+    if (!wanted()) return;
     r.onGlimpseLight = (err) => this._glimpseLightEvent(err);
     r.onWitnessProblem = (message) => this.ui.say(message, 10);
     r.onWitnessGrid = (event) => this._witnessGridEvent(event);
-    await r.lightGlimpse(this._viewKwargs(), {
+    await r.lightGlimpse(view, {
       floor: wantedWitnessFloor(), sharing,
       onProgress: (share) => {
         progress?.("Lighting the cloud…", share);

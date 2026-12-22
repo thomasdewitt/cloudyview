@@ -8,7 +8,7 @@ import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
-import { NO_LIGHTING, wantedRenderer } from "./witnessing.js";
+import { NO_LIGHTING, lightingsOf, wantedRenderer } from "./witnessing.js";
 import { Minimap } from "../minimap.js";
 import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
@@ -118,6 +118,7 @@ export const load = {
 
     let scene = null, renderer = null, minimap = null, flyers = null;
     let sun = null, minimapProblem = null, flyerProblem = null;
+    let lit = null;
     try {
       const surface = (kind) => this._surfaceTile(kind);
 
@@ -156,6 +157,17 @@ export const load = {
       // tier no frame is ever drawn at, and would make the probe's first
       // frame pay for a second compile.
       renderer.setQualityTier(this._startingQualityTier());
+      if (!this._byHand.has("haze")) {
+        this.haze = this.tierHaze(renderer.qualityTier, renderer);
+      }
+      // Its light by day is made while the rest of this is: awaited below.
+      if (renderer.glimpseIsQuick && !this._opensWithWitness(scene)) {
+        lit = this._makeGlimpseLight(progress, {
+          scene, renderer, wanted: () => true,
+          view: { sunAzimuth: sun?.azimuth ?? this.sunAzimuth,
+                  sunElevation: sun?.elevation ?? this.sunElevation, haze: this.haze } });
+        lit.catch(() => {});
+      }
       progress("Compiling the shader…", 0.97);
       await renderer.init();
 
@@ -204,6 +216,7 @@ export const load = {
       destroyFlyers(flyers);
       minimap?.destroy();
       renderer?.destroy();
+      await lit?.catch(() => {});             // it reads the field until it ends
       scene?.destroy();
       throw err;
     }
@@ -301,8 +314,9 @@ export const load = {
     // the allocation is the memory probe (WebGPU has no free-VRAM query),
     // and a field whose light does not fit fails like any other GPU-OOM
     // instead of degrading silently.
-    if (!this._byHand.has("haze")) this.haze = this.tierHaze(this.qualityTier);
-    await this._makeGlimpseLight(progress);
+    // Where witness opens the field, glimpse has none until it is flown.
+    const witnessOpens = this._opensWithWitness(scene);
+    if (!witnessOpens) await (lit ?? this._makeGlimpseLight(progress));
 
     this.tierMeasured = {};
     this._beginAutoTier();
@@ -311,8 +325,7 @@ export const load = {
     // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
     // glimpse flies and the reason is said, in a mode that has the choice;
     // nothing of witness is loaded unasked.
-    const asked = (wantedRenderer() ?? this.rendererPicked ??
-                   K.DEFAULT_RENDERER) === "witness";
+    const asked = this._asksForWitness;
     const refused = (message) => {
       console.info(`soar: ${message}`);
       if (this.ui.allows("lightingModel")) this.ui.say(message, 10);
@@ -322,14 +335,28 @@ export const load = {
     } else if (asked && !this.sceneLightings.length) {
       // Nothing is computed unasked.
       refused(`Lighting model set to Glimpse (${NO_LIGHTING}).`);
-    } else if (asked) {
+    }
+    if (witnessOpens) {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {
         console.error(err);
         this.ui.say(`Lighting model set to Glimpse. ${err.message}`, 10);
+        await this._makeGlimpseLight(progress);
       }
     }
+  },
+
+  /** Whether a field is to open with witness: the page's word (?renderer), the
+   *  mode's, or the default. */
+  get _asksForWitness() {
+    return (wantedRenderer() ?? this.rendererPicked ?? K.DEFAULT_RENDERER) === "witness";
+  },
+
+  /** Whether `scene` does: where witness can draw it, in a lighting it has. */
+  _opensWithWitness(scene) {
+    return this._asksForWitness && witnessProblem(scene) === null
+      && lightingsOf(scene).length > 0;
   },
 
   /**
