@@ -80,7 +80,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     var wanted = 0.0;
     if (air) {
         wanted = select(t_end, t0, t1 > t0);
-        lm_air_open(origin.z, dir.z, 0.0, &cell);
+        lm_air_open(origin.z, dir.z, 0.0, carry.scaled, &cell);
     }
     // One loop does it all, each turn at most one of each kind of work, in
     // this order: finding the ray's next step in cloud, taking a stretch of
@@ -110,7 +110,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     var clear_to = 0.0;
     for (var n = 0u; going; n = n + 1u) {
         if (n == LM_VIEW_STEPS) {
-            atomicAdd(&lm_capped[2], 1u);
+            atomicAdd(&lm_capped[1], 1u);
             break;
         }
         if (stage == LM_SEEK && aired >= wanted) {
@@ -325,14 +325,26 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         if (air && (aired >= cell.end || last || !going)) {
             lm_air_close(origin, dir, vec2<f32>(t0, t1), ray_air, &cell,
                          &carry);
-            // The facets' share does not count: the way on goes as far as
-            // one of full weight would. Counted, the sea was 0.02 % darker
-            // (2026-12-20).
-            if (!last && max(max(carry.scaled.x, carry.scaled.y),
-                             carry.scaled.z) < lm.cutoff * carry.share) {
-                going = false;
+            // A ray with less than lm.cutoff left goes on one time in
+            // LM_CHANCE, with that many times as much, so that the mean is
+            // what it would be if all went on. (Given up there, as until
+            // 2026-12-21, the rays on from the sea made it 0.2 to 0.6 %
+            // darker, by how many cells they were cut into.) The facets' share
+            // does not count: the way on goes as far as one of full weight
+            // would.
+            if (!last && going && max(max(carry.scaled.x, carry.scaled.y),
+                                      carry.scaled.z)
+                                  < lm.cutoff * carry.share) {
+                if (lm_air_draw(&cell) * LM_CHANCE < 1.0) {
+                    carry.scaled = carry.scaled * LM_CHANCE;
+                    carry.thinned = carry.thinned * LM_CHANCE;
+                    carry.exact = carry.exact * LM_CHANCE;
+                } else {
+                    going = false;
+                }
             }
-            lm_air_open(origin.z + dir.z * aired, dir.z, aired, &cell);
+            lm_air_open(origin.z + dir.z * aired, dir.z, aired, carry.scaled,
+                        &cell);
         }
         if (last) {
             break;

@@ -49,10 +49,12 @@ CUTOFF = 3e-3
 # A ray in cloud is closed when what it carries is under this share of what
 # its leg began with (lm.close_at; lightmarch/ray.wgsl, lm_ray).
 CLOSE_AT = 3e-3
-# Clear air is crossed in steps of at most this optical depth (its densest
-# channel) and this height (m).
+# The air's light is read once in every cell of the ray, of at most this
+# optical depth (its densest channel) and this height (m) for a ray with all
+# of its light (lightmarch/air.wgsl, lm_air_open): longer cells are noisier,
+# and the same in the mean.
 AIR_DTAU = 0.05
-AIR_DZ = 250.0
+AIR_DZ = 500.0
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
@@ -69,9 +71,8 @@ CAPPED_NBYTES = 32
 WRITTEN_WORD = 4
 EVEN_WRITTEN_WORD = 5
 # The loops the shader counts when they reach their caps (lm_capped).
-CAPPED = ("lm_tau_to's march toward the sun", "lm_air_segment's through "
-          "the air", "lm_ray's along the view ray", "lm_up_fill's through "
-          "the air above the grid")
+CAPPED = ("lm_tau_to's march toward the sun", "lm_ray's along the view ray",
+          "lm_up_fill's through the air above the grid")
 # The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 # lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
 UP_ROWS = 256
@@ -886,7 +887,7 @@ class LightMarcher:
         otherwise (0: the grid alone); either raises past
         SUN_MARCH_MAX_VOXELS (sun_path_voxels);
         the gains scale the even and the first terms (the air's too);
-        `air_dtau` and `air_dz` are the largest steps through clear air;
+        `air_dtau` and `air_dz` are the longest cells of the air (AIR_DTAU);
         `grid` False takes the air's light from the profile alone, without
         the air's grid; `up` False marches the air above the grid's top
         too, instead of reading it from its table (lm_up_fill);

@@ -203,9 +203,9 @@ struct LmParams {
     haze_g: f32,
     air_on: u32,
     level_dz: f32,
-    // The profile's levels; the largest step through clear air in optical
-    // depth (in its densest channel) and in height (m). Whether the floor
-    // is the sea (1) or black (0).
+    // The profile's levels; the longest cell of the air for a ray with all of
+    // its light, in optical depth (in its densest channel) and in height (m)
+    // (lm_air_open). Whether the floor is the sea (1) or black (0).
     levels: u32,
     air_dtau: f32,
     air_dz: f32,
@@ -285,7 +285,7 @@ struct LmParams {
 @group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
-// lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
+// lm_tau_to's, lm_ray's, and lm_up_fill's.
 // Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels, and
 // word LM_EVEN_WRITTEN, lm_even's that wrote their cell: the host holds each
 // total against the grid's, since a job the driver ends part-way is
@@ -316,7 +316,17 @@ const LM_LONG_READS: f32 = 2.0;
 // whose steps begin longer.
 const LM_GROW: f32 = 8.0;
 const LM_GROW_ON: f32 = 2.0;
-// lm_up_fill's steps, this many times finer than the march's through clear
-// air; and the transmittance at which it ends a ray.
-const LM_UP_FINE: f32 = 16.0;
+// How many times as much a ray under lm.cutoff carries where it goes on, one
+// time in as many (lm_ray).
+const LM_CHANCE: f32 = 4.0;
+// The least share of the light a ray may carry for how long its cells of air
+// are (lm_air_open).
+const LM_AIR_LEAST: f32 = 0.0025;
+// The height (m) over which a stretch of air is no longer taken as thinning by
+// one exponential (lm_air_stretch).
+const LM_AIR_TALL: f32 = 300.0;
+// lm_up_fill's steps, at most this in optical depth and this (m) in height; and
+// the transmittance at which it ends a ray.
+const LM_UP_DTAU: f32 = 0.003125;
+const LM_UP_DZ: f32 = 15.625;
 const LM_UP_SPENT: f32 = 1e-6;

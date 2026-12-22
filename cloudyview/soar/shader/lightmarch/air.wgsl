@@ -182,13 +182,20 @@ struct LmAirCell {
     place: f32,
 };
 
-// The next cell of a ray at height z, from `t` on. Over the top of the
-// profile a rising ray's cell is all of the air that is left.
-fn lm_air_open(z: f32, mu: f32, t: f32, cell: ptr<function, LmAirCell>) {
+// The next cell of a ray at height z, from `t` on, where the ray carries
+// `carried` (its scaled transmittance). The less light it carries the longer
+// the cell, by the root of it (as the steps in cloud, lm_ray): what is seen
+// through cloud or haze, or off the sea, counts for little and takes few. Over
+// the top of the profile a rising ray's cell is all of the air that is left.
+fn lm_air_open(z: f32, mu: f32, t: f32, carried: vec3<f32>,
+               cell: ptr<function, LmAirCell>) {
     let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
     let most = max(max(k.x, k.y), k.z);
+    // @domain: held at LM_AIR_LEAST, over 0
+    let counts = sqrt(max(max(max(carried.x, carried.y), carried.z),
+                          LM_AIR_LEAST));
     var length = min(lm.air_dtau / max(most, 1e-12),
-                     lm.air_dz / max(abs(mu), 1e-6));
+                     lm.air_dz / max(abs(mu), 1e-6)) / counts;
     if (mu >= 0.0) {
         // (Within a metre of the top is over it: a step that short may be
         // lost in t's rounding.)
@@ -202,17 +209,22 @@ fn lm_air_open(z: f32, mu: f32, t: f32, cell: ptr<function, LmAirCell>) {
     (*cell).place = fract((*cell).place + 0.61803399);
 }
 
+// The next of the cell's draws in [0, 1): a step of a 32-bit linear
+// congruential generator (Numerical Recipes'), its high bits, begun by the
+// march's own draw.
+fn lm_air_draw(cell: ptr<function, LmAirCell>) -> f32 {
+    (*cell).draw = (*cell).draw * 1664525u + 1013904223u;
+    return f32((*cell).draw >> 8u) * 5.9604645e-8;
+}
+
 // `weight` more gathered over a stretch whose point is `at`: the point held
 // is given up for it with the chance that keeps every point's in proportion
-// to its weight. The draw is a step of a 32-bit linear congruential generator
-// (Numerical Recipes'), its high bits, begun by the march's own draw. (One
-// uniform draw stretched again after each choice is as good on paper and has
-// no bits left after some 16 choices: it then follows the rounding, which is
-// not the same in the two hosts' compilers.)
+// to its weight. (One uniform draw stretched again after each choice is as
+// good on paper and has no bits left after some 16 choices: it then follows
+// the rounding, which is not the same in the two hosts' compilers.)
 fn lm_air_gather(weight: vec3<f32>, at: f32, cell: ptr<function, LmAirCell>) {
     (*cell).weight = (*cell).weight + weight;
-    (*cell).draw = (*cell).draw * 1664525u + 1013904223u;
-    if (f32((*cell).draw >> 8u) * 5.9604645e-8 * (*cell).weight.y < weight.y) {
+    if (lm_air_draw(cell) * (*cell).weight.y < weight.y) {
         (*cell).at = at;
     }
 }
@@ -254,17 +266,29 @@ fn lm_air_stretch(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
     // Where along the stretch: the weight falls (or, down a clear ray, rises)
     // along it by the transmittance and by the densities, taken as one
     // exponential of `fall` over the stretch.
-    var place = (*cell).place;
+    let u01 = (*cell).place;
     let k = lm_air_density(z) * vec2<f32>(lm.rayleigh.y, lm.haze);
     let fall = tau.y + h * dir.z
         * dot(k, 1.0 / vec2<f32>(lm.rayleigh_height, lm.haze_height))
         / max(k.x + k.y, 1e-30);
+    var s = u01 * h;
     if (abs(fall) > 0.02) {
-        // @domain: 1 - place (1 - exp(-fall)) is between 1 and exp(-fall)
-        place = clamp(-log(max(1.0 - place * (1.0 - exp(-fall)), 1e-30))
-                      / fall, 0.0, 1.0);
+        // @domain: 1 - u01 (1 - exp(-fall)) is between 1 and exp(-fall)
+        s = clamp(-log(max(1.0 - u01 * (1.0 - exp(-fall)), 1e-30))
+                  / fall, 0.0, 1.0) * h;
     }
-    lm_air_gather((*carry).scaled * lm_spent(tau), ta + place * h, cell);
+    if (abs(h * dir.z) > LM_AIR_TALL) {
+        // Over more height the haze goes and the molecules stay, and it is
+        // not one exponential: the point is where the optical depth is the
+        // draw's share of what the stretch takes, by Newton's rule from there.
+        let sought = -log(max(1.0 - u01 * lm_spent(tau).y, 1e-30));
+        for (var n = 0u; n < 2u; n = n + 1u) {
+            let at = max(lm_air_extinction(lm_air_density(z + dir.z * s)).y,
+                         1e-30);
+            s = clamp(s - (lm_air_tau(z, dir.z, s).y - sought) / at, 0.0, h);
+        }
+    }
+    lm_air_gather((*carry).scaled * lm_spent(tau), ta + s, cell);
     (*carry).scaled = (*carry).scaled * through;
     (*carry).thinned = (*carry).thinned * through;
     (*carry).exact = (*carry).exact * through;

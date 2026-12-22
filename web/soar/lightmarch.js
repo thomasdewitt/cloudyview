@@ -45,14 +45,19 @@ export const CLOSE_AT = 3e-3;
 // QUALITY_PRESETS[tier].witness, beside its renderScale, rays and grid), by
 // the names params() takes them under: the camera ray's step, the march
 // toward the sun before the grid, the ray on from the sea's step (voxels),
-// the angle a far step is at least as long as (degrees; 0: none), and the
-// share of its leg's light under which a ray in cloud is closed.
+// the angle a far step is at least as long as (degrees; 0: none), the share
+// of its leg's light under which a ray in cloud is closed, and the longest
+// cells of the air, in optical depth and in height (AIR_DTAU, AIR_DZ).
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
-  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt"]);
+  ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt",
+   "airDtau", "airDz"]);
+// The air's light is read once in every cell of the ray, of at most this
+// optical depth and this height (m) for a ray with all of its light
+// (lightmarch.py AIR_DTAU).
 export const AIR_DTAU = 0.05;
-export const AIR_DZ = 250.0;
+export const AIR_DZ = 500.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
 // nearVoxels), in voxels (the smallest side, or the thinnest level): a
@@ -65,8 +70,8 @@ export const SUN_MARCH_MAX_VOXELS = 2000;
 export const CAPPED_NBYTES = 32;
 export const WRITTEN_WORD = 4;
 export const EVEN_WRITTEN_WORD = 5;
-export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
-                       "through the air", "lm_ray's along the view ray",
+export const CAPPED = ["lm_tau_to's march toward the sun",
+                       "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
 // The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 // lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.

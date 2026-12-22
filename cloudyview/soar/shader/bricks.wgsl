@@ -209,6 +209,12 @@ fn br_hop_side(code: u32) -> u32 {
                   code < 2u);
 }
 
+// The octants on an axis's positive side, each as the low bit of its four.
+fn br_hop_octants(axis: i32) -> u32 {
+    return select(select(0x11110000u, 0x11001100u, axis == 1), 0x10101010u,
+                  axis == 0);
+}
+
 // Every octant's first code: 1 for an empty brick, 0 for one with cloud.
 @compute @workgroup_size(64)
 fn br_hop_first(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -236,8 +242,6 @@ fn br_hop_grow(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = br_unflat(i);
     let dims = vec3<i32>(br.brick_dims);
     let d = i32(br_hop_side(br.code) - br_hop_side(br.code - 1u));
-    // The octants on an axis's positive side.
-    let sides = array<u32, 3>(0x10101010u, 0x11001100u, 0x11110000u);
     var grows = 0x11111111u;
     for (var n = 0; n < 27 && grows != 0u; n = n + 1) {
         let o = vec3<i32>(n / 9, (n / 3) % 3, n % 3) - vec3<i32>(1);
@@ -247,9 +251,9 @@ fn br_hop_grow(@builtin(global_invocation_id) gid: vec3<u32>) {
         var inside = true;
         for (var axis = 0; axis < 3; axis = axis + 1) {
             if (o[axis] > 0) {
-                asks = asks & sides[axis];
+                asks = asks & br_hop_octants(axis);
             } else if (o[axis] < 0) {
-                asks = asks & ~sides[axis];
+                asks = asks & ~br_hop_octants(axis);
             }
             if (q[axis] < 0 || q[axis] >= dims[axis]) {
                 if (PERIODIC_DOMAIN && axis < 2) {
