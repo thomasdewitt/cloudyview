@@ -68,7 +68,7 @@ const setup = `(async () => {
   const base = ${JSON.stringify(server.base)} + "/soar/";
   const device = await (await navigator.gpu.requestAdapter()).requestDevice();
   const S = await import(base + "shader.js");
-  const R = await import(base + "renderer.js");
+  const present = await import(base + "renderer/present.js");
   const text = async (p) => {
     const r = await fetch(base + p, { cache: "no-store" });
     if (!r.ok) throw new Error(p + ": HTTP " + r.status);
@@ -106,7 +106,7 @@ const setup = `(async () => {
   jobs.push({ label: "hud.wgsl", code: () => text("hud.wgsl") });
   // lens.wgsl is not a module on its own: the present shader includes it.
   jobs.push({ label: "present + shader/lens.wgsl",
-              code: () => R.presentShader(loaded.lens) });
+              code: () => present.presentShader(loaded.lens) });
   // Nor is math.wgsl: the reprojection pass includes it.
   const P = await import(base + "reproject.js");
   jobs.push({ label: "resolve + shader/math.wgsl",

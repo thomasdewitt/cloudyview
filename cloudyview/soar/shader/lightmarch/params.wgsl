@@ -102,7 +102,8 @@
 // nearer looking 85 degrees down on congestus (luminance 0.880 of the
 // tracer's against 0.853), with a third less noise (2026-12-17). Then the
 // ray goes on off a facet drawn among those it sees (mc_sea_onward; in air
-// one of LM_SEA_DRAWS such draws, lm_meet_sea); without
+// one of LM_SEA_LOOKS such draws, by what the sea's sky says each has, or no
+// ray but the table's light of them all: seasky.wgsl); without
 // air, as the tracer's path does, either so or out of the water's body, with
 // the tracer's chances. That one ray is marched through the air and the
 // cloud like a camera ray, in steps of lm.on_step, but without the sun's
@@ -231,6 +232,15 @@ struct LmParams {
     // A ray in cloud is closed (lm_ray) when what it carries is under this
     // share of what its leg began with.
     close_at: f32,
+    // The sea's sky (lightmarch/seasky.wgsl), with air and the sea: what
+    // lm_meet_sea takes from it (LM_SEA_TRACED, LM_SEA_TABLE or
+    // LM_SEA_GUIDED), how many azimuths it has, the rays a texel of it is the
+    // mean of, and the height above the floor (m) of the plane its places
+    // lie in.
+    sea_sky: u32,
+    sea_sky_azimuths: u32,
+    sea_sky_rays: u32,
+    sea_sky_height: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -288,6 +298,10 @@ const LM_WRITTEN: u32 = 4u;
 const LM_EVEN_WRITTEN: u32 = 5u;
 // lm_up_fill's output, bound as lm_sky by the march.
 @group(2) @binding(16) var lm_up_out: texture_storage_2d<rgba16float, write>;
+// The sea's sky (lightmarch/seasky.wgsl), read through lm_air_grid_samp, and
+// what fills it.
+@group(2) @binding(17) var lm_sea_sky: texture_3d<f32>;
+@group(2) @binding(18) var lm_sea_sky_out: texture_storage_3d<rgba16float, write>;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with

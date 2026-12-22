@@ -29,11 +29,17 @@ from cloudyview.soar.passgraph import surface_passes
 from tests.conftest import REPO, ShaderModule
 
 SHADER = ShaderModule("city")
-RENDERER_JS = REPO / "web" / "soar" / "renderer.js"
+RENDERER_JS = [REPO / "web" / "soar" / "renderer.js",
+               *sorted((REPO / "web" / "soar" / "renderer").glob("*.js"))]
 SOAR_HOST = REPO / "cloudyview" / "soar" / "renderer.py"
 
 pytestmark = pytest.mark.skipif(
     not SHADER.exists(), reason="needs web/soar/raymarch.wgsl")
+
+
+def _renderer_js():
+    """The browser host's text: renderer.js and its methods' files."""
+    return "\n".join(path.read_text() for path in RENDERER_JS)
 
 
 def shader_bindings():
@@ -70,7 +76,7 @@ def js_binding_lists():
     second hand-written list is what this count refuses: the ones a person
     editing one copy forgets are exactly the ones not next to it.
     """
-    source = RENDERER_JS.read_text()
+    source = _renderer_js()
     lists = {}
     start = source.index("this.rayLayout = ")
     lists["rayLayout"] = {
@@ -135,7 +141,7 @@ def test_every_host_lays_out_the_surface_group():
     declared = {int(n) for n in re.findall(
         r"@group\(1\)\s*@binding\((\d+)\)", source)}
     assert declared, "no @group(1) bindings found — the regex has gone stale"
-    js = RENDERER_JS.read_text()
+    js = _renderer_js()
     start = js.index("this.surfaceLayout = ")
     js_numbers = {int(n) for n in
                   re.findall(r"binding:\s*(\d+)", _call_block(js, start))}
@@ -156,6 +162,6 @@ def test_the_periodic_sampler_is_declared():
     """The binding the de-padding added, named rather than merely counted, so
     that renumbering cannot quietly satisfy the test above."""
     assert shader_bindings().get(6) == "vol_wrap_samp"
-    assert "volWrapSampler" in RENDERER_JS.read_text()
+    assert "volWrapSampler" in _renderer_js()
     assert "_vol_wrap_sampler" in SOAR_HOST.read_text()
 

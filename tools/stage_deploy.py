@@ -76,6 +76,7 @@ HASH_CHARS = 8
 FINGERPRINT_PATTERNS = (
     "*.js",
     "ingest/*.js",
+    "renderer/*.js",
     "viewer/*.js",
     "panels/*.js",
     "hud.wgsl",

@@ -25,8 +25,10 @@ import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
-import { CAPPED, LightMarcher, MARCH_SETTINGS, encodeScreen, floorWind,
+import { CAPPED, GRID_FILL_PLAN_S, GRID_FILL_SLAB_S, LightMarcher,
+         MARCH_SETTINGS, encodeScreen, floorWind,
          marchLightOf } from "./lightmarch.js";
+import { SEA_MODES, SEA_SKY, SEA_SKY_FIRST } from "./seasky.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
@@ -321,6 +323,11 @@ export class WitnessScreen {
                                                   loadPhasePackage(PHASE)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
                                             { tauDivisor, onProgress });
+      // What the sea reflects, small: the full table comes behind the first
+      // frames (_fillSea).
+      if (windSpeed !== null) {
+        await w.marcher.fillSeaSky(SEA_SKY_FIRST, { onSlab: () => onProgress?.(1) });
+      }
     } catch (err) {
       w.field.destroy();
       throw err;
@@ -347,6 +354,8 @@ export class WitnessScreen {
     w._gridRun = null;
     w._gridFailed = null;
     w._destroyed = false;
+    w.seaRevision = 0;
+    w._seaRun = windSpeed !== null ? w._fillSea() : null;
     return w;
   }
 
@@ -383,6 +392,31 @@ export class WitnessScreen {
                && !(this._gridRun && this._gridAsked === this._gridWanted)
                ? this._gridAsked : null };
   }
+
+  /** Fill the full table of what the sea reflects in the background; the
+   *  frames read the small one until it is in its place, and go on with
+   *  that where the fill fails, which the console is told. */
+  async _fillSea() {
+    try {
+      await this.marcher.fillSeaSky(SEA_SKY, {
+        slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+        onSlab: () => { if (this._destroyed) throw NOT_WANTED; } });
+      if (this._destroyed) return;
+      this.seaRevision += 1;
+      this._bindGrid();
+    } catch (err) {
+      if (err !== NOT_WANTED) {
+        console.error("soar: filling the table of what the sea reflects: " +
+                      `${err?.message || err}`);
+      }
+    } finally {
+      this._seaRun = null;
+    }
+  }
+
+  /** Settled when the full table of what the sea reflects is drawn with, or
+   *  could not be filled. */
+  get seaReady() { return this._seaRun ?? Promise.resolve(); }
 
   /** Settled when the grid is the one the settings ask for (at once where
    *  it is); rejects where filling it failed. */
@@ -442,7 +476,8 @@ export class WitnessScreen {
    * still's: the march's own (lightmarch.js MARCH_SETTINGS: stepVoxels,
    * nearVoxels, onStepVoxels the ray on from the sea's step, lodDegrees the
    * angle a far step is as long as, closeAt the share of its leg's light
-   * under which a ray in cloud is closed) and `grid`, the grid's rule
+   * under which a ray in cloud is closed, sea how the reflection is found)
+   * and `grid`, the grid's rule
    * (K.WITNESS_GRID_RULES). Where the rule asks this field for another
    * grid, it is filled in the background (gridReady), and drawn with from
    * the frame after; with `fillGrid` false it is only noted (grid.waiting),
@@ -453,7 +488,7 @@ export class WitnessScreen {
    */
   setSettings(settings, { fillGrid = true } = {}) {
     for (const k of MARCH_SETTINGS) {
-      if (!(settings[k] >= 0)) {
+      if (!(k === "sea" ? SEA_MODES.includes(settings[k]) : settings[k] >= 0)) {
         throw new Error(`witness's settings need ${k}; got ${JSON.stringify(settings)}`);
       }
     }
@@ -532,8 +567,8 @@ export class WitnessScreen {
       .filter(([, n]) => n > 0));
   }
 
-  /** Let go of the screen, after the slab in flight where a grid is being
-   *  filled: its passes write the marcher's buffers. */
+  /** Let go of the screen, after the slab in flight where a grid or the
+   *  sea's table is being filled: its passes read the marcher's buffers. */
   destroy() {
     this._destroyed = true;
     const go = () => {
@@ -542,7 +577,6 @@ export class WitnessScreen {
       retireAfterSubmittedWork(this.device, this.frameUniformBuf, this.meterUniformBuf,
                                this.paramsBuf, this.meterParamsBuf);
     };
-    if (this._gridRun) this._gridRun.then(go, go);
-    else go();
+    Promise.allSettled([this._gridRun, this._seaRun]).then(go);
   }
 }
