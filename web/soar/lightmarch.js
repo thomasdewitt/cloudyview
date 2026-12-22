@@ -73,7 +73,7 @@ export const AIR_DZ = 500.0;
 // The most texels in x or y that a line to the sun may cross between two levels
 // of the grid of the optical depth toward it for that grid to be of such lines
 // (sunLines).
-export const LINES_SHEAR = 3.0;
+export const LINES_SHEAR = 4.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
 // nearVoxels), in voxels (the smallest side, or the thinnest level): a

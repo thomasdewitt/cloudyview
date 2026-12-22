@@ -59,7 +59,7 @@ AIR_DZ = 500.0
 # The most texels in x or y that a line to the sun may cross between two levels
 # of the grid of the optical depth toward it for that grid to be of such lines
 # (sun_lines).
-LINES_SHEAR = 3.0
+LINES_SHEAR = 4.0
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
