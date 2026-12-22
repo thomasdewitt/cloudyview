@@ -28,8 +28,12 @@ export const load = {
   async _releaseField() {
     await this.releaseBehold();
     this._stopLoop();
-    // Zen's flight was laid over this field's bounds or this city.
+    // Zen's flight was laid over this field's bounds or this city, and a
+    // track is a flight through this field.
     this.endZen();
+    if (this.recorder.recording) this.recorder.stop();
+    this.ui?.unsay("recording");
+    this.flownTrack = null;
     if (!this.scene) return;
     try {
       await this.device.queue.onSubmittedWorkDone();
@@ -396,6 +400,7 @@ export const load = {
 
   /** Open a netCDF file and fly it, releasing the current one. */
   async pickFile() {
+    if (!this._mayDropPicture()) return;
     this.ui.close();
     let file = null;
     try {
@@ -442,10 +447,17 @@ export const load = {
       this.ui.say("Research mode opens files.", 4);
       return;
     }
+    if (!this._mayDropPicture()) return;
     this.endZen();
     if (this.captured) document.exitPointerLock();
     this.ui.close();
     this.openFile(file);
+  },
+
+  /** Asked before another field takes the place of a picture not yet saved. */
+  _mayDropPicture() {
+    return !this.beholdUnsaved || window.confirm(
+      "The Behold picture has not been saved. Open another field without it?");
   },
 
   /** Fly `file`, releasing the current field. */
@@ -548,7 +560,9 @@ export const load = {
 
   /** To the start page. Without its query: ?demo would start the flight again. */
   async leave() {
-    await this.dispose();
+    // Where a picture would be lost the browser asks (viewer/input.js,
+    // beforeunload), and staying has to find it still there.
+    if (!this.beholdUnsaved) await this.dispose();
     location.replace(location.pathname);
   },
 };

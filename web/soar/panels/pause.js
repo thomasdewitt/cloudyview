@@ -137,6 +137,12 @@ export const pausePanels = {
     // than acting.
     add(session, "capture",
         item("Render image…", null, () => this.open("capture")));
+    // The way back to a recording whose panel was left.
+    if (app.flownTrack) {
+      add(session, "track", item("Recorded flight…",
+        `${app.flownTrack.samples.at(-1)[0].toFixed(1)} seconds`,
+        () => this.open("track")));
+    }
     add(session, "controls", item("Controls", null, () => this.open("controls")));
     // Up here rather than at the foot of the Controls panel, where it was: the
     // walkthrough is a thing you do with this session, like Capture and

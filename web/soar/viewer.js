@@ -180,6 +180,7 @@ export class Viewer {
     this.sceneTime = 0.0;
     // Paused time inside a recording, cut from the clock its track records.
     this._trackPausedS = 0.0;
+    this.flownTrack = null;     // the last one recorded, until discarded: { samples, knocks }
     this._fpsAcc = 0; this._fpsN = 0; this._fps = null;
     this._lastSignature = null;
     this._discardNextPointerMove = false;

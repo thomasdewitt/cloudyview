@@ -60,8 +60,13 @@ def test_a_still_and_r_after_it(tab, kind):
     tab.mark()
     record(tab)
     assert re.search(r"[1-9]\d* samples over \d", tab.words())
-    tab.button("Discard it").click()
+    # Left by Escape it is kept, and the menu has the way back to it.
+    tab.escape()
     assert tab.panel == "main"
+    tab.row("track").click()
+    assert tab.panel == "track"
+    tab.button("Discard it").click()
+    assert tab.panel == "main" and tab.row("track").count() == 0
 
 
 def test_a_witness_still_from_a_glimpse_flight(shared, demos):
@@ -157,6 +162,7 @@ def test_escape_cancels_a_video(tab):
     tab.press("Escape")
     tab.hear("Video cancelled; nothing was saved.", 60)
     assert not tab.js("soar._capturing") and tab.panel is None
+    assert tab.menu().row("track").is_visible(), "the recording went with the video"
 
 
 def test_the_track_is_saved(tab):

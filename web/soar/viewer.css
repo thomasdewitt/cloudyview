@@ -400,6 +400,21 @@ button.resume kbd {
   accent-color: var(--hot);
   cursor: var(--cursor-dart-click);
 }
+/* Firefox takes the accent for the filled part alone, and leaves the rest of
+   the track white and the knob grey. */
+@supports selector(::-moz-range-track) {
+  .row input[type="range"] { appearance: none; background: none; }
+  .row input[type="range"]::-moz-range-track,
+  .row input[type="range"]::-moz-range-progress { height: 5px; border-radius: 3px; }
+  .row input[type="range"]::-moz-range-track { background: #3b3b3b; }
+  .row input[type="range"]::-moz-range-progress { background: var(--hot); }
+  .row input[type="range"]::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+    border: none;
+    background: var(--hot);
+  }
+}
 
 .item {
   display: block;

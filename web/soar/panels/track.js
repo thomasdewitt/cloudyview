@@ -8,10 +8,12 @@ import { choiceRow, el, item, segmented, sliderRow } from "./widgets.js";
 export const trackPanel = {
   /** What R offers when you stop recording — including every video option.
    *  Video settings live HERE, not in the capture panel: they only mean
-   *  anything once a track exists. */
-  _panel_track({ samples, knocks }) {
+   *  anything once a track exists. The track is kept until it is discarded,
+   *  so that leaving the panel does not throw the flight away. */
+  _panel_track() {
     const app = this.app;
     const m = this.menu;
+    const { samples, knocks } = app.flownTrack;
     const duration = samples[samples.length - 1][0];
     m.append(this._header(null, "Flight recorded"));
 
@@ -25,7 +27,7 @@ export const trackPanel = {
       (v) => v === (app.captureSize ? app.captureSize.join("x") : "window"),
       (v) => {
         app.captureSize = v === "window" ? null : v.split("x").map(Number);
-        this.open("track", { samples, knocks });
+        this.open("track");
       })));
 
     // Whether video works at all is a question only video.js can answer, and
@@ -66,8 +68,7 @@ export const trackPanel = {
     // "Custom" is the session's hand-set look verbatim, and is what the
     // panel selects on its own the moment any of haze/LOD/auto-exposure is
     // by hand — a named tier is the pure preset and would silently discard
-    // exactly what the user just set. Refreshed in place — reopening the
-    // panel would drop its {samples} context, which is the recording itself.
+    // exactly what the user just set.
     const tierSeg = segmented(
       [...K.tiersFor(app.renderer.rendererKind).map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
@@ -99,6 +100,11 @@ export const trackPanel = {
                     });
                     this.open("main");
                   }));
-    m.append(item("Discard it", null, () => this.open("main")));
+    m.append(item("Discard it", null, () => {
+      app.flownTrack = null;
+      this.open("main");
+    }));
+    m.append(el("div", "divider"));
+    m.append(item("Back", null, () => this.open("main")));
   },
 };

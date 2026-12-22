@@ -1,5 +1,6 @@
 """The flight's keys and the mouse."""
 
+import re
 import time
 
 import pytest
@@ -139,6 +140,7 @@ def test_research_keys_do_nothing_in_basic(tab):
         tab.press("i")
         time.sleep(0.5)
         assert not tab.js("soar.iceModeOn")
-        assert tab.said() == []
+        # Basic picks its renderer by itself, and may be saying so.
+        assert not [line for line in tab.said() if re.search(r"\bice\b", line, re.I)]
     finally:
         tab.menu().row("mode").locator("button", has_text="research").click()

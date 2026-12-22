@@ -26,13 +26,13 @@ export const MODES = {
   research: { label: "Research mode", items: null },
   basic: {
     label: "Basic mode",
-    items: ["sun", "lensWater", "capture", "controls", "tutorial", "leave"],
+    items: ["sun", "lensWater", "capture", "track", "controls", "tutorial", "leave"],
   },
   cyberpunk: {
     label: "Cyberpunk mode",
     // Basic's menu exactly: cyberpunk is basic's complexity over a different
     // scene, not a third set of controls.
-    items: ["sun", "lensWater", "capture", "controls", "tutorial", "leave"],
+    items: ["sun", "lensWater", "capture", "track", "controls", "tutorial", "leave"],
     // Entered and left from the start page only. Basic and research differ by
     // which rows a menu carries, which a menu can change about itself
     // mid-flight; cyberpunk differs by which shader is compiled and which

@@ -327,6 +327,7 @@ export const capturing = {
     // flight has nothing to record: R flies on, and records that.
     if (this.paused) this.resume();
     this.recorder.start();
+    this.flownTrack = null;
     // The track's lens: the switch as it stands now, recorded in the header
     // and flown by the video; and a dry start, as every replay starts dry.
     this._trackLensWater = this.lensWater;
@@ -354,7 +355,8 @@ export const capturing = {
         `Recording stopped at ${Math.round(MAX_TRACK_SECONDS / 60)} minutes, ` +
         "the longest a track can be.", 6);
     }
-    this.ui.open("track", { samples, knocks: this.recorder.knocks });
+    this.flownTrack = { samples, knocks: this.recorder.knocks };
+    this.ui.open("track");
   },
 
   /** How many video frames a track becomes at the chosen rate. */

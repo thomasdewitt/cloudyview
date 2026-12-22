@@ -2,6 +2,7 @@
 behold's path-traced still of it. The file is the TWP-ICE subvolume in data/."""
 
 import re
+import time
 
 import pytest
 
@@ -103,6 +104,26 @@ def test_a_file_dropped_where_none_is_opened(tab, demos):
     assert tab.js("soar.scene === window.__old && !soar.paused")
 
 
+def leaving_asks(tab):
+    """The picture is not saved yet: every way out asks first, and staying
+    finds it still there."""
+    asked = []
+    def stay(dialog):
+        asked.append(dialog.type)
+        dialog.dismiss()
+    tab.page.on("dialog", stay)
+    for way, kind in (("open", "confirm"), ("leave", "beforeunload")):
+        tab.menu().row(way).click()
+        end = time.monotonic() + 10
+        while kind not in asked and time.monotonic() < end:
+            tab.page.wait_for_timeout(50)
+        assert asked[-1:] == [kind], way
+    assert drop(tab, FILE) and asked[-1] == "confirm" and len(asked) == 3
+    tab.page.remove_listener("dialog", stay)
+    assert tab.js("Boolean(soar.beholdRun.picture) && !soar._disposed")
+    tab.open("capture", "capture")
+
+
 def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab = opened
     tab.resume()
@@ -119,6 +140,7 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
         assert "Stopped at" in tab.words()
         tab.button("Resume").click()
     tab.until("soar.beholdRun.status === 'done'", "the rest of the samples", WORK_S)
+    leaving_asks(tab)
     with tab.page.expect_download(timeout=60_000) as download:
         tab.button("Save the picture").click()
     assert re.fullmatch(r"cloudyview_behold_.*\.png", download.value.suggested_filename)

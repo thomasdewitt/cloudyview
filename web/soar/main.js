@@ -129,14 +129,11 @@ async function probeGPU() {
   return gpu;
 }
 
+/** Along each axis and no more: whether so many cells also fit the card's
+ *  memory is found out by loading them. */
 function fieldSizeSentence(limits) {
-  const cap = limits.maxTextureDimension3D;
   // One texel per cell, so the limit IS the cell count.
-  const cells = cap;
-  const voxels = (cells / 1e3) ** 3;
-  return `Fields up to <b>${cells}&thinsp;&times;&thinsp;${cells}` +
-         `&thinsp;&times;&thinsp;${cells}</b> cells ` +
-         `(${voxels.toFixed(1)} billion voxels) fit on one axis here.`;
+  return `Fields up to <b>${limits.maxTextureDimension3D}</b> cells along each axis.`;
 }
 
 async function renderCapability() {
