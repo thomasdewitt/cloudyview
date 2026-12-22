@@ -49,8 +49,9 @@ glimpse example_cloud.nc
 
 Generates a volumetric ray-marched render with multi-scattering, procedural sky, and ocean surface.
 
-`--size W H` sets the image size (default 600×400). `--quality` renders as
-the app's capture at that tier (`minimal`, `low`, `medium`, `high`, `max`).
+`--size W H` sets the image size (default 600×400). `--quality` sets the tier:
+`minimal`, `low`, `medium` or `high`, as in the app, or `max`, which the app does
+not have: by day the shortest steps and the most rays.
 
 Options:
 
@@ -315,7 +316,7 @@ behold my_cloud_data.nc --spp 1024 --output ./renders
 # Default render
 glimpse cloud.nc
 
-# Soar's max capture tier, custom camera
+# The finest tier, custom camera
 glimpse cloud.nc --quality max --camera-position 0 -0.9 -0.99 --camera-azimuth 0 --camera-elevation 35
 
 # Custom size (default 600x400)

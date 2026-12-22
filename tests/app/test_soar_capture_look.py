@@ -128,7 +128,7 @@ _JS = textwrap.dedent("""
     {
       const r = {
         flightRenderScale: 0.125, qualityTier: "minimal",
-        lightCacheMode: "auto", parkedSppOverride: null,
+        parkedSppOverride: null,
         finishLightBake: async () => {},
         setQualityTier(t) {           // the real one resets to flight stepping
           this.qualityTier = t;

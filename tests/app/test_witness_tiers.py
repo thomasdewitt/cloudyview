@@ -394,7 +394,7 @@ _LEFT_JS = textwrap.dedent("""
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
       Object.assign(r, { _rendererKind: "witness", witness: s.w,
-        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
@@ -425,7 +425,7 @@ _LEFT_JS = textwrap.dedent("""
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
       Object.assign(r, { _rendererKind: "witness", witness: s.w,
-        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};

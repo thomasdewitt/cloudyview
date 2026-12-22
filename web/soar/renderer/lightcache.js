@@ -41,7 +41,7 @@ export const lightcache = {
    * hold ladder's sampling tier: parking sharpens the sampling toward High's
    * step factors, but it must not switch the lighting method underneath.
    * The sun is read from the cache once its bake has finished, and marched
-   * to at every sample until then and where lightCacheMode is "off".
+   * to at every sample until then.
    */
   get lighting() {
     return this._lightingFor(this.qualityTier, this._lightCacheReady);
@@ -50,7 +50,7 @@ export const lightcache = {
   /** The method `tier` runs with the cache ready or not — see `lighting`. */
   _lightingFor(tier, cacheReady) {
     const preset = K.QUALITY_PRESETS[tier];
-    return { lightCache: Boolean(this.lightCacheMode !== "off" && cacheReady),
+    return { lightCache: Boolean(cacheReady),
              aheadMarch: preset.aheadMarch,
              fineGradient: preset.fineGradient };
   },
