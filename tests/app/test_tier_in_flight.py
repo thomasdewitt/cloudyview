@@ -38,6 +38,7 @@ _JS = """
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
       renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: tier,
+                  witnessFrameMs: () => null,
                   setQualityTier(t) { this.qualityTier = t; } } });
 
     const out = { order: ORDER, probe: {} };
@@ -221,6 +222,22 @@ _JS = """
       away: await looped([{ ms: HEAVY, seconds: 4 }, { ms: 3600e3 }, { ms: HEAVY, seconds: 0.5 }]),
     };
 
+    // A minute at Minimal on the beat, its frame `card` ms on the card by a
+    // clock that reads the queue or one that does not; every tier holds.
+    const climbs = (card, clock = "queue", kind = "witness") => {
+      const v = viewer(kind);
+      v._probeClockVerdict = { clock, overheadMs: 0 };
+      v.renderer.witnessFrameMs = () => (v.qualityTier === "minimal" ? card : card && 1000);
+      v._armGovernor();
+      for (let i = 0; i < 3600; i++) { now += BEAT; v._governorFrame(BEAT); }
+      return v.qualityTier;
+    };
+    const FITS = K.AUTO_TIER_TARGET_MS / K.WITNESS_COST_RATIO_TO_NEXT.minimal;
+    out.worth = {
+      room: climbs(0.95 * FITS), none: climbs(1.05 * FITS), untimed: climbs(null),
+      noClock: climbs(1.05 * FITS, "cadence"),
+    };
+
     // Low on trial from Minimal, its frames as given, the last one again for
     // as long as it takes: the frames to the verdict, and the verdict.
     const trial = (kind, frames) => {
@@ -261,6 +278,14 @@ def js():
         capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
+
+
+def test_the_governor_tries_only_what_the_cards_own_time_allows(js):
+    """A frame on the beat may fill it or a tenth of it. Where the card's time
+    is read, a tier it says will miss the rate is never flown; where it is
+    not, the trial decides, as before."""
+    assert js["worth"] == {"room": "low", "none": "minimal",
+                           "untimed": "high", "noClock": "high"}
 
 
 @pytest.mark.parametrize("slow", ["low", "medium", "high"])
