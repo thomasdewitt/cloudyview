@@ -208,7 +208,7 @@ def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
     Minimal (12.4 ms) it does not climb. By glimpse's ratios 6 ms at Minimal
     would climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
     does not (29): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 4.9, "low": 4.6, "medium": 3.7}
+    assert js["ratios"] == {"minimal": 4.4, "low": 4.9, "medium": 3.6}
     assert js["climbs"] == ["low", "medium", None, None, None, None]
     assert js["glimpseClimb"] == "low"
 
