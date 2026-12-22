@@ -69,6 +69,10 @@ Input and layout:
 
 ## Left
 
+- **The graphics card was lost once with Glimpse by day drawn by Witness's march**: `test_every_demo` on the large Utah
+  field, research mode, RTX 5080, 22:57, right after the page chose Medium (kernel: Xid 109, context switch timeout, from
+  Chrome). The cause is not known, and other work may have been on the card. The run was stopped there: of that test's 20
+  cases 5 ran, 3 passed, this one failed, and the next failed for want of a device. All 20 passed before that march.
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
   Told FRAME.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
