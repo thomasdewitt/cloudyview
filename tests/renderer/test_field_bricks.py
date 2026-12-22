@@ -63,7 +63,10 @@ def views(shape, sun_az, sun_el, size=(96, 64)):
 def close(a, b, what):
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     scale = max(a.mean(), 1e-9)
-    worst = np.abs(a - b).max() / scale
+    # Over the picture's mean, or the pixel's own light where that is more: the
+    # sun's disc is some 1700 times the mean, and the last bits of the field's
+    # reads, which move witness's step lengths, move it by 0.07 % of itself.
+    worst = (np.abs(a - b) / np.maximum(a, scale)).max()
     assert abs(b.mean() / scale - 1.0) < 1e-4, what
     assert worst < 0.03, (what, worst)
     assert np.quantile(np.abs(a - b), 0.99) / scale < 3e-3, what
