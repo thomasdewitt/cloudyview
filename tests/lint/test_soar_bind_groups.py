@@ -25,6 +25,7 @@ Needs neither node nor a GPU.
 import re
 
 import pytest
+from cloudyview.soar.passgraph import surface_passes
 from tests.conftest import REPO, ShaderModule
 
 SHADER = ShaderModule("city")
@@ -127,9 +128,9 @@ def test_every_host_binds_what_the_shader_declares():
 
 
 def test_every_host_lays_out_the_surface_group():
-    """Group 1 is the surface pre-pass's target (uniforms.wgsl), read by the
-    march: the same binding numbers in the shader, the browser's surface
-    layout and the Python host's."""
+    """Group 1 is the traced surface (uniforms.wgsl): what the march reads of
+    it, which each host lays out by hand, and what the surface's own passes
+    read of each other, which both take from the manifest."""
     source = SHADER.read_text()
     declared = {int(n) for n in re.findall(
         r"@group\(1\)\s*@binding\((\d+)\)", source)}
@@ -142,11 +143,13 @@ def test_every_host_lays_out_the_surface_group():
     a = py.index("self._surface_layout = d.create_bind_group_layout(")
     b = py.index("        ])", a)
     py_numbers = {int(n) for n in re.findall(r'"binding":\s*(\d+)', py[a:b])}
+    passes = {int(n) for p in surface_passes("city") for n in p["reads"]}
     for label, numbers in (("renderer.js surfaceLayout", js_numbers),
                            ("SoarRenderer _surface_layout", py_numbers)):
-        assert numbers == declared, (
-            f"{label} lays out {sorted(numbers)}; raymarch.wgsl's @group(1) "
-            f"declares {sorted(declared)}")
+        assert numbers == declared - passes, (
+            f"{label} lays out {sorted(numbers)} and the passes read "
+            f"{sorted(passes)}; the shader's @group(1) declares "
+            f"{sorted(declared)}")
 
 
 def test_the_periodic_sampler_is_declared():

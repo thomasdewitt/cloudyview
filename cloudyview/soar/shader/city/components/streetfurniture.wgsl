@@ -49,9 +49,8 @@
 // test per lane and a hash per slot it passes, walked from the near end and
 // stopped at the second box entered. The SDF runs for at most two candidate
 // boxes per cell, in ONE rolled sphere-trace loop (streetlife's decision,
-// for streetlife's measured reason: the trace written per slot is inlined
-// into the core's 512-iteration DDA once per slot, and the register pressure
-// of those copies costs occupancy on every city pixel). The march budget and
+// for streetlife's measured reason: written per slot the trace is there once
+// a slot, and the registers of those copies are paid for on every pixel). The march budget and
 // the candidate count are run-time values so the driver cannot unroll either.
 // There is no box-proxy LOD for the eye: the SDF runs to the far cutoff with
 // its own detail ladder, because only pixels whose rays enter a prop's box

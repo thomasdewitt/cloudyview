@@ -101,8 +101,10 @@ export async function loadPrograms(baseUrl, programs) {
  * Fetch the manifest under `baseUrl` and every file it names. Returns each
  * surface's module source, the lens-water source the present pass includes,
  * math.wgsl for the reprojection pass and fieldbricks.wgsl for the flyers:
- * `{ modules: { ocean: "...", city: "..." }, lens: "...", math: "...",
- * fieldBricks: "..." }`.
+ * `{ modules: { ocean: "...", city: "..." }, graphs: { city: { targets,
+ * passes } }, lens: "...", math: "...", fieldBricks: "..." }`, the graphs
+ * being the passes of a surface that is traced before the march
+ * (passgraph.js).
  *
  * A deployed manifest carries a `root`: tools/stage_deploy.py stages the
  * files under a folder named by a hash of all of them. The manifest itself
@@ -124,6 +126,11 @@ export async function loadShaders(baseUrl) {
   return {
     modules: Object.fromEntries(
       surfaces.map((s) => [s, assembleShader(manifest, texts, s)])),
+    graphs: Object.fromEntries(
+      surfaces.filter((s) => manifest.surfaces[s].passes).map((s) => {
+        const { targets, passes } = manifest.surfaces[s];
+        return [s, { targets, passes }];
+      })),
     lens: texts[manifest.lens],
     math: texts[MATH_FILE],
     fieldBricks: texts[FIELD_BRICKS_FILE],

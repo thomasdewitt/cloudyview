@@ -7,8 +7,7 @@ at CITY_PENT_LIT, each at its own level (city_pent_window). The flat facade
 averages it as shown: bay by bay while the footprint is small
 (city_windows_exact, which the shell's per-bay draw matches), in expectation
 past that (city_pent_rows), blended across the exact sum's room. The blend is
-only seamless if the two agree, so a probe variant of the plain pass builds a
-crown face per pixel (its own building seed, mixed and monochrome houses, in
+only seamless if the two agree, so a probe builds a crown face per pixel (its own building seed, mixed and monochrome houses, in
 clear air and in fog), tiles its bays with footprints half a bay by half a
 storey (exact only), and sets the tiles' mean beside the expectation over
 the whole strip. Pooled over the frame's seeds, shown luminance and light
@@ -19,18 +18,13 @@ Needs a real GPU; skips cleanly without one.
 Run with: uv run --extra dev python -m pytest tests/city/test_soar_city_crown_glass.py -v
 """
 
-import math
-
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import SOAR_DATA_FILE, build_soar_level, soar_gpu_adapter
+from tests.city.probe import CityProbe, require_city, sweep_view
 
-SHADER = ShaderModule("city")
-ANCHOR = "    let city_o = city_camera_origin();\n    let chit = city_trace("
 FOG_VALUES = {"clear": (1.0, 0.0, 0.0, 0.0),
               "fog": (0.55, 0.004, 0.005, 0.008)}
 
@@ -103,79 +97,18 @@ W, H = 256, 144
 
 
 @pytest.fixture(scope="module")
-def probes():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import SceneState
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
-
-    source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, (
-        "surface_pass_city's opening moved; update ANCHOR")
-    level = build_soar_level()
-    built = {}
-
-    def get(name):
-        if name not in built:
-            r = SoarRenderer(periodic=True, surface="city",
-                             shader_source=source.replace(
-                                 ANCHOR, PROBES[name] + ANCHOR))
-            r.upload_volume(level.sigma)
-            built[name] = r
-        return built[name]
-
-    meta = get("clear").surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    return get, state
-
-
-def _plain(r):
-    import wgpu
-    tex = r._targets["plain"]
-    row = math.ceil(W * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * H,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": H}, (W, H, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-    buf.unmap()
-    return a.reshape(H, row // 4)[:, :W * 4].reshape(H, W, 4)
+def city():
+    require_city()
+    return CityProbe()
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("fog", list(FOG_VALUES))
 @pytest.mark.parametrize("exposure", (2.0, 6.0))
 def test_glass_room_exact_sum_averages_to_the_expectation(fog, exposure,
-                                                          probes):
-    from cloudyview.soar.uniforms import ViewState
-    get, state = probes
-    view = ViewState(
-        camera_position=[80000.0, 55000.0, 300.0], azimuth=0.0,
-        elevation=0.0, fov=90.0, output_size=(W, H), render_size=(W, H),
-        jitter=False, subpixel=False, exposure=exposure,
-        sun_azimuth=310.0, sun_elevation=22.0, view_step_lod_degrees=0.0)
-    r = get(fog)
-    r.render(state, view, frames=1)
-    out = _plain(r).astype(np.float64)
+                                                          city):
+    out = city.run(sweep_view((W, H), exposure=exposure),
+                   PROBES[fog]).astype(np.float64)
     assert np.isfinite(out).all()
     assert (out[..., 3] >= 0.0).all(), (
         "a probe face was not a glass room of four bays or more")

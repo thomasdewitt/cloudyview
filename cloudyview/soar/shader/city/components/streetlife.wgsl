@@ -168,14 +168,11 @@ const cc_streetlife_RIM_R: f32 = 0.255;
 // The march steps this fraction of the reported distance, which is what keeps
 // it from stepping through the skin.
 const cc_streetlife_STEP: f32 = 0.72;
-// The march budget, and the reason it is not a compile-time constant. A
-// literal bound here is unrolled by the driver, and because cell_props is
-// inlined into a 512-iteration DDA loop the unrolled body costs occupancy on
-// every city pixel in the frame — including the ones nowhere near a car. The
-// measurement: 32 versus 12 iterations moved the `aerial` view, which never
-// admits a single car to the SDF at all, from 0.52 s to 0.29 s. Selecting
-// between two counts at run time keeps the loop rolled, and doubles as
-// honest LOD: a car ten pixels across does not need a 34-step trace.
+// The march budget. Not a compile-time constant: a literal bound is unrolled
+// by the driver, and the copies cost registers on every pixel of the draw,
+// most of them nowhere near a car. Selecting between two counts at run time
+// keeps the loop rolled, and doubles as honest LOD: a car ten pixels across
+// does not need a 34-step trace.
 const cc_streetlife_ITERS: i32 = 34;
 const cc_streetlife_ITERS_FAR: i32 = 16;
 const cc_streetlife_ITER_FP: f32 = 0.09;
@@ -870,16 +867,16 @@ struct cc_streetlife_Kerb {
     tb: f32,           // the box interval to sphere-trace inside
 }
 
-// The core's LOD pixel angle, the one both surface stages' footprints are
-// taken from (and so the one the per-car stage switch must use).
+// The core's LOD pixel angle, the one both draws' footprints are taken from
+// (and so the one the per-car switch between them must use).
 fn cc_streetlife_pa() -> f32 {
     return lod_pixel_angle();
 }
 
-// `near` picks the stage: false for the view ray's first stage (poles, and
-// the cars far enough to be drawn as boxes), true for the street stage (the
-// cars close enough to be sphere-traced, cc_streetlife_near_trace). Every
-// call passes a constant, so each stage inlines only its own half.
+// `near` picks the draw: false for streetlife's own (poles, and the cars far
+// enough to be drawn as boxes), true for the furniture's (the cars close
+// enough to be sphere-traced, cc_streetlife_near_trace). Every call passes a
+// constant, so each draw inlines only its own half.
 fn cc_streetlife_kerb(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
                       t0: f32, t1: f32, ci: vec2<i32>, cc: CityCell,
                       side: i32, fp: f32, near: bool) -> cc_streetlife_Kerb {
@@ -996,17 +993,15 @@ fn cc_streetlife_kerb(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
     if (cb <= ca) {
         return out;
     }
-    // A car close enough for the SDF is the street stage's, the rest the
-    // first stage's (which so never compiles the SDF — in the first stage it
-    // cost 13% of the city's surface time even on views with barely a pixel
-    // of near car in them). Each car decides by its OWN box entry,
-    // max(hc.x, 0) against t_sw = CAR_SDF_FP / pa: both stages trace from the same
-    // origin with the same inv_dir and box, so they compute the same number
-    // and every car is exactly one stage's. (Deciding by the segment's entry
-    // instead let a car fall through: the street stage starts its walk where
-    // the ray comes down to 3 m, not at the cell's entry.) t_sw is where
-    // that switch falls on this ray; each stage walks only its side of it,
-    // and leaves when its side holds no car.
+    // A car close enough for the SDF is the furniture draw's, the rest
+    // streetlife's own (which so never holds the SDF). Each car decides by
+    // its OWN box entry, max(hc.x, 0) against t_sw = CAR_SDF_FP / pa: both
+    // draws trace from the same origin with the same inv_dir and box, so
+    // they compute the same number and every car is exactly one draw's.
+    // (Deciding by the segment's entry instead let a car fall through: the
+    // furniture's walk starts where the ray comes down to 3 m, not at the
+    // cell's entry.) t_sw is where that switch falls on this ray; each draw
+    // walks only its side of it, and leaves when its side holds no car.
     let pxa = cc_streetlife_pa();
     let t_sw = cc_streetlife_CAR_SDF_FP / pxa;
     if (near && ca - cc_streetlife_BB_DIAG >= t_sw) {
@@ -1028,10 +1023,9 @@ fn cc_streetlife_kerb(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
     let gstart = select(g1, g0, fwd_first);
     let gstep = select(-1, 1, fwd_first);
     // Same rule as the poles: near end first, stop at the first prop the ray
-    // actually strikes. Five iterations is what an empty run costs in the
-    // first stage, and at ~40% occupancy the loop usually ends on the first
-    // or the second. The street stage only picks a candidate box here, so it
-    // walks twelve (84 m of kerb): an eye at kerb height looking along the
+    // actually strikes. Five iterations is what an empty run costs, and at
+    // ~40% occupancy the loop usually ends on the first or the second. The
+    // furniture's draw only picks a candidate box here, so it walks twelve (84 m of kerb): an eye at kerb height looking along the
     // parking lane passes many empty slots before the car it meets.
     let n_walk = select(5, 12, near);
     for (var k: i32 = 0; k < n_walk; k = k + 1) {
@@ -1177,34 +1171,6 @@ fn cc_streetlife_kerb_shade(h: CityHit, dir: vec3<f32>, fp: f32)
 fn cc_streetlife_props_trace(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
                              t0: f32, t1: f32, ci: vec2<i32>, cc: CityCell)
         -> CityHit {
-    // WHERE THIS COMPONENT'S COST ACTUALLY IS, measured rather than guessed,
-    // so the next reader does not repeat the experiments (RTX 5080, shared,
-    // interleaved on/off, 64 accumulated frames at 960x540):
-    //
-    //     view      off      on     delta
-    //     base     0.34 s  0.40 s   +18%
-    //     aerial   0.22 s  0.30 s   +36%
-    //     horizon  0.31 s  0.40 s   +29%
-    //
-    // All of it is in this hook, none in the shade hook: unregistering
-    // `shade` and leaving `cell_props` reproduced the enabled timings to the
-    // centisecond. And none of it is work — on all three views EVERY call
-    // leaves at gate 1 below, because the nearest ground within
-    // CITY_PROP_RANGE is still a kilometre under the ray. Three attempts to
-    // shrink the inlined body moved nothing at all: hoisting the fp cutoff
-    // above the four kerb slabs, rolling the four-kerb loop behind a bound
-    // the driver cannot fold (the draft's own trick for the march budget),
-    // and generating the normal's four tetrahedron taps in a loop instead of
-    // spelling them out. Two of the three were reverted for being clutter
-    // that bought nothing; the fp cutoff stayed because it is exact.
-    //
-    // What is left is the gate itself, two fused multiply-adds and two
-    // compares, run once per DDA cell within CITY_PROP_RANGE — on the aerial
-    // view roughly 26 million times a frame. 0.08 s over 64 frames is about
-    // three flops per evaluation, which is the whole of it. This is the floor
-    // for ANY cell_props hook in a 512-iteration DDA, not a streetlife
-    // problem, and it is not reducible from inside a component.
-    //
     // Gate 1, no hash and no memory: does this segment come within reach of
     // the ground at all? Every pixel looking at a facade, a roof, a cloud or
     // the sky leaves here.
@@ -1250,10 +1216,8 @@ fn cc_streetlife_props_trace(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
 }
 
 // The parked cars close enough to be sphere-traced (fp < CAR_SDF_FP), for
-// the street stage (fs_surface_street, the near_props hook), which walks
-// only the stretch of the ray below CITY_FURNITURE_TOP up to the surface
-// the first stages found — the road, since the first stage leaves these
-// cars out. The contact shadow under a car (kind 106 + side) comes from the
+// the furniture's draw (the near_props hook), which walks only the stretch
+// of the ray below CITY_FURNITURE_TOP. The contact shadow under a car (kind 106 + side) comes from the
 // same trace.
 fn cc_streetlife_near_trace(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
                             t0: f32, t1: f32, ci: vec2<i32>, cc: CityCell)
@@ -1271,15 +1235,10 @@ fn cc_streetlife_near_trace(o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>,
         return cc_streetlife_miss(ci);
     }
     // ONE sphere trace per cell, on the nearest car bounding box any kerb
-    // accepted — never one per slot. This is the most consequential
-    // structural decision in the file and it was forced by measurement.
-    // The hook is inlined into the DDA, whose loop runs up to 512 times, and
-    // the four-kerb by five-slot loops are small enough that the driver
-    // unrolls them: written at the slot, the trace appeared twenty times in
-    // that loop body, and the register pressure alone cost 1.0 s of a 1.6 s
-    // frame set on the `base` view, where no car is anywhere near the
-    // footprint that admits an SDF (measured when this lived in the first
-    // stage). Hoisted here it appears once.
+    // accepted — never one per slot. The four-kerb by five-slot loops are
+    // small enough that the driver unrolls them: written at the slot, the
+    // trace appears twenty times over, and its registers are paid for on
+    // views with no car near enough to be traced at all.
     //
     // FALL-THROUGH. A ray can enter a car's box and miss its hull — over
     // the roof (the box stands 1.74 m, a small car's roof 1.4), past a
