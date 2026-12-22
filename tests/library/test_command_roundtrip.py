@@ -47,7 +47,8 @@ SCENE = {
     "timeDim": {"name": "time", "size": 4},
     "timestep": 2,
     "unitsAssumed": "kg/kg",
-    "coordUnitsAssumed": "km",
+    # x in km and z told to count levels: only the length is a unit.
+    "coordUnitsAssumed": {"x": "km", "y": "m", "z": "levels"},
     "dimNames": {"x": "xt", "y": "yt", "z": "zt"},
     "coordNames": {"x": "xt", "y": "yt", "z": "zt"},
 }
@@ -117,7 +118,7 @@ def test_full_selection_round_trips(monkeypatch, emitted):
     # --coord-units); the argparse dest is the CLI's own business.
     assert "g/kg" in kwargs.values()          # --ice-units, distinct from
     assert kwargs["fallback_units"] == "kg/kg"  # the main --units
-    assert "km" in kwargs.values()            # --coord-units
+    assert "x=km,y=m" in kwargs.values()      # --coord-units
 
 
 def test_answered_units_are_emitted_at_all(emitted):
@@ -125,11 +126,12 @@ def test_answered_units_are_emitted_at_all(emitted):
     dropped from the copied command; the coord-units answer is new. Both
     must appear, under the contract's exact flag names."""
     assert "--ice-units g/kg" in emitted["full"]
-    assert "--coord-units km" in emitted["full"]
+    assert "--coord-units x=km,y=m" in emitted["full"]
     # And only when there is something to say: no split-file ice, no
     # answered ice units.
     assert "--ice-units" not in emitted["noIce"]
     assert "--ice-units" not in emitted["sameFileIce"]
+    assert "--coord-units" not in emitted["spaced"]
 
 
 def test_a_view_without_ice_stays_without_ice(monkeypatch, emitted):
@@ -296,8 +298,71 @@ class _FakeRenderer:
         return np.zeros((h, w, 3))
 
 
-@pytest.mark.parametrize("name", [c[0] for c in SURFACE_CASES])
-def test_the_surface_round_trips_to_the_uniforms(
+class _DayStub:
+    """What glimpse by day asks of the GPU (held.held_for, render_day), kept:
+    the field it would hold, by its level, and what it would draw."""
+
+    def __init__(self, monkeypatch):
+        import cloudyview.held as held
+        monkeypatch.setattr(held, "held_for", self.held_for)
+        monkeypatch.setattr(glimpse_module, "render_day", self.render_day)
+
+    def held_for(self, field, periodic, verbose):
+        self.level = glimpse_module._field_level(field, "single")
+        self.periodic = periodic
+        self.bmin = [float(v) for v in self.level.bmin]
+        self.bmax = [float(v) for v in self.level.bmax]
+        self.shape = self.level.sigma.shape
+        return self
+
+    def render_day(self, held, view, **how):
+        assert held is self
+        self.view, self.how = view, how
+        w, h = view.output_size
+        return np.zeros((h, w, 3), np.float32)
+
+
+@pytest.mark.parametrize("name", ["ocean", "ocean-drifted"])
+def test_a_day_command_reaches_the_day_march(monkeypatch, tmp_path,
+                                             surface_commands, name):
+    emitted = surface_commands[name]
+    stub = _DayStub(monkeypatch)
+    monkeypatch.setattr(glimpse_module, "_load_field",
+                        lambda *a, **k: _surface_field())
+    argv = shlex.split(emitted["command"])
+    monkeypatch.setattr(sys, "argv", argv + ["--output", str(tmp_path)])
+    glimpse_module.cli()
+
+    assert stub.periodic is True
+    assert stub.view.camera_position == pytest.approx(
+        emitted["position"], rel=1e-9, abs=1e-6)
+    assert (stub.view.azimuth, stub.view.elevation, stub.view.fov) == (
+        301.25, 12.5, 90.0)
+    assert (stub.view.sun_azimuth, stub.view.sun_elevation) == (181.0, 20.0)
+    assert stub.view.output_size == (640, 360)
+    assert stub.how["quality"] == "high"
+    # The waves lie where the flight had them; a sea has no clock.
+    drift = name == "ocean-drifted"
+    assert ("--surface-origin" in argv) == drift
+    assert "--time" not in argv
+    if drift:
+        assert stub.how["surface_origin"] == pytest.approx(
+            emitted["surfaceOffsetM"], rel=1e-9)
+    else:
+        assert stub.how["surface_origin"] is None
+        assert emitted["surfaceOffsetM"] == pytest.approx([0.0, 0.0])
+    # The viewer's haze, 0.35 in its own march's unit, in everyone's: the air
+    # that march is tuned in, 0.035 per km along the ground.
+    from cloudyview.atmosphere import DEFAULT_RELATIVE_HUMIDITY, e_folding_m
+    from cloudyview.soar.look import AERIAL_BETA_PER_KM
+    assert 1e3 / e_folding_m(stub.how["haze"], DEFAULT_RELATIVE_HUMIDITY) \
+        == pytest.approx(AERIAL_BETA_PER_KM, rel=1e-9)
+    # What the day march does not take is not written.
+    assert not {"--lod", "--no-haze-height-dependent"} & set(argv)
+
+
+@pytest.mark.parametrize("name", ["city", "city-drifted"])
+def test_the_city_round_trips_to_the_uniforms(
         monkeypatch, tmp_path, surface_commands, name):
     emitted = surface_commands[name]
     made = []
@@ -318,31 +383,25 @@ def test_the_surface_round_trips_to_the_uniforms(
     u = renderer.uniforms
     scene, tile, drift = next((s, t, d) for n, s, t, _, _c, d in SURFACE_CASES
                               if n == name)
-    kind = "city" if scene.get("city") else "ocean"
     meta = renderer.surface_meta
-    assert renderer.surface == kind
+    assert renderer.surface == "city"
     # Cell size, tile extent, surface on, top mip: the bound tile's (row 15).
-    cell = meta["dx_m"] if kind == "ocean" else meta["cell_m"]
     assert tuple(u[15]) == pytest.approx(
-        (cell, tile, 1.0, meta["mips"] - 1), rel=0, abs=0)
+        (meta["cell_m"], tile, 1.0, meta["mips"] - 1), rel=0, abs=0)
     # The surface offset the browser view rendered with, float32-exact, and
     # the scene clock it was held at (row 16).
     assert tuple(u[16][:2]) == tuple(
         np.float32(emitted["surfaceOffsetM"]))
-    # The clock runs where something reads it: a city still carries it (its
-    # period far exceeds it, so it packs unwrapped); an ocean still neither
-    # writes --time nor packs one.
-    if kind == "city":
-        assert u[16][2] == np.float32(SCENE_TIME)
-    else:
-        assert u[16][2] == 0.0
-        assert "--time" not in argv
+    # Its period far exceeds it, so it packs unwrapped.
+    assert u[16][2] == np.float32(SCENE_TIME)
     assert ("--surface-origin" in argv) == drift
     # Row 0: the camera, through worldToRelative and back.
     assert u[0][:3] == pytest.approx(emitted["position"], rel=1e-9, abs=1e-6)
-    if kind == "city":
-        # Under CITY the sun row is the moon the browser flew under.
-        assert "--sun-elevation 20" in emitted["command"]
+    # Under CITY the sun row is the moon the browser flew under.
+    assert "--sun-elevation 20" in emitted["command"]
+    # The haze comes back from everyone's unit to this march's own.
+    assert u[10][3] == pytest.approx(0.35, rel=1e-6)
+    assert "--lod 1" in emitted["command"]
 
 
 def test_a_city_command_says_which_district(surface_commands):
@@ -492,27 +551,19 @@ def test_a_coarse_demo_command_marches_the_baked_grid(monkeypatch, tmp_path,
     emitted = json.loads(proc.stdout)
     assert "--coarsen 2" in emitted["command"]
 
-    made, levels = [], []
-
-    def fake_renderer_for(lv, *, periodic, tone_mapped, surface):
-        levels.extend(lv)
-        made.append(_FakeRenderer(surface))
-        return made[-1]
-
-    monkeypatch.setattr(glimpse_module, "_renderer_for", fake_renderer_for)
+    stub = _DayStub(monkeypatch)
     monkeypatch.setattr(sys, "argv", shlex.split(emitted["command"])
                         + ["--output", str(tmp_path)])
     glimpse_module.cli()
 
-    (level,) = levels
+    level = stub.level
     # The bake's field, bit for bit as the r16float texture holds it...
     assert level.sigma.shape == baked.shape
     assert np.array_equal(level.sigma.astype(np.float16).view(np.uint16),
                           baked.view(np.uint16))
     # ...in the bake's box, so the relative camera lands where it flew.
     assert list(level.bmin) == list(bmin) and list(level.bmax) == list(bmax)
-    (renderer,) = made
-    assert renderer.uniforms[0][:3] == pytest.approx(
+    assert stub.view.camera_position == pytest.approx(
         emitted["position"], rel=1e-9, abs=1e-6)
 
     if variant != "plain":

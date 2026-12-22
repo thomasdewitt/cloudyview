@@ -1,6 +1,8 @@
 """What the app will not do, and the sentence it says instead. Each is a way
 in, or a press, that a visitor can come to."""
 
+import time
+
 import pytest
 
 NO_GPU = 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });'
@@ -54,8 +56,42 @@ def test_a_file_that_is_not_netcdf(tab, tmp_path):
     tab.visit("research")
     tab.page.wait_for_selector("#capability.good, #capability.warn")
     tab.page.locator("#file-input").set_input_files(wrong)
-    assert "Could not open this field." in failure(tab)
+    words = failure(tab)
+    assert "Could not open this field." in words
+    assert "notes.nc is not a netCDF file." in words
     back(tab)
+
+
+@pytest.mark.parametrize("way", ["button", "Escape"])
+def test_a_load_can_be_cancelled(tab, demos, way):
+    """Hundreds of megabytes, on a slow line: back at the start page, and the
+    next one loads."""
+    name = demos.field_file(demos.small)
+    tab.page.route(f"**/{demos.small}/{name}*", lambda route: None)   # never comes
+    tab.visit("research", f"?demo={demos.small}")
+    cancel = tab.page.locator("#loading-cancel")
+    cancel.wait_for()
+    cancel.click() if way == "button" else tab.page.keyboard.press("Escape")
+    tab.page.wait_for_url("**/soar/")            # without the ?demo
+    tab.page.wait_for_selector("#rail button")
+    assert tab.page.locator("#landing").is_visible()
+    tab.page.unroute_all()
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
+
+
+def test_the_graphics_card_lost_in_flight(new_tab, own_chrome, demos):
+    """A driver reset, or the card taken away: the page says that, not what
+    failed because of it, and the next flight starts."""
+    tab = new_tab(browser=own_chrome).fly(demos.small)
+    own_chrome.new_browser_cdp_session().send("Browser.crashGpuProcess")
+    failure(tab)
+    time.sleep(1)                                # for whatever fails after it
+    words = tab.page.locator("#loading-failure").inner_text()
+    assert "The GPU device was lost." in words and "Reload the page" in words
+    back(tab)
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
 
 
 def test_a_demo_whose_file_is_gone_then_one_that_is_there(tab, demos):
@@ -82,11 +118,11 @@ def test_the_list_cannot_be_had(tab):
 def test_witness_asked_for_on_a_case_with_no_light(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "research", "&renderer=witness")
-    said = tab.hear("Flying glimpse:", 30)
-    assert "Lighting model in the menu computes one." in said
+    tab.hear("Lighting model set to Glimpse (no precomputed Witness photon density "
+             "field exists).", 30)
     assert tab.drawn_by == "glimpse"
     tab.press("p")
-    button = tab.button("witness", exact=True)
+    button = tab.button("Witness", exact=True)
     assert button.is_disabled() and button.get_attribute("data-tip")
 
 
@@ -96,18 +132,17 @@ def test_witness_asked_for_on_a_case_it_cannot_draw(tab, demos):
              if k not in ("shape_xyz", "voxels_per_value")}
     tab.described(demos.icy, {**meta, "ice": older})
     tab.fly(demos.icy, "research", "&renderer=witness")
-    why = "witness needs this demo's ice file, which is in an older format."
-    assert why in tab.hear("Flying glimpse: witness cannot draw this case.", 30)
-    assert why in tab.menu().row("lightingModel").inner_text()
-    tab.mark()
-    tab.lighting_model("witness").click()
-    assert why in tab.hear("Not switched to witness:")
+    why = "Witness needs this demo's ice file, which is in an older format."
+    assert why in tab.hear("Lighting model set to Glimpse.", 30)
+    greyed = tab.lighting_screen().lighting_model("witness")
+    assert greyed.is_disabled() and why in greyed.get_attribute("data-tip")
     assert tab.drawn_by == "glimpse"
 
 
 def test_witness_asked_for_in_basic_points_at_no_row(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "basic", "&renderer=witness")
-    assert "in the menu" not in tab.hear("Flying glimpse:", 30)
     tab.settled()
-    assert not any("Not switched" in line for line in tab.said()), "asked once is enough"
+    time.sleep(1.0)
+    assert tab.drawn_by == "glimpse"
+    assert not any("Witness" in line for line in tab.said()), "nothing said of it in basic"

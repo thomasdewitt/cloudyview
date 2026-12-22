@@ -1,7 +1,14 @@
-"""Where witness is not to be had, the panel says why in its own words: the
-still panel where it greys witness (viewer/capturing.js witnessStillWhyNot;
-a tip alone needs a mouse over it), and the terminal panel under witness,
-which offers the other two renderers' commands only."""
+"""The render panel (panels/capture.js): which renderers it offers and why
+witness is not one of them where it cannot draw the view (viewer/capturing.js
+witnessStillWhyNot), and which of its two buttons it has.
+
+Thomas, 2026-12-20, of a greyed witness: 'This tooltip should be "Photon
+density field not yet computed for Witness. Compute it in the Lighting model
+panel."' Of a case whose ready-made lighting is not loaded yet: "This should
+allow the user to use witness directly. it just loads before running the
+still." Of Render in terminal in basic and cyberpunk: "These can just have the
+button not show up", and "Diddo for witness".
+"""
 
 import json
 import shutil
@@ -9,7 +16,7 @@ import subprocess
 
 import pytest
 
-from tests.app.test_lighting_model_row import _DOM
+from tests.app.test_lighting_screen import _DOM
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -18,43 +25,55 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
 _JS = _DOM + """
+    globalThis.location = { search: "" };
     const { UI } = await import("SOAR/ui.js");
     const { witnessing } = await import("SOAR/viewer/witnessing.js");
+    const { sunscreen } = await import("SOAR/viewer/sunscreen.js");
     const { capturing } = await import("SOAR/viewer/capturing.js");
-    const words = (menu) => menu.all("div")
-      .filter((d) => d.className === "row note").map((d) => d.textContent);
-    const panel = (name, app) => {
+    const methods = Object.defineProperties({}, Object.assign({},
+      ...[witnessing, sunscreen, capturing].map(Object.getOwnPropertyDescriptors)));
+    const SUN = { azimuth: 65, elevation: 45.5 };
+    const show = ({ mode = "research", witness = null, lights = 1, scene = {}, flown = "glimpse",
+                    ...over } = {}) => {
       const menu = new Node("div");
-      UI.prototype[name].call({ app, menu, open() {}, _header: () => new Node("h2"),
-                                _backButton: () => new Node("button"),
-                                _captureWitness() {} });
-      return { said: words(menu),
-               greyed: menu.all("button").filter((b) => b.disabled)
-                           .map((b) => b.textContent) };
+      const app = Object.create(methods);
+      Object.defineProperty(app, "sceneLightings",
+                            { value: Array.from({ length: lights }, () => ({ sun: SUN })) });
+      const ui = Object.assign(Object.create(UI.prototype), { app, menu, mode, open() {} });
+      Object.assign(app, { ui, captureRenderer: null, captureStillTier: "high",
+        witnessStillRays: 4, witnessStillNear: 0, captureOverlays: true,
+        scene: { shape: [64, 64, 64], periodicDefault: true, ...scene },
+        sunAzimuth: 65, sunElevation: 45.5,
+        renderer: { rendererKind: flown, periodic: true, witness } }, over);
+      ui._panel_capture();
+      const buttons = menu.all("button");
+      const chips = (names) => buttons.filter((b) => names.includes(b.textContent));
+      return {
+        renderers: chips(["Glimpse", "Witness", "Behold"]).map(
+          (b) => [b.textContent, b.classList.contains("on"), b.dataset.tip ?? null]),
+        labels: menu.all("h3").map((h) => h.textContent),
+        rays: buttons.filter((b) => ["1", "4"].includes(b.textContent)).map((b) => b.textContent),
+        notes: menu.all("div").filter((d) => /^row (note|warn)$/.test(d.className))
+          .map((d) => d.textContent),
+        render: buttons.filter((b) => b.className.includes("item") &&
+                                      b.children[0]?.textContent.startsWith("Render in"))
+          .map((b) => [b.children[0].textContent, Boolean(b.disabled)]) };
     };
-    const viewer = (over, witness) => Object.assign(
-      Object.create(Object.defineProperties({}, {
-        ...Object.getOwnPropertyDescriptors(witnessing),
-        ...Object.getOwnPropertyDescriptors(capturing) })), {
-        scene: {}, captureRenderer: null, captureStillTier: "high",
-        sunAzimuth: 65, sunElevation: 45.5, ui: { allows: () => true },
-        renderer: { rendererKind: "glimpse", periodic: true, witness } }, over);
-    const lit = { periodic: true, sunAzimuth: 65, sunElevation: 45.5 };
-    const still = (over, witness) => panel("_panel_capture", viewer(over, witness));
-    const terminal = (witnessActive) => panel("_panel_terminal",
-      { renderer: { witnessActive }, terminalRenderer: "glimpse", scene: {},
-        glimpseCommand: () => "glimpse" });
-    const out = {
-      lit: still({}, lit),
-      unlit: still({}, null),
-      nest: still({ scene: { nested: true } }, null),
-      movedSun: still({ sunElevation: 10 }, lit),
-      unlitBasic: still({ ui: { allows: () => false } }, null),
-      chosen: still({ captureRenderer: "witness" }, null),
-      rendering: still({ beholdRun: { status: "running" } }, null),
-      terminal: { glimpse: terminal(false).said, witness: terminal(true).said },
-    };
-    console.log(JSON.stringify(out));
+    const lit = { periodic: true, sunAzimuth: 65, sunElevation: 45.5, lightingIndex: 0 };
+    const computed = { ...lit, sunElevation: 20, lightingIndex: null };
+    console.log(JSON.stringify({
+      held: show({ witness: lit }),
+      ready: show(),
+      unlit: show({ lights: 0 }),
+      movedSun: show({ sunElevation: 10, witness: lit }),
+      // The ready-made one is for this sun; the one held took a wait.
+      computedElsewhere: show({ witness: computed }),
+      nest: show({ scene: { nested: true } }),
+      unlitBasic: show({ lights: 0, mode: "basic" }),
+      witness: show({ captureRenderer: "witness" }),
+      chosen: show({ captureRenderer: "witness", lights: 0 }),
+      rendering: show({ beholdRun: { status: "running" } }),
+    }));
 """
 
 
@@ -67,23 +86,39 @@ def out():
     return json.loads(run.stdout)
 
 
-def test_the_still_panel_says_why_witness_is_greyed(out):
-    assert out["lit"] == {"said": [], "greyed": []}
-    for name in ("unlit", "nest", "movedSun"):
-        assert out[name]["greyed"] == ["witness"], name
-        (said,) = out[name]["said"]
-        assert said.startswith("No witness still: "), name
-        assert said.endswith(".") and not said.endswith(".."), said
-    # The menu's row is named in a mode that has it.
-    assert "Lighting model in the menu" in out["unlit"]["said"][0]
-    assert "menu" not in out["unlitBasic"]["said"][0]
-    assert "nest" in out["nest"]["said"][0]
-    assert "elevation 10.0°" in out["movedSun"]["said"][0]
-    # Save says it where witness is the choice, and behold's run greys all.
-    assert out["chosen"]["said"] == out["rendering"]["said"] == []
+TIP = ("Photon density field not yet computed for Witness. "
+       "Compute it in the Lighting model panel.")
 
 
-def test_the_terminal_panel_says_there_is_no_command_for_witness(out):
-    assert not any("witness" in line for line in out["terminal"]["glimpse"])
-    assert any("no command for this view as witness draws it" in line
-               for line in out["terminal"]["witness"])
+def tip(case):
+    return dict((name, tip) for name, _, tip in case["renderers"])["Witness"]
+
+
+def test_witness_is_offered_where_a_lighting_is_held_or_ready_made(out):
+    assert tip(out["held"]) is None and tip(out["ready"]) is None
+
+
+def test_witness_is_greyed_with_the_reason(out):
+    for name in ("unlit", "movedSun", "computedElsewhere"):
+        assert tip(out[name]) == TIP, name
+    # Basic mode's menu has no such panel.
+    assert tip(out["unlitBasic"]) == "Photon density field not yet computed for Witness."
+    assert "nest" in tip(out["nest"])
+    assert [t for _, _, t in out["rendering"]["renderers"]] == ["Behold is rendering"] * 2 + [None]
+
+
+def test_the_two_buttons(out):
+    here, there = ["Render in browser", False], ["Render in terminal", False]
+    assert out["ready"]["render"] == [here, there]
+    assert out["unlitBasic"]["render"] == [here]
+    assert out["witness"]["render"] == [here]
+    # Witness chosen, and its light gone since: the reason is on the panel.
+    assert out["chosen"]["render"] == [["Render in browser", True]]
+    assert TIP in out["chosen"]["notes"]
+
+
+def test_the_labels_and_the_rays(out):
+    assert out["ready"]["labels"] == ["Renderer", "Size", "Quality"]
+    assert out["witness"]["labels"] == ["Renderer", "Size", "Rays per pixel"]
+    assert out["witness"]["rays"] == ["1", "4"]
+    assert out["witness"]["notes"][0].startswith("Loads its ready-made lighting first. ")

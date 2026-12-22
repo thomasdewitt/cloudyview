@@ -13,6 +13,7 @@ from cloudyview import scene
 
 # The package attribute is the function; the module holds bake, release, cli.
 W = importlib.import_module("cloudyview.witness")
+H = importlib.import_module("cloudyview.held")
 develop = importlib.import_module("cloudyview.develop")
 
 PHOTONS = 1 << 20
@@ -74,10 +75,10 @@ def test_one_bake_gives_many_views_and_each_view_many_pictures(baked):
 
     a = cv.witness(field, cv.Camera(azimuth=30, elevation=20), light=light,
                    size=SIZE)
-    march = W._held.march
+    march = H._held.march
     b = cv.witness(field, cv.Camera(azimuth=200, elevation=5), light=light,
                    size=SIZE)
-    assert W._held.march is march                          # not rebuilt
+    assert H._held.march is march                          # not rebuilt
     for view in (a, b):
         assert isinstance(view, cv.RadianceImage)
         assert view.radiance.shape == (SIZE[1], SIZE[0], 3)

@@ -32,12 +32,26 @@ const dom = {
   loading: el("loading"),
   stage: el("loading-stage"),
   bar: el("loading-bar"),
+  loadingCancel: el("loading-cancel"),
   failure: el("loading-failure"),
   failureTitle: el("failure-title"),
   failureBody: el("failure-body"),
   failureAdvice: el("failure-advice"),
   failureBack: el("failure-back"),
 };
+
+/**
+ * The flight in place of the start page, or the start page again.
+ *
+ * The page underneath is inert meanwhile. It is covered, not gone, and the
+ * demo's button still had the focus of the click that started the flight:
+ * Space, which climbs, pressed it again and loaded the demo anew.
+ */
+function showFlight(on) {
+  dom.viewer.hidden = !on;
+  dom.header.style.display = on ? "none" : "";
+  dom.landing.inert = on;
+}
 
 // --- the loading takeover -------------------------------------------------
 
@@ -83,10 +97,24 @@ function showFailure(title, body, advice) {
 // pointed at whatever `viewer` happened to mean by then.
 dom.failureBack.addEventListener("click", async () => {
   hideLoading();
-  dom.viewer.hidden = true;
-  dom.header.style.display = "";
+  showFlight(false);
   await endSession();
 });
+
+// Out of a load, which can be hundreds of megabytes on a slow line. The start
+// page again from nothing: a page that goes takes with it the downloads, the
+// workers and the textures half filled, which nothing else stops at once.
+// Without its query, or ?demo would begin the same load again.
+dom.loadingCancel.addEventListener("click", () => {
+  location.replace(location.pathname);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || dom.loading.hidden) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();       // the flight behind it is not asked
+  (dom.loading.classList.contains("failed") ? dom.failureBack
+                                            : dom.loadingCancel).click();
+}, { capture: true });
 
 // --- capability check -----------------------------------------------------
 
@@ -101,14 +129,11 @@ async function probeGPU() {
   return gpu;
 }
 
+/** Along each axis and no more: whether so many cells also fit the card's
+ *  memory is found out by loading them. */
 function fieldSizeSentence(limits) {
-  const cap = limits.maxTextureDimension3D;
   // One texel per cell, so the limit IS the cell count.
-  const cells = cap;
-  const voxels = (cells / 1e3) ** 3;
-  return `Fields up to <b>${cells}&thinsp;&times;&thinsp;${cells}` +
-         `&thinsp;&times;&thinsp;${cells}</b> cells ` +
-         `(${voxels.toFixed(1)} billion voxels) fit on one axis here.`;
+  return `Fields up to <b>${limits.maxTextureDimension3D}</b> cells along each axis.`;
 }
 
 async function renderCapability() {
@@ -118,7 +143,11 @@ async function renderCapability() {
     const card = limits.description || limits.vendor || "your GPU";
     parts.push(`WebGPU is available on <b>${card}</b>. ` +
                fieldSizeSentence(limits));
-    dom.capability.className = limits.clampedToSpecFloor ? "warn" : "good";
+    // A phone or a tablet: it can draw the clouds and has nothing to fly with.
+    const handsOff = !matchMedia("(any-pointer: fine)").matches;
+    if (handsOff) parts.unshift("<b>Flying needs a keyboard and a mouse.</b>");
+    dom.capability.className =
+      limits.clampedToSpecFloor || handsOff ? "warn" : "good";
     dom.capability.innerHTML = parts.join(" ");
   } catch (err) {
     dom.capability.className = "bad";
@@ -235,10 +264,15 @@ function enterViewer(source) {
 
 async function enterViewerOnce(source) {
   await endSession();
-  dom.viewer.hidden = false;
-  dom.header.style.display = "none";
+  showFlight(true);
   showLoading("Starting WebGPU…");
   let device = null;
+  // `session` rather than the module-level `viewer`: what watches a device
+  // must act on the viewer that owns THAT device, whatever has happened
+  // since. An old device dying is not a reason to stop a new session.
+  // `gone` once its device is: what fails after that fails because of it,
+  // and the panel goes on saying so.
+  const session = { viewer: null, gone: false };
   try {
     await (gpuProbe ??= probeGPU());   // the capability gate, run once
     // A FRESH adapter for every session: WebGPU adapters are single-use —
@@ -247,17 +281,15 @@ async function enterViewerOnce(source) {
     // second session after a Back — e.g. retrying a smaller demo after a
     // failed load — could never start until a reload.
     device = await acquireDevice(await acquireAdapter());
-    // `session` rather than the module-level `viewer`: this closure must act
-    // on the viewer that owns THIS device, whatever has happened since. An
-    // old device dying is not a reason to stop a new session.
-    const session = { viewer: null };
     watchDevice(device, {
       onLost: (message) => {
         // Stop FIRST. Every frame after this would call into a queue whose
         // device no longer exists, and Firefox does not treat that as an
         // error — it crashes the process ("Queue[Id] does not exist").
         if (session.viewer) session.viewer.stop = true;
-        if (session.viewer !== viewer) return;   // a session already replaced
+        // A session already replaced, or one whose panel is up already.
+        if (session.viewer !== viewer || session.gone) return;
+        session.gone = true;
         showFailure(
           "The GPU device was lost.", message,
           "Reload the page to start over. If it keeps happening on the same " +
@@ -275,7 +307,8 @@ async function enterViewerOnce(source) {
       onError: (message, outOfMemory) => {
         console.error("uncaptured:", message);
         if (session.viewer) session.viewer.stop = true;
-        if (session.viewer !== viewer) return;
+        if (session.viewer !== viewer || session.gone) return;
+        session.gone = true;
         if (outOfMemory) {
           showFailure(
             "The graphics card ran out of memory.", message,
@@ -294,7 +327,8 @@ async function enterViewerOnce(source) {
     const { boot } = await import("./viewer.js");
     viewer = await boot({
       device, source, progress,
-      onReady: hideLoading, onFailure: showFailure,
+      onReady: hideLoading,
+      onFailure: (...said) => { if (!session.gone) showFailure(...said); },
       // The loader asks questions (which group, what units) and those are
       // menu panels, which live under this overlay.
       setLoadingVisible: (visible) => { dom.loading.hidden = !visible; },
@@ -309,13 +343,13 @@ async function enterViewerOnce(source) {
     // with it; a failure before boot leaves the device here to release.
     if (viewer) await endSession();
     else device?.destroy();
+    if (session.gone) return;
     if (err?.cancelled) {
       // Back on the group/units question during the very first load. There
       // is no viewer to return to, so this is a quiet walk back to the start
       // page — a deliberate choice, not a failure panel (bug 11).
       hideLoading();
-      dom.viewer.hidden = true;
-      dom.header.style.display = "";
+      showFlight(false);
       return;
     }
     if (err instanceof WebGPUUnavailable) {
@@ -624,15 +658,15 @@ async function buildRail() {
 // menu carries, and a menu can change that mid-flight; cyberpunk is a
 // different scene compiled into the shader and standing on a different
 // surface tile, which is a load, not a preference. So the way out of it is
-// the way into it — the start page (see ui.js MODES.cyberpunk.landingOnly).
+// the way into it — the start page (see panels/modes.js MODES.cyberpunk.landingOnly).
 
 // The labels say "mode" out loud. A row of three bare adjectives over a
 // button that says "Fly less detailed clouds" reads as a property of the demo;
 // the word is what makes the control name what it switches.
 const MODES = [
-  { id: "research", label: "research mode" },
-  { id: "basic", label: "basic mode" },
-  { id: "cyberpunk", label: "cyberpunk mode" },
+  { id: "research", label: "Research mode" },
+  { id: "basic", label: "Basic mode" },
+  { id: "cyberpunk", label: "Cyberpunk mode" },
 ];
 
 const MODE_KEY = "soar.mode";
@@ -938,10 +972,10 @@ dom.fileInput.addEventListener("change", () => {
   if (file) enterViewer({ kind: "file", file });
 });
 
-// Drop anywhere on the landing page.
+// Drop anywhere on the landing page, or on a flight. Always taken: a drop the
+// page does not take is the browser's, which opens the file in its place.
 for (const type of ["dragenter", "dragover"]) {
   document.addEventListener(type, (e) => {
-    if (!dom.viewer.hidden) return;
     e.preventDefault();
     dom.open.classList.add("dropping");
   });
@@ -953,9 +987,10 @@ for (const type of ["dragleave", "drop"]) {
   });
 }
 document.addEventListener("drop", (e) => {
-  if (!dom.viewer.hidden) return;
   const file = e.dataTransfer?.files?.[0];
-  if (file) enterViewer({ kind: "file", file });
+  if (!file) return;
+  if (dom.viewer.hidden) enterViewer({ kind: "file", file });
+  else viewer?.dropFile(file);
 });
 
 buildModeToggle();

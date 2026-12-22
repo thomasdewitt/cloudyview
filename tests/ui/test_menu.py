@@ -15,9 +15,8 @@ def tab(shared, demos):
 PANELS = {
     "sun": ("sun", "Solar zenith"),
     "quality": ("quality", "Advanced"),
-    "capture": ("capture", "samples"),
-    "terminal": ("terminal", "Copy the command"),
-    "controls": ("controls", "strafe"),
+    "capture": ("capture", "Render in browser"),
+    "controls": ("controls", "Strafe"),
 }
 
 
@@ -42,21 +41,21 @@ def test_resume_goes_on(tab):
 
 def test_the_sun_moves_by_preset_and_by_slider(tab):
     tab.open("sun", "sun")
-    presets = [b for b in tab.page.locator("#menu .segmented:not(.mode) button").all()]
+    presets = [b for b in tab.page.locator("#menu .segmented:not(.mode, .model) button").all()]
     suns = []
     for preset in range(len(presets)):
-        tab.page.locator("#menu .segmented:not(.mode) button").nth(preset).click()
+        tab.page.locator("#menu .segmented:not(.mode, .model) button").nth(preset).click()
         suns.append(tuple(tab.sun))
         assert len(tab.lit()) == 1
     assert len(set(suns)) == len(presets) > 1
     name = tab.lit()[0]
-    assert f"Current: {name.lower()}" in tab.menu().row("sun").inner_text()
+    assert f"Current: Glimpse, {name.lower()}" in tab.menu().row("sun").inner_text()
 
     tab.open("sun", "sun").slide("Solar zenith", 40)
     tab.slide("Solar azimuth", 200)
     assert tab.sun == [200, 50]
-    assert "zenith 40.0°" in tab.words()
-    assert "Current: 40° zenith, sun to the S" in tab.menu().row("sun").inner_text()
+    assert "Zenith 40.0°" in tab.words()
+    assert "Current: Glimpse, 40° zenith, sun to the S" in tab.menu().row("sun").inner_text()
     tab.settled()
 
 
@@ -90,7 +89,8 @@ def test_a_switch_flips_and_flips_back(tab, row, state, words):
     for now in (not was, was):
         tab.row(row).click()
         tab.until(f"{state} === {str(now).lower()}", f"{words} to flip")
-        assert f"{words}: {'on' if now else 'off'}" in tab.row(row).inner_text()
+        assert tab.row(row).get_attribute("aria-checked") == str(now).lower()
+        assert tab.row(row).inner_text().startswith(words)
 
 
 def test_the_field_of_view(tab):
@@ -100,14 +100,22 @@ def test_the_field_of_view(tab):
 
 
 def test_the_terminal_command_is_copied_as_shown(tab):
-    tab.open("terminal", "terminal")
-    for renderer in ("glimpse", "behold"):
-        tab.button(renderer).click()
+    """And it is for the size and the settings of the panel it came from."""
+    for renderer in ("Glimpse", "Behold"):
+        tab.open("capture", "capture").pick(renderer)
+        tab.pick("1280 x 720")
+        tab.button("Render in terminal").click()
+        tab.until("soar.ui.panel === 'terminal'", "the command", 60)
         tab.button("Copy the command").click()
         tab.hear("Copied to the clipboard.")
         tab.mark()
         command = tab.js("navigator.clipboard.readText()")
-        assert command.startswith(renderer) and command in tab.words()
+        assert command.startswith(renderer.lower()) and command in tab.words()
+        assert "--size 1280 720" in command
+        tab.button("Back").click()
+        assert tab.panel == "capture"
+    tab.pick("Glimpse")
+    tab.pick("Window")
 
 
 def test_the_mode_changes_in_flight(tab):
@@ -122,6 +130,6 @@ def test_the_mode_changes_in_flight(tab):
 def test_the_controls_panel_names_keys_that_work(tab):
     words = tab.open("controls", "controls").words()
     labels = tab.page.locator("#menu .row label").all_inner_texts()
-    assert "G" not in labels
-    for key in ("W / S", "Space", "scroll"):
+    assert "G" not in labels and "K" not in labels
+    for key in ("W / S", "Space", "Scroll"):
         assert key in labels, words

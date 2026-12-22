@@ -37,8 +37,6 @@ import { flyerShader } from "./flyer.js";
 import { capturing } from "./viewer/capturing.js";
 import { beholding } from "./viewer/beholding.js";
 import {
-  DEFAULT_HAZE as BEHOLD_DEFAULT_HAZE,
-  DEFAULT_RELATIVE_HUMIDITY as BEHOLD_DEFAULT_RELATIVE_HUMIDITY,
   DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
 } from "./behold.js";
 import { commands } from "./viewer/commands.js";
@@ -95,15 +93,13 @@ export class Viewer {
     this._byHand = new Set();
     this.beholdSpp = K.DEFAULT_BEHOLD_SPP;
     this.beholdField = "outer";   // "outer" or "nest": behold renders one
-    // glimpse is the default because it reproduces this exact view — nests,
-    // wrap and image settings — where behold path-traces one bare field.
-    this.terminalRenderer = "glimpse";
+    this.terminalCommand = null;  // what openTerminal made (capturing.js)
     this.captureSize = null;
-    // Which renderer the capture panel's still uses: null, the one flown;
+    // Which renderer the render panel's image uses: null, the one flown;
     // "glimpse" or "witness", whichever is flown; or "behold", the path
     // tracer (viewer/beholding.js), with the air it traces in at behold.py's
     // defaults. beholdSpp is shared with the terminal panel's behold
-    // command. witnessStillRays is a witness still's rays a pixel, and
+    // command. witnessStillRays is a witness still's rays per pixel, and
     // witnessStillNear its march toward the sun before the grid (voxels).
     this.captureRenderer = null;
     this.witnessStillRays = K.DEFAULT_WITNESS_STILL_RAYS;
@@ -111,8 +107,9 @@ export class Viewer {
     // The photons the sun screen computes a lighting with
     // (witnessscreen.js PHOTON_CHOICES).
     this.lightingPhotons = DEFAULT_PHOTONS;
-    this.beholdHaze = BEHOLD_DEFAULT_HAZE;
-    this.beholdHumidity = BEHOLD_DEFAULT_RELATIVE_HUMIDITY;
+    // Behold's haze (km, hazescale.js) once moved by hand; null is the
+    // view's (viewer/beholding.js beholdAir).
+    this.beholdHazeKm = null;
     this.beholdWind = BEHOLD_DEFAULT_WIND_SPEED;
     this.beholdRun = null;
     this._beholdTracerFor = null;
@@ -145,7 +142,6 @@ export class Viewer {
     this.iceModeOn = false;
     // Whether witness drew when ice detection came on: glimpse draws the
     // false colour, and witness comes back when it goes off (viewer/ice.js).
-    this._iceLentByWitness = false;
     // The scene whose ice read is in flight, or null. A scene rather than a
     // flag: the read outlives the field it was started for, and a bare
     // boolean cleared by whichever of the two finished first let a second
@@ -184,6 +180,7 @@ export class Viewer {
     this.sceneTime = 0.0;
     // Paused time inside a recording, cut from the clock its track records.
     this._trackPausedS = 0.0;
+    this.flownTrack = null;     // the last one recorded, until discarded: { samples, knocks }
     this._fpsAcc = 0; this._fpsN = 0; this._fps = null;
     this._lastSignature = null;
     this._discardNextPointerMove = false;
@@ -194,6 +191,7 @@ export class Viewer {
     // by hand, they should not have the choice taken back on the next field.
     this.qualityTier = null;
     this._autoTier = true;
+    this._tierChosen = null;     // the one chosen by hand (_keepTierChosen)
     this._probe = null;
     // One-shot second opinion on a low auto-tier verdict — see
     // _settleAutoTier and AUTO_TIER_CONFIRM_FROM.

@@ -12,6 +12,11 @@
  * heightTable(z), which volume.wgsl's level_coord_z and level_height read.
  */
 
+/** The answer to "which coordinate units?" that says they are none
+ *  (ingest/netcdf.js findCoordinate): the numbers count levels, so they place
+ *  nothing, and the spacing is asked for instead. */
+export const LEVEL_NUMBERS = "levels";
+
 // levels.EVEN_TOLERANCE, TABLE_WIDTH and BINS_PER_THINNEST.
 export const EVEN_TOLERANCE = 1e-3;
 export const TABLE_WIDTH = 4096;

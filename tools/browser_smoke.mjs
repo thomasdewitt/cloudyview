@@ -321,18 +321,14 @@ async function runScene(name, server, dataBase) {
     await t.until(() => s.renderer.converged, 120000, "the view to converge again");
     return "elevation " + before + " -> 35, bake finished, converged";`);
 
-  await step(name, "K flips the light cache", `
-    if (!s.ui.allows("quality")) t.skip("mode '" + s.ui.mode + "' has no quality controls, so K does nothing");
-    const cache = s.lightCacheOn;
-    t.press("k");
-    t.expect(s.lightCacheOn === !cache, "K to flip the light cache");
+  await step(name, "a control set by hand, and a tier over it", `
+    if (!s.ui.allows("quality")) t.skip("mode '" + s.ui.mode + "' has no quality controls");
+    s.setHaze(s.haze === 3 ? 4 : 3);
     t.expect(s.qualityCustom, "the quality marked Custom");
-    await t.until(() => (s.renderer._pendingPipelines?.size ?? 0) === 0, 120000, "the new shader variant");
-    await t.until(() => s.renderer.converged, 120000, "the view to converge on it");
     s.setQualityTier("low");
-    t.expect(!s.qualityCustom && s.lightCacheOn === cache,
-             "picking a tier to put it back");
-    return "cache " + cache + " -> " + !cache + ", reset by tier";`);
+    t.expect(!s.qualityCustom && s.haze !== 3, "picking a tier to put it back");
+    await t.until(t.settled, 120000, "the pipelines and the bake");
+    return "Custom, then Low";`);
 
   await step(name, "toggle the periodic domain", `
     const was = s.renderer.periodic;
@@ -348,7 +344,7 @@ async function runScene(name, server, dataBase) {
     s.pause();
     const keys = [...document.querySelectorAll("#menu [data-menu-key]")].map((n) => n.dataset.menuKey);
     const out = ["main rows: " + keys.join(",")];
-    for (const panel of ["quality", "sun", "controls", "terminal", "capture", "main"]) {
+    for (const panel of ["quality", "sun", "controls", "capture", "main"]) {
       s.ui.open(panel);
       t.expect(s.ui.panel === panel && s.ui.isOpen, "panel '" + panel + "' open");
       const text = document.getElementById("menu").textContent;
@@ -366,49 +362,52 @@ async function runScene(name, server, dataBase) {
     s.resume({ capture: false });
     return out.join("; ");`);
 
-  // The one switch between the two: the refusal where witness cannot draw,
-  // the sun screen where there is no lighting, the switch where there is.
-  await step(name, "the menu's Lighting model row", `
+  // The one switch between the two: greyed where witness cannot draw, the
+  // screen that computes a lighting where there is none, the switch where
+  // there is one.
+  await step(name, "the lighting screen", `
     s.pause();
-    const row = () => document.querySelector('#menu [data-menu-key="lightingModel"]');
+    const row = document.querySelector('#menu [data-menu-key="sun"]');
+    const buttons = () => [...document.querySelectorAll("#menu .model button")];
+    row.click();
     if (!s.ui.allows("lightingModel")) {
-      t.expect(!row(), "no such row in mode '" + s.ui.mode + "'");
+      t.expect(s.ui.panel === "sun" && !buttons().length, "the sun alone in mode '" + s.ui.mode + "'");
+      s.ui.close();
       s.resume({ capture: false });
-      t.skip("mode '" + s.ui.mode + "' has no such row, and none is drawn");
+      return "the sun alone";
     }
-    const on = () => [...row().querySelectorAll("button.on")].map((b) => b.textContent).join();
-    const pick = (kind) => [...row().querySelectorAll("button")]
-      .find((b) => b.textContent === kind).click();
-    t.expect(on() === s.renderer.rendererKind, "the row to show " + s.renderer.rendererKind + ", not " + on());
-    t.expect(s.renderer.rendererKind === "glimpse", "glimpse drawing");
+    const on = () => buttons().filter((b) => b.classList.contains("on")).map((b) => b.textContent).join();
+    const button = (name) => buttons().find((b) => b.textContent === name);
+    t.expect(s.renderer.rendererKind === "glimpse" && on() === "Glimpse", "Glimpse drawing, and lit: " + on());
     if (s.witnessUnavailable) {
-      const why = s.witnessUnavailable;
-      pick("witness");
-      t.expect(t.toast() === "Not switched to witness: " + why, "the refusal, not: " + t.toast());
-      t.expect(on() === "glimpse" && s.ui.panel === "main" && !s.sunScreen, "the menu to stay as it was");
+      t.expect(button("Witness").disabled && button("Witness").dataset.tip === s.witnessUnavailable,
+               "Witness greyed with the reason");
+      s.ui.close();
       s.resume({ capture: false });
-      return "refused: " + why;
+      return "greyed: " + s.witnessUnavailable;
     }
     if (s.witnessNeedsLighting) {
-      pick("witness");
+      button("Witness").click();
       t.expect(s.ui.panel === "witnessSun" && s.renderer.rendererKind === "glimpse", "the sun screen over glimpse");
       const m = document.getElementById("menu").getBoundingClientRect();
       t.expect(Math.abs(m.left + m.right - innerWidth) < 2, "the sun screen centred");
       t.expect(m.top > innerHeight / 2 && m.bottom < innerHeight, "it in the window's lower half");
-      t.button("Cancel").click();
-      t.expect(s.ui.panel === "main" && !s.sunScreen && on() === "glimpse", "Cancel to bring the menu back on glimpse");
+      t.button("Back").click();
+      t.expect(s.ui.panel === "main" && !s.sunScreen, "Back to bring the menu back");
       s.resume({ capture: false });
-      return "no lighting: the sun screen, bottom centre, and Cancel back";
+      return "no lighting: the sun screen, bottom centre, and Back";
     }
-    pick("witness");
+    button("Witness").click();
     await t.until(() => s.renderer.rendererKind === "witness", 180000, "witness to draw; the toast says: " + t.toast());
-    t.expect(on() === "witness" && s.ui.panel === "main", "the row to show witness");
-    pick("glimpse");
-    await t.until(() => s.renderer.rendererKind === "glimpse", 180000, "glimpse to draw; the toast says: " + t.toast());
-    t.expect(on() === "glimpse" && s.ui.panel === "main", "the row to show glimpse again");
+    t.expect(on() === "Witness" && s.ui.panel === "witnessSun", "witness's screen, Witness lit");
+    button("Glimpse").click();
+    await t.until(() => s.renderer.rendererKind === "glimpse" && s.ui.panel === "sun", 180000,
+                  "glimpse to draw; the toast says: " + t.toast());
+    t.expect(on() === "Glimpse", "Glimpse lit again");
+    s.ui.close();
     s.resume({ capture: false });
     await t.until(t.settled, 180000, "the pipelines, the bake and the tier");
-    return "glimpse -> witness -> glimpse, the row following";`);
+    return "Glimpse -> Witness -> Glimpse, the screen following";`);
 
   // A fixed view for what gets printed: the scene's own start pose, a hand
   // exposure, and the scene clock at zero.
@@ -418,16 +417,28 @@ async function runScene(name, server, dataBase) {
     s.setExposure(2.0);
     s.pause();
     s.sceneTime = 0;
-    s.ui.open("terminal");
-    const box = () => [...document.querySelectorAll("#menu .row")].at(-1).textContent;
-    const glimpse = box();
-    t.expect(glimpse === s.glimpseCommand(), "the panel to show glimpseCommand()");
-    t.expect(glimpse.includes("glimpse"), "a glimpse command, got " + glimpse);
-    t.button("behold").click();
-    const behold = box();
-    t.expect(s.terminalRenderer === "behold" && behold === s.beholdCommand(), "the panel to show beholdCommand()");
-    t.button("glimpse").click();
-    t.expect(s.terminalRenderer === "glimpse", "glimpse selected again");
+    s.captureSize = [320, 180];
+    s.ui.open("capture");
+    if (!s.ui.allows("terminal")) {
+      t.expect(!t.button("Render in terminal"), "no such button in mode '" + s.ui.mode + "'");
+      s.ui.close();
+      t.skip("mode '" + s.ui.mode + "' has no terminal button, and none is drawn");
+    }
+    const command = async (renderer) => {
+      t.button(renderer).click();
+      t.button("Render in terminal").click();
+      await t.until(() => s.ui.panel === "terminal", 60000, "the command's panel; the toast says: " + t.toast());
+      const said = document.querySelector("#menu .command").textContent;
+      t.expect(said === s.terminalCommand && said.startsWith(renderer.toLowerCase() + " "),
+               "a " + renderer + " command, got " + said);
+      t.expect(said.includes("--size 320 180"), "it at the panel's size, got " + said);
+      t.button("Back").click();
+      t.expect(s.ui.panel === "capture", "Back to the render panel");
+      return said;
+    };
+    const glimpse = await command("Glimpse");
+    const behold = await command("Behold");
+    t.button("Glimpse").click();
     return "\\n        " + glimpse + "\\n        " + behold;`);
 
   await step(name, "save a still", `
@@ -436,7 +447,7 @@ async function runScene(name, server, dataBase) {
     t.button("High").click();
     t.expect(s.captureStillTier === "high", "the still tier high");
     const n = t.blobs.length;
-    t.button("Save a still").click();
+    t.button("Render in browser").click();
     t.expect(s._capturing, "a capture to be running");
     await t.until(() => !s._capturing, 240000, "the still to finish");
     t.expect(t.blobs.length === n + 1, "one download; the toast says: " + t.toast());
@@ -462,25 +473,24 @@ async function runScene(name, server, dataBase) {
     t.expect(text.startsWith(key + "\\0"), "the render metadata chunk");
     const meta = JSON.parse(text.slice(key.length + 1));
     delete meta.timestamp;
-    t.expect(t.toast() === "Saved a 320x180 glimpse still.", "the saved toast, got: " + t.toast());
+    t.expect(t.toast() === "Saved a 320x180 Glimpse still.", "the saved toast, got: " + t.toast());
     t.expect(!s.ui.isOpen && s.paused, "the menu closed, still paused");
     return { detail: "PNG 320x180 with metadata\\n        " + JSON.stringify(meta),
              vary: bytes.length + " bytes, mean " + (sum / (px.length / 4) / 3).toFixed(2) };`,
     300000);
 
-  // Neither smoke scene can be traced by behold: the city has no surface
-  // behold knows, and the day demo was baked before its levels' heights
-  // were written into it. The panel says so and offers nothing to press.
+  // The city cannot be traced by behold, which knows no such surface. The
+  // panel says so and offers nothing to press.
   await step(name, "behold says why it cannot render this scene", `
     s.ui.open("capture");
-    t.button("behold").click();
+    t.button("Behold").click();
     t.expect(s.captureRenderer === "behold", "behold chosen");
     const problem = s.beholdProblem();
     if (!problem) { s.ui.close(); t.skip("behold can trace this scene"); }
     const warn = document.querySelector("#menu .row.warn");
     t.expect(warn && warn.textContent === problem, "the panel to show it, got " + warn?.textContent);
-    t.expect(t.button("Render with behold").disabled, "Render to be refused");
-    t.button("glimpse").click();
+    t.expect(t.button("Render in browser").disabled, "Render to be refused");
+    t.button("Glimpse").click();
     t.expect(s.captureRenderer === "glimpse" && s.captureKind === "glimpse",
              "glimpse chosen again");
     s.ui.close();
@@ -550,8 +560,7 @@ async function runScene(name, server, dataBase) {
     if (!s.ui.allows("ice")) t.skip("mode '" + s.ui.mode + "' has no ice control, so I does nothing");
     if (!s.scene.hasIce) t.skip("this field has no ice: " + s.scene.iceNote);
     if (s.scene.iceFileOutdated) {
-      // Said in plain words, and glimpse flies on (the Lighting model row's
-      // refusal is its own step above).
+      // Said in plain words, and glimpse flies on.
       t.press("i");
       await t.until(() => t.toast().includes("older format"), 5000,
                     "I to say the ice file is old; the toast says: " + t.toast());
@@ -690,9 +699,9 @@ async function runScene(name, server, dataBase) {
       s.pause();
       s.captureSize = [160, 90];
       s.ui.open("capture");
-      t.button("behold").click();
+      t.button("Behold").click();
       t.button("64").click();
-      t.expect(s.beholdSpp === 64, "64 samples a pixel");
+      t.expect(s.beholdSpp === 64, "64 samples per pixel");
       t.expect(s.beholdProblem() === null, "behold can trace this file, but: " + s.beholdProblem());
       const n = t.blobs.length;
       const leaving = () => !window.dispatchEvent(
@@ -706,7 +715,7 @@ async function runScene(name, server, dataBase) {
         t.button("Stop").click();
         return Object.getPrototypeOf(s)._beholdDevelop.call(s, run, mean);
       };
-      t.button("Render with behold").click();
+      t.button("Render in browser").click();
       t.expect(s.beholdRun?.status === "running", "a render running");
       await t.until(() => s.beholdRun.status !== "running", 240000, "the stop");
       delete s._beholdDevelop;

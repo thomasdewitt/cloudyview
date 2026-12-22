@@ -945,6 +945,52 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
     }
 
 
+# --- the levels' heights, for a demo baked without them -----------------------
+
+def heights_in_box(z, n: int, bottom: float, top: float, factor: int = 1):
+    """The heights of `n` levels out of a source's `z` whose box runs from
+    `bottom` to `top` (levels.check_box), each the mean of `factor` levels
+    of the source. Refused where no window has that box."""
+    z = np.asarray(z, np.float64)
+    for lo in range(z.size - n * factor + 1):
+        window = z[lo:lo + n * factor].reshape(n, factor).mean(axis=1)
+        try:
+            return levels.check_box(window, bottom, top, n)
+        except ValueError:
+            continue
+    raise ValueError(f"no {n} levels of the source have the box "
+                     f"{bottom:g} to {top:g} m")
+
+
+def write_levels_only(only) -> None:
+    """Add volume.z_levels to the meta.json of demos baked before it was
+    written, from their sources' own heights. Nothing else is touched: the
+    volume is the same levels, and so a lighting made for it still fits
+    (web/soar/lightfile.js requireDemo)."""
+    for spec in DEMOS:
+        if only and spec["id"] not in only:
+            continue
+        meta_path = OUT / spec["id"] / "meta.json"
+        if not meta_path.exists():
+            continue
+        demovolume.refuse_links(meta_path.parent)
+        if meta_path.is_symlink():
+            raise ValueError(f"{meta_path} is a link; make it a file first")
+        meta = json.loads(meta_path.read_text())
+        volume = meta["volume"]
+        if "z_levels" in volume:
+            print(f"{spec['id']}: has its levels' heights already")
+            continue
+        with Dataset(source_dir(spec) / spec["liquid"][0]) as ds:
+            source = np.asarray(ds.variables[coord_names(spec)[2]][:], np.float64)
+        z = heights_in_box(source, volume["shape_xyz"][2], volume["bmin"][2],
+                           volume["bmax"][2], coarsen_factor(spec))
+        volume["z_levels"] = [float(v) for v in z]
+        meta_path.write_text(json.dumps(meta, indent=1))
+        print(f"{spec['id']}: {z.size} levels, {z[0]:g} to {z[-1]:g} m, "
+              f"{'uneven' if levels.uneven(z) else 'even'}")
+
+
 # --- what a still is rendered FROM -------------------------------------------
 
 def baked_level(spec: dict, out: Path) -> NestedLevel:
@@ -1437,6 +1483,10 @@ def main() -> None:
                          "rule gives them (whole, or the bricks that hold "
                          "cloud), from their own files; meta.json's volume "
                          "block is the only other thing rewritten")
+    ap.add_argument("--levels-only", action="store_true",
+                    help="add the levels' heights to the meta.json of demos "
+                         "baked without them, from their sources; nothing "
+                         "else on disk is touched")
     ap.add_argument("--size", type=int, nargs=2, default=[3840, 2160],
                     help="still resolution (default 4K)")
     ap.add_argument("--accumulate", type=int, default=192,
@@ -1491,6 +1541,12 @@ def main() -> None:
         if args.ice_only or args.from_baked:
             ap.error("--bricks-only does one thing; run the other separately")
         store_baked(args.only)
+        return
+
+    if args.levels_only:
+        if args.ice_only or args.from_baked:
+            ap.error("--levels-only does one thing; run the other separately")
+        write_levels_only(args.only)
         return
 
     if args.ice_only:

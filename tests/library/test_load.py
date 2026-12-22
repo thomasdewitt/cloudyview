@@ -688,6 +688,28 @@ def test_coord_units_fallback_answers_unrecognized_strings(tmp_path):
     assert any("--coord-units" in a for a in r["assumptions"])
 
 
+def test_coord_units_by_axis_also_speak_for_a_coordinate_without_any(tmp_path):
+    """x in km and z in m, neither saying so: the browser asks of each, and
+    its command says the answers by axis. One unit for all leaves a
+    coordinate without units in meters, as it always has."""
+    path = _ladder_write(
+        tmp_path / "bare.nc", ("z", "y", "x"),
+        {"z": (np.arange(4) * 100.0, {}, "z"),
+         "y": (np.arange(3) * 50.0, {"units": "m"}, "y"),
+         "x": (np.arange(2) * 5.0, {}, "x")})
+    for stated in ("x=km, z=m", {"x": "km", "z": "m"}):
+        r = io.load_and_validate(path, fallback_coord_units=stated)
+        assert r["x_coord"].max() == pytest.approx(5000.0)
+        assert r["z_coord"].max() == pytest.approx(300.0)
+        assert not any("assumed meters" in a for a in r["assumptions"])
+        assert sum("--coord-units" in a for a in r["assumptions"]) == 2
+    r = io.load_and_validate(path, fallback_coord_units="km")
+    assert r["x_coord"].max() == pytest.approx(5.0)
+    for wrong in ("furlongs", "q=km", "x=furlongs", "x=", ""):
+        with pytest.raises(ValueError, match="--coord-units"):
+            io.load_and_validate(path, fallback_coord_units=wrong)
+
+
 def test_coord_units_fallback_cannot_rescue_degrees(tmp_path):
     """A declared non-length is refused whatever the caller asserts."""
     path = _ladder_write(
@@ -861,6 +883,20 @@ def test_a_spacing_never_replaces_real_meters(tmp_path):
     with pytest.raises(ValueError, match="already has meters in 'lon'"):
         _load(path, grid_spacing={"x": 100.0, "y": 1.0, "z": 1.0},
               z_first="bottom")
+
+
+def test_a_spacing_stands_in_for_a_coordinate_that_names_no_units(tmp_path):
+    """"These are level numbers", of a z without units, becomes a --dz. Said
+    to be a length as well, it is one, and the two conflict."""
+    path = _spacing_write(tmp_path / "bare_z.nc", coords={
+        "lon": ("lon", (np.arange(NX) + 0.5) * 100.0, {"units": "m"}),
+        "lat": ("lat", (np.arange(NY) + 0.5) * 100.0, {"units": "m"}),
+        "lev": ("lev", np.arange(1.0, NZ + 1))})
+    r = _load(path, grid_spacing={"z": 50.0}, z_first="bottom")
+    np.testing.assert_allclose(r["z_coord"], (np.arange(NZ) + 0.5) * 50.0)
+    with pytest.raises(ValueError, match="already has meters in 'lev'"):
+        _load(path, grid_spacing={"z": 50.0}, z_first="bottom",
+              fallback_coord_units="z=m")
 
 
 def test_a_spacing_and_a_named_coordinate_conflict(degrees):

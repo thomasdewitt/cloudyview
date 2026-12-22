@@ -122,7 +122,7 @@ const FLIGHT_STEPS = [
 const MENU_STEPS = [
   {
     menuKey: "capture",
-    text: "Capture a still of the current view (shortcut: P). Stills are " +
+    text: "Render an image of the current view (shortcut: P). Images are " +
           "rendered at higher quality. Flight videos may be saved by " +
           "pressing R during flight to start the recording and R again to " +
           "stop.",
@@ -169,9 +169,9 @@ const RESEARCH_STEPS = [
           "variables are auto-detected and converted to extinction fields.",
   },
   {
-    menuKey: "terminal",
-    text: "Give a terminal command to render this view programmatically " +
-          "using the cloudyview CLI.",
+    menuKey: "capture",
+    text: "Render an image here, or get a terminal command to render it " +
+          "programmatically using the cloudyview CLI.",
   },
   {
     menuKey: "ice",

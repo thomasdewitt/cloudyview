@@ -2,6 +2,7 @@
 behold's path-traced still of it. The file is the TWP-ICE subvolume in data/."""
 
 import re
+import time
 
 import pytest
 
@@ -49,7 +50,8 @@ def test_back_from_the_question_is_the_start_page(tab):
 
 
 def test_it_flies_and_its_command_names_it(opened):
-    opened.open("terminal", "terminal")
+    opened.open("capture", "capture").button("Render in terminal").click()
+    opened.until("soar.ui.panel === 'terminal'", "the command", 60)
     assert re.search(rf"glimpse \S*{re.escape(FILE.name)}", opened.words())
 
 
@@ -66,15 +68,83 @@ def test_another_file_from_the_menu(opened):
     assert opened.js("soar.scene !== window.__old")
 
 
+def drop(tab, path):
+    """Drop `path` on the flight, as a file manager would. True where the page
+    takes it: a drop left to the browser opens the file in the page's place."""
+    tab.js("""document.body.append(Object.assign(document.createElement("input"),
+                                              { type: "file", id: "dropped" }))""")
+    tab.page.locator("#dropped").set_input_files(path)
+    return tab.js("""() => {
+      const held = new DataTransfer(), input = document.getElementById("dropped");
+      held.items.add(input.files[0]);
+      input.remove();
+      return ["dragover", "drop"].map((type) => {
+        const e = new DragEvent(type, { dataTransfer: held, bubbles: true, cancelable: true });
+        soar.canvas.dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    }""") == [True, True]
+
+
+def test_a_file_dropped_on_the_flight(opened):
+    opened.js("window.__old = soar.scene")
+    if opened.panel:
+        opened.js("soar.resume({ capture: false })")
+    assert drop(opened, FILE)
+    answer(opened)
+    assert opened.js("soar.scene !== window.__old")
+
+
+def test_a_wrong_file_dropped_on_the_flight(opened, tmp_path):
+    """Said, and the flight goes on."""
+    wrong = tmp_path / "notes.nc"
+    wrong.write_text("not a cloud")
+    opened.js("window.__old = soar.scene")
+    if opened.panel:
+        opened.js("soar.resume({ capture: false })")
+    assert drop(opened, wrong)
+    opened.hear("notes.nc is not a netCDF file.")
+    assert opened.js("soar.scene === window.__old && !soar.paused")
+
+
+def test_a_file_dropped_where_none_is_opened(tab, demos):
+    """In the basic flight, which has no row for it: said, and it flies on."""
+    tab.fly(demos.small, "basic")
+    tab.js("window.__old = soar.scene")
+    assert drop(tab, FILE)
+    tab.hear("Research mode opens files.")
+    assert tab.js("soar.scene === window.__old && !soar.paused")
+
+
+def leaving_asks(tab):
+    """The picture is not saved yet: every way out asks first, and staying
+    finds it still there."""
+    asked = []
+    def stay(dialog):
+        asked.append(dialog.type)
+        dialog.dismiss()
+    tab.page.on("dialog", stay)
+    for way, kind in (("open", "confirm"), ("leave", "beforeunload")):
+        tab.menu().row(way).click()
+        end = time.monotonic() + 10
+        while kind not in asked and time.monotonic() < end:
+            tab.page.wait_for_timeout(50)
+        assert asked[-1:] == [kind], way
+    assert drop(tab, FILE) and asked[-1] == "confirm" and len(asked) == 3
+    tab.page.remove_listener("dialog", stay)
+    assert tab.js("Boolean(soar.beholdRun.picture) && !soar._disposed")
+    tab.open("capture", "capture")
+
+
 def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab = opened
     tab.resume()
     tab.page.set_viewport_size({"width": 1600, "height": 1000})
     tab.press("p")
-    tab.pick("behold")
+    tab.pick("Behold")
     tab.pick("1280 x 720")
     tab.pick("64")
-    tab.button("Render with behold").click()
+    tab.button("Render in browser").click()
     tab.until("soar.beholdRun?.picture", "the first round", WORK_S)
     if tab.js("soar.beholdRun.status") == "running":
         tab.button("Stop").click()
@@ -82,8 +152,9 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
         assert "Stopped at" in tab.words()
         tab.button("Resume").click()
     tab.until("soar.beholdRun.status === 'done'", "the rest of the samples", WORK_S)
+    leaving_asks(tab)
     with tab.page.expect_download(timeout=60_000) as download:
         tab.button("Save the picture").click()
     assert re.fullmatch(r"cloudyview_behold_.*\.png", download.value.suggested_filename)
     assert png_size(download.value.path()) == (1280, 720)
-    tab.hear("behold picture")
+    tab.hear("Behold picture")

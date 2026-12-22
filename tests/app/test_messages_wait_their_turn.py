@@ -38,7 +38,8 @@ _JS = """
       now = end;
     };
 
-    const { UI, MODES } = await import("SOAR/ui.js");
+    const { UI } = await import("SOAR/ui.js");
+    const { MODES } = await import("SOAR/panels/modes.js");
     const { witnessing } = await import("SOAR/viewer/witnessing.js");
     const { autotier } = await import("SOAR/viewer/autotier.js");
     const fresh = () => {
@@ -119,7 +120,7 @@ def out():
 
 def test_a_notice_waits_for_the_line_that_is_up(out):
     full, saved, still_saved, half, gone = out["still"]
-    assert "full resolution" in full and "half resolution" in half
+    assert full == half == "Preparing Witness's shadows…"
     assert saved == still_saved == "Saved a still."
     assert gone is None and out["done"] is None
     assert out["notes"] == ["Flying without a flyer.", "Auto quality: set to High.",

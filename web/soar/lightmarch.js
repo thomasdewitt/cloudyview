@@ -14,7 +14,16 @@
 // The light it draws is one object whether it was computed in the page
 // (marchLightOf of lightbake.js's BakedLight) or read from a file
 // (lightfile.js parseLight): what the march's textures are made from, in
-// the precision they hold it, and what it was made for.
+// the precision they hold it, and what it was made for. The quick light
+// (quicklight.js) is the same object with its flux and its air's grid on the
+// card already (fluxTex, gridTex), which the marcher then owns.
+//
+// A marcher's life is in two parts: what it keeps for every light of its field
+// (OF_THE_FIELD: programs, the grid of the empty cells, the phase functions),
+// and one light's. The light's grid of the optical depth toward the sun comes
+// first (_begin), since the quick light is made from it, then the rest (take).
+// Another light of the field, for another sun or haze, is made beside the one
+// in use by a second marcher that shares the first part (beside).
 //
 // The floor is black, or the path tracer's sea at a wind (params'
 // windSpeed). A light in air is drawn only over the floor it was made over
@@ -22,6 +31,7 @@
 
 "use strict";
 
+import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -657,6 +667,15 @@ export function requireField(light, field) {
   }
 }
 
+/** What a marcher keeps whatever light its field is in, and shares with the
+ *  marchers made beside it. */
+const OF_THE_FIELD = [
+  "field", "device", "sources", "paramsLayout", "geom", "hasIce", "meta", "phase",
+  "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
+  "upLayout", "pipeline", "evenPipeline", "tauPipeline", "upPipeline",
+  "seaSkyPipeline", "phaseBuf", "fluxSampler", "skySampler", "airSampler",
+  "gridSampler", "_screen", "_screenLayoutHeld"];
+
 export class LightMarcher {
   /** The word of lm_capped that a fill's texels are counted in. */
   static TEXELS_WORD = EVEN_WRITTEN_WORD;
@@ -673,6 +692,8 @@ export class LightMarcher {
    * making reads them, for how far a ray may hop.
    * onProgress(share) after every slab of that grid, the one long wait
    * here, and longer the lower the sun; what it throws ends the making.
+   * With `lit` false the light is an outline (quicklight.js) with nothing in
+   * it yet: the marcher has its grid, and draws once it takes the light.
    */
   static async create(field, light, sources, phase, opts = {}) {
     const m = new LightMarcher();
@@ -686,41 +707,48 @@ export class LightMarcher {
     }
   }
 
+  /**
+   * A marcher of the same field for another `light`, made as create makes it
+   * but sharing what this one keeps for the field. The two stand side by side
+   * until the caller lets one go, and the last one lets go of what they share:
+   * destroy({ field: false }) for the other.
+   */
+  async beside(light, { tauDivisor = this.tauDivisor, onProgress = null,
+                        lit = true, ...pace } = {}) {
+    if (light.phase !== this.phase) {
+      throw new Error("this lighting was made with another phase package");
+    }
+    const m = new LightMarcher();
+    for (const k of OF_THE_FIELD) m[k] = this[k];
+    try {
+      await m._begin(light, tauDivisor, { onProgress, ...pace });
+      if (lit) await m.take(light);
+      return m;
+    } catch (err) {
+      m.destroy({ field: false });
+      throw err;
+    }
+  }
+
   /** create's work, on a marcher of its own. */
   async _make(field, light, sources, phase,
               { tauDivisor = TAU_DIVISOR, majorantBuf = null,
-                onProgress = null } = {}) {
+                onProgress = null, lit = true } = {}) {
     const m = this;
     const f = field;
     const d = f.device;
     m.field = f;
-    m.light = light;
     m.device = d;
     m.sources = sources;
     m.paramsLayout = paramsLayout(sources.march);
-    requireField(light, f);
-    m.floorWind = floorWind(light.floor);
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
-    if (!geom.cellDims.every((n, k) => n === light.cellDims[k])) {
-      throw new Error("the lighting's cells are not the field's");
-    }
     m.geom = geom;
     const meta = phase.meta;
     if (await describePhase(phase, f.iceView !== null) !== light.phase) {
       throw new Error("this phase package is not the one the lighting was made with");
     }
-    if (meta.sun_half_angle_deg !== light.sunHalfAngleDeg) {
-      throw new Error(`the phase package's disc averages are for a sun of ` +
-                      `${meta.sun_half_angle_deg} deg, and this light's sun ` +
-                      `is ${light.sunHalfAngleDeg} deg`);
-    }
-    if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
-        geom.cellVoxels % tauDivisor) {
-      throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
-                      `must tile the cells (${geom.cellVoxels})`);
-    }
-    m.tauDivisor = tauDivisor;
+    m.phase = light.phase;
     m.hasIce = f.iceView !== null;
     m.meta = meta;
     const bricks = await BrickBuilder.create(d, sources.bricks,
@@ -784,29 +812,6 @@ export class LightMarcher {
       pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
       pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout),
       pipeline("lm_sea_sky_fill", m.seaSkyLayout)]);
-    // The top of the air's grid above the floor, where the table of the air
-    // above it begins (lm_up_fill).
-    m.gridTop = light.air ? light.levelDz * light.airGridDims[2] : 0.0;
-    if (light.air && m.gridTop >= light.levelDz * light.levels) {
-      throw new Error("the air's grid reaches the profile's top");
-    }
-    if (light.air && !(light.seaDown?.length === 3)) {
-      throw new Error("this light has no light into the water (seaDown)");
-    }
-    // The light on the graphics card, from here to the phase tables: what
-    // fails to fit ends the march's making (closeAllocations) before
-    // anything reads it.
-    openAllocations(d);
-    m.paramsBuf = d.createBuffer({
-      label: "lightmarch-params", size: m.paramsLayout.nbytes,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    m.cappedBuf = d.createBuffer({
-      label: "lightmarch-capped", size: CAPPED_NBYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-
-    m.fluxScale = dot3(light.sunIrradiance, LUM);
-    const [cx, cy, cz] = light.cellDims;
-    m.fluxTex = halfTexture(d, "witness-flux", light.flux, [cz, cy, cx]);
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: wrap, addressModeW: wrap,
@@ -814,7 +819,94 @@ export class LightMarcher {
     m.skySampler = d.createSampler({
       addressModeU: "repeat", addressModeV: "clamp-to-edge",
       magFilter: "linear", minFilter: "linear" });
+    m.airSampler = d.createSampler({
+      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
+    m.gridSampler = d.createSampler({
+      addressModeU: wrap, addressModeV: wrap, addressModeW: "clamp-to-edge",
+      magFilter: "linear", minFilter: "linear" });
+    // The march's tables: the functions averaged over the sun's disc, then
+    // their rests without the peak.
+    const tables = phaseBufferOf(phase, [
+      "liquid_disc", m.hasIce ? "ice_disc" : null, "liquid_rest",
+      m.hasIce ? "ice_rest" : null]);
+    openAllocations(d);
+    m.phaseBuf = d.createBuffer({ label: "witness-march-phase", size: tables.byteLength,
+                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(m.phaseBuf, 0, tables);
+    await closeAllocations(d, "witness's phase functions", tables.byteLength, m.phaseBuf);
+    m._screen = new Map();
+    m._screenLayoutHeld = m._screenLayout();
+    await m._begin(light, tauDivisor, { onProgress });
+    if (lit) await m.take(light);
+    return m;
+  }
+
+  /** The start of a marcher for `light`: held to the field, its own
+   *  parameters and counts, and the grid of the optical depth toward its sun
+   *  at `tauDivisor` voxels a texel (_sunTau's pace). */
+  async _begin(light, tauDivisor, pace) {
+    const m = this;
+    const f = m.field;
+    const d = m.device;
+    m.light = light;
+    requireField(light, f);
+    m.floorWind = floorWind(light.floor);
+    if (!m.geom.cellDims.every((n, k) => n === light.cellDims[k])) {
+      throw new Error("the lighting's cells are not the field's");
+    }
+    if (m.meta.sun_half_angle_deg !== light.sunHalfAngleDeg) {
+      throw new Error(`the phase package's disc averages are for a sun of ` +
+                      `${m.meta.sun_half_angle_deg} deg, and this light's sun ` +
+                      `is ${light.sunHalfAngleDeg} deg`);
+    }
+    if (!(Number.isInteger(tauDivisor) && tauDivisor >= 1) ||
+        m.geom.cellVoxels % tauDivisor) {
+      throw new Error(`the optical depth grid's texels (${tauDivisor} voxels) ` +
+                      `must tile the cells (${m.geom.cellVoxels})`);
+    }
+    m.tauDivisor = tauDivisor;
+    // The top of the air's grid above the floor, where the table of the air
+    // above it begins (lm_up_fill).
+    m.gridTop = light.air ? light.levelDz * light.airGridDims[2] : 0.0;
+    if (light.air && m.gridTop >= light.levelDz * light.levels) {
+      throw new Error("the air's grid reaches the profile's top");
+    }
+    m.fluxScale = dot3(light.sunIrradiance, LUM);
+    openAllocations(d);
+    m.paramsBuf = d.createBuffer({
+      label: "lightmarch-params", size: m.paramsLayout.nbytes,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    m.cappedBuf = d.createBuffer({
+      label: "lightmarch-capped", size: CAPPED_NBYTES,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+    // The making's own uniform block: another marcher of this field may be
+    // at work under another sun.
+    m.uniformBuf = d.createBuffer({
+      label: "lightmarch-uniforms", size: UNIFORM_NBYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(m.uniformBuf, 0, f.uniforms(light.sunAzimuth, light.sunElevation));
+    await closeAllocations(d, "witness's parameters", null,
+                           [m.paramsBuf, m.cappedBuf, m.uniformBuf]);
+    m.tauTex = await m._sunTau(tauDivisor, pace);
+  }
+
+  /** Take `light` in, the whole of the one this marcher was begun for: its
+   *  flux and air on the card, and what the march reads made from them. */
+  async take(light) {
+    const m = this;
+    const d = m.device;
+    if (m.evenTex) throw new Error("this marcher has its light already");
+    if (light.air && !(light.seaDown?.length === 3)) {
+      throw new Error("this light has no light into the water (seaDown)");
+    }
+    m.light = light;
+    const [cx, cy, cz] = light.cellDims;
     const levels = light.levels;
+    // The light on the graphics card: what fails to fit ends the march's
+    // making (closeAllocations) before anything reads it.
+    openAllocations(d);
+    m.fluxTex = light.fluxTex ?? halfTexture(d, "witness-flux", light.flux, [cz, cy, cx]);
     const profile = new Float32Array(levels * 4);
     for (let l = 0; l < levels; l++) {
       for (let c = 0; c < 3; c++) profile[4 * l + c] = light.profile[3 * l + c];
@@ -827,32 +919,14 @@ export class LightMarcher {
     m.airTex = halfTexture(d, "the air's light", light.j,
                            [J_PHI_NODES, J_MU_NODES, 2 * levels]);
     const [gx, gy, gz] = light.airGridDims;
-    m.gridTex = halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
-    m.airSampler = d.createSampler({
-      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
-      addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear" });
-    m.gridSampler = d.createSampler({
-      addressModeU: wrap, addressModeV: wrap, addressModeW: "clamp-to-edge",
-      magFilter: "linear", minFilter: "linear" });
-    // The march's tables: the functions averaged over the sun's disc, then
-    // their rests without the peak.
-    const tables = phaseBufferOf(phase, [
-      "liquid_disc", m.hasIce ? "ice_disc" : null, "liquid_rest",
-      m.hasIce ? "ice_rest" : null]);
-    m.phaseBuf = d.createBuffer({ label: "witness-march-phase", size: tables.byteLength,
-                                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    d.queue.writeBuffer(m.phaseBuf, 0, tables);
-    await closeAllocations(d, "witness's lighting", light.flux.byteLength * 4 / 3, [
-      m.paramsBuf, m.cappedBuf, m.fluxTex, m.profileBuf, m.airTex, m.gridTex,
-      m.phaseBuf]);
-    m.tauTex = await m._sunTau(tauDivisor, { onProgress });
+    m.gridTex = light.gridTex ?? halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
+    await closeAllocations(d, "witness's lighting", cx * cy * cz * 8, [
+      m.fluxTex, m.profileBuf, m.airTex, m.gridTex]);
     m.evenTex = await m._evenLight(m.tauTex);
     m.upTex = light.air ? await m._upTable() : null;
-    m.group = null;
     // The table of what the sea reflects (seasky.js): none until it is
     // filled (fillSeaSky), and none without air or the sea.
     m.seaSky = null;
-    return m;
   }
 
   /** The table of the air above the air's grid by direction (lm_up_fill),
@@ -867,13 +941,12 @@ export class LightMarcher {
       label: "witness-up", size: [3 + J_PHI_NODES, UP_ROWS], dimension: "2d",
       format: "rgba16float",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-    f.writeUniforms(light.sunAzimuth, light.sunElevation);
     d.queue.writeBuffer(this.paramsBuf, 0, this.params([1, 1], { sub: 1 }));
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     const enc = d.createCommandEncoder({ label: "lm_up_fill" });
     const cp = enc.beginComputePass();
     cp.setPipeline(this.upPipeline);
-    cp.setBindGroup(0, f.sceneGroup());
+    cp.setBindGroup(0, f.sceneGroup(null, this.uniformBuf));
     cp.setBindGroup(1, f.layouts.emptyGroup);
     cp.setBindGroup(2, d.createBindGroup({ layout: this.upLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
@@ -999,10 +1072,9 @@ export class LightMarcher {
       label: "witness-even", size: [cz, cy, cx], dimension: "3d",
       format: "rgba16float",
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
-    f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
     const p = this.params([1, 1], { sub: 1, tauDivisor });
     d.queue.writeBuffer(this.cappedBuf, 4 * EVEN_WRITTEN_WORD, new Uint32Array(1));
-    const scene = f.sceneGroup(tauTex.createView());
+    const scene = f.sceneGroup(tauTex.createView(), this.uniformBuf);
     const group = d.createBindGroup({ layout: this.evenLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
       { binding: 1, resource: this.fluxTex.createView() },
@@ -1116,8 +1188,7 @@ export class LightMarcher {
     const stage = d.createBuffer({
       label: "witness-tau-slab", size: slab * pitch * cy,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
-    const scene = f.sceneGroup();
+    const scene = f.sceneGroup(null, this.uniformBuf);
     const group = d.createBindGroup({ layout: this.tauLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
       { binding: 4, resource: this.hopsTex.createView() },
@@ -1384,7 +1455,6 @@ export class LightMarcher {
    */
   screenPipeline({ toneMap, guide, formats }) {
     const key = `${toneMap}|${guide}|${formats.join("+")}`;
-    this._screen ??= new Map();
     const held = this._screen.get(key);
     if (held) {
       if (held.error) throw held.error;
@@ -1403,7 +1473,7 @@ export class LightMarcher {
     entry.promise = d.createRenderPipelineAsync({
       label: `lm_screen(${key})`,
       layout: d.createPipelineLayout({
-        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, this._screenLayout()] }),
+        bindGroupLayouts: [f.layouts.scene, f.layouts.empty, this._screenLayoutHeld] }),
       vertex: { module, entryPoint: "vs_main" },
       fragment: { module, entryPoint: "lm_screen",
                   targets: formats.map((format) => ({ format })) },
@@ -1424,14 +1494,13 @@ export class LightMarcher {
   /** lm_screen's group 2: lm_pixel's, seen from the fragment stage,
    *  without its output (binding 7). */
   _screenLayout() {
-    if (this._screenLayoutHeld) return this._screenLayoutHeld;
     const vis = GPUShaderStage.FRAGMENT;
     const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
     const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
     const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
     const samp = { sampler: { type: "filtering" } };
     const ro = { buffer: { type: "read-only-storage" } };
-    this._screenLayoutHeld = this.device.createBindGroupLayout({
+    return this.device.createBindGroupLayout({
       label: "lm_screen", entries: [
         entry(0, { buffer: { type: "uniform" } }), entry(1, tex3d), entry(2, samp),
         entry(3, ro), entry(4, hops),
@@ -1439,12 +1508,11 @@ export class LightMarcher {
         entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
         entry(13, tex3d), entry(14, samp),
         entry(15, { buffer: { type: "storage" } }), entry(17, tex3d)] });
-    return this._screenLayoutHeld;
   }
 
   /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
   screenGroup(paramsBuf, { beamThinned = true } = {}) {
-    return this.device.createBindGroup({ label: "lm_screen", layout: this._screenLayout(),
+    return this.device.createBindGroup({ label: "lm_screen", layout: this._screenLayoutHeld,
       entries: [...this.marchEntries(paramsBuf, { beamThinned }),
                 { binding: 17, resource: this._seaSkyView() }] });
   }
@@ -1473,12 +1541,12 @@ export class LightMarcher {
     return new Uint32Array(await this._read(this.cappedBuf)).slice(0, CAPPED.length);
   }
 
-  destroy() {
-    retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf,
-                             this.fluxTex, this.profileBuf, this.airTex,
-                             this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
-                             ...(this.upTex ? [this.upTex] : []),
-                             ...(this.seaSky ? [this.seaSky.tex] : []),
-                             this.hopsTex);
+  /** Let go of the light; and, unless `field` is false, of what the marchers
+   *  of this field share (beside). */
+  destroy({ field = true } = {}) {
+    retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf, this.uniformBuf,
+                             this.fluxTex, this.profileBuf, this.airTex, this.gridTex,
+                             this.tauTex, this.evenTex, this.upTex, this.seaSky?.tex,
+                             ...(field ? [this.phaseBuf, this.hopsTex] : []));
   }
 }

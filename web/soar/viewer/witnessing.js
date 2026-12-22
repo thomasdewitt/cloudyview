@@ -28,7 +28,7 @@ export function wantedRenderer(search = location.search) {
 
 /**
  * "witness" or "glimpse" for a visitor who is not offered the choice (a mode
- * whose menu has no Lighting model row), on one case: the whole rule, here.
+ * whose menu has no lighting model), on one case: the whole rule, here.
  * `lighting`: whether the case has a ready-made lighting for the field as it
  * tiles, and witness can draw it; nothing is computed unasked. `holdsRate`:
  * whether this machine flies witness at the frame rate the automatic tier
@@ -52,9 +52,9 @@ export function wantedWitnessFloor(search = location.search) {
   return asked;
 }
 
-/** What is said where witness is asked for and the case has no lighting. */
+/** Why witness is not flown where the case has no lighting made for it. */
 export const NO_LIGHTING =
-  "this case has no ready-made lighting for witness.";
+  "no precomputed Witness photon density field exists";
 
 const NOT_WANTED = new Error("glimpse is no longer wanted");
 
@@ -116,13 +116,12 @@ export const witnessing = {
    *  the picture drawn again when it is in place. */
   _witnessGridEvent({ state, divisor, error }) {
     if (state === "slow" && this.renderer.witnessActive) {
-      this.ui.notice("grid", "Preparing witness's grid of the depth toward the sun at " +
-                             `${K.witnessGridName(divisor)}…`, 4,
+      this.ui.notice("grid", "Preparing Witness's shadows…", 4,
                      () => this.renderer.witnessActive
                            && this.renderer.witness?.grid.wanted === divisor);
     } else if (state === "failed") {
-      this.ui.say(`witness kept its grid of the depth toward the sun: filling it at ` +
-                  `${K.witnessGridName(divisor)} failed (${error?.message || error}).`, 10);
+      this.ui.say("Witness could not change its shadow resolution: " +
+                  `${error?.message || error}`, 10);
     } else if (state === "done") {
       if (this.ui.panel === "quality") this.ui.open("quality");
       this._wake("witness grid");
@@ -136,20 +135,18 @@ export const witnessing = {
    */
   _showRenderer(kind) {
     // witness draws no false colour: ice detection goes off before it.
-    if (kind === "witness" && this.iceModeOn) {
-      this._iceLentByWitness = false;
-      this.disableIceMode();
-    }
+    if (kind === "witness") this.disableIceMode();
     this.renderer.setRendererKind(kind);
     if (kind === "witness") this.renderer.releaseLightCache();
-    // The two cost differently: the tier is measured again.
-    this._beginAutoTier();
+    // The two cost differently: the tier is measured again, where it is the
+    // app's choice.
+    if (this._autoTier) this._beginAutoTier();
+    else this._keepTierChosen();
     this._wake("renderer");
     // The pause menu says which of the two is drawing, in more than one row;
     // and the sun panel moves glimpse's sun, which witness's is not.
-    if (this.ui.panel === "main" || (kind === "witness" && this.ui.panel === "sun")) {
-      this.ui.open("main");
-    }
+    if (this.ui.panel === "main") this.ui.open("main");
+    else if (kind === "witness" && this.ui.panel === "sun") this.ui.openLight();
   },
 
   /** glimpse, from witness or not: its stored sun shadows made first
@@ -195,7 +192,7 @@ export const witnessing = {
       const percent = Math.round(100 * share);
       if (this._capturing || percent === said) return;
       said = percent;
-      this._sayShare("Preparing glimpse's stored sun shadows…", share);
+      this._sayShare("Preparing Glimpse…", share);
     };
     const asked = () => {
       if (this.scene !== scene || !fill.wanted.some((w) => w())) throw NOT_WANTED;
@@ -237,7 +234,7 @@ export const witnessing = {
     }
     const why = this.witnessUnavailable;
     if (why) throw new Error(why);
-    if (!this.sceneLightings.length) throw new Error(NO_LIGHTING);
+    if (!this.sceneLightings.length) throw new Error(`${NO_LIGHTING}.`);
     const promise = (async () => {
       const screen = await this._readyMadeScreen(scene, 0, progress);
       if (this.scene !== scene) {
@@ -269,7 +266,7 @@ export const witnessing = {
       await this._holdWitness(progress);
       if (this.scene !== scene) return;
       if (this.renderer.periodic !== this.renderer.witness.periodic) {
-        throw new Error("witness's lighting is for this case " +
+        throw new Error("Witness's lighting is for this field " +
                         `${this.renderer.witness.periodic ? "tiled" : "untiled"}; ` +
                         "set the tiling back to fly it");
       }
@@ -329,7 +326,7 @@ export const witnessing = {
 
   /** The renderer flown where the choice is not the visitor's: the
    *  address's, where that is glimpse or witness can fly here, else
-   *  rendererFor's. null in a mode whose menu has the Lighting model row. */
+   *  rendererFor's. null in a mode whose menu offers the lighting model. */
   get rendererPicked() {
     if (this.ui.allows("lightingModel")) return null;
     const lighting = !this.witnessUnavailable && this.readyMadeFitsTiling &&
@@ -357,10 +354,10 @@ export const witnessing = {
       if (kind === "glimpse") await this._showGlimpse(() => this.rendererPicked === kind);
       else await this.setRenderer(kind);
       if (this.scene !== scene || this.renderer.rendererKind !== kind) return;
-      this.ui.say(`This mode is drawn by ${kind}.`, 4);
+      this.ui.say(`Lighting model set to ${K.RENDERER_NAMES[kind]}.`, 4);
     } catch (err) {
       console.error(err);
-      this.ui.say(`Not switched to ${kind}: ${err.message}`, 8);
+      this.ui.say(`Could not switch to ${K.RENDERER_NAMES[kind]}: ${err.message}`, 8);
     }
   },
 
@@ -373,7 +370,7 @@ export const witnessing = {
   /**
    * Under witness, draw with another of the case's ready-made lightings,
    * `index` of sceneLightings, and move the sun to its: the whole of Time of
-   * day in a mode that computes none (ui.js _panel_readySuns). The one held
+   * day in a mode that computes none (panels/light.js _panel_readySuns). The one held
    * draws until the new one is ready.
    */
   async takeReadyMade(index) {
@@ -393,22 +390,13 @@ export const witnessing = {
       this.sunElevation = screen.sunElevation;
       await this._holdScreen(screen);
       this._wake("another lighting");
-      this.ui.say(`The sun is at azimuth ${screen.sunAzimuth}°, elevation ` +
-                  `${screen.sunElevation}°.`, 5);
       if (this.ui.panel === "readySuns") this.ui.open("readySuns");
     } catch (err) {
       console.error(err);
-      this.ui.say(`That sun could not be lit: ${err.message}`, 8);
+      this.ui.say(`Could not load that lighting: ${err.message}`, 8);
     } finally {
       this._takingReadyMade = false;
     }
-  },
-
-  /** Where a lighting is computed, as a sentence to follow one that says
-   *  there is none; "" in a mode whose menu has no such row. */
-  get whereLightingIsComputed() {
-    return this.ui.allows("lightingModel")
-      ? " Lighting model in the menu computes one." : "";
   },
 
   /** Whether witness has no lighting for the field as it tiles now, held
@@ -419,34 +407,40 @@ export const witnessing = {
     return !this.sceneLightings.length || !this.readyMadeFitsTiling;
   },
 
-  /** The pause menu's "Lighting model" (ui.js _lightingModelRow):
-   *  glimpse <-> witness, said on screen either way. Where there is no
-   *  lighting for the field as it tiles, it opens the sun screen, which
-   *  computes one. */
-  toggleRenderer() {
-    const to = this.renderer.rendererKind === "witness" ? "glimpse" : "witness";
+  /**
+   * The lighting screen's choice of model (panels/light.js), and the only
+   * way a hand changes it: `to`, "glimpse" or "witness", said on screen once
+   * it draws. Where there is no lighting for the field as it tiles, witness
+   * opens the sun screen, which computes one. Picked on that screen, glimpse
+   * keeps the sun aimed there.
+   */
+  async pickRenderer(to) {
+    const name = K.RENDERER_NAMES[to];
     const why = to === "witness" ? this.witnessUnavailable : null;
     if (why) {
-      this.ui.say(`Not switched to witness: ${why}`, 8);
+      this.ui.say(`Could not switch to ${name}: ${why}`, 8);
       return;
     }
+    if (to === this.renderer.rendererKind && !(to === "glimpse" && this.sunScreen)) return;
     if (to === "witness" && this.witnessNeedsLighting) {
       this.openSunScreen();
       return;
     }
-    const say = (message, share) => this._sayShare(message, share);
-    const ice = to === "witness" && this.iceModeOn;
-    this.setRenderer(to, say).then(() => {
-      const w = this.renderer.witness;
-      const off = ice && !this.iceModeOn
-        ? "\n\nIce detection is off: glimpse draws it." : "";
-      this.ui.say(to === "witness"
-        ? `witness, lit by the sun at azimuth ${w.sunAzimuth}°, elevation ` +
-          `${w.sunElevation}°.${off}`
-        : "glimpse draws.", to === "witness" && off ? 8 : 5);
-    }, (err) => {
+    const { scene } = this;
+    try {
+      if (to === "glimpse" && this.sunScreen) await this._leaveSunScreenForGlimpse();
+      else await this.setRenderer(to, (message, share) => this._sayShare(message, share));
+    } catch (err) {
       console.error(err);
-      this.ui.say(`Not switched to ${to}: ${err.message}`, 8);
-    });
+      this.ui.say(`Could not switch to ${name}: ${err.message}`, 8);
+      return;
+    }
+    // Not so where the choice was taken back, or the field went, meanwhile.
+    if (this.scene !== scene || this.renderer.rendererKind !== to
+        || (to === "glimpse" && this.sunScreen)) return;
+    this.ui.say(`Lighting model set to ${name}.`, 5);
+    // The screen is left as it is chosen from, on the other's panel (for
+    // witness _showRenderer has seen to it).
+    if (this.ui.panel === "witnessSun" && to === "glimpse") this.ui.openLight();
   },
 };

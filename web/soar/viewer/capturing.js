@@ -22,6 +22,15 @@ import { mod360 } from "../spectral.js";
 // then needs none.
 const TIME_LEFT_AFTER_S = 3;
 
+// What a capture's signal is aborted with: it was cancelled, not stopped by
+// a fault.
+const CANCELLED = new Error("cancelled");
+
+/** Why witness has no still for a view no lighting is for: Thomas's words,
+ *  the second sentence where the menu has that panel. */
+const NOT_COMPUTED = "Photon density field not yet computed for Witness.";
+const WHERE_COMPUTED = "Compute it in the Lighting model panel.";
+
 export const capturing = {
   /**
    * A still or a video takes the renderer, until _endCapture: the live loop
@@ -51,7 +60,7 @@ export const capturing = {
    *  ending. It stops at the next band or sample, and says so once it has. */
   cancelCapture() {
     if (!this._capture || this._capture.abort.signal.aborted) return;
-    this._capture.abort.abort(new Error("cancelled"));
+    this._capture.abort.abort(CANCELLED);
     this.ui.progressStopping();
   },
 
@@ -70,45 +79,97 @@ export const capturing = {
     end();
   },
 
-  /** The renderer a still from the capture panel is made with: the one
+  /**
+   * `work(signal)` as a capture, with glimpse or witness (`kind`) drawing,
+   * whichever is flown: its stored sun shadows or its lighting made ready
+   * first, and the flight's renderer put back after, however it ends.
+   */
+  async _captureWith(kind, stage, work) {
+    const flown = this.renderer.rendererKind;
+    const signal = this._beginCapture(stage);
+    try {
+      if (kind === "glimpse") await this._prepareGlimpseCache();
+      else await this._holdForStill(signal);
+      signal.throwIfAborted();
+      if (kind !== flown) this.renderer.setRendererKind(kind);
+      return await work(signal);
+    } finally {
+      try {
+        if (this.renderer.rendererKind !== flown) {
+          this.renderer.setRendererKind(flown);
+        }
+        // glimpse drawn from witness made the stored sun shadows again,
+        // finished or not: witness lets them go.
+        if (flown === "witness") this.renderer.releaseLightCache();
+      } finally {
+        this._endCapture();
+      }
+    }
+  },
+
+  /** The renderer an image from the render panel is made with: the one
    *  chosen there, else the one flown, "glimpse" or "witness" ("behold"
    *  has its own run, viewer/beholding.js). */
   get captureKind() {
     return this.captureRenderer ?? this.renderer.rendererKind;
   },
 
+  /** Whether witness can draw this view with the lighting held: made for the
+   *  field as it tiles and for the sun the view is under, as a lighting is
+   *  never drawn under another. */
+  get _heldLightFits() {
+    const w = this.renderer.witness;
+    return Boolean(w) && w.periodic === this.renderer.periodic
+      && this.sunAzimuth === mod360(w.sunAzimuth) && this.sunElevation === w.sunElevation;
+  },
+
   /**
-   * Why witness cannot make a still of this view, or null when it can. A
-   * still is drawn from the lighting held, so it must be for the field as
-   * it tiles and for the sun the view is under: a lighting is never drawn
-   * under another sun.
+   * The case's ready-made lighting that a witness still of this view loads
+   * first, by its place in sceneLightings; null where none is for this sun
+   * and tiling. Nor where one computed here is held: it took its visitor a
+   * wait that a still does not throw away.
    */
+  get stillLighting() {
+    const w = this.renderer.witness;
+    if (!this.readyMadeFitsTiling || (w && w.lightingIndex == null)) return null;
+    const index = this.sceneLightings.findIndex(({ sun }) =>
+      mod360(sun.azimuth) === this.sunAzimuth && sun.elevation === this.sunElevation);
+    return index < 0 ? null : index;
+  },
+
+  /** Why witness cannot make a still of this view, or null when it can,
+   *  from the lighting held or a ready-made one loaded first. */
   witnessStillWhyNot() {
     const why = this.witnessUnavailable;
-    if (why) return why.replace(/\.$/, "");   // as the rest: a clause
-    const w = this.renderer.witness;
-    if (!w) {
-      return "witness holds no lighting for this case yet" +
-             (this.ui.allows("lightingModel")
-               ? ": Lighting model in the menu loads or computes one" : "");
+    if (why) return why;
+    if (this._heldLightFits || this.stillLighting !== null) return null;
+    return this.ui.allows("lightingModel") ? `${NOT_COMPUTED} ${WHERE_COMPUTED}`
+                                           : NOT_COMPUTED;
+  },
+
+  /** Hold the lighting a witness still of this view is drawn from
+   *  (stillLighting), where the one held is not it; a cancel ends it. */
+  async _holdForStill(signal) {
+    if (this._heldLightFits) return;
+    const { scene } = this;
+    const screen = await this._readyMadeScreen(
+      scene, this.stillLighting,
+      (message, share) => {
+        signal.throwIfAborted();
+        this._captureProgress(message, share ?? 0);
+      });
+    if (this.scene !== scene) {
+      screen.destroy();
+      throw new Error("another field was opened");
     }
-    const tiled = (on) => (on ? "tiled" : "untiled");
-    if (w.periodic !== this.renderer.periodic) {
-      return `witness's lighting is for the field ${tiled(w.periodic)}, and it ` +
-             `is ${tiled(this.renderer.periodic)} now`;
+    await this._holdScreen(screen);
+    if (!this._heldLightFits) {
+      throw new Error("the lighting loaded is not for this sun and tiling");
     }
-    if (this.sunAzimuth !== mod360(w.sunAzimuth) || this.sunElevation !== w.sunElevation) {
-      return `witness's lighting is for the sun at azimuth ${w.sunAzimuth}°, ` +
-             `elevation ${w.sunElevation}°, and the sun is at azimuth ` +
-             `${this.sunAzimuth.toFixed(0)}°, elevation ` +
-             `${this.sunElevation.toFixed(1)}° now: under witness, Time of day ` +
-             "computes a lighting for another sun";
-    }
-    return null;
   },
 
   /** A witness still's march: Max's (K.WITNESS_STILL), with the march
-   *  toward the sun before the grid chosen in the capture panel. */
+   *  toward the sun before the grid chosen in the render panel. */
   witnessStillSettings() {
     if (!K.WITNESS_STILL_NEAR.includes(this.witnessStillNear)) {
       throw new Error(`a witness still marches ${K.WITNESS_STILL_NEAR.join(", ")} ` +
@@ -119,11 +180,11 @@ export const capturing = {
 
   /** A witness still's look: High's parked look, metered (witness reads
    *  its exposure; the haze and LOD are glimpse's and ride along unread),
-   *  marched with witnessStillSettings at `rays` a pixel. */
+   *  marched with witnessStillSettings at `rays` per pixel. */
   _witnessStillLook(rays) {
     if (!K.WITNESS_STILL_RAYS.includes(rays)) {
       throw new Error(`a witness still takes ${K.WITNESS_STILL_RAYS.join(", ")} ` +
-                      `rays a pixel; got ${rays}`);
+                      `rays per pixel; got ${rays}`);
     }
     return { ...this._captureLook("high"), tier: "witness", rays, meter: true };
   },
@@ -140,24 +201,30 @@ export const capturing = {
 
   /** The still panel's tier. Stored null = not explicitly picked. */
   get captureStillTier() {
-    return this._captureStillTier ?? (this._lookIsCustom ? "custom" : "max");
+    return this._captureStillTier ?? (this._lookIsCustom ? "custom" : "high");
   },
 
   set captureStillTier(tier) { this._captureStillTier = tier; },
 
+  /** The video's, drawn by the renderer flown: one chosen that it has not
+   *  is its dearest. */
   get captureVideoTier() {
-    return this._captureVideoTier ?? (this._lookIsCustom ? "custom" : "high");
+    const tier = this._captureVideoTier ?? (this._lookIsCustom ? "custom" : "high");
+    return tier === "custom" ? tier : K.tierFor(this.renderer.rendererKind, tier);
   },
 
   set captureVideoTier(tier) { this._captureVideoTier = tier; },
 
   /**
    * The QUALITY_PRESETS tier a capture at `tier` renders with. "Custom" is
-   * the session's look on the LIVE tier's lighting method and parked spp —
-   * there is no custom row in the preset table, deliberately.
+   * the session's look on the LIVE tier's lighting method and parked spp,
+   * as far as `kind`, the renderer that draws it, has that tier — there is
+   * no custom row in the preset table, deliberately.
    */
-  capturePresetTier(tier) {
-    if (tier === "custom") return this.qualityTier ?? K.DEFAULT_QUALITY_TIER;
+  capturePresetTier(tier, kind = "glimpse") {
+    if (tier === "custom") {
+      return K.tierFor(kind, this.qualityTier ?? K.DEFAULT_QUALITY_TIER);
+    }
     if (!(tier in K.QUALITY_PRESETS)) {
       throw new Error(`unknown capture tier '${tier}'.`);
     }
@@ -182,10 +249,10 @@ export const capturing = {
    * already where the live loop (or the hand) put it. hazeHeightDependent is
    * not tier-varying, so the session value rides through either way.
    */
-  _captureLook(tier) {
+  _captureLook(tier, kind = "glimpse") {
     if (tier === "custom") {
       return {
-        tier: "custom", preset: this.capturePresetTier(tier),
+        tier: "custom", preset: this.capturePresetTier(tier, kind),
         haze: this.haze, hazeHeightDependent: this.hazeHeightDependent,
         lodStrength: this.lodStrength,
         exposure: this.exposure, meter: false,
@@ -260,6 +327,7 @@ export const capturing = {
     // flight has nothing to record: R flies on, and records that.
     if (this.paused) this.resume();
     this.recorder.start();
+    this.flownTrack = null;
     // The track's lens: the switch as it stands now, recorded in the header
     // and flown by the video; and a dry start, as every replay starts dry.
     this._trackLensWater = this.lensWater;
@@ -269,25 +337,26 @@ export const capturing = {
     // timeline, and a sleeping loop would record a pause as nothing at all.
     this._wake("track recording");
     this.ui.say(
-      "Recording the flight path. R again to stop; it stops itself after " +
-      `${Math.round(MAX_TRACK_SECONDS / 60)} minutes of flying.`, 4);
+      "Recording the flight path. Press R to stop. It stops by itself after " +
+      `${Math.round(MAX_TRACK_SECONDS / 60)} minutes.`, 4, "recording");
   },
 
   /** Stop recording and offer what was caught. */
   _finishTrackRecording(reachedLimit = false) {
     const samples = this.recorder.stop();
+    this.ui.unsay("recording");
     if (samples.length < 2) {
-      this.ui.say("Too short to be a track — nothing recorded.", 3);
+      this.ui.say("Too short to be a track, so nothing was recorded.", 3);
       return;
     }
     this.pause();
     if (reachedLimit) {
       this.ui.say(
-        `That is ${Math.round(MAX_TRACK_SECONDS / 60)} minutes of flying, ` +
-        "which is the longest track cloudyview records. Here is what it " +
-        "caught.", 6);
+        `Recording stopped at ${Math.round(MAX_TRACK_SECONDS / 60)} minutes, ` +
+        "the longest a track can be.", 6);
     }
-    this.ui.open("track", { samples, knocks: this.recorder.knocks });
+    this.flownTrack = { samples, knocks: this.recorder.knocks };
+    this.ui.open("track");
   },
 
   /** How many video frames a track becomes at the chosen rate. */
@@ -480,7 +549,8 @@ export const capturing = {
    * here, so the two videos of one flight share an exposure.
    */
   async _trackLook(size, frame0) {
-    const look = this._captureLook(this.captureVideoTier);
+    const look = this._captureLook(this.captureVideoTier,
+                                   this.renderer.rendererKind);
     look.exposure = await this._meterCaptureExposure(
       look, size, { camera: this._trackPose(frame0),
                     sceneTime: frame0.sceneTime });
@@ -503,7 +573,7 @@ export const capturing = {
       samples, knocks, this.scene.surfacePeriod);
     download(new Blob([JSON.stringify(payload)], { type: "application/json" }),
              timestampedName("cloudyview_track", ".json"));
-    this.ui.say(`Saved ${samples.length} samples.`, 3);
+    this.ui.say(`Track saved (${samples.length} samples).`, 3);
   },
 
   /** The capture resolution: an explicit choice, or whatever the window is. */
@@ -511,11 +581,10 @@ export const capturing = {
     return this.captureSize ?? [this.canvas.width, this.canvas.height];
   },
 
+  /** Render in browser: a still by glimpse or witness, saved as a PNG. */
   async saveScreenshot() {
     const overlays = this.captureOverlays;
     if (this._capturing) return;
-    // The still's renderer, drawn for the still alone where it is not the
-    // one flown; witness's only from a lighting it may draw this view with.
     const kind = this.captureKind;
     if (!K.RENDERERS.includes(kind)) {
       throw new Error(`saveScreenshot: a still is glimpse's or witness's; got ${kind}`);
@@ -523,11 +592,10 @@ export const capturing = {
     if (kind === "witness") {
       const why = this.witnessStillWhyNot();
       if (why) {
-        this.ui.say(`No witness still: ${why}.`, 6);
+        this.ui.say(`Could not save a Witness still: ${why}`, 6);
         return;
       }
     }
-    const flown = this.renderer.rendererKind;
     const size = this.captureDimensions();
     // A still is rendered at the capture size, not the window's, so the
     // overlays are re-laid-out for it. The bird holds the pose it had when
@@ -550,12 +618,7 @@ export const capturing = {
         this.minimap.encodePass(enc, view, format));
     }
     const stage = `Rendering a ${size[0]}x${size[1]} still…`;
-    const signal = this._beginCapture(stage);
-    try {
-      // The live accumulation is spent by the still anyway (endOffline).
-      if (kind === "glimpse") await this._prepareGlimpseCache();
-      signal.throwIfAborted();
-      if (kind !== flown) this.renderer.setRendererKind(kind);
+    const render = async (signal) => {
       look.exposure = await this._meterCaptureExposure(look, size);
       signal.throwIfAborted();
       if (flyerDrawn) {
@@ -592,22 +655,46 @@ export const capturing = {
       const blob = await imageDataToPng(image, this.renderMetadata(size, look));
       signal.throwIfAborted();
       download(blob, timestampedName("cloudyview_soar", ".png"));
-      this.ui.say(`Saved a ${size[0]}x${size[1]} ${kind} still.`, 3);
+      this.ui.say(`Saved a ${size[0]}x${size[1]} ${K.RENDERER_NAMES[kind]} still.`, 3);
+    };
+    try {
+      await this._captureWith(kind, stage, render);
     } catch (err) {
-      this.ui.say(err === signal.reason
-        ? "Still cancelled; nothing was saved."
-        : `Could not save the still: ${err.message}`, 5);
-    } finally {
-      try {
-        if (this.renderer.rendererKind !== flown) {
-          this.renderer.setRendererKind(flown);
-        }
-        // A glimpse still taken from witness made the stored sun shadows
-        // again, finished or not: witness lets them go.
-        if (flown === "witness") this.renderer.releaseLightCache();
-      } finally {
-        this._endCapture();
+      this.ui.say(err === CANCELLED ? "Still cancelled; nothing was saved."
+                                    : `Could not save the still: ${err.message}`, 5);
+    }
+  },
+
+  /**
+   * Render in terminal: the command that makes, with the glimpse or the
+   * behold command, the picture Render in browser would make from the render
+   * panel as it is set, kept in terminalCommand, and its panel opened.
+   * glimpse's carries the exposure the still would be metered at.
+   */
+  async openTerminal() {
+    if (this._capturing) return;
+    const kind = this.captureKind;
+    if (kind === "witness") throw new Error("no command draws this view as witness does");
+    if (kind === "behold") {
+      this.terminalCommand = this.beholdCommand();
+      this.ui.open("terminal");
+      return;
+    }
+    const size = this.captureDimensions();
+    const look = this._captureLook(this.captureStillTier);
+    try {
+      if (look.meter) {
+        await this._captureWith("glimpse", "Reading the exposure…", async () => {
+          look.exposure = await this._meterCaptureExposure(look, size);
+        });
       }
+      this.terminalCommand = this._stillCommand(size, look);
+      this.ui.open("terminal");
+    } catch (err) {
+      this.ui.open("capture");
+      if (err === CANCELLED) return;
+      console.error(err);
+      this.ui.say(`Could not write the command: ${err.message}`, 8);
     }
   },
 };

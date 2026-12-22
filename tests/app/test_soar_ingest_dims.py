@@ -404,10 +404,8 @@ _JS = textwrap.dedent("""
     // --- coordinate units nothing recognizes -------------------------------
 
     // "m AGL" is not in the length table and not a recognized non-length
-    // either: it used to refuse like ICON's degrees, though the file loaded
-    // fine before the table existed. It is a QUESTION now — same shape as
-    // the condensate one — and the answer applies to every coordinate in
-    // that state.
+    // either, and no units at all say nothing: both are a QUESTION, same
+    // shape as the condensate one, answered axis by axis.
     const oddUnits = (attrs) => group({
       x: scaled(512, 3000, { units: "m" }),
       y: scaled(256, 3000, { units: "m" }),
@@ -418,11 +416,35 @@ _JS = textwrap.dedent("""
     out.coordUnitsAsked = attempt(() => {
       const d = describeGroup(oddUnits({ units: "m AGL" }), "");
       return { needsCoordUnitsChoice: d.needsCoordUnitsChoice,
-               unrecognized: d.coordUnitsUnrecognized };
+               needed: d.coordUnitsNeeded };
     });
+    for (const [name, attrs] of [["None", {}], ["Blank", { units: " " }]]) {
+      out[`coordUnits${name}`] = attempt(() => {
+        const d = describeGroup(oddUnits(attrs), "");
+        return { needsCoordUnitsChoice: d.needsCoordUnitsChoice,
+                 needed: d.coordUnitsNeeded, assumptions: d.assumptions };
+      });
+    }
+    // Answered with "these are level numbers", which is no length: the
+    // spacing is what is missing then, and it places the axis.
+    out.coordUnitsLevels = attempt(() => {
+      const d = describeGroup(oddUnits({}), "", { coordUnits: { z: "levels" } });
+      return { needsCoordUnitsChoice: d.needsCoordUnitsChoice,
+               needsGridSpacing: d.needsGridSpacing, needed: d.gridSpacingNeeded };
+    });
+    out.coordUnitsLevelsSpaced = attempt(() => {
+      const d = describeGroup(oddUnits({}), "", {
+        coordUnits: { z: "levels" }, gridSpacing: { z: 40 }, zFirst: "bottom" });
+      return { z: d.coords.z.slice(0, 2), xEnd: d.coords.x[511],
+               name: d.coordNames.z };
+    });
+    // A spacing answered for the water's file, met by an ice file whose z
+    // says nothing of its units: it places both.
+    out.coordUnitsNoneSpaced = attempt(() => describeGroup(oddUnits({}), "", {
+      gridSpacing: { z: 40 }, zFirst: "bottom" }).coords.z[0]);
     out.coordUnitsAnswered = attempt(() => {
       const d = describeGroup(oddUnits({ units: "m AGL" }), "",
-                              { coordUnits: "km" });
+                              { coordUnits: { z: "km" } });
       return { needsCoordUnitsChoice: d.needsCoordUnitsChoice,
                zEnd: d.coords.z[95], xEnd: d.coords.x[511],
                assumptions: d.assumptions };
@@ -848,7 +870,34 @@ def test_unrecognized_coordinate_units_are_a_question(result):
     got = result["coordUnitsAsked"]
     assert got["ok"], got.get("message")
     assert got["value"]["needsCoordUnitsChoice"] is True
-    assert any("m AGL" in u for u in got["value"]["unrecognized"])
+    assert [(n["axis"], n["name"], n["units"]) for n in got["value"]["needed"]
+            ] == [("z", "z", "m AGL")]
+
+
+@pytest.mark.parametrize("case", ["coordUnitsNone", "coordUnitsBlank"])
+def test_a_coordinate_without_units_is_a_question_too(result, case):
+    """Meters were assumed and mentioned; a z that counts levels looks the
+    same and was drawn 1 m apart. The numbers go with the question."""
+    got = result[case]
+    assert got["ok"], got.get("message")
+    assert got["value"]["needsCoordUnitsChoice"] is True
+    assert got["value"]["needed"] == [
+        {"axis": "z", "name": "z", "units": None, "size": 96, "first": 0,
+         "last": 95 * 400}]
+    assert got["value"]["assumptions"] == []
+
+
+def test_level_numbers_lead_to_the_spacing(result):
+    got = result["coordUnitsLevels"]
+    assert got["ok"], got.get("message")
+    assert got["value"]["needsCoordUnitsChoice"] is False
+    assert got["value"]["needsGridSpacing"] is True
+    [z] = got["value"]["needed"]
+    assert z["axis"] == "z" and "level numbers in 'z'" == z["found"]
+    placed = result["coordUnitsLevelsSpaced"]
+    assert placed["ok"], placed.get("message")
+    assert placed["value"] == {"z": [20, 60], "xEnd": 511 * 3000, "name": None}
+    assert result["coordUnitsNoneSpaced"] == {"ok": True, "value": 20}
 
 
 def test_the_coordinate_units_answer_is_applied_and_stated(result):
