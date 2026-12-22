@@ -121,30 +121,21 @@ fn lm_air_ratio(flux: vec3<f32>, level: vec3<f32>) -> vec3<f32> {
                   level > vec3<f32>(1e-30));
 }
 
-// What the air's light needs that is the same all along a ray: where J is
-// read in azimuth and vertical cosine (lm_air_scattered's first two texture
-// coordinates), and the molecules' and the haze's phase functions at the
-// ray's angle from the sun.
-struct LmRayAir {
-    uv: vec2<f32>,
-    rayleigh: f32,
-    haze: f32,
-};
-
-fn lm_ray_air(dir: vec3<f32>) -> LmRayAir {
+// Where J is read in azimuth and vertical cosine for a ray along dir
+// (lm_air_scattered's first two texture coordinates): the same all along it.
+fn lm_air_uv(dir: vec3<f32>) -> vec2<f32> {
     let nodes = vec2<f32>(textureDimensions(lm_air_tex, 0).xy);
     let at = vec2<f32>(lm_air_azimuth(dir) / MC_PI, 0.5 - 0.5 * dir.z)
            * (nodes - 1.0) + 0.5;
-    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);
-    return LmRayAir(at / nodes, mc_rayleigh(mu), mc_hg(mu, lm.haze_g));
+    return at / nodes;
 }
 
 // The air's light per unit length at height z toward the camera, along a
-// camera ray (`ray`: lm_ray_air's), where the molecules' and the haze's
+// camera ray along dir (`uv`: lm_air_uv's), where the molecules' and the haze's
 // densities over those at z = 0 are `density`: its first scattering of the
 // beam `beam` (already through the air above) and the rest, J times `ratio`.
-fn lm_air_light(z: f32, density: vec2<f32>, ray: LmRayAir, beam: vec3<f32>,
-                ratio: vec3<f32>) -> vec3<f32> {
+fn lm_air_light(z: f32, density: vec2<f32>, dir: vec3<f32>, uv: vec2<f32>,
+                beam: vec3<f32>, ratio: vec3<f32>) -> vec3<f32> {
     let m = lm.rayleigh * density.x;
     let h = lm.haze * density.y * lm.haze_albedo;
     // J (lm_air_scattered's blocks 0 and 1).
@@ -152,10 +143,11 @@ fn lm_air_light(z: f32, density: vec2<f32>, ray: LmRayAir, beam: vec3<f32>,
     let zf = clamp((z - u.surface_z) / lm.level_dz - 0.5, 0.0, n - 1.0);
     let w = (zf + 0.5) / (2.0 * n);
     let j_m = textureSampleLevel(lm_air_tex, lm_air_samp,
-                                 vec3<f32>(ray.uv, w), 0.0).rgb;
+                                 vec3<f32>(uv, w), 0.0).rgb;
     let j_h = textureSampleLevel(lm_air_tex, lm_air_samp,
-                                 vec3<f32>(ray.uv, w + 0.5), 0.0).rgb;
-    let first = (m * ray.rayleigh + h * ray.haze) * beam;
+                                 vec3<f32>(uv, w + 0.5), 0.0).rgb;
+    let mu = 1.0 - mc_one_minus_dot(dir, u.sun_dir);
+    let first = (m * mc_rayleigh(mu) + h * mc_hg(mu, lm.haze_g)) * beam;
     let rest = (m * j_m + h * j_h) * ratio;
     return lm.first_gain * first + lm.even_gain * rest;
 }
@@ -232,7 +224,7 @@ fn lm_air_gather(weight: vec3<f32>, at: f32, cell: ptr<function, LmAirCell>) {
 // The cell's light added. `box` is the ray's stretch inside the field's box,
 // where the beam is the march's; outside it is the exact beam.
 fn lm_air_close(origin: vec3<f32>, dir: vec3<f32>, box: vec2<f32>,
-                ray: LmRayAir, cell: ptr<function, LmAirCell>,
+                uv: vec2<f32>, cell: ptr<function, LmAirCell>,
                 carry: ptr<function, LmCarry>) {
     if ((*cell).weight.y <= 0.0) {
         return;
@@ -248,14 +240,14 @@ fn lm_air_close(origin: vec3<f32>, dir: vec3<f32>, box: vec2<f32>,
         ratio = lm_air_grid_ratio(p, level);
     }
     let density = lm_air_density(p.z);
-    let light = lm_air_light(p.z, density, ray, beam, ratio)
+    let light = lm_air_light(p.z, density, dir, uv, beam, ratio)
               / lm_air_extinction(density);
     (*carry).radiance = (*carry).radiance + (*cell).weight * light;
     (*cell).weight = vec3<f32>(0.0);
 }
 
 // The clear air over [ta, tb] along the ray, within the open cell: gathered,
-// and every transmittance dimmed by its optical depth. Returns tb.
+// and the transmittance dimmed by its optical depth. Returns tb.
 fn lm_air_stretch(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
                   cell: ptr<function, LmAirCell>,
                   carry: ptr<function, LmCarry>) -> f32 {
@@ -290,15 +282,13 @@ fn lm_air_stretch(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
     }
     lm_air_gather((*carry).scaled * lm_spent(tau), ta + s, cell);
     (*carry).scaled = (*carry).scaled * through;
-    (*carry).thinned = (*carry).thinned * through;
-    (*carry).exact = (*carry).exact * through;
     return tb;
 }
 
 // What a ray rising through the grid's top meets from there on (the head
 // of the file), from lm_up_fill's table in lm_sky: the air's light added
-// through the scaled transmittance, as the march adds it, and every
-// transmittance dimmed by the air's optical depth to space.
+// through the ray's transmittance, as the march adds it, and that dimmed by
+// the air's optical depth to space.
 fn lm_up_light(dir: vec3<f32>, carry: ptr<function, LmCarry>) {
     let dims = vec2<f32>(textureDimensions(lm_sky, 0));
     let v = (sqrt(clamp(dir.z, 0.0, 1.0)) * (dims.y - 1.0) + 0.5) / dims.y;
@@ -318,6 +308,4 @@ fn lm_up_light(dir: vec3<f32>, carry: ptr<function, LmCarry>) {
     (*carry).radiance = (*carry).radiance + (*carry).scaled
         * (lm.first_gain * first + lm.even_gain * rest);
     (*carry).scaled = (*carry).scaled * through;
-    (*carry).thinned = (*carry).thinned * through;
-    (*carry).exact = (*carry).exact * through;
 }

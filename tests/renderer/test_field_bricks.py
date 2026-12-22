@@ -95,17 +95,22 @@ def test_witness_through_bricks_is_witness(device, shape, periodic):
             fingerprint = field.fingerprint
         assert field.fingerprint == fingerprint
         m = lmh.LightMarcher(baker, light, liquid=liquid)
-        made[bricks] = (majorant, [m.render(v, seed=3).radiance
-                                   for v in views(shape, sun_az, sun_el)])
+        # The mean of 16 frames: rounding decides now and then whether a step's
+        # light is read or a neighbour's counts for it (LM_LIT), so one frame's
+        # pixels differ by more than the two stores do.
+        made[bricks] = (majorant, [
+            np.mean([m.render(v, seed=s).radiance.astype(np.float64)
+                     for s in range(16)], axis=0)
+            for v in views(shape, sun_az, sun_el)])
     # One voxel at a time the bricks hold the field exactly.
     assert np.array_equal(made[False][0], made[True][0])
     for k, (a, b) in enumerate(zip(made[False][1], made[True][1])):
         assert a.max() > 0
         # Where the field's sides are not whole bricks a ray in some thousands
-        # takes another step at its edge: over 24 seeds, 0 to 2 of a view's
+        # takes another step at its edge: over 8 such means, 0 to 3 of a view's
         # 6144 pixels are off by more than 3 % of the mean.
         close(a, b, f"view {k}",
-              strays=0 if all(n % 8 == 0 for n in shape) else 2)
+              strays=0 if all(n % 8 == 0 for n in shape) else 3)
 
 
 @gpu
