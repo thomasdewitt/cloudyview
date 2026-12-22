@@ -416,16 +416,21 @@ export async function loadFileScene(
       }
     }
 
-    // Which unit the coordinates are in, when a declared units string is one
-    // nothing recognizes — "m AGL", "meters above sea level". The same shape
-    // as the condensate-units question, and the same rule: a wrong guess
-    // renders a plausible domain at the wrong scale, so nobody guesses. One
-    // answer applies to every coordinate in that state.
-    const coordAsk = chosen.find((g) => g.needsCoordUnitsChoice);
-    if (coordAsk) {
+    // Which unit the coordinates are in, where the file does not say or says
+    // it in words nothing recognizes — "m AGL", "meters above sea level". The
+    // same shape as the condensate-units question, and the same rule: a wrong
+    // guess renders a plausible domain at the wrong scale, so nobody guesses.
+    // Each is answered for itself, and "level numbers" is an answer too: it
+    // leads to the spacing question below.
+    const coordAsk = [];
+    for (const { coordUnitsNeeded } of chosen) {
+      coordAsk.push(...coordUnitsNeeded.filter(
+        ({ axis }) => !coordAsk.some((c) => c.axis === axis)));
+    }
+    if (coordAsk.length) {
       const answer = await ask({
         panel: "coordUnits", filename: file.name,
-        coords: coordAsk.coordUnitsUnrecognized,
+        coords: coordAsk,
       });
       choice = { ...(choice ?? {}), coordUnits: answer.coordUnits };
       for (let i = 0; i < chosen.length; i++) {
@@ -439,9 +444,11 @@ export async function loadFileScene(
     // past; this answer is the only way, and only for a regular grid. Asked
     // last among the coordinate questions because it needs the axes settled.
     // A group waiting on it has no box, so it was never offered as half of a
-    // nested pair: `chosen` is one level here.
+    // nested pair; one whose numbers were just said to count levels may have
+    // been, and a spacing does not say where the nest lies in the other.
     const spacingAsk = chosen.find((g) => g.needsGridSpacing);
     if (spacingAsk) {
+      if (chosen.length > 1) throw new Error(T.nestNeedsMeters);
       const answer = await ask({
         panel: "gridSpacing", filename: file.name, group: spacingAsk.path,
         axes: spacingAsk.gridSpacingNeeded,
@@ -538,14 +545,16 @@ export async function loadFileScene(
         iceLevel = await link.call(
           "describeIce", { group: iceLevel.path, choice: iceChoice });
       }
-      // The ice file's own coordinates can carry an unrecognized units
-      // string the water file did not — same question, asked for this file.
-      if (iceLevel.needsCoordUnitsChoice && !iceChoice?.coordUnits) {
+      // The ice file's own coordinates can lack units where the water file's
+      // had them — same question, asked for this file.
+      const iceAsk = iceLevel.coordUnitsNeeded.filter(
+        ({ axis }) => !iceChoice?.coordUnits?.[axis]);
+      if (iceAsk.length) {
         const answer = await ask({
-          panel: "coordUnits", filename: iceFile.name,
-          coords: iceLevel.coordUnitsUnrecognized,
+          panel: "coordUnits", filename: iceFile.name, coords: iceAsk,
         });
-        iceChoice = { ...(iceChoice ?? {}), coordUnits: answer.coordUnits };
+        iceChoice = { ...(iceChoice ?? {}),
+                      coordUnits: { ...iceChoice?.coordUnits, ...answer.coordUnits } };
         iceLevel = await link.call(
           "describeIce", { group: iceLevel.path, choice: iceChoice });
       }
@@ -737,10 +746,10 @@ export async function loadFileScene(
       timeDim: outer.level.timeDim ?? null,
       timestep: outer.level.timestep ?? 0,
       unitsAssumed: units ?? null,
-      // The coordinate-units answer, when the question was asked — what
-      // `--coord-units` has to say for a terminal render to place the field
-      // where this one did.
-      coordUnitsAssumed: choice?.coordUnits ?? null,
+      // The coordinate-units answers, {axis: unit}, the ice file's with
+      // them — what `--coord-units` has to say for a terminal render to
+      // place the field where this one did.
+      coordUnitsAssumed: { ...iceFrom?.choice?.coordUnits, ...choice?.coordUnits },
       // The grid-spacing answer: {axis: meters} and, with z, which end the
       // first level is — `--dx/--dy/--dz` and `--z-first` for the CLI.
       gridSpacingAssumed: choice?.gridSpacing

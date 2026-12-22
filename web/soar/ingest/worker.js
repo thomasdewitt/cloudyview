@@ -383,7 +383,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   if (description.needsCoordUnitsChoice) {
     throw new Error(
       `Coordinate units were never resolved for ` +
-      `${description.coordUnitsUnrecognized.join(", ")}.`);
+      `${description.coordUnitsNeeded.map((c) => `'${c.name}'`).join(", ")}.`);
   }
   refuseUnplaced(description, label);
   const handle = group ? root.get(group) : root;

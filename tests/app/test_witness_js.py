@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from cloudyview import scattering
+from cloudyview import levels, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightmarch as lm
@@ -664,6 +664,10 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     (("periodic", None, True), "tiling"),
     # A demo without the key tiles, as the app reads it.
     (("periodic", None, "absent"), "tiling"),
+    # Heights written into the demo after it was lit: even ones say what its
+    # box says already, others are another field's.
+    (("volume", "z_levels", "even"), None),
+    (("volume", "z_levels", "uneven"), "levels"),
     # A demo stored as bricks, whose field is the atlas's file: right, and a
     # lighting made when the demo was one volume.
     (("bricks", "file", "volume.bin.gz"), None),
@@ -697,6 +701,12 @@ def test_a_light_names_its_demo(tmp_path, change, why):
             del meta["periodic"]
         elif key == "periodic":
             meta["periodic"] = value
+        elif field == "z_levels":
+            n = light.shape[2]
+            z = levels.even_levels(n, light.bmin[2], light.bmax[2])
+            meta["volume"]["z_levels"] = [
+                float(v) + (value == "uneven" and k == n // 2)
+                * 0.3 * (z[1] - z[0]) for k, v in enumerate(z)]
         elif field is None:
             meta[key] = None
         else:

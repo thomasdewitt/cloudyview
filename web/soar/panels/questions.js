@@ -5,6 +5,7 @@
 "use strict";
 
 import { T } from "../ingest/strings.js";
+import { LEVEL_NUMBERS } from "../levels.js";
 import { el, item, segmented } from "./widgets.js";
 
 export const questionPanels = {
@@ -42,17 +43,43 @@ export const questionPanels = {
   },
 
   /**
-   * Coordinate units, when a coordinate declares a units string nothing
-   * recognizes. Same shape as the condensate panel: two answers, no guess.
+   * Coordinate units, where a coordinate has none or some nothing
+   * recognizes: an answer for each, as x in km beside z in m, or a z that
+   * only counts its levels, is ordinary output. x and y are told together
+   * until one of them is told apart. Nothing is preselected.
    */
   _panel_coordUnits({ coords, filename, onPick, onCancel }) {
     const m = this.menu;
     m.append(this._header(T.kicker, T.askCoordUnits));
     m.append(el("div", "row", filename));
-    m.append(el("div", "row", T.coordUnitsMissing(coords)));
-    m.append(item(T.coordUnitsM, null, () => onPick("m")));
-    m.append(item(T.coordUnitsKm, null, () => onPick("km")));
-    m.append(el("div", "divider"));
+    const picked = {};
+    const chips = [];
+    const problem = el("div", "row warn");
+    for (const c of coords) {
+      m.append(el("div", "row", T.coordUnitsMissing(c)));
+      const choice = segmented(
+        [[T.coordUnitsM, "m"], [T.coordUnitsKm, "km"],
+         [T.coordUnitsLevels, LEVEL_NUMBERS]],
+        (v) => v === picked[c.axis],
+        (v) => {
+          picked[c.axis] = v;
+          const twin = { x: "y", y: "x" }[c.axis];
+          if (coords.some(({ axis }) => axis === twin)) picked[twin] ??= v;
+          for (const other of chips) other.refresh();
+          problem.textContent = "";
+        });
+      chips.push(choice);
+      m.append(choice);
+    }
+    m.append(problem, el("div", "divider"));
+    m.append(item(T.coordUnitsConfirm, null, () => {
+      const open = coords.filter(({ axis }) => !(axis in picked));
+      if (open.length) {
+        problem.textContent = T.coordUnitsPick(open.map(({ name }) => name));
+        return;
+      }
+      onPick(picked);
+    }));
     m.append(item(T.back, T.backNote, onCancel));
   },
 
@@ -68,7 +95,7 @@ export const questionPanels = {
    */
   _panel_gridSpacing({ axes, filename, group, onPick, onCancel }) {
     const m = this.menu;
-    m.append(this._header(T.kicker, T.askGridSpacing));
+    m.append(this._header(T.kicker, T.askGridSpacing(axes.map(({ axis }) => axis))));
     m.append(el("div", "row", T.source(filename, group)));
     for (const a of axes) {
       m.append(el("div", "row", T.gridSpacingWhy(a.axis, a.dim, a.found)));

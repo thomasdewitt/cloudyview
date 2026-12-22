@@ -5,6 +5,8 @@
 
 "use strict";
 
+import { uneven } from "./levels.js";
+
 export const SCHEMA = "cloudyview.witness.light";
 export const FORMAT = 1;
 const MAGIC = "CVWLIGHT";
@@ -174,10 +176,10 @@ export function requireDemo(light, meta, trailers) {
   // An older demo without the key tiled, as the app reads it (scene.js).
   if (light.periodic !== (meta.periodic ?? true)) why.push("tiling");
   if (light.hasIce !== Boolean(meta.ice)) why.push("ice");
-  const z = v.z_levels ?? null;
-  if ((z === null) !== (light.zLevels === null) || (z && !same(z, light.zLevels))) {
-    why.push("levels");
-  }
+  // Even heights are the box's own, whether the file spells them out or not:
+  // a demo given its heights after it was lit keeps its lighting.
+  const [z, zl] = [v.z_levels, light.zLevels].map((l) => (uneven(l) ? l : null));
+  if ((z === null) !== (zl === null) || (z && !same(z, zl))) why.push("levels");
   const files = light.demo;
   if (!files) {
     why.push("the light names no demo files");

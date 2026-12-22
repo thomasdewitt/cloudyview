@@ -9,6 +9,10 @@
 
 "use strict";
 
+/** "x", "x and y", "x, y and z". */
+const allOf = (names) => (names.length < 2 ? names.join("")
+  : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
 export const T = {
 
   // --- failure screen -------------------------------------------------------
@@ -35,7 +39,7 @@ export const T = {
   /** Shown above the pair rows when two levels nest. */
   groupsNestable: "Nested subdomains:",
   groupsNestRow: (outer, inner) => `${outer} + ${inner}`,
-  groupsNestNote: "both, nested",
+  groupsNestNote: "Both, nested",
   groupsOrOne: "Just one",
   groupsRootLabel: "(root)",
 
@@ -62,7 +66,7 @@ export const T = {
 
   /** Ice question only. */
   iceNoneOption: "No ice",
-  iceNoneNote: "load the field without ice",
+  iceNoneNote: "Load the field without ice",
   /** "No ice" picked in the attached file, which leaves nothing to attach. */
   noIceInFile: (filename) => `No ice variable chosen from ${filename}.`,
 
@@ -82,41 +86,55 @@ export const T = {
   unitsKgkg: "kg/kg",
 
   // --- which coordinate units ----------------------------------------------
-  // A coordinate declared units, but nothing recognized the string as a
+  // A coordinate with no units, or with a string nothing recognized as a
   // length or as a known non-length. Same shape as the condensate question:
   // the file did not settle it, so the person is asked, never guessed for.
 
   askCoordUnits: "Which coordinate units?",
-  coordUnitsMissing: (coords) =>
-    `Unrecognized units on ${coords.join(", ")}.`,
+  /** One line per coordinate, with the numbers to tell its unit by. */
+  coordUnitsMissing: ({ name, units, size, first, last }) =>
+    `${units ? `Unrecognized units on ${name} (${units})` : `No units on ${name}`}: ` +
+    `${size} values, ${Number(first.toPrecision(6))} to ${Number(last.toPrecision(6))}.`,
   coordUnitsM: "m",
   coordUnitsKm: "km",
+  coordUnitsLevels: "These are level numbers",
+  coordUnitsConfirm: "Load with these units",
+  /** Shown under the choices while one is still open. */
+  coordUnitsPick: (names) => `Choose the units of ${names.join(", ")}.`,
 
   // --- which grid spacing --------------------------------------------------
-  // DRAFTS, all of this block. An axis with no coordinate in a
-  // unit of length — none at all, or degrees, or a level index. The only way
-  // past that refusal: the person states the spacing of a REGULAR grid, and
-  // the vertical order goes with a vertical spacing, because a level index
-  // does not say which end is the ground.
+  // The question is Thomas's; the rest of the block are drafts. An axis with
+  // no coordinate in a unit of length — none at all, or degrees, or a level
+  // index. The only way past that refusal: the person states the spacing of
+  // a REGULAR grid, and the vertical order goes with a vertical spacing,
+  // because a level index does not say which end is the ground.
 
-  askGridSpacing: "What is the grid spacing?",
+  /** `axes`: the names of those without. */
+  askGridSpacing: (axes) =>
+    `No ${allOf(axes)} coordinates found. ` +
+    `Assume constant ${allOf(axes.map((a) => `d${a}`))}?`,
   /** One line per axis that needs it. `found` is what the file offered. */
   gridSpacingWhy: (axis, dim, found) =>
     `No ${axis} coordinate in meters for dimension '${dim}' ` +
     `(found ${found}).`,
   gridSpacingFoundNothing: "no coordinate variable",
+  levelNumbersFound: (name) => `level numbers in '${name}'`,
   gridSpacingRegular:
     "For a regular grid only: the cells are placed evenly, this far apart.",
   /** Label of one input. */
-  gridSpacingAxis: (axis, n) => `${axis} spacing, meters (${n} cells)`,
+  gridSpacingAxis: (axis, n) => `d${axis}, meters (${n} cells)`,
   gridSpacingZFirst: "The first vertical level is at the",
-  gridSpacingBottom: "bottom",
-  gridSpacingTop: "top",
+  gridSpacingBottom: "Bottom",
+  gridSpacingTop: "Top",
   gridSpacingConfirm: "Load with this spacing",
   /** Shown under the inputs when an answer is not usable. */
   gridSpacingInvalid: (axis) =>
     `Enter a positive number of meters for ${axis}.`,
   gridSpacingPickZFirst: "Choose which end the first level is.",
+  /** Two nested levels chosen, and an axis of theirs counts levels. */
+  nestNeedsMeters:
+    "A nest is placed by its coordinates in meters, and level numbers are " +
+    "none. Open the outer field or the nest by itself.",
   /** The load refuses a spacing for an axis that has meters of its own. */
   gridSpacingHasMeters: (axis, name) =>
     `The ${axis} axis already has meters in '${name}'; a grid spacing is ` +
@@ -163,10 +181,11 @@ export const T = {
     "nothing better claimed it.",
   /** A coordinate was a length, but not in meters. */
   coordConverted: (axis) => `Converted the ${axis} coordinate to meters.`,
-  /** The coordinate-units answer, applied to a unit nothing recognized. */
+  /** The coordinate-units answer; `declared` is null where there was none. */
   coordUnitsApplied: (axis, name, declared, answer) =>
-    `Read the ${axis} coordinate '${name}' (units '${declared}') as ` +
-    `${answer}, as answered.`,
+    `Read the ${axis} coordinate '${name}' ` +
+    `(${declared === null ? "no units" : `units '${declared}'`}) as ${answer}.`,
+
   /** DRAFT. The grid-spacing answer, applied. */
   gridSpacingApplied: (axis, n, d, first) =>
     `No ${axis} coordinate in meters: placed the ${n} cells ${d} m apart` +
@@ -183,9 +202,9 @@ export const T = {
 
   // --- shared ---------------------------------------------------------------
 
-  kicker: "open file",
+  kicker: "Open file",
   back: "Back",
-  backNote: "choose a different file",
+  backNote: "Choose a different file",
   /** Second line of every load panel: which file, and which group. */
   source: (filename, group) => group ? `${filename} — group ${group}` : filename,
 };

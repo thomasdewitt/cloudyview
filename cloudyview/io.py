@@ -804,6 +804,28 @@ def check_grid_spacing(grid_spacing: Optional[dict],
     return spacing
 
 
+def check_coord_units(stated) -> dict:
+    """What the caller says of coordinates without a unit this reads:
+    {axis: unit} from a mapping, where None is everyone of whom nothing is
+    said by name. `stated` is None, a unit for every coordinate whose units
+    are not recognized ("km"), or a mapping or text by axis
+    ({"x": "km"}, "x=km,z=m"), which also speaks for one with no units.
+    """
+    if stated is None:
+        return {}
+    if isinstance(stated, str):
+        parts = [part.partition("=") for part in stated.split(",")]
+        stated = {(axis.strip() if eq else None): (unit if eq else axis).strip()
+                  for axis, eq, unit in parts}
+    for axis, unit in stated.items():
+        if axis not in ("x", "y", "z", None) or unit not in _LENGTH_UNITS:
+            raise ValueError(
+                "--coord-units (fallback_coord_units) must be a recognized "
+                "length unit, 'm' or 'km', or one by axis, as 'x=km,z=m'; got "
+                f"'{unit if axis is None else f'{axis}={unit}'}'.")
+    return dict(stated)
+
+
 def _spaced_coordinate(axis: str, n: int, d: float, z_first: Optional[str],
                        assumptions: list):
     """Cell centres `d` metres apart from 0, as stated — uniform, never
@@ -822,16 +844,21 @@ def _spaced_coordinate(axis: str, n: int, d: float, z_first: Optional[str],
     return values
 
 
+def _has_units(var) -> bool:
+    return var.attrs.get("units") not in (None, "")
+
+
 def _coordinate_in_metres(name, var, axis, assumptions: list,
-                          fallback_coord_units: Optional[str] = None):
+                          coord_units: Optional[dict] = None):
     """A chosen coordinate variable's values, converted to metres.
 
     Everything downstream — the bounding box, the voxel sizes, the march —
     is in metres. A coordinate in km left unconverted is a domain a
     thousand times too small. The units ladder, in full:
 
-      * no units attribute (or an empty one): assume metres — the
-        long-standing convention most LES output relies on — and say so.
+      * no units attribute (or an empty one): what --coord-units says of
+        this axis by name; else assume metres — the long-standing
+        convention most LES output relies on — and say so.
       * a recognized length: convert.
       * a recognized NON-length (degrees, a level index): refuse. No
         override rescues these; they cannot place a field in space.
@@ -841,11 +868,17 @@ def _coordinate_in_metres(name, var, axis, assumptions: list,
     """
     units = var.attrs.get("units")
     values = np.asarray(var.values, dtype=np.float64)
-    if units in (None, ""):
+    coord_units = coord_units or {}
+    if not _has_units(var):
+        if axis not in coord_units:
+            assumptions.append(
+                f"The {axis} coordinate '{name}' has no units attribute; "
+                "assumed meters.")
+            return values
         assumptions.append(
-            f"The {axis} coordinate '{name}' has no units attribute; "
-            "assumed meters.")
-        return values
+            f"The {axis} coordinate '{name}' has no units attribute; read "
+            f"as {coord_units[axis]} (--coord-units).")
+        return values * _LENGTH_UNITS[coord_units[axis]]
     scale = _metres_per_unit(units)
     if scale is None:
         if _is_non_length_unit(units):
@@ -855,15 +888,16 @@ def _coordinate_in_metres(name, var, axis, assumptions: list,
                 "Cell-center coordinates in meters are required. On a "
                 "regular grid whose spacing is known, state it with "
                 f"{GRID_SPACING_FLAGS[axis]}.")
-        if fallback_coord_units is None:
+        stated = coord_units.get(axis, coord_units.get(None))
+        if stated is None:
             raise ValueError(
                 f"The {axis} coordinate '{name}' has unrecognized units "
                 f"'{units}'. Pass --coord-units m|km to state what the "
                 "values are, or write coordinates in meters into the file.")
-        scale = _LENGTH_UNITS[fallback_coord_units]
+        scale = _LENGTH_UNITS[stated]
         assumptions.append(
             f"The {axis} coordinate '{name}' has unrecognized units "
-            f"'{units}'; read as {fallback_coord_units} (--coord-units).")
+            f"'{units}'; read as {stated} (--coord-units).")
     if scale != 1.0:
         values = values * scale
         assumptions.append(
@@ -877,9 +911,14 @@ def _lookup_axis_coord(
     axis: str,
     axis_dim: str,
     assumptions: list,
-    fallback_coord_units: Optional[str] = None,
+    coord_units: Optional[dict] = None,
+    spaced: bool = False,
 ):
     """Auto-detect a coordinate array for one axis, in metres.
+
+    `spaced`: the axis's grid spacing is stated. A coordinate that says
+    nothing of its units, and of which the caller says nothing, then has no
+    metres to stand against it.
 
     One override on the candidate order: a first choice that is NOT usable
     as a length loses to one that is, further down the list. UM output
@@ -895,8 +934,8 @@ def _lookup_axis_coord(
             return True
         # An unrecognized string is usable exactly when the caller has said
         # what it means; a declared non-length never is.
-        return (fallback_coord_units is not None
-                and not _is_non_length_unit(units))
+        return bool({axis, None} & set(coord_units or {})
+                    and not _is_non_length_unit(units))
 
     found = _candidate_coords(data_array, datasets, axis, axis_dim)
     if not found:
@@ -930,8 +969,10 @@ def _lookup_axis_coord(
             "otherwise write coordinate variables in meters into the file."
         )
 
+    if spaced and not _has_units(var) and axis not in (coord_units or {}):
+        raise NoLengthCoordinate(f"'{name}' has no units attribute.")
     return name, _coordinate_in_metres(
-        name, var, axis, assumptions, fallback_coord_units)
+        name, var, axis, assumptions, coord_units)
 
 
 def _available_1d_names(datasets: Iterable[xr.Dataset]) -> list:
@@ -956,7 +997,7 @@ def _extract_coords(
     z_dim: Optional[str] = None,
     timestep: Optional[int] = None,
     assumptions: Optional[list] = None,
-    fallback_coord_units: Optional[str] = None,
+    coord_units: Optional[dict] = None,
     grid_spacing: Optional[dict] = None,
     z_first: Optional[str] = None,
 ):
@@ -1009,7 +1050,7 @@ def _extract_coords(
             try:
                 name, values = _lookup_axis_coord(
                     data_array, datasets, axis, axis_dim, [],
-                    fallback_coord_units)
+                    coord_units, spaced=True)
             except NoLengthCoordinate:
                 name, values = None, None
             if values is not None:
@@ -1031,12 +1072,12 @@ def _extract_coords(
                     f"{_available_1d_names(datasets)}"
                 )
             coords[axis] = _coordinate_in_metres(
-                coord_name, var, axis, assumptions, fallback_coord_units)
+                coord_name, var, axis, assumptions, coord_units)
             coord_names[axis] = coord_name
         else:
             coord_names[axis], coords[axis] = _lookup_axis_coord(
                 data_array, datasets, axis, axis_dim, assumptions,
-                fallback_coord_units)
+                coord_units)
 
     return coords, dims_map, coord_names
 
@@ -1155,10 +1196,12 @@ def load_and_validate(
     fallback_ice_units : str, optional
         Same, for the ice variable specifically (--ice-units). When absent
         the ice variable uses `fallback_units`, as it always has.
-    fallback_coord_units : str, optional
+    fallback_coord_units : str or dict, optional
         'm' or 'km': units to assume for a spatial coordinate whose units
         attribute is present but unrecognized (--coord-units). Without it an
-        unrecognized units string stays an error.
+        unrecognized units string stays an error. By axis, as 'x=km,z=m' or
+        {'x': 'km'}, it also speaks for a coordinate with no units attribute,
+        which is else taken to be in metres.
     timestep : int, optional
         Which step to take from a multi-timestep file. A multi-step file
         without it is an error; a single-step file needs no choice.
@@ -1168,7 +1211,8 @@ def load_and_validate(
     grid_spacing : dict, optional
         {axis: meters} for axes with no coordinate in a unit of length
         (--dx/--dy/--dz): cell centres at (i + 0.5) * d, uniform, stated.
-        Refused on an axis that has a length coordinate.
+        Refused on an axis that has a length coordinate; one with no units
+        attribute gives way to it.
     z_first : str, optional
         'top' or 'bottom': which end the first vertical level is. Required
         with a z spacing and only with it (--z-first).
@@ -1197,11 +1241,7 @@ def load_and_validate(
     ValueError
         If validation fails or units are missing/unsupported
     """
-    if (fallback_coord_units is not None
-            and fallback_coord_units not in _LENGTH_UNITS):
-        raise ValueError(
-            f"fallback_coord_units must be a recognized length unit "
-            f"('m' or 'km'), got '{fallback_coord_units}'.")
+    coord_units = check_coord_units(fallback_coord_units)
 
     dataset_group = _normalize_group(dataset_group)
     liquid_water_group = _normalize_group(liquid_water_group)
@@ -1258,7 +1298,7 @@ def load_and_validate(
         z_dim=z_dim,
         timestep=timestep,
         assumptions=assumptions,
-        fallback_coord_units=fallback_coord_units,
+        coord_units=coord_units,
         grid_spacing=grid_spacing,
         z_first=z_first,
     )
@@ -1328,14 +1368,14 @@ def load_and_validate(
                     var = _named_coord_var(
                         iw_spatial, [iw_ds], coord_name, axis_dim)
                     iw_c = None if var is None else _coordinate_in_metres(
-                        coord_name, var, axis, scratch, fallback_coord_units)
+                        coord_name, var, axis, scratch, coord_units)
                 else:
                     # Non-length or unrecognized units raise out of here:
                     # a coordinate that cannot be read cannot be checked,
                     # and pretending otherwise would be a silent wrong answer.
                     _, iw_c = _lookup_axis_coord(
                         iw_spatial, [iw_ds], axis, axis_dim, scratch,
-                        fallback_coord_units)
+                        coord_units)
                 if iw_c is None:
                     assumptions.append(
                         f"The ice file carries no {axis} coordinate; its "
