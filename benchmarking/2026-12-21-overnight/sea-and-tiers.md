@@ -256,7 +256,8 @@ times above, 40 s a view and back to the first:
   up under the cloud. At 3840 x 2160 High on DYCOMS, Medium on the others with High
   where the view is cheap.
 - Radeon at 1920 x 1080: Low over DYCOMS (Minimal before the march's last
-  speedups), Minimal on the others, with Low looking down over stratified. At
+  speedups), Minimal on the others, with Low looking down over stratified and
+  congestus. At
   3840 x 2160 witness is given up after 6 or 7 s for glimpse on stratified and TWP-ICE,
   as it is meant to be where Minimal misses the rate.
 - Where the browser lets the queue be no clock (Firefox), there is only the beat
@@ -270,6 +271,22 @@ too. Congestus at
 it starts at High and stays (15 ms). There the page had chosen the beat for its
 clock, on the others the queue.
 
+**The probe's clock, on an integrated card.** The replay above takes the queue for a
+clock. In Chrome on the Radeon the probe did not: in five of six loads it found a
+wait on an empty queue to take 2.4 to 5.7 ms, over its limit of 2, and went by the
+beat alone. The queue was not empty. After a load the full table of what the sea
+reflects is filled behind the frames, there for some 5 s in 124 jobs of about 11 ms, and
+the page did not count that as sharing the card, as it does the grid's fill. So the
+clock was tested, and the first tiers timed, among those jobs; with the card idle
+the same wait takes .1 ms. It came in with the table, that evening. Now it counts
+(`WitnessScreen.filling`), and the probe chooses its clock once the card is the
+page's own: six loads of six by the queue, each at Minimal, 9.0 to 9.5 ms a frame
+where it had read 19.5 among the jobs. Of the six before, one had come to Minimal,
+four to High and one to Medium; but this Chrome had no window, and without one the
+beat never slows, so in a window they would have come down again after some slow
+flight. The verdict on that card is said at 8 s after the load and not at 5. Not yet
+loaded on the 5080, whose fill is short, nor in a window on the Radeon.
+
 **What a held view may try.** It takes its next rung only where the most that can
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the
 Radeon, a distance step saves 3.9 times at most at 0.3 degrees, 4.3 at 0.6 and 6.0
@@ -277,7 +294,10 @@ at 1.2 (`WITNESS_LOD_SAVES` had 3.9, 6.5 and 11.1), and the sea's table 5.5 (10)
 So on that card a held view now goes further before it stops. By the old numbers
 High on the 5080 at 3840 x 2160 would have stopped short of real facets, some
 700 ms at the most they allowed for a frame that is about 120; now it is on them
-2.5 s after letting go (DYCOMS, live).
+2.5 s after letting go (DYCOMS, live). On the faster march, DYCOMS on the Radeon,
+they save less still: 2.5 at 0.3 degrees, 3.9 at 0.6, 5.0 at 1.2, and the table 3.4.
+The constants stay, as the most it can be; the view that set each was not timed
+again.
 
 **Held.** Every tier climbs to the hold scale by its own march, then drops the
 distance step, then takes real facets, one change at a time and each from the
@@ -292,6 +312,40 @@ a level, once .49 where Medium goes to full scale. DYCOMS at High: 2.96, 2.11,
 .7 at its rungs.
 In the live page the flights at 1920 x 1080 and 2560 x 1440 were on real facets
 within half a second of letting go.
+
+**After the march.** What a flight's frame costs besides its march, on the Radeon,
+each pass timed by itself over the textures of a real frame (DYCOMS's opening,
+1920 x 1080, ms):
+
+| | Minimal | Low | Medium |
+|---|---|---|---|
+| whole frame | 7.1 | 25.1 | 117 |
+| the history (`reproject.js`) | 1.22 | 3.12 | 8.60 |
+| of which the nine samples' sub-pixel draws | 0.47 | 1.19 | 3.33 |
+| the present, a hash a channel | 1.31 | 1.31 | 1.03 |
+| the present, one hash | 0.98 | 0.98 | 0.71 |
+
+So at Low the rest is some 4 ms, not the 10 to 15 that `march.md` has from a whole
+frame less a march timed elsewhere; Low's frame was 38 ms in that sitting and is
+25 here. The dither now draws its six numbers from one hash of the pixel where it
+drew three hashes, the same one at an offset. That is also the better noise: over
+3840 x 2160 the worst correlation between pixels up to 8 apart went from .036 to
+.0075, and the strongest line of its spectrum from 2300 times the mean to 26 (15 is
+what chance gives). `tests/app/test_present_dither.py` holds it; the old one fails it.
+
+Tried on the same frame and left:
+
+- A half-precision history, read by filtered reads instead of whole loads: at Low
+  3.11 ms as a format alone, 2.95 with nine reads, 2.91 with five. The reads are not
+  what the pass costs, and a half-precision history has to be rounded by hand
+  or it darkens as it feeds back.
+- A filtered read in the present in place of four loads: .33 ms, but only with that
+  half-precision history.
+- The seeds of the sub-pixel draws kept in a texture: 2.6 ms for 3.1 at Low, 1.02 for
+  1.22 at Minimal. Nine more loads cost most of what the nine hashes did. Two per cent
+  of a frame, for a texture the size of the march.
+- The dither's pattern kept in a 256 x 256 tile: .62 ms for 1.31, .36 less than the one
+  hash, for a texture and its binding.
 
 **Max.** It flew at more than one sample a frame, with settings of its own for
 the light, and nobody could fly it. Gone from the browser: the tier, the columns
