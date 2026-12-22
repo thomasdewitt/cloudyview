@@ -78,6 +78,10 @@
 {"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "under", "tier": "low", "ms": 36.69999998807907, "render": [480, 270]}
 {"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "under", "tier": "medium", "ms": 177.59999990463257, "render": [960, 540]}
 {"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "under", "tier": "high", "ms": 573.2000000476837, "render": [1920, 1080]}
+{"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "down30", "tier": "minimal", "ms": 6.850000003973643, "render": [240, 135]}
+{"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "down30", "tier": "low", "ms": 19.44999998807907, "render": [480, 270]}
+{"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "down30", "tier": "medium", "ms": 70.10000002384186, "render": [960, 540]}
+{"demo": "congestus", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "down30", "tier": "high", "ms": 255.59999990463257, "render": [1920, 1080]}
 {"demo": "twpice", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "opening", "tier": "minimal", "ms": 13.633333365122477, "render": [240, 135]}
 {"demo": "twpice", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "opening", "tier": "low", "ms": 49.299999952316284, "render": [480, 270]}
 {"demo": "twpice", "adapter": "amd rdna-2", "window": [1920, 1080], "view": "opening", "tier": "medium", "ms": 181, "render": [960, 540]}
