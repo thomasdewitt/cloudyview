@@ -57,8 +57,9 @@ const VOLUME_FORMAT = "rgba16float";
 // The bindings of group 2 each entry point uses.
 export const USES = {
   ql_kernel_fill: [0, 3], ql_first_fill: [0, 17], ql_clear: [0, 18],
-  ql_scatter: [0, 1, 2, 3, 17, 18], ql_transport: [0, 1, 2, 16, 17, 18],
-  ql_views_fill: [0, 1, 2, 7, 8, 16, 18],
+  ql_sea_fill: [0, 21],
+  ql_scatter: [0, 1, 2, 3, 17, 18], ql_transport: [0, 1, 2, 16, 17, 18, 21],
+  ql_views_fill: [0, 1, 2, 8, 16, 17, 18], ql_sea_views: [0, 1, 7, 8, 18, 21],
   ql_fill: [0, 4], ql_depth: [0, 4], ql_setup: [0, 4, 5, 6, 7, 8],
   ql_coarsen: [0, 5], ql_relax: [0, 5, 6, 7],
   ql_restrict: [0, 5, 6, 7], ql_prolong: [0, 7],
@@ -150,7 +151,8 @@ export function passes(dims, cellDims, gridDims) {
       pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 2.5),
       pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 0 }),
       pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 1 })]).flat(),
-    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.0)];
+    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.0),
+    pass("ql_sea_views", [1], 5.0)];
   const relax = (level, times) => {
     const across = groups(levels[level].slice(0, 2), [16, 8]);
     return Array.from({ length: times }, () => [0, 1].map((colour) =>
@@ -184,6 +186,7 @@ export function passes(dims, cellDims, gridDims) {
   const todo = [
     pass("ql_kernel_fill", [256, Math.ceil(bins * bins / 16384)], 15.0),
     pass("ql_first_fill", [Math.ceil(bins / 64)], 0.1),
+    pass("ql_sea_fill", [256, Math.ceil(bins / 2 * (bins / 2 + 1) / 16384)], 10.0),
     pass("ql_clear", [Math.ceil(means / 64)], 0.1)];
   for (let i = 0; i < box[0]; i++) {
     todo.push(pass("ql_fill", [1, box[1], box[2]], 2.4 * TAPS ** 3 * cells[0] / box[0],
@@ -358,7 +361,8 @@ export class QuickLight {
     const sectors = BANDS * AZIMUTHS;
     const rows = {                                                 // vec4s
       1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every, 6: every, 7: every,
-      8: LEVELS * (3 + sectors), 16: LEVELS * bins, 18: gridDims[2] * (sectors + 1) };
+      8: (LEVELS + 1) * (3 + sectors), 16: LEVELS * bins, 18: gridDims[2] * (sectors + 1),
+      21: bins / 2 * (bins / 2 + 1) };
     openAllocations(d);
     const buffer = (label, size) => d.createBuffer({
       label: `quicklight-${label}`, size,

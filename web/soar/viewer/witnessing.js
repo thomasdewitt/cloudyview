@@ -140,8 +140,7 @@ export const witnessing = {
     if (kind === "witness") this.renderer.releaseGlimpse();
     // The two cost differently: the tier is measured again, where it is the
     // app's choice.
-    if (this._autoTier) this._beginAutoTier();
-    else this._keepTierChosen();
+    this._beginAutoTier();
     this._wake("renderer");
     // The pause menu says which of the two is drawing, in more than one row;
     // and the sun panel moves glimpse's sun, which witness's is not.

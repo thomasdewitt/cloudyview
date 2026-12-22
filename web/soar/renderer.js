@@ -39,12 +39,6 @@ import { present } from "./renderer/present.js";
 import { lightcache } from "./renderer/lightcache.js";
 import { meter } from "./renderer/meter.js";
 
-// Frame-index spacing between the samples of one frame. The index seeds the
-// jitter and the dither, and the viewer's own index steps by 1 per frame, so
-// a stride of 1 here would make sample s of this frame the twin of sample 0
-// of the frame s later — correlated noise that averages to a pattern.
-const SPP_FRAME_INDEX_STRIDE = 4096;
-
 export class Renderer {
   /**
    * `scene` supplies the resident GPU resources and the field geometry:
@@ -719,13 +713,7 @@ export class Renderer {
     // frame is shown from it. A held view is averaged in place, exactly as a
     // capture is, and the history is only what the picture is carried over
     // from while that average builds (see the present below).
-    // A tier that takes several samples a frame (Max, as shipped) has no
-    // use for it: eight fresh samples blended in place are closer to the
-    // converged picture in flight than one history is (measured, congestus
-    // cruise: 1.9 against 2.6 of 255 RMS), because the history's own error
-    // is then larger than the noise it removes.
-    const samples = Math.max(1, this.sppPerFrame);
-    const historyOn = this.reproject.on && !this._offline && samples === 1;
+    const historyOn = this.reproject.on && !this._offline;
     // While moving, the surfaces filter over the history's pixel, not the
     // march's. A held view's average is on the march's own grid.
     const filterFootprint = historyOn && this._cameraMoving
@@ -809,130 +797,98 @@ export class Renderer {
 
     const encoder = this.device.createCommandEncoder();
 
-    // How many jittered marches go into this one presented frame. Every tier
-    // but Max takes a single one; see QUALITY_PRESETS.
-    //
-    // They are separate submissions rather than one long pass, and that is the
-    // safety property, not an implementation detail: each command buffer is
-    // exactly one ordinary frame's worth of work, so eight samples cost eight
-    // frames of GPU time and never one pass eight times longer. Metal's
-    // watchdog kills a pass by duration, so the loop is what lets a tier this
-    // dear exist at all without risking the device. (It also means the
-    // uniform buffer can be rewritten between samples, which is what
-    // decorrelates their jitter.)
-    let outTex = null;
-    for (let s = 0; s < samples; s++) {
-      const sampleIndex = (view.frameIndex ?? 0) + s * SPP_FRAME_INDEX_STRIDE;
-      const step = s === 0 ? plan : this._extraSamplePlan(plan.jitterScale);
-      if (s > 0) {
-        // Only the three components that differ between samples of one view,
-        // for the reason the full repack is avoided above. None of them is in
-        // the scene key, so the key computed once still describes all of them.
-        u[SLOT.FRAME_INDEX] = sampleIndex;
-        u[SLOT.SUBPIXEL_JITTER] = step.subpixel ? 1.0 : 0.0;
-        u[SLOT.JITTER_SCALE] = step.jitterScale;
-        writeU();
-      }
-      // One scratch array for the blend weights, refilled rather than rebuilt.
-      // writeBuffer copies out of it synchronously, so reusing it is safe.
-      this._accumWeights[0] = step.prevWeight;
-      this._accumWeights[1] = step.sampleWeight;
-      this.device.queue.writeBuffer(this.accumUniformBuf, 0, this._accumWeights);
+    // One scratch array for the blend weights, refilled rather than rebuilt.
+    // writeBuffer copies out of it synchronously, so reusing it is safe.
+    this._accumWeights[0] = plan.prevWeight;
+    this._accumWeights[1] = plan.sampleWeight;
+    this.device.queue.writeBuffer(this.accumUniformBuf, 0, this._accumWeights);
 
-      const enc = s === 0 ? encoder : this.device.createCommandEncoder();
-      const sPass = (viewRef) => enc.beginRenderPass({
-        colorAttachments: [{
-          view: viewRef, loadOp: "clear", storeOp: "store",
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-        }],
-      });
+    const pass = (viewRef) => encoder.beginRenderPass({
+      colorAttachments: [{
+        view: viewRef, loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      }],
+    });
 
-      // The surface pass runs per SAMPLE, after this sample's uniform
-      // rewrite: its ray is this sample's ray.
-      signal?.throwIfAborted();
-      let marchTimed = null;
-      if (witness) {
-        marchTimed = this._timeWitnessMarch(targets, witness);
-        if (this.boundedQueue) {
-          await this._marchWitnessWaited(
-            enc, targets, witness, rayPipeline, this.reproject.on,
-            { onBand, signal });
-        } else {
-          this._marchWitnessNow(enc, targets, witness, rayPipeline,
-                                this.reproject.on);
-        }
+    signal?.throwIfAborted();
+    let marchTimed = null;
+    if (witness) {
+      marchTimed = this._timeWitnessMarch(targets, witness);
+      if (this.boundedQueue) {
+        await this._marchWitnessWaited(
+          encoder, targets, witness, rayPipeline, this.reproject.on,
+          { onBand, signal });
       } else {
-        this._encodeMarch(enc, targets, this.rayBindGroup, rayPipeline,
-                          surfacePipelines, this.reproject.on, cloudPipeline);
+        this._marchWitnessNow(encoder, targets, witness, rayPipeline,
+                              this.reproject.on);
       }
+    } else {
+      this._encodeMarch(encoder, targets, this.rayBindGroup, rayPipeline,
+                        surfacePipelines, this.reproject.on, cloudPipeline);
+    }
 
-      // The in-place average, wherever it is what the picture is or is
-      // becoming: without a history, and for a held view.
-      const inPlace = !historyOn || plan.still;
-      let accTex = null;
-      if (inPlace) {
-        // The accumulator ping-pongs between two textures, so there are
-        // exactly two bind groups for the whole life of a target set. They
-        // are built when the render target is allocated, not every frame.
-        accTex = this._accumIndex === 0 ? targets.accumB : targets.accumA;
-        const p = sPass(accTex.createView());
-        p.setPipeline(this.accumPipeline);
-        p.setBindGroup(0, targets.accumBindGroups[this._accumIndex]);
-        p.draw(3);
-        p.end();
-      }
-      // The history takes every live frame, held ones too: it is what a
-      // held view is carried over from, and what the next moving frame
-      // continues.
-      const histTex = historyOn
-        ? this._encodeResolve(enc, targets, history) : null;
-      outTex = accTex ?? histTex;
+    // The in-place average, wherever it is what the picture is or is
+    // becoming: without a history, and for a held view.
+    const inPlace = !historyOn || plan.still;
+    let accTex = null;
+    if (inPlace) {
+      // The accumulator ping-pongs between two textures, so there are
+      // exactly two bind groups for the whole life of a target set. They
+      // are built when the render target is allocated, not every frame.
+      accTex = this._accumIndex === 0 ? targets.accumB : targets.accumA;
+      const p = pass(accTex.createView());
+      p.setPipeline(this.accumPipeline);
+      p.setBindGroup(0, targets.accumBindGroups[this._accumIndex]);
+      p.draw(3);
+      p.end();
+    }
+    // The history takes every live frame, held ones too: it is what a
+    // held view is carried over from, and what the next moving frame
+    // continues.
+    const histTex = historyOn
+      ? this._encodeResolve(encoder, targets, history) : null;
+    let outTex = accTex ?? histTex;
 
-      // Only the last sample reaches the screen: the ones before it are the
-      // picture being built, and presenting each would be a strobe.
-      if (s === samples - 1) {
-        // The live steam goes over whichever image is shown: the in-place
-        // average, on the march's grid, or the history, on its own.
-        const overAccum = () => (steamLive
-          ? this._encodeSteam(enc, targets, accTex, steamPipeline) : accTex);
-        const overHistory = () => (steamLive
-          ? this._encodeSteamOnHistory(enc, targets, history, u, steamPipeline)
-          : histTex);
-        const lensTex = this._encodeLensState(enc, lens, lensPipeline);
-        // How much of a held view's picture is its own average yet (1: all
-        // of it), the rest being the history it is carried over from.
-        const own = !historyOn ? 1.0
-          : !inPlace ? 0.0
-          : this._bridgeWeight(step.nextCount, hadHistory);
-        const exact = (tex) => tex.width === outputW && tex.height === outputH;
-        if (own >= 1.0) {
-          outTex = accTex;
-          const shown = overAccum();
-          this._encodeBlit(enc, shown, targetView, targetFormat, exact(shown),
-                           lensTex);
-        } else if (own <= 0.0) {
-          outTex = histTex;
-          const shown = overHistory();
-          this._encodeBlit(enc, shown, targetView, targetFormat, exact(shown),
-                           lensTex);
-        } else {
-          outTex = accTex;
-          this._encodeBridge(enc, overHistory(), overAccum(), own, targetView,
-                             targetFormat, lensTex);
-        }
-        this._lastSteamOnHistory = steamLive && outTex === histTex;
-        encodeOverlays(overlays, enc, targetView, targetFormat);
-      }
-      await this._submit(enc.finish());
-      marchTimed?.();
-      onBand?.({ done: targets.h, total: targets.h });
-      if (s === samples - 1) this._startLensRead();   // the one with the copy
+    // The live steam goes over whichever image is shown: the in-place
+    // average, on the march's grid, or the history, on its own.
+    const overAccum = () => (steamLive
+      ? this._encodeSteam(encoder, targets, accTex, steamPipeline) : accTex);
+    const overHistory = () => (steamLive
+      ? this._encodeSteamOnHistory(encoder, targets, history, u, steamPipeline)
+      : histTex);
+    const lensTex = this._encodeLensState(encoder, lens, lensPipeline);
+    // How much of a held view's picture is its own average yet (1: all
+    // of it), the rest being the history it is carried over from.
+    const own = !historyOn ? 1.0
+      : !inPlace ? 0.0
+      : this._bridgeWeight(plan.nextCount, hadHistory);
+    const exact = (tex) => tex.width === outputW && tex.height === outputH;
+    if (own >= 1.0) {
+      outTex = accTex;
+      const shown = overAccum();
+      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown),
+                       lensTex);
+    } else if (own <= 0.0) {
+      outTex = histTex;
+      const shown = overHistory();
+      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown),
+                       lensTex);
+    } else {
+      outTex = accTex;
+      this._encodeBridge(encoder, overHistory(), overAccum(), own, targetView,
+                         targetFormat, lensTex);
+    }
+    this._lastSteamOnHistory = steamLive && outTex === histTex;
+    encodeOverlays(overlays, encoder, targetView, targetFormat);
+    await this._submit(encoder.finish());
+    marchTimed?.();
+    onBand?.({ done: targets.h, total: targets.h });
+    this._startLensRead();
 
-      this._accumIndex = 1 - this._accumIndex;
-      this._accumCount = step.nextCount;
-      if (witness && ++witness.frames % CAPPED_CHECK_FRAMES === 0) {
-        this._checkWitnessCapped(witness);
-      }
+    this._accumIndex = 1 - this._accumIndex;
+    this._accumCount = plan.nextCount;
+    if (witness && ++witness.frames % CAPPED_CHECK_FRAMES === 0) {
+      this._checkWitnessCapped(witness);
     }
     this._lastPresented = outTex;
     this._lastSteamLive = steamLive;
@@ -999,14 +955,7 @@ export class Renderer {
     this._meterUniformBuf?.destroy();
     this._meterUniformBuf = null;
     this._surfaceDummy?.destroy();
-    for (const targets of this._targetPool?.values() ?? []) {
-      targets.sample.destroy();
-      targets.accumA.destroy();
-      targets.accumB.destroy();
-      targets.live?.destroy();
-      for (const tex of targets.surface?.textures ?? []) tex.destroy();
-    }
-    this._targetPool?.clear();
+    this._releaseTargetPool();
     this._targets = null;
     this._lastPresented = null;
     this.uniformBuf?.destroy();

@@ -634,19 +634,19 @@ button.flip.inline:not(.on) .flip-knob { left: 1px; }
   top: 24px;
   transform: translateX(-50%);
 }
-/* And the menu makes room for it — without moving: the pause menu lives in the
-   middle of the window and that is where someone who has hit Escape before
-   expects to find it, tutorial or no tutorial. All that changes is the cap on
-   its height, and only for a menu tall enough to reach the cap; every menu
-   shorter than that sits exactly where it always does.
-   Twice the reservation, because the menu is centred: half of every pixel it
-   gives up goes to the top, where nothing needs it. --tutorial-dock is the
-   measured height of the prompt plus its gaps, set by Tutorial._dockBox, since
-   how tall a prompt is, is the step's business and not a number to guess at.
+/* And the menu makes room for it. The pause menu lives in the middle of the
+   window, where someone who has hit Escape before expects to find it, and it
+   stays there where the prompt fits under it. Where it does not, the menu goes
+   up as far as the prompt needs, and scrolls once it has no more to give.
+   A percentage in a transform is of the menu's own height, which is what lets
+   one line say both. --tutorial-dock is the measured height of the prompt plus
+   its gaps, set by Tutorial._dockBox, since how tall a prompt is, is the
+   step's business and not a number to guess at.
    :not(.dock-bottom) — the sun, quality and terminal panels dock to the bottom
    edge, and a menu step can leave one of them open. */
 #viewer.tutorial #menu:not(.dock-bottom) {
-  max-height: calc(100vh - 4rem - 2 * var(--tutorial-dock, 0px));
+  max-height: calc(100vh - 2rem - var(--tutorial-dock, 2rem));
+  transform: translate(-50%, min(-50%, 50vh - var(--tutorial-dock, 2rem) - 100%));
 }
 .tutorial-text {
   margin: 0;

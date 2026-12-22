@@ -30,7 +30,6 @@ import {
   PHOTON_CHOICES, computeLighting, glimpsePreviewHaze, lightingHumidity,
   lightingRecipe, lightingWait, witnessWind,
 } from "../witnessscreen.js";
-import { DEFAULT_RELATIVE_HUMIDITY } from "../behold.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { hazeEFoldingKm, mod360 } from "../spectral.js";
 import { witnessAir } from "../lightbake.js";

@@ -18,8 +18,9 @@ from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
 
-# The Radeon 610M in Chrome, DYCOMS, the tiers as they are (Minimal at an
-# eighth with a distance step of 1.8 degrees, Low with 1.2): ms a frame
+# The Radeon 610M in Chrome, DYCOMS, the tiers as they were on 2026-12-20
+# (Minimal at an eighth with a distance step of 1.8 degrees, Low at 0.35 with
+# 1.2): ms a frame
 # (benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
 STEPPED_MINIMAL = 19
 STEPPED_LOW = 133
@@ -111,17 +112,19 @@ _JS = """
     const all = (kind, cost) => ({ queue: probe("queue", kind, cost),
                                    cadence: probe("cadence", kind, cost),
                                    governor: governor(kind, cost) });
-    // The tiers without a distance step and Minimal at a fifth, as they were
-    // until 2026-12-20, on the Radeon 610M in Chrome, DYCOMS: ms a frame,
-    // Medium and High by the work.
+    // The tiers without a distance step, Minimal at a fifth and Low at 0.35,
+    // as they were until 2026-12-20, on the Radeon 610M in Chrome, DYCOMS: ms a
+    // frame, Medium and High by the work.
     const shippedLod = Object.fromEntries(order.map(
       (t) => [t, K.QUALITY_PRESETS[t].witness.lodDegrees]));
     const shippedScale = K.QUALITY_PRESETS.minimal.witness.renderScale;
+    const shippedLow = K.QUALITY_PRESETS.low.witness.renderScale;
     setLod({ minimal: 0, low: 0 });
     out.plainLadder = ladder("minimal");
     out.lowLadder = (setLod(shippedLod), ladder("low"));
     setLod({ minimal: 0, low: 0 });
     K.QUALITY_PRESETS.minimal.witness.renderScale = 0.2;
+    K.QUALITY_PRESETS.low.witness.renderScale = 0.35;
     const radeon = { minimal: 343, low: 1351, medium: 3970, high: 11000 };
     const fast = { minimal: 1, low: 2, medium: 3, high: 6 };
     out.radeon = all("witness", radeon);
@@ -136,9 +139,9 @@ _JS = """
     out.lonelyLadder = ladder("minimal");
     // The same card and tiers under glimpse: no limit, as before.
     out.glimpse = probe("cadence", "glimpse", { ...stepped, low: 100 });
-    // Low with its own too, the tiers as they are: STEPPED_LOW ms, tried,
-    // and stepped back from.
+    // Low with its own too: STEPPED_LOW ms, tried, and stepped back from.
     setLod(shippedLod);
+    K.QUALITY_PRESETS.low.witness.renderScale = shippedLow;
     out.both = all("witness", { ...stepped, low: STEPPED_LOW });
     out.fast = all("witness", fast);
     setLod({ minimal: 0.45 });
@@ -219,10 +222,11 @@ def test_a_held_view_counts_the_distance_step(js):
     it, at the most that rung can cost, so the held view settles there,
     with the distance step."""
     plain, stepped = js["plainLadder"], js["shippedLadder"]
-    # Each begins at the flight and ends with the sea's real facets.
-    assert len(plain) == 3 and len(stepped) == 4
+    # Each begins at the flight, sharpens, drops the step (nothing, where
+    # there was none) and ends with the sea's real facets.
+    assert len(plain) == len(stepped) == 4
     assert stepped == js["lonelyLadder"]
-    assert math.prod(stepped) == pytest.approx(js["saves"]["1.8"] * math.prod(plain))
+    assert math.prod(stepped) == pytest.approx(js["saves"]["1.2"] * math.prod(plain))
     assert STEPPED_MINIMAL * stepped[1] <= js["holdMax"]
     assert STEPPED_MINIMAL * stepped[1] * stepped[2] > js["holdMax"]
 

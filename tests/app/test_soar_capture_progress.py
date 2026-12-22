@@ -85,7 +85,6 @@ _JS = textwrap.dedent("""
     const stubRenderer = (device) => ({
       device,
       passes: 0,
-      sppPerFrame: 1,
       offline: 0,
       // A report must only happen after the sync for its pass has resolved.
       syncsAtReport: [],
@@ -131,18 +130,16 @@ _JS = textwrap.dedent("""
       device, stubRenderer(device), { frameIndex: 0 }, [4, 3], "minimal",
       null, (fraction) => fractions.push(fraction));
 
-    // A renderer whose frames are two samples of four bands each, reported
-    // and stopped as drawFrame reports and stops them (renderer.js).
+    // A renderer whose frames are four bands each, reported and stopped as
+    // drawFrame reports and stops them (renderer.js).
     const banded = (device) => ({
-      ...stubRenderer(device), sppPerFrame: 2, bands: 0,
+      ...stubRenderer(device), bands: 0,
       async drawFrame(target, format, size, view, { onBand, signal }) {
-        for (let s = 0; s < 2; s++) {
-          for (let b = 1; b <= 4; b++) {
-            signal?.throwIfAborted();
-            this.bands += 1;
-            await null;
-            onBand?.({ done: 2 * b, total: 8 });
-          }
+        for (let b = 1; b <= 4; b++) {
+          signal?.throwIfAborted();
+          this.bands += 1;
+          await null;
+          onBand?.({ done: 2 * b, total: 8 });
         }
       },
     });
@@ -240,11 +237,11 @@ def test_a_still_reports_a_fraction_per_pass_and_then_the_read_back(result):
 
 
 def test_within_a_pass_the_bar_follows_the_bands(result):
-    """Two passes of two samples in four bands each: an eighth of a pass a
-    band, and the whole pass only once the card has finished it."""
+    """Two passes of four bands each: a quarter of a pass a band, and the
+    whole pass only once the card has finished it."""
     done = [d for d, _, _ in result["inBands"]]
-    assert done == [i / 8 for i in range(1, 17)]
-    assert [s for _, _, s in result["inBands"]] == [0] * 7 + [1] * 8 + [2]
+    assert done == [i / 4 for i in range(1, 9)]
+    assert [s for _, _, s in result["inBands"]] == [0] * 3 + [1] * 4 + [2]
 
 
 def test_a_cancelled_still_stops_at_the_next_band(result):

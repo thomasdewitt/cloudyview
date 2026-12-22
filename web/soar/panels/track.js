@@ -54,7 +54,7 @@ export const trackPanel = {
         // "custom" has no preset row; its lighting method and spp are the
         // live tier's (capturePresetTier resolves it).
         const tier = app.captureVideoTier;
-        const preset = app.capturePresetTier(tier, app.renderer.rendererKind);
+        const preset = app.capturePresetTier(tier);
         note.textContent =
           `${K.QUALITY_PRESETS[preset].parkedFrames} samples ` +
           `per pixel at the ` +
@@ -70,7 +70,7 @@ export const trackPanel = {
     // by hand — a named tier is the pure preset and would silently discard
     // exactly what the user just set.
     const tierSeg = segmented(
-      [...K.tiersFor(app.renderer.rendererKind).map(
+      [...K.QUALITY_TIER_NAMES.map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ["Custom", "custom"]],
       (v) => v === app.captureVideoTier,

@@ -117,7 +117,7 @@ async function step(scene, name, body, timeoutMs = 180000) {
 const HELPERS = (base) => `(async () => {
   const t = window.__smoke = {
     K: await import("${base}/soar/constants.js"),
-    blobs: [], downloads: [], errors: [], trackContext: null,
+    blobs: [], downloads: [], errors: [],
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     async until(test, ms, what) {
       const t0 = performance.now();
@@ -169,14 +169,6 @@ const HELPERS = (base) => `(async () => {
     (e) => t.errors.push("unhandled rejection: " + (e.reason?.message ?? e.reason)));
   const consoleError = console.error.bind(console);
   console.error = (...a) => { t.errors.push("console.error: " + a.join(" ")); consoleError(...a); };
-  // The track panel's context (the recorded samples) is only ever handed to
-  // ui.open; remember it so the panel can be opened a second time.
-  const ui = window.soar.ui;
-  const open = ui.open.bind(ui);
-  ui.open = (name, context) => {
-    if (name === "track") t.trackContext = context;
-    return open(name, context);
-  };
   return true;
 })()`;
 
@@ -323,10 +315,22 @@ async function runScene(name, server, dataBase) {
 
   await step(name, "a control set by hand, and a tier over it", `
     if (!s.ui.allows("quality")) t.skip("mode '" + s.ui.mode + "' has no quality controls");
-    s.setHaze(s.haze === 3 ? 4 : 3);
-    t.expect(s.qualityCustom, "the quality marked Custom");
     s.setQualityTier("low");
-    t.expect(!s.qualityCustom && s.haze !== 3, "picking a tier to put it back");
+    const was = s.haze;
+    s.pause();
+    s.ui.open("quality");
+    t.button("Advanced").click();
+    const row = [...document.querySelectorAll("#menu .row")].find(
+      (r) => r.querySelector("input[type=range]") && r.textContent.startsWith("Haze"));
+    const slider = row.querySelector("input[type=range]");
+    slider.value = 0.5;
+    slider.dispatchEvent(new Event("input"));
+    t.expect(s.haze !== was && s.qualityCustom, "the slider to set the haze and mark the quality Custom");
+    s.setQualityTier("low");
+    t.expect(!s.qualityCustom && s.haze === was, "picking a tier to put it back");
+    t.button("Advanced").click();
+    s.ui.close();
+    s.resume({ capture: false });
     await t.until(t.settled, 120000, "the pipelines and the bake");
     return "Custom, then Low";`);
 
@@ -420,7 +424,7 @@ async function runScene(name, server, dataBase) {
     s.captureSize = [320, 180];
     s.ui.open("capture");
     if (!s.ui.allows("terminal")) {
-      t.expect(!t.button("Render in terminal"), "no such button in mode '" + s.ui.mode + "'");
+      t.expect(!document.querySelector("#menu").textContent.includes("Render in terminal"), "no such button in mode '" + s.ui.mode + "'");
       s.ui.close();
       t.skip("mode '" + s.ui.mode + "' has no terminal button, and none is drawn");
     }
@@ -479,20 +483,15 @@ async function runScene(name, server, dataBase) {
              vary: bytes.length + " bytes, mean " + (sum / (px.length / 4) / 3).toFixed(2) };`,
     300000);
 
-  // The city cannot be traced by behold, which knows no such surface. The
-  // panel says so and offers nothing to press.
+  // The city cannot be traced by behold, which knows no such surface: its
+  // button is greyed and says so.
   await step(name, "behold says why it cannot render this scene", `
     s.ui.open("capture");
-    t.button("Behold").click();
-    t.expect(s.captureRenderer === "behold", "behold chosen");
     const problem = s.beholdProblem();
+    const behold = t.button("Behold");
+    t.expect(behold.disabled === Boolean(s.scene.city), "Behold greyed over the city and only there");
     if (!problem) { s.ui.close(); t.skip("behold can trace this scene"); }
-    const warn = document.querySelector("#menu .row.warn");
-    t.expect(warn && warn.textContent === problem, "the panel to show it, got " + warn?.textContent);
-    t.expect(t.button("Render in browser").disabled, "Render to be refused");
-    t.button("Glimpse").click();
-    t.expect(s.captureRenderer === "glimpse" && s.captureKind === "glimpse",
-             "glimpse chosen again");
+    t.expect(behold.dataset.tip === problem, "its tip to say why, got " + behold.dataset.tip);
     s.ui.close();
     return problem;`);
 
@@ -506,7 +505,7 @@ async function runScene(name, server, dataBase) {
     t.press("r");
     t.expect(!s.recorder.recording, "R to stop recording");
     t.expect(s.paused && s.ui.panel === "track", "the track panel, paused; got panel " + s.ui.panel);
-    const { samples } = t.trackContext;
+    const { samples } = s.flownTrack;
     t.expect(samples.length >= 2, "at least two samples");
     t.expect(samples.every((row) => row.length === 10), "ten columns per sample");
     return { detail: "track panel open, 10 columns per sample",
@@ -520,7 +519,7 @@ async function runScene(name, server, dataBase) {
     s.captureSize = [320, 180];
     s.captureVideoTier = "minimal";
     s.videoFps = K.VIDEO_FPS_LIMITS[0];
-    const frames = s.trackFrameCount(t.trackContext.samples);
+    const frames = s.trackFrameCount(s.flownTrack.samples);
     const n = t.blobs.length;
     t.button("Render it to video").click();
     await t.until(() => s._capturing, 15000, "the video render to start");
@@ -538,8 +537,8 @@ async function runScene(name, server, dataBase) {
     660000);
 
   await step(name, "save the track", `
-    const context = t.trackContext;
-    s.ui.open("track", context);
+    const { samples } = s.flownTrack;       // kept, the video having been made
+    s.ui.open("track");
     const n = t.blobs.length;
     t.button("Save the track").click();
     t.expect(s.ui.panel === "main", "the main panel after saving");
@@ -547,7 +546,7 @@ async function runScene(name, server, dataBase) {
     const blob = t.blobs.at(-1);
     t.expect(blob.type === "application/json", "a JSON blob, got " + blob.type);
     const track = JSON.parse(await blob.text());
-    t.expect(track.samples.length === context.samples.length, "every sample in the file");
+    t.expect(track.samples.length === samples.length, "every sample in the file");
     t.expect(track.header.render.tier === "minimal", "the header to describe the video tier");
     t.expect(JSON.stringify(track.header.render.size) === "[320,180]", "the header to carry the video size");
     return "schema " + track.schema + ", keys " + Object.keys(track).join(",")

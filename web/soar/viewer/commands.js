@@ -4,7 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { cameraBasis, worldToRelative } from "../camera.js";
+import { worldToRelative } from "../camera.js";
 import { dryOfHaze } from "../hazescale.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
@@ -93,7 +93,7 @@ export const commands = {
         // stepping.
         step_factor: parked.stepFactor,
         light_step_factor: parked.lightStepFactor,
-        light_cache: preset.lightCache,
+        light_cache: true,
         periodic: this.renderer.periodic,
         // Lens water (lens.wgsl): on for a track flown with the switch on,
         // false for a still, which is always dry. A track without the key
@@ -207,10 +207,6 @@ export const commands = {
       bmin: this.scene?.bmin,
       bmax: this.scene?.bmax,
     };
-  },
-
-  beholdGroup() {
-    return this.beholdTarget().group;
   },
 
   /**

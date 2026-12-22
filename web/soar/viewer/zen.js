@@ -17,6 +17,9 @@ export const zen = {
    * periodic domain if zen is what turned it on. The flyer is left as it is.
    */
   startZen() {
+    // The key its prompt asks for, and pressed, also where zen is refused
+    // below: a prompt that waited for the flight could not be passed there.
+    this.tutorial?.onInput("zen");
     let flight;
     try {
       flight = this.scene.city
@@ -55,8 +58,7 @@ export const zen = {
       this._lastTime = performance.now();
     }
     this.canvas.parentElement.classList.add("zen");
-    this.ui.say("Zen mode. Z or Esc to leave.", 4);
-    this.tutorial?.onInput("zen");
+    this.ui.say("Zen mode. Z or Esc to leave.", 4, "zen");
     this._wake("zen");
   },
 
@@ -65,6 +67,7 @@ export const zen = {
     const was = this._zen;
     if (!was) return;
     this._zen = null;
+    this.ui.unsay("zen");
     this.minimapMode = was.minimapMode;
     // witness, taken up during zen with a lighting for the field tiled,
     // keeps the tiling its lighting is for.

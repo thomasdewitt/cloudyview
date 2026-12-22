@@ -74,7 +74,7 @@ DAY_VIEWS = {
     "ocean_down": dict(camera_position=[0.0, 0.0, 3.0], azimuth=180, elevation=-55, fov=70),
 }
 DAY_SUN = dict(sun_azimuth=20.0, sun_elevation=55.0)
-TIER_ORDER = ("minimal", "low", "medium", "high", "max")
+TIER_ORDER = ("minimal", "low", "medium", "high")
 
 
 def flight_presets() -> dict:
@@ -199,7 +199,7 @@ def main():
                 look["city_roof_density"] = p["cityRoofDensity"]
             for name in wanted:
                 view = ViewState(output_size=(out_w, out_h), render_size=size,
-                                 jitter=True, light_cache=bool(p["lightCache"]),
+                                 jitter=True, light_cache=True,
                                  ahead_march=bool(p["aheadMarch"]),
                                  fine_gradient=bool(p["fineGradient"]),
                                  **look, **views[name])

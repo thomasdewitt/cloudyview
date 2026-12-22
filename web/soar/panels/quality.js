@@ -31,7 +31,7 @@ export const qualityPanel = {
     let tierRow;
     const buildTierRow = () => segmented(
       [["Auto", "__auto"],
-       ...K.tiersFor(r.rendererKind).map(
+       ...K.QUALITY_TIER_NAMES.map(
          (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ...(app.qualityCustom ? [["Custom", "__custom"]] : [])],
       (v) => app.qualityCustom
