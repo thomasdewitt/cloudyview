@@ -22,7 +22,7 @@ def test_the_sleep_ceiling_is_the_steam_top_plus_its_range():
 
 
 def test_live_steam_is_drawn_at_medium_and_up_and_only_in_the_city():
-    """The live steam costs ~0.15 ms a frame. Medium, High and Max draw it
+    """The live steam costs ~0.15 ms a frame. Medium and High draw it
     live; Low and Minimal march it, so there it pauses while parked and a parked view
     sleeps. Asked of the renderer's own getter (Renderer.liveSteamActive),
     which drawFrame, the viewer's clock and its sleep test all read."""
@@ -48,9 +48,9 @@ def test_live_steam_is_drawn_at_medium_and_up_and_only_in_the_city():
                           capture_output=True, text=True, cwd=ROOT)
     assert proc.returncode == 0, proc.stderr[-2000:]
     got = json.loads(proc.stdout)
-    assert sorted(got["tiers"]) == ["high", "low", "max", "medium", "minimal"]
+    assert sorted(got["tiers"]) == ["high", "low", "medium", "minimal"]
     assert {t: v[0] for t, v in got["out"].items()} == {
-        "max": True, "high": True, "medium": True,
+        "high": True, "medium": True,
         "low": False, "minimal": False}
     assert not any(v[1] for v in got["out"].values()), \
         "live steam off the city"

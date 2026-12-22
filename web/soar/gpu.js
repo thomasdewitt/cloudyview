@@ -107,6 +107,10 @@ export function missingWebGPUAdvice(ua = navigator.userAgent) {
   };
 }
 
+// How often an adapter is asked for before there is none, and how far apart.
+const ADAPTER_ASKS = 4;
+const ADAPTER_WAIT_MS = 250;
+
 /**
  * Get an adapter, or throw WebGPUUnavailable with advice attached.
  * Kept separate from the device so the landing page can report what this
@@ -117,11 +121,17 @@ export async function acquireAdapter() {
     const advice = missingWebGPUAdvice();
     throw new WebGPUUnavailable(advice.title, advice.body);
   }
+  // Asked again where the answer is none: a browser that has just started, or
+  // whose GPU process is starting anew after a crash, has none for the first
+  // request and one a moment later (seen of Chrome 149 on Linux, 2026-12-21).
   let adapter = null;
   try {
-    adapter = await navigator.gpu.requestAdapter({
-      powerPreference: "high-performance",
-    });
+    for (let ask = 0; !adapter && ask < ADAPTER_ASKS; ask++) {
+      if (ask) await new Promise((r) => setTimeout(r, ADAPTER_WAIT_MS));
+      adapter = await navigator.gpu.requestAdapter({
+        powerPreference: "high-performance",
+      });
+    }
   } catch (err) {
     throw new WebGPUUnavailable(
       "Asking for a GPU adapter failed.", String(err && err.message || err));
@@ -160,7 +170,62 @@ export async function acquireDevice(adapter) {
       "The GPU adapter refused to create a device.",
       String(err && err.message || err));
   }
+  await hearAtOnce(device);
   return device;
+}
+
+/** An empty queue that takes this long (ms) to say it is done was asked late:
+ *  Chrome's says so in under one, Firefox's in up to 100. */
+const ASKED_LATE_MS = 20;
+
+/** How often the card is then asked, ms. */
+const ASK_EVERY_MS = 4;
+
+/**
+ * Have finished work heard of when it finishes.
+ *
+ * Firefox asks the card what it has finished every 100 ms, and at every
+ * submit (Firefox 162, 2026-12-21). What sizes a job by the time the last one took
+ * then reads 100 ms for the smallest: behold stayed at its first batch, and a
+ * picture of 3 s took minutes. And two waits that end at one asking read as
+ * no time between them, by which the slabs of a grid grow whatever the card.
+ *
+ * So where an empty queue takes that long, an empty submit goes out every few
+ * milliseconds while anything waits for this device's card.
+ */
+async function hearAtOnce(device) {
+  const queue = device.queue;
+  // The first wait ends at an asking; the second is a whole one long.
+  await queue.onSubmittedWorkDone();
+  const t0 = performance.now();
+  await queue.onSubmittedWorkDone();
+  if (performance.now() - t0 < ASKED_LATE_MS) return;
+
+  let waiting = 0;
+  let timer = null;
+  const ended = () => {
+    waiting -= 1;
+    if (waiting > 0) return;
+    clearInterval(timer);
+    timer = null;
+  };
+  const asking = (wait) => {
+    waiting += 1;
+    timer ??= setInterval(() => queue.submit([]), ASK_EVERY_MS);
+    wait.then(ended, ended);
+    return wait;
+  };
+  const workDone = queue.onSubmittedWorkDone.bind(queue);
+  queue.onSubmittedWorkDone = () => asking(workDone());
+  const createBuffer = device.createBuffer.bind(device);
+  device.createBuffer = (descriptor) => {
+    const buffer = createBuffer(descriptor);
+    if (descriptor.usage & GPUBufferUsage.MAP_READ) {
+      const mapAsync = buffer.mapAsync.bind(buffer);
+      buffer.mapAsync = (...range) => asking(mapAsync(...range));
+    }
+    return buffer;
+  };
 }
 
 /** Snapshot of the limits that decide what this machine can open. */

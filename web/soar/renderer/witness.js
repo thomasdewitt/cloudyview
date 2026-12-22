@@ -132,8 +132,8 @@ export const witness = {
     witness.takeCapped().then((capped) => {
       const names = Object.entries(capped).map(([name, n]) => `${n} x ${name}`);
       if (!names.length) return;
-      const message = "witness's march reached a loop's cap " +
-        `(${names.join("; ")}): those pixels are wrong.`;
+      const message = `Witness hit an internal limit (${names.join("; ")}), so the ` +
+        "picture may be incorrect.";
       console.error(`soar: ${message}`);
       this.onWitnessProblem?.(message);
     }, (err) => console.error(`soar: reading witness's capped loops: ${err?.message || err}`));

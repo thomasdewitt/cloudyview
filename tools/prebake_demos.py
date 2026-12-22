@@ -72,21 +72,21 @@ from export_web_assets import _volume_aabb
 # `still` block therefore names ONLY what it wants to differ — in practice
 # just exposure — and everything else follows the app.
 #
-# Haze is a function of the quality tier in the app, so the still takes the
-# max tier's: a capture at a named tier is the pure preset and takes
-# that tier's haze (web/soar/constants.js QUALITY_PRESETS; max's is a 70 km
-# sea-level e-folding), and a flight at max or high opens at that same haze,
-# so a still is rendered with max's little haze, not a hazier default.
+# Haze is a function of the quality tier in the app, so the still takes
+# High's: a capture at a named tier is the pure preset and takes
+# that tier's haze (web/soar/constants.js QUALITY_PRESETS; High's is a 70 km
+# sea-level e-folding), and a flight at High opens at that same haze,
+# so a still is rendered with High's little haze, not a hazier default.
 # Restated because Python cannot import that ES module;
 # tests/app/test_soar_meter_grid.py pins the two equal.
-MAX_TIER_HAZE = -0.0380
+HIGH_TIER_HAZE = -0.0380
 
 LOOK_DEFAULTS = {
     "exposure": DEFAULT_EXPOSURE,
     "gamma": DEFAULT_TONE_MAP_GAMMA,
     "white_point": DEFAULT_TONE_MAP_WHITE_POINT,
     "contrast": DEFAULT_CONTRAST,
-    "haze": MAX_TIER_HAZE,
+    "haze": HIGH_TIER_HAZE,
     # Angular LOD, recorded like the rest: a still rendered at one strength
     # and a flight opened at another are the same camera marched two ways,
     # and the `look` block is the record of how the picture was made.
@@ -478,7 +478,7 @@ CYBERPUNK = dict(
     surface="city",
     periodic=True,
     city_offset=(8100.0, -44190.0),             # CITY_TILE_OFFSET_M
-    city_roof_density=QUALITY_PRESETS["max"]["city_roof_density"],
+    city_roof_density=QUALITY_PRESETS["high"]["city_roof_density"],
     sun=dict(azimuth=335.0, elevation=13.5),    # CITY_MOON
     # CITY_START_CAMERA: x and y in metres in the city tile, z world metres.
     camera_city_m=(24240.74, 68827.51, 26.88),
@@ -943,6 +943,52 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
                       "t_liquid": spec["split"]["t_liquid"]},
         }),
     }
+
+
+# --- the levels' heights, for a demo baked without them -----------------------
+
+def heights_in_box(z, n: int, bottom: float, top: float, factor: int = 1):
+    """The heights of `n` levels out of a source's `z` whose box runs from
+    `bottom` to `top` (levels.check_box), each the mean of `factor` levels
+    of the source. Refused where no window has that box."""
+    z = np.asarray(z, np.float64)
+    for lo in range(z.size - n * factor + 1):
+        window = z[lo:lo + n * factor].reshape(n, factor).mean(axis=1)
+        try:
+            return levels.check_box(window, bottom, top, n)
+        except ValueError:
+            continue
+    raise ValueError(f"no {n} levels of the source have the box "
+                     f"{bottom:g} to {top:g} m")
+
+
+def write_levels_only(only) -> None:
+    """Add volume.z_levels to the meta.json of demos baked before it was
+    written, from their sources' own heights. Nothing else is touched: the
+    volume is the same levels, and so a lighting made for it still fits
+    (web/soar/lightfile.js requireDemo)."""
+    for spec in DEMOS:
+        if only and spec["id"] not in only:
+            continue
+        meta_path = OUT / spec["id"] / "meta.json"
+        if not meta_path.exists():
+            continue
+        demovolume.refuse_links(meta_path.parent)
+        if meta_path.is_symlink():
+            raise ValueError(f"{meta_path} is a link; make it a file first")
+        meta = json.loads(meta_path.read_text())
+        volume = meta["volume"]
+        if "z_levels" in volume:
+            print(f"{spec['id']}: has its levels' heights already")
+            continue
+        with Dataset(source_dir(spec) / spec["liquid"][0]) as ds:
+            source = np.asarray(ds.variables[coord_names(spec)[2]][:], np.float64)
+        z = heights_in_box(source, volume["shape_xyz"][2], volume["bmin"][2],
+                           volume["bmax"][2], coarsen_factor(spec))
+        volume["z_levels"] = [float(v) for v in z]
+        meta_path.write_text(json.dumps(meta, indent=1))
+        print(f"{spec['id']}: {z.size} levels, {z[0]:g} to {z[-1]:g} m, "
+              f"{'uneven' if levels.uneven(z) else 'even'}")
 
 
 # --- what a still is rendered FROM -------------------------------------------
@@ -1437,6 +1483,10 @@ def main() -> None:
                          "rule gives them (whole, or the bricks that hold "
                          "cloud), from their own files; meta.json's volume "
                          "block is the only other thing rewritten")
+    ap.add_argument("--levels-only", action="store_true",
+                    help="add the levels' heights to the meta.json of demos "
+                         "baked without them, from their sources; nothing "
+                         "else on disk is touched")
     ap.add_argument("--size", type=int, nargs=2, default=[3840, 2160],
                     help="still resolution (default 4K)")
     ap.add_argument("--accumulate", type=int, default=192,
@@ -1491,6 +1541,12 @@ def main() -> None:
         if args.ice_only or args.from_baked:
             ap.error("--bricks-only does one thing; run the other separately")
         store_baked(args.only)
+        return
+
+    if args.levels_only:
+        if args.ice_only or args.from_baked:
+            ap.error("--levels-only does one thing; run the other separately")
+        write_levels_only(args.only)
         return
 
     if args.ice_only:

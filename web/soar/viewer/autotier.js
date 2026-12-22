@@ -66,6 +66,22 @@ export const autotier = {
     return measuredMs * K.witnessTierCostAtMost(tier, next) <= K.WITNESS_TRY_MAX_MS;
   },
 
+  /**
+   * Whether the governor may take a card that holds the rate at `tier` on to
+   * `next`. The beat says only that `tier` holds, whether its frame fills the
+   * beat or a tenth of it, and a trial that fails is seconds of slow flight
+   * and two lines on the screen. Every frame of witness is timed on the card,
+   * for its bands (renderer.witnessFrameMs), so the climb is made where that
+   * time and the tier's ratio put the next one inside the rate. Where the
+   * queue is no clock (_chooseProbeClock), or the renderer times nothing, the
+   * beat is all there is, and the trial decides.
+   */
+  _worthATrial(tier) {
+    if (this._probeClockVerdict?.clock !== "queue") return true;
+    const ms = this.renderer.witnessFrameMs();
+    return ms === null || ms * this._costRatios()[tier] <= K.AUTO_TIER_TARGET_MS;
+  },
+
   _armProbe(tier) {
     this._probe = {
       tier, frame: 0, samples: [],
@@ -409,7 +425,8 @@ export const autotier = {
       if (this.renderer.witnessActive) g.held[this.qualityTier] = true;
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
       if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
-          && this._mayTry(next, this.qualityTier, median)) {
+          && this._mayTry(next, this.qualityTier, median)
+          && this._worthATrial(this.qualityTier)) {
         const from = this.qualityTier;
         this._governorSetTier(next, from, median, "raised",
           `testing ${this._tierLabel(next)}`);

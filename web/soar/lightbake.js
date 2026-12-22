@@ -735,11 +735,13 @@ export class FieldOnDevice {
   }
 }
 
-/** The texts the bake's and the march's programs are joined from, under
- *  `shaderBase` (soar's shader/ folder). */
+/** The texts the bake's, the quick light's and the march's programs are
+ *  joined from, under `shaderBase` (soar's shader/ folder). */
 export async function loadWitnessSources(shaderBase) {
-  const s = await loadPrograms(shaderBase, ["lightbake", "lightmarch", "bricks"]);
-  return { bake: s.lightbake, march: s.lightmarch, bricks: s.bricks };
+  const s = await loadPrograms(shaderBase, ["lightbake", "lightmarch", "bricks",
+                                           "quicklight"]);
+  return { bake: s.lightbake, march: s.lightmarch, bricks: s.bricks,
+           quick: s.quicklight };
 }
 
 /** Raise unless `bytes` fit in one storage binding on `device`. */

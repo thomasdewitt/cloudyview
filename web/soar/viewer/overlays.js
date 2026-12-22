@@ -51,9 +51,10 @@ export const overlays = {
         this._tabRelease = true;
         document.exitPointerLock();
       }
-      this.ui.say("Minimap fullscreen — click to travel, M to dismiss.", 4);
+      this.ui.say("The minimap is fullscreen. Click to travel, or press M to " +
+                  "close it.", 4);
     } else {
-      this.ui.say(`Minimap ${mode === "corner" ? "on" : "off"}.`);
+      this.ui.say(`Minimap turned ${mode === "corner" ? "on" : "off"}.`);
       if (wasFull && !this.paused && !this.ui.isOpen && !this.captured) {
         this._requestCapture();
       }
@@ -114,9 +115,7 @@ export const overlays = {
       this.flyerKind = available[at + 1];
     }
     const name = FLYERS.find((f) => f.kind === this.flyerKind).name;
-    this.ui.say(this.flyerEnabled
-      ? `${name[0].toUpperCase()}${name.slice(1)}.`
-      : "No flyer.");
+    this.ui.say(this.flyerEnabled ? `Flyer set to ${name}.` : "Flyer turned off.");
     this._wake("flyer");
   },
 };

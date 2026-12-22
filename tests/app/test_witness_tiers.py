@@ -21,18 +21,16 @@ SOAR = REPO / "web" / "soar"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
-TIERS = ["minimal", "low", "medium", "high", "max"]
-# The decided table: render scale, rays a pixel, step, ray on, the distance
-# step's angle in degrees, grid rule; no near march in any. Minimal and Low
-# fly with a distance step, at glimpse's angles for the same tiers, and
-# Minimal at glimpse's scale (2026-12-20,
-# benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
+TIERS = ["minimal", "low", "medium", "high"]
+# The decided table: render scale, step, ray on, the distance step's angle in
+# degrees, the air's cells, grid rule; no near march in any. Each tier at half
+# the scale of the one above it (2026-12-21,
+# benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
 DECIDED = {
-    "max": (1.0, 4, 0.5, 0.5, 0, 0.05, 500, "fit"),
-    "high": (1.0, 1, 1.0, 4.0, 0, 0.05, 500, "fit"),
-    "medium": (0.6, 1, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
-    "low": (0.35, 1, 1.0, 4.0, 1.2, 0.2, 500, "half"),
-    "minimal": (0.125, 1, 1.5, 6.0, 1.8, 0.2, 1000, "small"),
+    "high": (1.0, 1.0, 4.0, 0.3, 0.05, 500, "fit"),
+    "medium": (0.5, 1.0, 4.0, 0.3, 0.1, 500, "half"),
+    "low": (0.25, 1.0, 4.0, 0.6, 0.2, 500, "half"),
+    "minimal": (0.125, 1.0, 4.0, 1.2, 0.2, 500, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -60,7 +58,7 @@ _JS = textwrap.dedent("""
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = hold;
       r._buildHoldLadder();
-      return { scale: r._flightRenderScale, spp: r.sppPerFrame, ladder: r._holdLadder };
+      return { scale: r._flightRenderScale, ladder: r._holdLadder };
     }
     const divisors = Object.fromEntries(Object.entries(INPUT.fields).map(([name, shape]) => [
       name, Object.fromEntries(INPUT.tiers.map((t) => [
@@ -72,7 +70,7 @@ _JS = textwrap.dedent("""
     process.stdout.write(JSON.stringify({
       marchSettings: MARCH_SETTINGS,
       witness: Object.fromEntries(INPUT.tiers.map((t) => [t, K.QUALITY_PRESETS[t].witness])),
-      still: K.WITNESS_STILL, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
+      still: K.WITNESS_STILL, held: K.WITNESS_HELD, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
       ratios: K.WITNESS_COST_RATIO_TO_NEXT, saves: K.WITNESS_LOD_SAVES,
@@ -108,47 +106,45 @@ def js():
 
 
 def test_the_tiers_are_the_decided_ones(js):
-    for tier, (scale, rays, step, on, lod, dtau, dz, grid) in DECIDED.items():
+    for tier, (scale, step, on, lod, dtau, dz, grid) in DECIDED.items():
         assert js["witness"][tier] == {
-            "renderScale": scale, "rays": rays, "stepVoxels": step,
+            "renderScale": scale, "stepVoxels": step,
             "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": lod,
             "closeAt": 3e-3, "airDtau": dtau, "airDz": dz, "grid": grid,
-            "sea": "guided" if tier == "max" else "table"}, tier
+            "sea": "table"}, tier
 
 
 def test_every_tier_names_every_setting_of_the_march(js):
     """A tier's witness block is the march's settings (lightmarch.js
     MARCH_SETTINGS, which witnessscreen.js hands to the march by that list)
-    and renderScale, rays and grid, no more and no fewer: a setting missing
+    and renderScale and grid, no more and no fewer: a setting missing
     from one tier fails here, not first in a browser."""
     assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
                                    "lodDegrees", "closeAt", "airDtau",
                                    "airDz", "sea"]
-    want = sorted(js["marchSettings"] + ["renderScale", "rays", "grid"])
+    want = sorted(js["marchSettings"] + ["renderScale", "grid"])
     for tier in TIERS:
         assert sorted(js["witness"][tier]) == want, tier
     assert sorted(js["still"]) == want
 
 
 def test_the_field_decides_the_grid_as_the_study_says(js):
-    """DYCOMS, TWP-ICE and stratified take the full grid in the top three
-    tiers, congestus and Utah the half; Low takes the half everywhere, and
-    Minimal a quarter on congestus and Utah only."""
+    """DYCOMS, TWP-ICE and stratified take the full grid at High, congestus
+    and Utah the half; Medium and Low take the half everywhere, and Minimal a
+    quarter on congestus and Utah only."""
     big = {"congestus", "Utah"}
     for name in FIELDS:
         got = js["divisors"][name]
-        top = 2 if name in big else 1
-        assert [got[t] for t in ("max", "high", "medium")] == [top] * 3, name
-        assert got["low"] == 2, name
+        assert got["high"] == (2 if name in big else 1), name
+        assert got["medium"] == got["low"] == 2, name
         assert got["minimal"] == (4 if name in big else 2), name
     assert all(m and "witness's grid" in m for m in js["refused"])
 
 
-def test_under_witness_a_tier_flies_at_its_own_scale_and_rays(js):
-    for tier, (scale, rays, *_rest) in DECIDED.items():
+def test_under_witness_a_tier_flies_at_its_own_scale(js):
+    for tier, (scale, *_rest) in DECIDED.items():
         built = js["built"][tier]
         assert built["scale"] == scale, tier
-        assert built["spp"] == rays, tier
         assert built["ladder"][0]["scale"] == scale, tier
         assert built["ladder"][0]["witness"] == js["witness"][tier], tier
 
@@ -179,25 +175,27 @@ def test_a_held_view_keeps_the_tiers_grid(js):
 
 
 def test_a_held_view_drops_the_distance_step_last(js):
-    """Minimal, Low and Medium fly with a distance step, and the top rung,
-    sampled like High, has none. The ladder first sharpens to the hold scale with
-    the tier's own sampling and then drops the step at that scale, so a card
-    that cannot afford the last rung settles on a picture sharper than it
-    flew, which keeps the distance step. Last of all the sea's reflection
-    goes from its table to real facets, which is all High has to climb."""
+    """Every tier flies with a distance step, and what is held ends without.
+    The ladder first sharpens to the hold scale with the tier's own sampling
+    and then drops the step at that scale, so a card that cannot afford the
+    last rung settles on a picture sharper than it flew, which keeps the
+    distance step. Last of all the sea's reflection goes from its table to
+    real facets. High, held at the scale it flies at, has the last two."""
     shape = {tier: [(r["scale"], r["witness"]["lodDegrees"], r["witness"]["sea"])
                     for r in js["built"][tier]["ladder"]] for tier in TIERS}
-    assert shape["minimal"] == [(0.125, 1.8, "table"), (0.25, 1.8, "table"),
+    assert shape["minimal"] == [(0.125, 1.2, "table"), (0.25, 1.2, "table"),
                                 (0.25, 0, "table"), (0.25, 0, "guided")]
-    assert shape["low"] == [(0.35, 1.2, "table"), (0.5, 1.2, "table"),
+    assert shape["low"] == [(0.25, 0.6, "table"), (0.5, 0.6, "table"),
                             (0.5, 0, "table"), (0.5, 0, "guided")]
-    assert shape["medium"] == [(0.6, 0.3, "table"), (1.0, 0.3, "table"),
+    assert shape["medium"] == [(0.5, 0.3, "table"), (1.0, 0.3, "table"),
                                (1.0, 0, "table"), (1.0, 0, "guided")]
-    assert shape["high"] == [(1.0, 0, "table"), (1.0, 0, "guided")]
+    assert shape["high"] == [(1.0, 0.3, "table"), (1.0, 0, "table"),
+                             (1.0, 0, "guided")]
 
 
-def test_the_still_is_max_with_its_near_march_to_choose(js):
-    assert js["still"] == js["witness"]["max"]
+def test_a_still_is_a_held_view_at_half_the_step(js):
+    assert js["held"] == {**js["witness"]["high"], "lodDegrees": 0, "sea": "guided"}
+    assert js["still"] == {**js["held"], "stepVoxels": 0.5, "onStepVoxels": 0.5}
     assert js["near"] == [0, 4, 16] and js["nearDefault"] == 0
 
 
@@ -253,16 +251,16 @@ _FILL_JS = textwrap.dedent("""
     b._wantGrid(4);
     await run;
     out.last = [b.tauDivisor, b.calls, b.gridFilling];
-    // Medium on stratified's field, its full grid asked for without the
+    // High on stratified's field, its full grid asked for without the
     // fill (the auto tier's choice in flight): noted, not filled; then
     // asked again with it.
     const c = screen(null);
     Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
                        _gridAsked: 2 });
-    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
-    c.setSettings(medium, { fillGrid: false });
+    const high = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
+    c.setSettings(high, { fillGrid: false });
     out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
-    c.setSettings(medium);
+    c.setSettings(high);
     out.releasing = [c.gridFilling, c.grid.wanted, c.grid.waiting];
     await c.gridReady;
     out.released = [c.tauDivisor, c.grid.waiting, [...c.calls]];
@@ -378,10 +376,10 @@ _LEFT_JS = textwrap.dedent("""
     { // The app's own tiers, down and up again in a fill (the governor, the
       // camera moving): they hold the grid, and the fill goes on.
       const s = screen(2);
-      const { medium, low } = QUALITY_PRESETS;
-      s.w.setSettings(medium.witness);
+      const { high, medium } = QUALITY_PRESETS;
+      s.w.setSettings(high.witness);
       await step(s.log, 3);
-      for (const tier of [low, medium, low, medium]) {
+      for (const tier of [medium, high, medium, high]) {
         s.w.setSettings(tier.witness, { fillGrid: false });
         await step(s.log, 1);
       }
@@ -488,7 +486,7 @@ _HELD_JS = textwrap.dedent("""
     r.witness = { setSettings(s, o = {}) { asked.push([s.grid, o.fillGrid ?? true]); return false; } };
     const step = () => [asked.at(-1), r.witnessGridHeld];
     const out = {};
-    r.setQualityTier("medium", null, { holdGrid: true });   // the governor
+    r.setQualityTier("high", null, { holdGrid: true });     // the governor
     out.app = step();
     r.setRenderScale(0.5);                                   // a slider meanwhile
     out.slider = step();
@@ -614,8 +612,8 @@ def test_a_capture_is_marched_without_the_distance_step():
     """Minimal flies with a distance step (lodDegrees). A video saved from
     it, a capture that gives no settings of its own, is marched with the
     tier's other settings and the same step at every distance, and the
-    flight has its own back afterwards; a still's settings are Max's, which
-    have none."""
+    flight has its own back afterwards; a still's settings
+    (WITNESS_STILL) have none."""
     src = _LEFT_JS.replace("SOAR", SOAR.as_posix())
     proc = subprocess.run(["node", "--input-type=module", "-e", src],
                           capture_output=True, text=True, cwd=REPO, env={**os.environ})
@@ -623,7 +621,7 @@ def test_a_capture_is_marched_without_the_distance_step():
         pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
     video = json.loads(proc.stdout)["video"]
     assert video["ended"] == "ready"
-    assert video["flown"]["lodDegrees"] == 1.8
+    assert video["flown"]["lodDegrees"] == 1.2
     assert video["captured"] == {**video["flown"], "lodDegrees": 0, "sea": "guided"}
     assert video["back"] == video["flown"]
 
@@ -632,22 +630,14 @@ def test_a_card_on_the_beat_gets_the_still_it_asked_for(js):
     """Whatever "Render scale, still" is set to, a card whose every frame is
     on a 60 Hz beat (the least the hold's clock can read) climbs the whole
     ladder: it settles at the scale asked for, sampled without a distance
-    step. So no rung may sharpen the picture and drop the step at once from
-    Minimal or Low; and a hold scale no sharper than the flight's leaves the
-    ladder at the flight, and the same with real facets on the sea."""
+    step and with real facets on the sea. So no rung may sharpen the picture
+    and drop the step at once; and with a hold scale no sharper than the
+    flight's the picture is held as sharp as it flew, and ends the same."""
     for tier in TIERS:
         for case in js["sliders"][tier]:
             rungs, where = case["ladder"], (tier, case["hold"])
-            if case["hold"] <= case["flight"]:
-                flown = rungs[0]["witness"]
-                if flown["sea"] == "guided":
-                    assert len(rungs) == 1, where
-                else:
-                    assert [r["witness"] for r in rungs] == [
-                        flown, {**flown, "sea": "guided"}], where
-                    assert rungs[1]["scale"] == rungs[0]["scale"], where
-                continue
             for rung in rungs[1:]:
                 assert 1000 / 60 * rung["costRatio"] <= js["holdMax"], where
-            assert rungs[-1]["scale"] == case["hold"], where
-            assert rungs[-1]["witness"]["lodDegrees"] == 0, where
+            assert rungs[-1]["scale"] == max(case["hold"], case["flight"]), where
+            assert rungs[-1]["witness"] == {
+                **js["held"], "grid": js["witness"][tier]["grid"]}, where

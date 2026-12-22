@@ -104,11 +104,6 @@ WRAP_JUMP_THRESHOLD = 1.0
 # timestamped and the rate is the render's choice.
 DEFAULT_VIDEO_FPS = 60.0
 DEFAULT_CRF = 18
-# Every video frame starts its jitter sequence this far from the last, so
-# neighbouring frames' accumulation passes are decorrelated. The browser's
-# renderTrackVideo uses the same stride (frameIndex: i * 1024).
-FRAME_INDEX_STRIDE = 1024
-
 
 # --- the file --------------------------------------------------------------
 
@@ -427,9 +422,14 @@ class TrackSettings:
     tone_map_gamma: float
     tone_map_white_point: float
     contrast: float
+    # The dry haze's extinction at the ground (m^-1), as every renderer takes
+    # it. A header from before that was the one number (2026-12-21) has only
+    # `haze`, the setting of glimpse's own march; it is given the air with
+    # that march's e-folding length along the ground.
     haze: float
-    haze_height_dependent: bool
-    lod_strength: float
+    # Only that march's (glimpse.by_day), and None in a header without them.
+    haze_height_dependent: Optional[bool]
+    lod_strength: Optional[float]
     # What the flight stood on: "ocean" or "city", from which surface block
     # the header carries (none means the ocean).
     surface: str
@@ -472,6 +472,7 @@ def settings_from_header(header: dict, *, track_path=None,
     folder the file is in"), so it resolves against the current directory,
     with `field_path` for when the file lives elsewhere.
     """
+    from .soar.look import dry_of_haze
     from .soar.tiers import QUALITY_PRESETS
 
     schema = header.get("schema")
@@ -538,9 +539,10 @@ def settings_from_header(header: dict, *, track_path=None,
         tone_map_gamma=float(_need(render, "tone_map_gamma", "render")),
         tone_map_white_point=float(_need(render, "tone_map_white_point", "render")),
         contrast=float(_need(render, "contrast", "render")),
-        haze=float(_need(render, "haze", "render")),
-        haze_height_dependent=bool(_need(render, "haze_height_dependent", "render")),
-        lod_strength=float(_need(render, "lod_strength", "render")),
+        haze=(float(render["haze_dry"]) if "haze_dry" in render
+              else dry_of_haze(float(_need(render, "haze", "render")))),
+        haze_height_dependent=render.get("haze_height_dependent"),
+        lod_strength=render.get("lod_strength"),
         surface=surface,
         city_tile_offset_m=tile_offset,
         surface_tile_extent_m=(float(_need(block, "tile_extent_m", surface))
@@ -604,9 +606,10 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
                  lens_water: Optional[bool] = None) -> Path:
     """Re-render a recorded track into an H.264 mp4. Blocks; prints progress.
 
-    Every frame is rendered with the tier's parked accumulation — the still
-    the app converges to when the camera stops — and the look the header
-    recorded: sun, exposure, tone map, haze, LOD. The exposure is HELD for
+    Every frame is drawn as glimpse draws the scene (trackframes.py), at the
+    tier's rays a pixel, the still the app converges to when the camera
+    stops, and with the look the header recorded: sun, exposure, tone map,
+    haze. The exposure is HELD for
     the whole file, as the browser's video holds it — a per-frame meter
     would flicker — and it is the same value: the browser metered it at the
     first frame's pose and clock when it saved the track.
@@ -628,15 +631,10 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
 
     from .image import quantize_uint8
     from .field import load as load_field
-    from .soar.renderer import SoarRenderer, step_voxel
-    from .soar.surfaces import (surface_cell_m, surface_clock_period_s,
-                                surface_period_m)
-    from .soar.tiers import QUALITY_PRESETS
-    from .soar.uniforms import (APP_LIGHT_MARCH_LOD_DEGREES,
-                                APP_VIEW_STEP_LOD_DEGREES,
-                                DEFAULT_OCEAN_REFLECTANCE, SceneState,
-                                ViewState, camera_world_origin)
-    from .glimpse import _field_level
+    from .glimpse import _field_level, by_day
+    from .soar.surfaces import surface_period_m
+    from .soar.uniforms import camera_world_origin
+    from .trackframes import DayFrames, OwnFrames, surface_meta
 
     track_path = Path(track_path)
     out_path = Path(out_path) if out_path is not None \
@@ -645,7 +643,6 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     s = settings_from_header(header, track_path=track_path,
                              field_path=field_path, size=size, fps=fps,
                              quality=quality)
-    preset = QUALITY_PRESETS[s.quality]
     w, h = s.size
     n_frames = frame_count_between(samples[:, 0].min(),
                                    samples[:, 0].max(), s.fps)
@@ -668,9 +665,10 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     ice = kwargs.pop("ice", None) or s.ice_path
     print(f"soar: loading {s.field_path}", flush=True)
     field = load_field(s.field_path, ice=ice, **kwargs)
-    outer = _field_level(field, "outer" if nest_group else "single",
-                         verbose=True)
-    levels = [outer]
+    day = by_day(s.surface, bool(nest_group))
+    if not day:
+        levels = [_field_level(field, "outer" if nest_group else "single",
+                               verbose=True)]
     if nest_group:
         name_kwargs = {k: v for k, v in kwargs.items()
                        if k not in ("dataset_group", "liquid_water_group",
@@ -678,22 +676,13 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
         print(f"soar: loading nest group {nest_group}", flush=True)
         nest_field = load_field(s.field_path, dataset_group=nest_group,
                                 **name_kwargs)
-        levels = [_field_level(nest_field, nest_group, verbose=True), outer]
-
-    # Each level at its own height, as the browser reads the file.
-    uneven = any(level.uneven for level in levels)
-    renderer = SoarRenderer(periodic=s.periodic, nested=len(levels) > 1,
-                            uneven_levels=uneven,
-                            tone_map=True, surface=s.surface)
-    renderer.upload_volume(outer.sigma)
-    if len(levels) > 1:
-        renderer.upload_nest(levels[0].sigma)
+        levels.insert(0, _field_level(nest_field, nest_group, verbose=True))
 
     # The surface tile the shader will read is the one installed with this
     # package; the header says which one the flight flew over. They have to
     # be the same tile, and the file's surface frame the installed period,
     # for sx/sy to mean the same metres (surface_samples).
-    meta = renderer.surface_meta
+    meta = surface_meta(s.surface)
     tile = float(meta["tile_extent_m"])
     period = surface_period_m(s.surface, meta)
     if (s.surface_tile_extent_m is not None
@@ -707,91 +696,37 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
         surface_samples(samples, recorded_period, s.surface, tile, period),
         s.fps, periodic=s.periodic, linear_position=s.surface == "city")
 
-    min_voxel = step_voxel(np.subtract(outer.bmax, outer.bmin),
-                           outer.sigma.shape, uneven)
-    state = SceneState(
-        bmin=[float(v) for v in outer.bmin],
-        bmax=[float(v) for v in outer.bmax],
-        dt_view=min_voxel * preset["step_factor"],
-        dt_light=min_voxel * preset["light_step_factor"],
-        periodic=s.periodic,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=surface_cell_m(s.surface, meta),
-        ocean_tile_extent=tile,
-        ocean_max_lod=int(meta["mips"]) - 1,
-        surface_period_m=period,
-        clock_period_s=surface_clock_period_s(s.surface, meta),
-        nested=len(levels) > 1,
-        surface=s.surface,
-        **({"city_tile_offset_m": s.city_tile_offset_m}
-           if s.surface == "city" else {}),
-        surface_offset_m=s.surface_offset_m,
-        z_levels=[float(v) for v in outer.z],
-    )
-    if len(levels) > 1:
-        fine = levels[0]
-        state.nest_bmin = [float(v) for v in fine.bmin]
-        state.nest_bmax = [float(v) for v in fine.bmax]
-        fine_voxel = step_voxel(np.subtract(fine.bmax, fine.bmin),
-                                fine.sigma.shape, uneven)
-        state.dt_view_nest = fine_voxel * preset["step_factor"]
-        state.dt_light_nest = fine_voxel * preset["light_step_factor"]
-        state.nest_z_levels = [float(v) for v in fine.z]
+    # The header's switch unless the caller overrides it (--no-lens-water).
+    # Lens water starts dry and steps once per output frame by the resampled
+    # track's own frame interval, as the browser's video export steps it, so
+    # the replay wets and dries where the flight did.
+    lens_on = s.lens_water if lens_water is None else bool(lens_water)
+    if day:
+        draws = DayFrames(s, field, lens=lens_on)
+    else:
+        draws = OwnFrames(s, levels, lens=lens_on)
 
-    def view_for(frame: TrackFrame, index: int) -> ViewState:
-        origin = camera_world_origin(frame.position, outer.bmin, outer.bmax)
-        return ViewState(
-            camera_position=[float(v) for v in origin],
-            azimuth=frame.azimuth, elevation=frame.elevation, fov=frame.fov,
-            output_size=(w, h), render_size=(w, h),
-            sun_azimuth=s.sun_azimuth, sun_elevation=s.sun_elevation,
-            exposure=s.exposure, tone_map_gamma=s.tone_map_gamma,
-            tone_map_white_point=s.tone_map_white_point, contrast=s.contrast,
-            haze=s.haze, haze_height_dependent=s.haze_height_dependent,
-            light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES * s.lod_strength,
-            view_step_lod_degrees=APP_VIEW_STEP_LOD_DEGREES * s.lod_strength,
-            light_cache=bool(preset["light_cache"]),
-            ahead_march=bool(preset["ahead_march"]),
-            fine_gradient=bool(preset["fine_gradient"]),
-            frame_index=index * FRAME_INDEX_STRIDE,
-            scene_time=frame.scene_time,
-            city_roof_density=preset["city_roof_density"],
-        )
-
-    def state_for(frame: TrackFrame, view: ViewState) -> SceneState:
-        # The surface offset per frame: the pose's own tile phase when the
-        # track carries
-        # one; otherwise the static offset the header recorded, every frame.
+    def surface_offset(frame: TrackFrame):
+        # Per frame: the pose's own tile phase when the track carries one;
+        # otherwise the static offset the header recorded, every frame.
         if frame.surface_position is None:
-            return state
-        sp = (frame.surface_position[0] * period,
-              frame.surface_position[1] * period)
-        return dataclasses.replace(
-            state, surface_offset_m=surface_offset_for(
-                view.camera_position[:2], sp, period))
+            return s.surface_offset_m
+        origin = camera_world_origin(frame.position, draws.bmin, draws.bmax)
+        return surface_offset_for(
+            [float(v) for v in origin[:2]],
+            (frame.surface_position[0] * period,
+             frame.surface_position[1] * period), period)
 
-    # The light cache depends on the field and the sun, neither of which
-    # moves along a track, so the renderer bakes it once, at the first frame.
-
-    accumulate = int(preset["accumulate"])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(_ffmpeg_command(out_path, (w, h), s.fps, crf),
                             stdin=subprocess.PIPE)
     t_start = time.perf_counter()
     last_report = t_start
-    # Lens water starts dry and steps once per output frame by the resampled
-    # track's own frame interval — as the browser's video export steps it —
-    # so the replay wets and dries where the flight did.
-    renderer.reset_lens()
-    # The header's switch unless the caller overrides it (--no-lens-water).
-    lens_on = s.lens_water if lens_water is None else bool(lens_water)
     try:
         for i, frame in enumerate(frames):
-            view = view_for(frame, i)
             lens_dt = ((frame.t - frames[i - 1].t if i > 0 else 0.0)
                        if lens_on else None)
-            image = renderer.render(state_for(frame, view), view,
-                                    frames=accumulate, lens_dt=lens_dt)
+            image = draws.draw(frame, i, surface_offset(frame), lens_dt)
             proc.stdin.write(
                 np.ascontiguousarray(quantize_uint8(image, seed=i)).tobytes())
             now = time.perf_counter()
@@ -839,7 +774,7 @@ def cli(argv: Optional[Sequence[str]] = None) -> None:
               2. Loads the cloud field the header names.
               3. Resamples the flight at an exact frame rate and renders
                  every frame with the quality tier's converged accumulation,
-                 with the same WGSL ray marcher the browser runs.
+                 with the same WGSL the browser runs.
               4. Streams the frames into ffmpeg as an H.264 mp4 next to the
                  track (or at --output).
 

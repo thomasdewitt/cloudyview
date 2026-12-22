@@ -18,6 +18,7 @@ import {
   assertSameGrid, assertAscendingCoordinate, decoderFor, fillMatcher,
   unitsMultiplier, attrString,
 } from "./netcdf.js";
+import { assertHdf5 } from "./signature.js";
 import { T } from "./strings.js";
 import {
   rhoAirTable, sigmaAt, cellThickness, opticalDepthFromWaterPaths,
@@ -164,27 +165,6 @@ function readSlice(dataset, ranges, expected, name) {
 }
 
 let installedPlugins = new Set();
-
-/**
- * Refuse a netCDF-3 file before libhdf5 ever sees it.
- *
- * Classic-format netCDF is not HDF5 and h5wasm cannot open it at all. What
- * it says when asked to is "error - name not defined!", which is libhdf5
- * failing to find a root object in bytes that were never an HDF5 file — a
- * message with nothing in it for the person holding the file. Four bytes of
- * magic tell the two apart for certain: "CDF\x01" is classic, "CDF\x02" is
- * 64-bit offset, "CDF\x05" is CDF5 (64-bit data), and HDF5 starts with
- * "\x89HDF".
- */
-async function assertHdf5(file) {
-  const magic = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-  const isCdf = magic[0] === 0x43 && magic[1] === 0x44 && magic[2] === 0x46
-             && (magic[3] === 0x01 || magic[3] === 0x02 || magic[3] === 0x05);
-  if (!isCdf) return;
-  const err = new Error(T.notNetcdf4(file.name));
-  err.advice = T.notNetcdf4Advice;
-  throw err;
-}
 
 /** Walk every 3-D dataset's filter list and fetch the plugins it implies. */
 async function installNeededPlugins(handle = null) {
@@ -383,7 +363,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   if (description.needsCoordUnitsChoice) {
     throw new Error(
       `Coordinate units were never resolved for ` +
-      `${description.coordUnitsUnrecognized.join(", ")}.`);
+      `${description.coordUnitsNeeded.map((c) => `'${c.name}'`).join(", ")}.`);
   }
   refuseUnplaced(description, label);
   const handle = group ? root.get(group) : root;

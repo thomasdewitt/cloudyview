@@ -19,6 +19,7 @@
 "use strict";
 
 import { T } from "./strings.js";
+import { LEVEL_NUMBERS } from "../levels.js";
 
 // Order matters: first hit wins, and matching is exact-case, exactly as
 // io.py does it. `qc` really does beat `QC`.
@@ -500,17 +501,20 @@ function ownDimension(variable) {
  * numbers anyway renders a plausible-looking box with nonsense proportions:
  * an ICON RCEMIP file with lon/lat in degrees comes out 360 m wide and taller
  * than it is deep, which reads on screen as axes swapped. But a units string
- * this table has never SEEN — "m AGL",
- * "meters above sea level" — is not evidence the coordinate is not a length;
- * it is a question, the same shape as the condensate-units one, and the
- * answer arrives as `coordUnits` ("m" or "km") and applies to every
- * coordinate in that state. Unanswered, the values come back raw and
- * `unrecognizedUnits` says so, so the caller can ask instead of rendering.
+ * this table has never SEEN — "m AGL", "meters above sea level" — is not
+ * evidence the coordinate is not a length, and no units at all is evidence of
+ * nothing: most LES output without them is in metres, and a bare level index
+ * stored as `z` looks the same and would be drawn with its levels 1 m apart.
+ * Both are a question (Thomas, 2026-12-20, of a `z` without units: "Yes,
+ * ask"), and the answer arrives as `stated`: "m", "km", or LEVEL_NUMBERS,
+ * which is no length, as a declared level index is none. Unanswered, the
+ * values come back raw and `unitsNeeded` is true, so the caller can ask
+ * instead of rendering.
  *
- * Returns `{ name, values, note, unrecognizedUnits }`; `note` is non-empty
+ * Returns `{ name, units, values, note, unitsNeeded }`; `note` is non-empty
  * when a choice was made that the load should say out loud.
  */
-export function findCoordinate(group, root, dim, axis, coordUnits = null) {
+export function findCoordinate(group, root, dim, axis, stated = null) {
   const containers = [];
   for (const c of [group, root]) if (c && !containers.includes(c)) containers.push(c);
 
@@ -555,7 +559,7 @@ export function findCoordinate(group, root, dim, axis, coordUnits = null) {
 
   let chosen = found[0];
   const notes = [];
-  let unrecognizedUnits = null;
+  let unitsNeeded = false;
   let scale = metresPerUnit(chosen.units);
   if (scale === null) {
     const measured = found.find((f) => metresPerUnit(f.units) !== null);
@@ -563,13 +567,9 @@ export function findCoordinate(group, root, dim, axis, coordUnits = null) {
       notes.push(T.coordChosen(axis, measured.name));
       chosen = measured;
       scale = metresPerUnit(chosen.units);
-    } else if (chosen.units !== null && chosen.units !== undefined
-               && String(chosen.units).trim() !== "") {
-      // No units at all is assumed to be metres — the long-standing
-      // convention most LES output relies on (and that path never reaches
-      // here). A declared unit lands in one of the two cases the docstring
-      // above describes: known-not-a-length refuses, never-seen asks.
-      const u = String(chosen.units).trim().toLowerCase();
+    } else {
+      // Known-not-a-length refuses; never-seen, or none at all, asks.
+      const u = String(chosen.units ?? "").trim().toLowerCase();
       if (UNITS_AXIS[u] !== undefined) {
         const described = found
           .map((f) => `'${f.name}' (${f.units || "no units"})`).join(", ");
@@ -580,17 +580,23 @@ export function findCoordinate(group, root, dim, axis, coordUnits = null) {
           "coordinate variables in meters into the file."),
           { noLengthFound: described });
       }
-      if (coordUnits !== null) {
-        scale = metresPerUnit(coordUnits);
+      if (stated === LEVEL_NUMBERS) {
+        throw Object.assign(
+          new Error(`The ${axis} coordinate '${chosen.name}' counts levels, ` +
+                    "which places nothing in space."),
+          { noLengthFound: T.levelNumbersFound(chosen.name) });
+      }
+      if (stated !== null) {
+        scale = metresPerUnit(stated);
         if (scale === null) {
           throw new Error(
-            `'${coordUnits}' is not a coordinate unit this can apply — ` +
+            `'${stated}' is not a coordinate unit this can apply — ` +
             "the answer must be m or km.");
         }
-        notes.push(T.coordUnitsApplied(axis, chosen.name,
-                                       String(chosen.units), coordUnits));
+        notes.push(T.coordUnitsApplied(axis, chosen.name, u ? chosen.units : null,
+                                       stated));
       } else {
-        unrecognizedUnits = String(chosen.units);
+        unitsNeeded = true;
       }
     }
   }
@@ -609,8 +615,8 @@ export function findCoordinate(group, root, dim, axis, coordUnits = null) {
     values = values.map((v) => v * scale);
     notes.push(T.coordConverted(axis));
   }
-  return { name: chosen.name, values, note: notes.join(" "),
-           unrecognizedUnits };
+  return { name: chosen.name, units: String(chosen.units ?? "").trim() || null,
+           values, note: notes.join(" "), unitsNeeded };
 }
 
 /**
@@ -634,11 +640,13 @@ export function spacedCoordinate(n, d, topFirst = false) {
  * past: an axis with no coordinate in a unit of length, or none at all.
  * Such an axis comes back in `gridSpacingNeeded` instead of throwing, so the
  * caller can ask. A spacing stated for an axis that HAS meters refuses — it
- * can never quietly replace a real coordinate.
+ * can never quietly replace a real coordinate. A coordinate whose units are
+ * a question comes back in `coordUnitsNeeded`, with the numbers it runs over
+ * to tell them by; `choice.coordUnits` ({axis: unit}) is the answer.
  */
 function resolveCoordinates(group, root, resolved, choice, assumptions) {
   const coords = {};
-  const coordUnitsUnrecognized = [];
+  const coordUnitsNeeded = [];
   const gridSpacingNeeded = [];
   for (const axis of ["x", "y", "z"]) {
     const dim = resolved[axis];
@@ -646,7 +654,7 @@ function resolveCoordinates(group, root, resolved, choice, assumptions) {
     let found = null;
     try {
       found = findCoordinate(group, root, dim, axis,
-                             choice?.coordUnits ?? null);
+                             choice?.coordUnits?.[axis] ?? null);
     } catch (err) {
       if (err.noLengthFound === undefined) throw err;
       if (spacing === undefined) {
@@ -656,7 +664,11 @@ function resolveCoordinates(group, root, resolved, choice, assumptions) {
       }
     }
     if (spacing !== undefined) {
-      if (found) throw new Error(T.gridSpacingHasMeters(axis, found.name));
+      // One that says nothing of its units has no meters to stand against
+      // the spacing that was stated.
+      if (found && !found.unitsNeeded) {
+        throw new Error(T.gridSpacingHasMeters(axis, found.name));
+      }
       if (!(Number.isFinite(spacing) && spacing > 0)) {
         throw new Error(T.gridSpacingInvalid(axis));
       }
@@ -674,12 +686,13 @@ function resolveCoordinates(group, root, resolved, choice, assumptions) {
     // Choosing one coordinate variable over another, or rescaling one, is a
     // decision about where the field IS. Stated, like the axis guesses.
     if (found.note) assumptions.push(found.note);
-    if (found.unrecognizedUnits) {
-      coordUnitsUnrecognized.push(
-        `'${found.name}' (${found.unrecognizedUnits})`);
+    if (found.unitsNeeded) {
+      coordUnitsNeeded.push({ axis, name: found.name, units: found.units,
+                              size: dim.size, first: found.values[0],
+                              last: found.values.at(-1) });
     }
   }
-  return { coords, coordUnitsUnrecognized, gridSpacingNeeded };
+  return { coords, coordUnitsNeeded, gridSpacingNeeded };
 }
 
 /**
@@ -1040,10 +1053,10 @@ export function describeGroup(root, path, choice = null) {
     iceUnits = attrString(iceDataset.attrs, "units");
   }
 
-  // Coordinates whose declared units nothing recognized — the state the
-  // coordinate-units question exists for, one answer covering all of them —
-  // and axes with no meters at all, which the grid-spacing question is for.
-  const { coords, coordUnitsUnrecognized, gridSpacingNeeded } =
+  // Coordinates without units, or with some nothing recognized — the state
+  // the coordinate-units question exists for — and axes with no meters at
+  // all, which the grid-spacing question is for.
+  const { coords, coordUnitsNeeded, gridSpacingNeeded } =
     resolveCoordinates(group, root, resolved, choice, assumptions);
   const spaced = gridSpacingNeeded.length === 0;
 
@@ -1102,11 +1115,11 @@ export function describeGroup(root, path, choice = null) {
     // and still looks entirely like a cloud.
     iceUnits,
     iceUnitsKnown: iceVar === null || condensateUnitsKnown(iceUnits),
-    // A units string on a coordinate that nothing recognized — the caller
-    // asks (m or km) and re-describes with `choice.coordUnits`; until then
-    // the coords above are the raw numbers and must not place a field.
-    needsCoordUnitsChoice: coordUnitsUnrecognized.length > 0,
-    coordUnitsUnrecognized,
+    // Coordinates without a unit this knows — the caller asks and
+    // re-describes with `choice.coordUnits`; until then the coords above are
+    // the raw numbers and must not place a field.
+    needsCoordUnitsChoice: coordUnitsNeeded.length > 0,
+    coordUnitsNeeded,
     // Axes with no coordinate in meters: the caller asks for their spacing
     // and re-describes with `choice.gridSpacing` (and `choice.zFirst`).
     needsGridSpacing: !spaced,
@@ -1178,7 +1191,7 @@ export function describeIceGroup(root, path, choice = null) {
   const timeSelect = {};
   for (const d of timeDims) timeSelect[d.axis] = d === timeDim ? timestep : 0;
 
-  const { coords, coordUnitsUnrecognized, gridSpacingNeeded } =
+  const { coords, coordUnitsNeeded, gridSpacingNeeded } =
     resolveCoordinates(group, root, resolved, choice, assumptions);
   const spaced = gridSpacingNeeded.length === 0;
   const units = attrString(dataset.attrs, "units");
@@ -1207,8 +1220,8 @@ export function describeIceGroup(root, path, choice = null) {
     } : null,
     iceUnits: units,
     iceUnitsKnown: condensateUnitsKnown(units),
-    needsCoordUnitsChoice: coordUnitsUnrecognized.length > 0,
-    coordUnitsUnrecognized,
+    needsCoordUnitsChoice: coordUnitsNeeded.length > 0,
+    coordUnitsNeeded,
     needsGridSpacing: !spaced,
     gridSpacingNeeded,
     chunks: dataset.metadata?.chunks ?? null,

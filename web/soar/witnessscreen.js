@@ -54,14 +54,14 @@ export function witnessWind(floor) {
 /** Why witness cannot draw `scene`, or null when it can. */
 export function witnessProblem(scene) {
   if (scene.city) {
-    return "witness has no land surface: the night city is drawn by glimpse.";
+    return "Witness has no land surface: the night city is drawn by Glimpse.";
   }
   if (scene.nested) {
-    return "witness draws one field, and this scene has a nest.";
+    return "Witness draws one field, and this scene has a nest.";
   }
   if (scene.iceFileOutdated) {
-    return "witness needs this demo's ice file, which is in an older format. " +
-           "witness is unavailable here until it is updated.";
+    return "Witness needs this demo's ice file, which is in an older format. " +
+           "Witness is unavailable here until it is updated.";
   }
   return null;
 }
@@ -74,19 +74,6 @@ const PHASE = new URL("./phase/default.json", import.meta.url).href;
 // ready-made lightings are made at the top one (tools/demo_light.py), and
 // the choice starts at lightbake.js's DEFAULT_PHOTONS, the middle.
 export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]);
-
-// The sun screen's dry haze at the ground, the same quantity, range and
-// step as behold's row in the capture panel (ui.js): 0 to 20e-5 per metre in
-// steps of 0.5e-5, the slider moving in units of 1e-5.
-export const SUN_SCREEN_HAZE_SLIDER = Object.freeze({ min: 0, max: 20, step: 0.5 });
-
-/** The dry haze (m^-1) at slider position `v` (SUN_SCREEN_HAZE_SLIDER):
- *  v / 1e5, which is the double that "5e-5" parses to, so a slider at 5
- *  names the air the demos' lightings were made in to the bit. v * 1e-5
- *  misses that double at 15 of the 41 steps. */
-export function hazeDryOfSlider(v) {
-  return v / 1e5;
-}
 
 /**
  * The relative humidity witness's next lighting is made at: that of `like`,
@@ -121,7 +108,7 @@ export function glimpsePreviewHaze(air) {
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
  * degrees) is made with: LightBaker.bake's options but the phase and the
  * progress. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
- * haze at the ground, `hazeDry` (m^-1, the sun screen's slider), at the
+ * haze at the ground, `hazeDry` (m^-1, from the sun screen's slider), at the
  * humidity of lightingHumidity. Where the case has a lighting already,
  * `like` (the march's light: a ready-made one, or one computed here), its
  * levels, rounds, seed and the sun's irradiance, so that only the sun, the
@@ -142,7 +129,7 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDr
                     `rounds; got ${photons}`);
   }
   if (!(Number.isFinite(sun.azimuth) && sun.elevation > 0 && sun.elevation <= 90)) {
-    throw new Error("witness's photon density needs the sun above the horizon; " +
+    throw new Error("Witness's photon density needs the sun above the horizon; " +
                     `got elevation ${sun.elevation} deg`);
   }
   if (like) {

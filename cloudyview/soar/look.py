@@ -10,6 +10,9 @@ and tests/app/test_uniform_parity.py holds the two together.
 import math
 from typing import Tuple
 
+from .. import atmosphere
+from ..atmosphere import DEFAULT_RELATIVE_HUMIDITY
+
 
 SUN_COLOR = (20.2, 21.0, 22.4)
 
@@ -102,6 +105,22 @@ def haze_for_e_folding_km(km: float) -> float:
 # The clear end of the slider, in the aerosol coordinate. Derived rather than
 # typed so the two ends cannot drift apart.
 HAZE_MIN = haze_for_e_folding_km(HAZE_MAX_E_FOLDING_KM)
+
+
+def haze_of_dry(haze_dry: float) -> float:
+    """This march's haze setting for the haze every renderer is given: the
+    dry haze's extinction at the ground (m^-1), in air as humid as witness's
+    is by default. The two airs have one e-folding length along the ground."""
+    return haze_for_e_folding_km(
+        1e-3 * atmosphere.e_folding_m(haze_dry, DEFAULT_RELATIVE_HUMIDITY))
+
+
+def dry_of_haze(haze: float) -> float:
+    """haze_of_dry's inverse; settings with air clearer than the molecules
+    alone (a setting under about -0.108) are the clearest air, 0."""
+    beta = aerial_beta_per_km(haze) * 1e-3
+    growth = float(atmosphere.haze_growth(DEFAULT_RELATIVE_HUMIDITY))
+    return max(beta - atmosphere.RAYLEIGH[1], 0.0) / growth
 
 
 def ocean_haze_extinction_per_km(haze: float) -> float:

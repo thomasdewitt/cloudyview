@@ -21,7 +21,7 @@ import * as K from "./constants.js";
 import { checkBox, evenLevels, heightTable, heightTableDummy,
          heightTableTexture, stepVoxel, uneven } from "./levels.js";
 import { worldToRelative } from "./camera.js";
-import { fromHalf, HAS_F16, toHalf } from "./half.js";
+import { fromHalf } from "./half.js";
 import { gzipTrailerTap } from "./lightfile.js";
 import { BRICK_SIDE, BRICK_VOXELS, brickCounts, checkIndex }
   from "./fieldbricks.js";
@@ -703,10 +703,11 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       store,
       shape,
       bmin, bmax,
-      // The bake's levels' heights, where it wrote them
-      // (tools/prebake_demos.py); a bake without them is drawn on even
-      // levels, as it always has been.
-      zLevels: meta.volume.z_levels ?? null,
+      // The bake's levels' heights (tools/prebake_demos.py). One from before
+      // they were written has none, and all three renderers read it on even
+      // levels; `--levels-only` there adds them.
+      zLevels: meta.volume.z_levels ??
+        evenLevels(shape[2], bmin[2], bmax[2]),
       oceanView: surfaceTile.view,
       oceanFifDx: surfaceTile.dx,
       oceanTileExtent: surfaceTile.tileExtent,
