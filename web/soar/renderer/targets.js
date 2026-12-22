@@ -41,13 +41,7 @@ export const targets = {
       // the ONLY path left with a queue wait on it.
       if (this._targetPool.size >= 6) {
         await this.device.queue.onSubmittedWorkDone();
-        for (const old of this._targetPool.values()) {
-          old.sample.destroy(); old.accumA.destroy(); old.accumB.destroy();
-          old.live?.destroy(); old.guide?.destroy();
-          old.clouds?.texture.destroy();
-          for (const tex of old.surface?.textures ?? []) tex.destroy();
-        }
-        this._targetPool.clear();
+        this._releaseTargetPool();
       }
       // 8 bytes for the half-precision sample target, 16 each for the two
       // full-precision accumulators.
@@ -89,6 +83,17 @@ export const targets = {
     // The history has its own size, and survives a change of the march's.
     this._resetAccumulation({ keepHistory: true });
     return this._targets;
+  },
+
+  /** Let every size's targets go. Nothing submitted may still read them. */
+  _releaseTargetPool() {
+    for (const old of this._targetPool?.values() ?? []) {
+      old.sample.destroy(); old.accumA.destroy(); old.accumB.destroy();
+      old.live?.destroy(); old.guide?.destroy();
+      old.clouds?.texture.destroy();
+      for (const tex of old.surface?.textures ?? []) tex.destroy();
+    }
+    this._targetPool?.clear();
   },
 
   /** The march's guide target for a target set, made on first need. */

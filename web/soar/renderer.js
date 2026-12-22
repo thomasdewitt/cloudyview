@@ -930,14 +930,7 @@ export class Renderer {
     this._meterUniformBuf?.destroy();
     this._meterUniformBuf = null;
     this._surfaceDummy?.destroy();
-    for (const targets of this._targetPool?.values() ?? []) {
-      targets.sample.destroy();
-      targets.accumA.destroy();
-      targets.accumB.destroy();
-      targets.live?.destroy();
-      for (const tex of targets.surface?.textures ?? []) tex.destroy();
-    }
-    this._targetPool?.clear();
+    this._releaseTargetPool();
     this._targets = null;
     this._lastPresented = null;
     this.uniformBuf?.destroy();
