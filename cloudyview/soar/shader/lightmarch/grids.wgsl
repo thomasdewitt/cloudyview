@@ -54,16 +54,15 @@ fn lm_tau_height(k: u32, n: u32) -> f32 {
 // slab's field-x planes; sample_sun_lines says where a texel is.
 @compute @workgroup_size(8, 8, 1)
 fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let past = select(2u, 0u, PERIODIC_DOMAIN);
-    let tex = lm_tau_dims() + vec3<u32>(0u, past, past);
+    let tex = lm_tau_dims() + vec3<u32>(0u, vec2<u32>(2u * lm.tau_past));
     let column = vec2<u32>(gid.y + lm.row_base, gid.x);      // (x, y)
     if (column.x >= tex.z || column.y >= tex.y) {
         return;
     }
     let row = (gid.y * tex.y + gid.x) * ((tex.x + 127u) / 128u * 64u);
     let ring = vec2<f32>(tex.zy);
-    let edge = 0.5 * f32(past);
-    let texel = (u.bmax.xy - u.bmin.xy) / (ring - 2.0 * edge);
+    let past = f32(lm.tau_past);
+    let texel = (u.bmax.xy - u.bmin.xy) / (ring - 2.0 * past);
     let down = -u.sun_dir;
     var tau = 0.0;
     var clear = 0.0;                 // how much further down has no cloud
@@ -74,9 +73,9 @@ fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var i = 0u; i < tex.x; i = i + 1u) {
         let k = tex.x - 1u - i;
         let z = lm_tau_height(k, tex.x);
-        let c = vec2<f32>(column) + 0.5 - edge
+        let c = vec2<f32>(column) + 0.5 - past
               + lm.tau_shear * (z - u.bmin.z);
-        let turns = floor((c + edge) / ring);
+        let turns = floor((c + past) / ring);
         if (!PERIODIC_DOMAIN && any(turns != turn)) {
             // Another line, which enters the box on the sun's side.
             tau = 0.0;
@@ -217,7 +216,6 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     let texel = vec3<u32>(gid.x, gid.y, cells.x);
     let tex = vec3<i32>(lm_tau_dims());                     // (z, y, x)
     let ring = vec2<f32>(textureDimensions(light_tau, 0).zy);
-    let past = select(1.0, 0.0, PERIODIC_DOMAIN);
     let per = i32(lm.tau_per_cell);
     let first = vec3<i32>(cells) * per;
     var beam = vec3<f32>(0.0);
@@ -233,7 +231,7 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (lm.tau_lines != 0u) {
                     // The line nearest the place at its level.
                     let height = lm_tau_height(u32(j.z), u32(tex.x)) - u.bmin.z;
-                    let line = vec2<f32>(j.xy) + 0.5 + past
+                    let line = vec2<f32>(j.xy) + 0.5 + f32(lm.tau_past)
                              - lm.tau_shear * height;
                     held = vec2<i32>(line - floor(line / ring) * ring);
                 }

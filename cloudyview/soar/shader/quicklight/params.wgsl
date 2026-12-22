@@ -84,6 +84,7 @@ struct QlParams {
     // How the grid of the optical depth toward the sun lies (LmParams).
     tau_shear: vec2<f32>,
     tau_lines: u32,
+    tau_past: u32,
 };
 
 @group(2) @binding(0) var<uniform> ql: QlParams;

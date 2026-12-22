@@ -84,7 +84,7 @@ def python_lights(c):
             light, dims=ql.volume_dims(field.shape,
                                        np.subtract(field.bmax, field.bmin)),
             bmin=field.bmin, bmax=field.bmax, has_ice=c["ice"] is not None,
-            tau_shear=march.tau_shear,
+            tau_lines=march.tau_lines,
             **{f"{k}_{what}": getattr(v, what, None)
                for k, v in phases.items() for what in ("coalbedo", "asymmetry")})
         light = quick.fill(light, march, **phases)

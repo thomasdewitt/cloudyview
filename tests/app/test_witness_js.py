@@ -212,7 +212,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         on_step_voxels=2.9 if sea else None,
         lod_degrees=1.3 if sea else 0.0,
         close_at=0.0123 if sea else lm.CLOSE_AT,
-        tau_shear=(0.0123, -0.0456) if sea else None,
+        tau_lines=lm.SunLines((0.0123, -0.0456), 3) if sea else None,
         sea_sky=({"sea_sky": 2, "sea_sky_azimuths": 32, "sea_sky_rays": 4,
                   "sea_sky_height": 602.5} if sea and air else None),
         air=None if air is None else {
@@ -240,7 +240,8 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "onStepVoxels": 2.9 if sea else None,
         "lodDegrees": 1.3 if sea else 0.0,
         **({"closeAt": 0.0123} if sea else {}),
-        "seaSky": args["sea_sky"], "tauShear": args["tau_shear"],
+        "seaSky": args["sea_sky"], 
+        "tauLines": args["tau_lines"] and args["tau_lines"]._asdict(),
         "air": None if air is None else {
             "desc": AIR_DESC, "levelDz": 125.0, "levels": 97,
             "airDtau": 0.05, "airDz": 250.0, "gridTop": 3812.5,
@@ -1074,25 +1075,28 @@ def test_a_lighting_is_drawn_only_over_its_own_floor():
 
 
 def test_both_hosts_lay_the_grid_toward_the_sun_the_same():
-    """tau_shear: lines to the sun while a line crosses at most LINES_SHEAR
+    """sun_lines: lines to the sun while a line crosses at most LINES_SHEAR
     texels between two levels, else places; the same numbers in both hosts,
-    on even levels and on uneven ones, whose widest spacing decides."""
+    on even levels and on uneven ones, whose widest spacing decides, tiled
+    or not: past an open field's sides the grid has a texel more than a line
+    crosses between two levels."""
     from types import SimpleNamespace
     uneven = [10.0, 40.0, 75.0, 130.0, 200.0, 290.0, 400.0]
     cases = [dict(shape=[64, 48, 33], bmin=[-100.0, 20.0, 0.0],
-                  bmax=[1500.0, 1220.0, 825.0], z=None),
+                  bmax=[1500.0, 1220.0, 825.0], z=None, periodic=True),
              dict(shape=[40, 30, 7], bmin=[0.0, 0.0, 0.0],
-                  bmax=[2000.0, 1500.0, 455.0], z=uneven)]
+                  bmax=[2000.0, 1500.0, 455.0], z=uneven, periodic=False)]
     asks = [(c, d, az, el) for c in cases for d in (1, 2)
             for az in (0.0, 65.0, 211.0) for el in (5.0, 12.0, 20.0, 47.0, 90.0)]
-    want = [lm.tau_shear(SimpleNamespace(
+    want = [lm.sun_lines(SimpleNamespace(
         shape=c["shape"], bmin=c["bmin"], bmax=c["bmax"],
-        uneven=c["z"] is not None, z_levels=c["z"]), d, az, el)
+        periodic=c["periodic"], uneven=c["z"] is not None, z_levels=c["z"]), d, az, el)
         for c, d, az, el in asks]
     got = run_node("""
         console.log(JSON.stringify({ limit: LM.LINES_SHEAR,
-          shears: INPUT.map((a) => LM.tauShear(a)) }));
+          shears: INPUT.map((a) => LM.sunLines(a)) }));
     """, [dict(shape=c["shape"], bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z"],
+               periodic=c["periodic"],
                tauDivisor=d, sunAzimuth=az, sunElevation=el)
           for c, d, az, el in asks])
     assert got["limit"] == lm.LINES_SHEAR
@@ -1100,4 +1104,7 @@ def test_both_hosts_lay_the_grid_toward_the_sun_the_same():
     for (c, d, az, el), ours, theirs in zip(asks, want, got["shears"]):
         assert (ours is None) == (theirs is None), (d, az, el)
         if ours is not None:
-            np.testing.assert_allclose(theirs, ours, rtol=1e-13, atol=1e-18)
+            np.testing.assert_allclose(theirs["shear"], ours.shear, rtol=1e-13,
+                                       atol=1e-18)
+            assert theirs["past"] == ours.past
+            assert (ours.past == 0) == c["periodic"]

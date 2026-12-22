@@ -72,7 +72,7 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
 
 // The grid of the optical depth toward the sun at p.
 fn lm_tau_grid(p: vec3<f32>) -> f32 {
-    return sample_sun_grid(p, lm.tau_lines, lm.tau_shear);
+    return sample_sun_grid(p, lm.tau_lines, lm.tau_shear, lm.tau_past);
 }
 
 // The optical depth toward the sun from p as the march reads it: marched

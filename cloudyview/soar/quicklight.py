@@ -112,10 +112,10 @@ def multigrid_levels(dims) -> list:
 
 def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                  liquid_asymmetry, ice_coalbedo, ice_asymmetry,
-                 has_ice: bool, tau_shear) -> np.ndarray:
+                 has_ice: bool, tau_lines) -> np.ndarray:
     """QlParams for the outline `light`, but for the members each pass sets
     (first, level, colour), from plain numbers alone, so that the browser can
-    be held to it word for word. `tau_shear` is LightMarcher.tau_shear."""
+    be held to it word for word. `tau_lines` is LightMarcher.tau_lines."""
     extent = np.subtract(bmax, bmin)
     e = np.asarray(light.sun_irradiance, np.float64)
 
@@ -124,6 +124,7 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
             return 0.0
         return float(np.mean(1.0 - (1.0 - np.asarray(coalbedo)) * g))
     air = light.air
+    shear, past = ((0.0, 0.0), 0) if tau_lines is None else tau_lines
     return params_layout().pack(
         dims=dims, taps=TAPS, cell=extent / dims,
         clear_sigma=np.array(CLEAR_SIGMA) / extent[2],
@@ -141,8 +142,7 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
         grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
         grid_dims=light.air_grid.shape[:3], profile_points=PROFILE_POINTS,
         bands=BANDS, azimuths=AZIMUTHS, reach=REACH,
-        tau_lines=0 if tau_shear is None else 1,
-        tau_shear=(0.0, 0.0) if tau_shear is None else tau_shear)
+        tau_lines=0 if tau_lines is None else 1, tau_shear=shear, tau_past=past)
 
 
 @dataclasses.dataclass
@@ -318,7 +318,7 @@ class QuickLight:
             liquid_coalbedo=liquid.coalbedo, liquid_asymmetry=liquid.asymmetry,
             ice_coalbedo=None if ice is None else ice.coalbedo,
             ice_asymmetry=None if ice is None else ice.asymmetry,
-            has_ice=f.ice_tex is not None, tau_shear=march.tau_shear)
+            has_ice=f.ice_tex is not None, tau_lines=march.tau_lines)
         cells = math.prod(dims)
         every = sum(math.prod(n) for n in multigrid_levels(dims))
         bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS

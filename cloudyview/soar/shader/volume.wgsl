@@ -284,29 +284,53 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
 // metre of height than sample_light_cache's would. The filter's four lines at
 // a level are the ones round p, and its two levels are up and down the line
 // p itself is on: a shadow is read along its own edge. Tiled, the lines
-// repeat with the field; otherwise the columns are a ring two texels longer
-// than the box is wide, a texel past each side of it, in which the line that
-// has left the box on one side makes room for one that enters on the other.
-fn sample_sun_lines(p: vec3<f32>, shear: vec2<f32>) -> f32 {
+// repeat with the field. Otherwise the columns are a ring longer than the box
+// is wide by `past` texels on each side, in which the line that has left the
+// box on one side makes room for one that enters on the other: as many as a
+// line crosses between two levels and one for the filter, so that a point by a
+// wall finds both levels of its own line, the one past the wall too.
+fn sample_sun_lines(p: vec3<f32>, shear: vec2<f32>, past: u32) -> f32 {
     let q = wrap_to_domain(p);
     let ring = vec2<f32>(textureDimensions(light_tau, 0).zy);
-    let past = select(1.0, 0.0, PERIODIC_DOMAIN);
-    let at = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * (ring - 2.0 * past)
-           + past - shear * (q.z - u.bmin.z);
-    var z = (q.z - u.bmin.z) / (u.bmax.z - u.bmin.z);
-    if (UNEVEN_LEVELS) {
-        z = level_frac_z(q.z);
+    let more = f32(past);
+    let at = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * (ring - 2.0 * more)
+           + more - shear * (q.z - u.bmin.z);
+    var z = sun_line_level(q.z);
+    if (!PERIODIC_DOMAIN) {
+        // Where p's line comes in or goes out by a side of the box between
+        // its two levels, it gathers its depth between the levels only as far
+        // as the side: what is past it is clear.
+        let wide = ring - 2.0 * more;
+        let side = at - more + shear * (q.z - u.bmin.z);
+        if (any(min(side, wide - side) < vec2<f32>(more - 1.0))) {
+            let span = ray_box(q, safe_inv_dir(u.sun_dir)) * u.sun_dir.z;
+            let level = f32(textureDimensions(light_tau, 0).x);
+            let own = z * level - 0.5;
+            let below = floor(own);
+            let enters = max(sun_line_level(q.z + min(span.x, 0.0)) * level - 0.5, below);
+            let leaves = min(sun_line_level(q.z + max(span.y, 0.0)) * level - 0.5, below + 1.0);
+            let part = clamp((own - enters) / max(leaves - enters, 1e-4), 0.0, 1.0);
+            z = (below + part + 0.5) / level;
+        }
     }
     return textureSampleLevel(light_tau, vol_wrap_samp,
                               vec3<f32>(z, at.y / ring.y, at.x / ring.x),
                               0.0).r;
 }
 
+// The share of the grid's levels that lies below height z in the box.
+fn sun_line_level(z: f32) -> f32 {
+    if (UNEVEN_LEVELS) {
+        return level_frac_z(z);
+    }
+    return (z - u.bmin.z) / (u.bmax.z - u.bmin.z);
+}
+
 // The optical depth toward the sun at p from the grid of it (light_tau) as the
 // host had it filled: by `lines` to the sun, or by places.
-fn sample_sun_grid(p: vec3<f32>, lines: u32, shear: vec2<f32>) -> f32 {
+fn sample_sun_grid(p: vec3<f32>, lines: u32, shear: vec2<f32>, past: u32) -> f32 {
     if (lines != 0u) {
-        return sample_sun_lines(p, shear);
+        return sample_sun_lines(p, shear, past);
     }
     return sample_light_cache(p).r;
 }

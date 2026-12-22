@@ -72,7 +72,7 @@ export const AIR_DTAU = 0.05;
 export const AIR_DZ = 500.0;
 // The most texels in x or y that a line to the sun may cross between two levels
 // of the grid of the optical depth toward it for that grid to be of such lines
-// (tauShear).
+// (sunLines).
 export const LINES_SHEAR = 3.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
@@ -312,14 +312,15 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
 }
 
 /**
- * How many texels in x and y a line to the sun goes per metre of height in
- * the grid of the optical depth toward it, for a grid of such lines
- * (lm_tau_lines); null where the grid is to be of places (lm_tau): under a sun
- * so low that a line crosses more than LINES_SHEAR texels between two of the
- * grid's levels, across which the grid is read as if even (lightmarch.py's
- * tau_shear).
+ * How the grid of the optical depth toward the sun lies where it is of lines to
+ * the sun (lm_tau_lines): { shear, the texels a line goes in x and y toward the
+ * sun per metre of height; past, the texels the grid has past each side of a
+ * field that is not tiled }. null where it is to be of places (lm_tau): under a
+ * sun so low that a line crosses more than LINES_SHEAR texels between two of
+ * the grid's levels, across which the grid is read as if even (lightmarch.py's
+ * sun_lines).
  */
-export function tauShear({ shape, bmin, bmax, zLevels = null, tauDivisor,
+export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivisor,
                            sunAzimuth, sunElevation }) {
   const toward = sunDirection(sunAzimuth, sunElevation);
   if (toward[2] <= 0) return null;
@@ -334,7 +335,9 @@ export function tauShear({ shape, bmin, bmax, zLevels = null, tauDivisor,
     }
     apart = tauDivisor * widest;
   }
-  return Math.max(...shear.map(Math.abs)) * apart > LINES_SHEAR ? null : shear;
+  const crossed = Math.max(...shear.map(Math.abs)) * apart;
+  if (crossed > LINES_SHEAR) return null;
+  return { shear, past: periodic ? 0 : 1 + Math.ceil(crossed) };
 }
 
 /** Raise where a march toward the sun from each point would go past
@@ -424,7 +427,7 @@ export function paramsLayout(source) {
  * With air, `skyOn` says that lm_sky holds the table of the air above the
  * grid's top (lm_up_fill); the browser has no other sky. `seaSky` null, or
  * what lm_meet_sea takes from the sea's sky and how the table lies
- * (seasky.js seaSkyParams). `tauShear` is tauShear's.
+ * (seasky.js seaSkyParams). `tauLines` is sunLines'.
  */
 export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
@@ -432,7 +435,7 @@ export function marchParams(layout, {
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-  seaSky = null, tauShear: shear = null,
+  seaSky = null, tauLines = null,
 }) {
   const v = {};
   v.image_size = size;
@@ -471,9 +474,10 @@ export function marchParams(layout, {
   v.cell_voxels = cellVoxels;
   v.near_m = nearVoxels * stepVoxel;
   v.tau_steps = tauSteps;
-  if (shear !== null) {
+  if (tauLines !== null) {
     v.tau_lines = 1;
-    v.tau_shear = shear;
+    v.tau_shear = tauLines.shear;
+    v.tau_past = tauLines.past;
   }
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
@@ -1069,17 +1073,18 @@ export class LightMarcher {
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
-      closeAt, seaSky, tauShear: this._shear(tauDivisor),
+      closeAt, seaSky, tauLines: this._lines(tauDivisor),
     });
   }
 
-  /** How the grid of the optical depth toward the sun lies (tauShear). */
-  get tauShear() { return this._shear(this.tauDivisor); }
+  /** How the grid of the optical depth toward the sun lies (sunLines). */
+  get tauLines() { return this._lines(this.tauDivisor); }
 
-  _shear(tauDivisor) {
-    const { shape, bmin, bmax, zLevels } = this.field;
+  _lines(tauDivisor) {
+    const { shape, bmin, bmax, periodic, zLevels } = this.field;
     const { sunAzimuth, sunElevation } = this.light;
-    return tauShear({ shape, bmin, bmax, zLevels, tauDivisor, sunAzimuth, sunElevation });
+    return sunLines({ shape, bmin, bmax, periodic, zLevels, tauDivisor, sunAzimuth,
+                      sunElevation });
   }
 
   /**
@@ -1211,7 +1216,7 @@ export class LightMarcher {
 
   /** The grid of the optical depth toward the sun's centre, a texel every
    *  tauDivisor voxels, as the r16float texture the march binds as light_tau:
-   *  by lines to the sun (lm_tau_lines) where tauShear has them, else by
+   *  by lines to the sun (lm_tau_lines) where sunLines has them, else by
    *  places (lm_tau). A slab of field-x planes at a time is written into a
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
@@ -1223,11 +1228,9 @@ export class LightMarcher {
     const f = this.field;
     const d = this.device;
     let [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
-    const lines = this._shear(tauDivisor) !== null;
-    if (lines && !f.periodic) {
-      cx += 2;                                    // sample_sun_lines' ring
-      cy += 2;
-    }
+    const lines = this._lines(tauDivisor);
+    cx += 2 * (lines?.past ?? 0);
+    cy += 2 * (lines?.past ?? 0);
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,

@@ -118,7 +118,7 @@ async (input) => {
       out.push({
         params: toB64(QL.quickParams(quick.layout, light, {
           dims, bmin: field.bmin, bmax: field.bmax, meta: phase.meta,
-          hasIce: light.hasIce, tauShear: march.tauShear })),
+          hasIce: light.hasIce, tauLines: march.tauLines })),
         flux: toB64(flux), grid: toB64(grid), j: toB64(filled.j),
         profile: toB64(filled.profile), seaDown: filled.seaDown,
         radiance: toB64(drawn.radiance), jobs: filled.jobs, seconds });
