@@ -114,3 +114,8 @@ worth making again; the others gain little.
 
 What is left of witness's error on that view is not the bake's: the band of
 pixels at the horizon is 20 % too bright, the sea at the bottom 13 % too dark.
+Under the overcast the opening view's sea is 14 % too dark as well. DYCOMS's
+sea is dark for a known reason, that a cell gives the light it scattered many
+times out evenly to all sides
+(`benchmarking/2026-12-16-witness/results.md`, its proposals 1 and 2); whether
+this is the same was not tested.
