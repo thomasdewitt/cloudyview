@@ -980,12 +980,12 @@ export const CITY_COST_RATIO_TO_NEXT = {
 // TWP-ICE (benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.6 to 3.5        RADLOW
-//     low -> medium      2.2 to 3.4        RADMED
-//     medium -> high     2.8 to 3.7        RADHIGH
+//     minimal -> low     1.6 to 3.5        2.6 to 4.9
+//     low -> medium      2.2 to 3.4        2.9 to 4.6, once 5.5
+//     medium -> high     2.8 to 3.7        3.1 to 5.6
 //
 // Four times the rays for each step, less what a frame costs besides them,
-// which shows on the 5080, whose Minimal is a quarter to half a millisecond.
+// which shows on the 5080, whose Minimal is .2 to .6 ms.
 // Of each the largest on a card that may have to decide there: at Minimal and
 // Low the Radeon's, a slow card's, at Medium the 5080's. A field or a card
 // that is dearer still is stepped back from by the probe and the governor.
@@ -1014,18 +1014,16 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 // none is ever made on such a time.
 export const WITNESS_TRY_MAX_MS = 1000.0;
 // The most times shorter a distance step of so many degrees (lodDegrees) has
-// been found to make a frame than none: that Radeon in Chrome, DYCOMS at Low,
-// a long step reading the cloud at two points (the same record, "The tier
-// block"; 0.3, 0.6 and 1.2 as timed again on 2026-12-20, "Medium takes a
-// small distance step", the larger of the two sittings kept; a third
-// sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
-// tier is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
+// been found to make a frame than none: that Radeon in Chrome, DYCOMS, each at
+// the scale a tier with it is held at (0.3 at 1, 0.6 at a half, 1.2 at a
+// quarter; benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"). An
+// angle a tier is to have needs its number here.
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.3, 1.2: 6.0 };
 // The most times shorter the sea's table has been found to make a frame than
-// a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
-// 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that
-// Radeon (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
-export const WITNESS_SEA_SAVES = 10.0;
+// a real facet's ray on from every pixel of the sea: stratified, looking 30
+// degrees down, at a quarter of the scale on that Radeon (130 and 24 ms); 5.0
+// at most on an RTX 5080 (the same record).
+export const WITNESS_SEA_SAVES = 5.5;
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
