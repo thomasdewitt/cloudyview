@@ -75,15 +75,13 @@ def loaded(tmp_path_factory):
                 "z": ("z", z, metres)}).to_netcdf(work / "ice.nc")
     demo = np.random.default_rng(8).integers(
         0, 256, ice_share.coarse_shape(SHAPE), dtype=np.uint8)
-    source = {"kind": "demo", "format": "r8unorm", "compression": "gzip",
-              "shape": list(SHAPE), "iceShape": list(demo.shape),
+    source = {"kind": "demo", "shape": list(SHAPE), "iceShape": list(demo.shape),
               "voxelsPerValue": ice_share.VOXELS_PER_VALUE}
     (work / "in.json").write_text(json.dumps({
         "file": {"name": "ice.nc", "data": b64((work / "ice.nc").read_bytes())},
         "demo": {"source": source, "data": b64(gzip.compress(demo.tobytes()))},
-        "refused": [{**source, "iceShape": None},
-                    {**source, "voxelsPerValue": None},
-                    {**source, "iceShape": list(SHAPE)}]}))
+        "refused": [{**source, "iceShape": list(SHAPE)},
+                    {**source, "voxelsPerValue": 1}]}))
     chrome.run_tool("ice_share_parity.mjs", "--input", work / "in.json",
                     "--output", work / "out.json", timeout=300)
     return (lwc, iwc, z), demo, json.loads((work / "out.json").read_text())

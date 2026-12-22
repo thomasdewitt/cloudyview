@@ -22,7 +22,7 @@ import textwrap
 
 import pytest
 
-from cloudyview.soar.look import dry_of_haze
+from cloudyview.soar.look import haze_of_dry
 from cloudyview.soar.tiers import QUALITY_PRESETS
 
 from tests.conftest import REPO
@@ -341,8 +341,8 @@ def test_metadata_and_command_record_what_was_marched(js):
     assert "--quality high" in cmd
     # The command's haze is the dry haze of the same air, and by day it has
     # no LOD, which only the night city's march takes.
-    assert _flag(cmd, "--haze") == pytest.approx(
-        dry_of_haze(js["tables"]["haze"]["high"]), rel=1e-9)
+    assert haze_of_dry(_flag(cmd, "--haze")) == pytest.approx(
+        js["tables"]["haze"]["high"], rel=1e-9)
     assert named["haze_dry"] == pytest.approx(_flag(cmd, "--haze"), rel=1e-9)
     assert "--exposure 1.75" in cmd
     assert "--lod" not in cmd
@@ -356,8 +356,8 @@ def test_metadata_and_command_record_what_was_marched(js):
     # The CLI has no "custom": the command names the preset and carries the
     # hand-set look as explicit flags.
     assert "--quality medium" in js["cmdCustom"]
-    assert _flag(js["cmdCustom"], "--haze") == pytest.approx(
-        dry_of_haze(1.7), rel=1e-9)
+    assert haze_of_dry(_flag(js["cmdCustom"], "--haze")) == pytest.approx(
+        1.7, rel=1e-9)
 
 
 @needs_node

@@ -98,7 +98,7 @@ async (input) => {
   for (const [i, demo] of input.demos.entries()) {
     const base = "/a-demo-of-the-test/" + i;
     globalThis.fetch = async (url, ...rest) => {
-      const name = String(url).startsWith(base + "/") && String(url).slice(base.length + 1);
+      const name = String(url).startsWith(base + "/") && String(url).slice(base.length + 1).split("?")[0];
       if (!name) return wire(url, ...rest);
       if (!(name in demo)) return new Response(null, { status: 404 });
       const bytes = b64(demo[name]);

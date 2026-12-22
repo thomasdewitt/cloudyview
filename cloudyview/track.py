@@ -42,20 +42,10 @@ city's steam); over a surface with none it is carried and packs as 0.
 
 The surface frame folds at a whole number of tiles
 (soar/surfaces.py SURFACE_FRAME_TILES): the tile for the city, 16 tiles
-(1638.4 m) for the sea. Over the city a recorded period other than the installed surface's is refused: the flight would land
-in the wrong district. Over the sea it is not: the sea is a static field
-repeating every tile, so any recorded period places it — a track flown at
-another (819.2 m for the moving sea's v3 tracks, the tile for v2's) has its
-sx/sy re-expressed at the installed period continuously, and the water
-under the flight moves with the flight, over a different patch of the same
-sea. The moving sea's v4 tracks were recorded at 1638.4 m
-and replay as they are. The resampler unwraps sx/sy at half the period, so
-a track carries at most that between two samples: 819 m over the sea.
-Older tracks recorded no period, and theirs is known from the schema: a v3
-track (10 columns) was the tile for the city and 819.2 m for the sea; a v2 track (9 columns) has no clock, and its sx/sy
-were fractions of the TILE. A v1 track (7 columns, no surface frame) holds
-the static offset the header recorded, the un-shifted surface those
-recordings meant.
+(1638.4 m) for the sea. A track recorded at another period than the installed
+surface's is refused: the flight would land in the wrong place. The resampler
+unwraps sx/sy at half the period, so a track carries at most that between two
+samples: 819 m over the sea.
 
 The header is the one a still would carry, written at the video's quality
 tier, and its exposure is the one the browser's own video holds: metered
@@ -83,15 +73,8 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-# Each schema's sample width: the width decides how a row is read (surface
-# frame, scene clock), so a file whose rows disagree with its schema is
-# corrupt.
-TRACK_WIDTHS = {"cloudyview.track.v1": 7, "cloudyview.track.v2": 9,
-                "cloudyview.track.v3": 10, "cloudyview.track.v4": 10}
-TRACK_SCHEMAS = tuple(TRACK_WIDTHS)
-# The sea's surface period while v3 was the schema (the moving sea's first
-# tile); v3 recorded none, and this is the one it had.
-V3_OCEAN_PERIOD_M = 819.2
+TRACK_SCHEMA = "cloudyview.track.v4"
+SAMPLE_COLUMNS = 10
 HEADER_SCHEMA = "cloudyview.render.v1"
 
 # Relative x/y span the domain as [-1, 1], so a periodic flight-path wrap is
@@ -107,21 +90,19 @@ DEFAULT_CRF = 18
 
 # --- the file --------------------------------------------------------------
 
-def load_track(path) -> tuple[dict, np.ndarray, Optional[float]]:
-    """Read a track file -> (header, samples[n, 7, 9 or 10], the surface
-    period a v4 file recorded, else None).
+def load_track(path) -> tuple[dict, np.ndarray, float]:
+    """Read a track file -> (header, samples[n, 10], the surface period its
+    sx/sy are fractions of).
 
-    The width check is the whole validation of the samples: 10 columns is a
-    v3 or v4 sample, 9 a v2, 7 a v1 recording, and a mix is a corrupt track
-    rather than a choice to make quietly. Everything else about the header
-    is checked where it is used, with the key that was missing named.
+    Everything about the header is checked where it is used, with the key
+    that was missing named.
     """
     path = Path(path)
     payload = json.loads(path.read_text())
     schema = payload.get("schema")
-    if schema not in TRACK_SCHEMAS:
-        raise ValueError(
-            f"{path}: expected schema one of {TRACK_SCHEMAS}, got {schema!r}.")
+    if schema != TRACK_SCHEMA:
+        raise ValueError(f"{path} is a track of schema {schema!r}; this "
+                         f"cloudyview reads {TRACK_SCHEMA}.")
     if "header" not in payload or "samples" not in payload:
         raise ValueError(f"{path}: a track needs both 'header' and 'samples'.")
     rows = payload["samples"]
@@ -129,63 +110,19 @@ def load_track(path) -> tuple[dict, np.ndarray, Optional[float]]:
     if len(rows) < 2:
         raise ValueError(
             f"{path}: {len(rows)} sample(s) is not enough to interpolate.")
-    if widths != {TRACK_WIDTHS[schema]}:
-        raise ValueError(
-            f"{path}: a {schema} track has {TRACK_WIDTHS[schema]}-column "
-            f"samples (v1: no surface frame, v2: with one, v3 and v4: and "
-            f"the scene clock); got widths {sorted(widths)}.")
+    if widths != {SAMPLE_COLUMNS}:
+        raise ValueError(f"{path}: a track has {SAMPLE_COLUMNS}-column samples; "
+                         f"got widths {sorted(widths)}.")
     samples = np.asarray(rows, dtype=np.float64)
     if not np.all(np.isfinite(samples)):
         raise ValueError(f"{path}: track samples contain non-finite values.")
-    period = None
-    if schema == "cloudyview.track.v4":
-        period = payload.get("surface_period_m")
-        if not (isinstance(period, (int, float)) and math.isfinite(period)
-                and period > 0):
-            raise ValueError(
-                f"{path}: a v4 track records the surface period its sx/sy "
-                f"are fractions of; got surface_period_m={period!r}.")
-        period = float(period)
-    return payload["header"], samples, period
-
-
-def surface_samples(samples: np.ndarray, recorded_period: Optional[float],
-                    surface: str, tile: float, period: float) -> np.ndarray:
-    """The samples with sx/sy as fractions of the installed surface period.
-
-    A v4 track recorded its period (`recorded_period`). Over the city it
-    has to be the installed one — a flight would otherwise
-    land in the wrong district. Over the sea any period is taken: the sea
-    is a static field repeating at its tile, so the period only says what
-    sx/sy are fractions of. Older tracks recorded none, and theirs is known
-    from the schema (the module docstring). Wherever the period differs,
-    sx/sy are unwrapped and re-scaled to the installed one, so the surface
-    under the flight moves continuously. A v1 track has no sx/sy.
-    """
-    if samples.shape[1] == 7:
-        return samples
-    if (recorded_period is not None and surface != "ocean"
-            and not math.isclose(recorded_period, period, rel_tol=1e-9)):
-        raise RuntimeError(
-            f"the track was recorded over a {surface} whose surface "
-            f"frame folds at {recorded_period:g} m, but the installed "
-            f"{surface} folds at {period:g} m; the flight's surface "
-            "positions would land in the wrong places. Render it with "
-            "the cloudyview it was recorded with, or record it again.")
-    if recorded_period is not None:
-        unit = recorded_period
-    else:
-        unit = tile if samples.shape[1] == 9 else (
-            V3_OCEAN_PERIOD_M if surface == "ocean" else period)
-    if math.isclose(unit, period, rel_tol=1e-9):
-        return samples
-    # In time order, as the resampler reads them, so each unwrap step is
-    # one step of the flight.
-    out = samples[np.argsort(samples[:, 0], kind="stable")]
-    for c in (7, 8):
-        out[:, c] = np.mod(unwrap_periodic(out[:, c], 1.0, 0.5)
-                           * (unit / period), 1.0)
-    return out
+    period = payload.get("surface_period_m")
+    if not (isinstance(period, (int, float)) and math.isfinite(period)
+            and period > 0):
+        raise ValueError(
+            f"{path}: a track records the surface period its sx/sy are "
+            f"fractions of; got surface_period_m={period!r}.")
+    return payload["header"], samples, float(period)
 
 
 # --- resampling: a port of web/soar/track.js, kept step for step -----------
@@ -297,14 +234,13 @@ def frame_count_between(t0: float, t1: float, fps: float) -> int:
 @dataclasses.dataclass(frozen=True)
 class TrackFrame:
     """One output frame's camera: relative cloud-frame position, angles, the
-    period-relative surface position (None on a v1 track) and the scene
-    clock (0 on a track from before it was recorded)."""
+    surface position as fractions of its period, and the scene clock."""
     t: float
     position: tuple[float, float, float]
     azimuth: float
     elevation: float
     fov: float
-    surface_position: Optional[tuple[float, float]]
+    surface_position: tuple[float, float]
     scene_time: float
 
 
@@ -323,10 +259,9 @@ def resample_track(samples, fps: float, *, periodic: bool = True,
     if not fps > 0:
         raise ValueError(f"fps must be positive; got {fps}.")
     samples = np.asarray(samples, dtype=np.float64)
-    if samples.ndim != 2 or samples.shape[1] not in (7, 9, 10):
-        raise ValueError(
-            "samples must be [n, 7] (v1), [n, 9] (v2) or [n, 10] (v3, v4); got "
-            f"shape {samples.shape}.")
+    if samples.ndim != 2 or samples.shape[1] != SAMPLE_COLUMNS:
+        raise ValueError(f"samples must be [n, {SAMPLE_COLUMNS}]; got shape "
+                         f"{samples.shape}.")
     order = np.argsort(samples[:, 0], kind="stable")
     samples = samples[order]
     keep = np.ones(len(samples), dtype=bool)
@@ -336,20 +271,14 @@ def resample_track(samples, fps: float, *, periodic: bool = True,
         raise ValueError(
             f"The track collapses to {len(unique)} sample(s) with distinct "
             "times, which is not enough to interpolate. Fly for longer.")
-    has_surface = unique.shape[1] in (9, 10)
-    has_clock = unique.shape[1] == 10
 
     times = unique[:, 0]
     x, y = unique[:, 1], unique[:, 2]
+    sx, sy = unique[:, 7], unique[:, 8]
     if periodic:
         x, y = unwrap_periodic(x), unwrap_periodic(y)
+        sx, sy = (unwrap_periodic(v, 1.0, 0.5) for v in (sx, sy))
     az = unwrap_degrees(unique[:, 4])
-    sx = sy = None
-    if has_surface and periodic:
-        sx = unwrap_periodic(unique[:, 7], 1.0, 0.5)
-        sy = unwrap_periodic(unique[:, 8], 1.0, 0.5)
-    elif has_surface:
-        sx, sy = unique[:, 7], unique[:, 8]
 
     count = frame_count_between(times[0], times[-1], fps)
     t_out = times[0] + np.arange(count, dtype=np.float64) / fps
@@ -362,15 +291,13 @@ def resample_track(samples, fps: float, *, periodic: bool = True,
         "az": catmull_rom(times, az, t_out),
         "el": catmull_rom(times, unique[:, 5], t_out),
         "fov": catmull_rom(times, unique[:, 6], t_out),
-    }
-    if has_surface:
-        cols["sx"] = place(times, sx, t_out)
-        cols["sy"] = place(times, sy, t_out)
-    if has_clock:
+        "sx": place(times, sx, t_out),
+        "sy": place(times, sy, t_out),
         # Linear, not the spline: the clock is piecewise linear by
         # construction (it runs at the frame's dt or holds), and a spline
         # overshoots where a pause begins or ends and runs it backwards.
-        cols["st"] = linear(times, unique[:, 9], t_out)
+        "st": linear(times, unique[:, 9], t_out),
+    }
     if periodic:
         # Fold back at the same period each unwrap used: x/y centred into
         # [-1, 1), sx/sy into [0, 1). math.fmod, not %, because the browser
@@ -380,7 +307,7 @@ def resample_track(samples, fps: float, *, periodic: bool = True,
             cols[key] = np.array([
                 math.fmod(math.fmod(v + 1.0, REL_PERIOD) + REL_PERIOD,
                           REL_PERIOD) - 1.0 for v in cols[key]])
-        for key in (("sx", "sy") if has_surface else ()):
+        for key in ("sx", "sy"):
             cols[key] = np.array([
                 math.fmod(math.fmod(v, 1.0) + 1.0, 1.0) for v in cols[key]])
 
@@ -393,9 +320,8 @@ def resample_track(samples, fps: float, *, periodic: bool = True,
             azimuth=math.fmod(math.fmod(cols["az"][k], 360.0) + 360.0, 360.0),
             elevation=float(min(90.0, max(-90.0, cols["el"][k]))),
             fov=float(cols["fov"][k]),
-            surface_position=((float(cols["sx"][k]), float(cols["sy"][k]))
-                              if has_surface else None),
-            scene_time=float(cols["st"][k]) if has_clock else 0.0,
+            surface_position=(float(cols["sx"][k]), float(cols["sy"][k])),
+            scene_time=float(cols["st"][k]),
         ))
     return frames
 
@@ -423,27 +349,17 @@ class TrackSettings:
     tone_map_white_point: float
     contrast: float
     # The dry haze's extinction at the ground (m^-1), as every renderer takes
-    # it. A header from before that was the one number (2026-12-21) has only
-    # `haze`, the setting of glimpse's own march; it is given the air with
-    # that march's e-folding length along the ground.
+    # it.
     haze: float
-    # Only that march's (glimpse.by_day), and None in a header without them.
-    haze_height_dependent: Optional[bool]
-    lod_strength: Optional[float]
+    # Only glimpse's own march reads these two (glimpse.by_day).
+    haze_height_dependent: bool
+    lod_strength: float
     # What the flight stood on: "ocean" or "city", from which surface block
     # the header carries (none means the ocean).
     surface: str
     city_tile_offset_m: Optional[tuple[float, float]]
-    # The extent of the surface tile the flight flew over, when it matters
-    # which one (the city's blocks); None over the sea.
-    surface_tile_extent_m: Optional[float]
-    # The static surface offset (u.surface_offset) the flight recorded —
-    # what a v1 track (no per-sample surface frame) renders every frame with.
-    surface_offset_m: Optional[tuple[float, float]]
     # Lens water (cloudyview/soar/shader/lens.wgsl): what the flight's switch was.
-    # A header without the key predates the switch and replays dry, so an
-    # old track re-renders exactly as it did.
-    lens_water: bool = False
+    lens_water: bool
 
 
 def even_size(size) -> tuple[int, int]:
@@ -456,7 +372,7 @@ def _need(block: dict, key: str, where: str):
     if key not in block:
         raise ValueError(
             f"the track header's '{where}' block has no '{key}'; this file "
-            "was written by a soar older than the schema this command reads.")
+            "was not written by the soar of this cloudyview.")
     return block[key]
 
 
@@ -472,7 +388,6 @@ def settings_from_header(header: dict, *, track_path=None,
     folder the file is in"), so it resolves against the current directory,
     with `field_path` for when the file lives elsewhere.
     """
-    from .soar.look import dry_of_haze
     from .soar.tiers import QUALITY_PRESETS
 
     schema = header.get("schema")
@@ -483,14 +398,6 @@ def settings_from_header(header: dict, *, track_path=None,
     render = _need(header, "render", "header")
     sun = _need(header, "sun", "header")
     city = header.get("city")
-    # A header names its surface only by the block it carries, so a desert
-    # flight's header has no other mark: refused here, or it would replay
-    # over the sea.
-    if header.get("desert") is not None:
-        raise ValueError(
-            "this track was flown over the desert, which this cloudyview no "
-            "longer has (it lives on the `desert` branch); it cannot be "
-            "rendered here.")
 
     if field_path is None:
         field_path = _need(source, "path", "source")
@@ -518,9 +425,9 @@ def settings_from_header(header: dict, *, track_path=None,
     if not (0 < float(fps) <= 240):
         raise ValueError(f"fps must be in (0, 240]; got {fps!r}.")
 
-    surface, block, tile_offset = "ocean", None, None
+    surface, tile_offset = "ocean", None
     if city is not None:
-        surface, block = "city", city
+        surface = "city"
         tile_offset = tuple(float(v) for v in _need(city, "tile_offset_m", "city"))
 
     return TrackSettings(
@@ -539,18 +446,12 @@ def settings_from_header(header: dict, *, track_path=None,
         tone_map_gamma=float(_need(render, "tone_map_gamma", "render")),
         tone_map_white_point=float(_need(render, "tone_map_white_point", "render")),
         contrast=float(_need(render, "contrast", "render")),
-        haze=(float(render["haze_dry"]) if "haze_dry" in render
-              else dry_of_haze(float(_need(render, "haze", "render")))),
-        haze_height_dependent=render.get("haze_height_dependent"),
-        lod_strength=render.get("lod_strength"),
+        haze=float(_need(render, "haze_dry", "render")),
+        haze_height_dependent=bool(_need(render, "haze_height_dependent", "render")),
+        lod_strength=float(_need(render, "lod_strength", "render")),
         surface=surface,
         city_tile_offset_m=tile_offset,
-        surface_tile_extent_m=(float(_need(block, "tile_extent_m", surface))
-                               if block else None),
-        surface_offset_m=(tuple(float(v) for v in
-                                _need(block, "surface_offset_m", surface))
-                          if block else None),
-        lens_water=bool(render.get("lens_water", False)),
+        lens_water=bool(_need(render, "lens_water", "render")),
     )
 
 
@@ -643,6 +544,15 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     s = settings_from_header(header, track_path=track_path,
                              field_path=field_path, size=size, fps=fps,
                              quality=quality)
+    # The surface the shader will read is the one installed with this package,
+    # and sx/sy are fractions of the period of the one that was flown over.
+    period = surface_period_m(s.surface, surface_meta(s.surface))
+    if not math.isclose(recorded_period, period, rel_tol=1e-9):
+        raise RuntimeError(
+            f"the track was recorded over a {s.surface} whose frame folds at "
+            f"{recorded_period:g} m, but the installed {s.surface} folds at "
+            f"{period:g} m; the flight's surface positions would land in the "
+            "wrong places.")
     w, h = s.size
     n_frames = frame_count_between(samples[:, 0].min(),
                                    samples[:, 0].max(), s.fps)
@@ -678,23 +588,8 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
                                 **name_kwargs)
         levels.insert(0, _field_level(nest_field, nest_group, verbose=True))
 
-    # The surface tile the shader will read is the one installed with this
-    # package; the header says which one the flight flew over. They have to
-    # be the same tile, and the file's surface frame the installed period,
-    # for sx/sy to mean the same metres (surface_samples).
-    meta = surface_meta(s.surface)
-    tile = float(meta["tile_extent_m"])
-    period = surface_period_m(s.surface, meta)
-    if (s.surface_tile_extent_m is not None
-            and s.surface_tile_extent_m != tile):
-        raise RuntimeError(
-            f"the track was flown over a {s.surface} tile of "
-            f"{s.surface_tile_extent_m:g} m, but the installed {s.surface} "
-            f"tile is {tile:g} m; the flight's surface positions would land "
-            "in the wrong places.")
-    frames = resample_track(
-        surface_samples(samples, recorded_period, s.surface, tile, period),
-        s.fps, periodic=s.periodic, linear_position=s.surface == "city")
+    frames = resample_track(samples, s.fps, periodic=s.periodic,
+                            linear_position=s.surface == "city")
 
     # The header's switch unless the caller overrides it (--no-lens-water).
     # Lens water starts dry and steps once per output frame by the resampled
@@ -707,10 +602,6 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
         draws = OwnFrames(s, levels, lens=lens_on)
 
     def surface_offset(frame: TrackFrame):
-        # Per frame: the pose's own tile phase when the track carries one;
-        # otherwise the static offset the header recorded, every frame.
-        if frame.surface_position is None:
-            return s.surface_offset_m
         origin = camera_world_origin(frame.position, draws.bmin, draws.bmax)
         return surface_offset_for(
             [float(v) for v in origin[:2]],

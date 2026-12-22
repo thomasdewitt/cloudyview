@@ -478,24 +478,17 @@ export const capturing = {
    * The camera pose a resampled track frame renders from. The frame's
    * surface offset rides on the pose the same way the camera origin does —
    * packUniforms derives u.surface_offset from a pose that carries a surfacePosition
-   * (world metres, like the live camera's). A v1 track has no surface
-   * frame: over a city the frame's world xy folds against the static offset
-   * instead, and over the day ocean the null pose frame makes packUniforms
-   * write the static offset folded (exactly 0.0) — the un-shifted surface
-   * either way, which is what those recordings meant.
+   * (world metres, like the live camera's).
    */
   _trackPose(frame) {
-    const position = cameraWorldOrigin(
-      frame.position, this.scene.bmin, this.scene.bmax);
-    const sp = frame.surfacePosition;
     return {
-      position,
+      position: cameraWorldOrigin(
+        frame.position, this.scene.bmin, this.scene.bmax),
       azimuth: frame.azimuth,
       elevation: frame.elevation,
       fov: frame.fov,
-      surfacePosition: sp
-        ? [sp[0] * this.scene.surfacePeriod, sp[1] * this.scene.surfacePeriod]
-        : (this.scene.cityPosition(position)?.slice(0, 2) ?? null),
+      surfacePosition: frame.surfacePosition.map(
+        (share) => share * this.scene.surfacePeriod),
     };
   },
 

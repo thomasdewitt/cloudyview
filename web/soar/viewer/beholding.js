@@ -54,10 +54,6 @@ export const beholding = {
     if (s.city) {
       return "Behold does not render the night city.";
     }
-    if (s.iceFileOutdated) {
-      return "Behold needs this demo's ice file, which is in an older " +
-        "format. Behold is unavailable here until it is updated.";
-    }
     const filmBytes = size[0] * size[1] * PIXEL_WORDS * 4;
     const most = this.device.limits.maxStorageBufferBindingSize;
     if (filmBytes > most) {

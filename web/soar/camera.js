@@ -105,8 +105,7 @@ export class FlightCamera {
                             // approach, whose fold leaked through every
                             // serialization). Every scene passes its tile
                             // extent; null/0 = no surface frame
-                            // (surfacePosition stays null), kept for
-                            // frame-less callers and v1-era tracks.
+                            // (surfacePosition stays null).
                             surfaceTileExtent = null,
                             // Where the tile sits in world space at spawn —
                             // the scene's cityOffsetM. Only used to DERIVE

@@ -720,8 +720,8 @@ def verify(app_out: Path, all_files: list[str],
                 continue
             # Only complain about things we actually manage. A name that never
             # existed under web/soar/ is built at run time against some other
-            # base — scene.js's "volume.bin" default is a demo asset fetched
-            # from demos/<id>/, not a file of ours that went missing.
+            # base — scene.js's "map.bin" is a demo asset fetched from
+            # demos/<id>/, not a file of ours that went missing.
             if resolved not in all_files:
                 continue
             if Path(resolved).suffix in TEXT_SUFFIXES | {".so", ".bin"}:

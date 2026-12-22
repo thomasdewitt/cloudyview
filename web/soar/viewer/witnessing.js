@@ -12,6 +12,7 @@
 import * as K from "../constants.js";
 import { mod360 } from "../spectral.js";
 import { demoLights, fetchLight, requireDemo } from "../lightfile.js";
+import { demoFile } from "../scene.js";
 import { WITNESS_FLOORS, WitnessScreen, witnessProblem } from "../witnessscreen.js";
 
 /** The renderer the page's address asks for, ?renderer=glimpse|witness, or
@@ -95,7 +96,7 @@ export const witnessing = {
     const block = this.sceneLightings[index];
     if (!block) throw new Error(`this case has no ready-made lighting ${index}`);
     progress?.("Loading the lighting…", 0);
-    const light = await fetchLight(`${scene.demoBase}/${block.file}`, {
+    const light = await fetchLight(demoFile(scene.demoBase, block.file), {
       onProgress: (share) => progress?.("Loading the lighting…", share) });
     requireDemo(light, scene.demoMeta, scene.demoTrailers);
     const screen = await this._screenFor(scene, light, progress);

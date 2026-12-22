@@ -47,11 +47,6 @@ SURFACE_FORMAT_CHANNELS = {"rgba16float": 4}
 
 def check_surface(surface: str) -> str:
     """The surface name, or a ValueError naming the ones that exist."""
-    if surface == "desert":
-        raise ValueError(
-            "the desert surface is no longer part of cloudyview's dev line: it "
-            "lives on the `desert` branch (and its terrain generator in the "
-            f"desert-surface repo). The surfaces here: {', '.join(SURFACES)}.")
     if surface not in SURFACES:
         raise ValueError(
             f"surface must be one of {', '.join(SURFACES)}; got {surface!r}.")

@@ -579,14 +579,14 @@ def test_python_reads_a_track_that_carries_knocks(tmp_path):
     from cloudyview.track import load_track, resample_track
     r = fly(boxes=WALL, start=[0.0, 0.0, 60.0], azimuth=EAST, elevation=0.0,
             speed=20.0, keys=["w"], fps=60, seconds=4.0)
-    payload = {"schema": "cloudyview.track.v3", "header": {},
+    payload = {"schema": "cloudyview.track.v4", "header": {},
+               "surface_period_m": 92160.0,
                "samples": r["recorded"]["samples"],
                "knocks": r["recorded"]["knocks"]}
     path = tmp_path / "crash.json"
     path.write_text(json.dumps(payload))
     _, samples, _ = load_track(path)
-    # v3: the surface frame, then the scene clock, which ran with the flight.
-    assert samples.shape[1] == 10
+    # The last column is the scene clock, which ran with the flight.
     assert samples[:, 9] == pytest.approx(samples[:, 0])
     assert len(resample_track(samples, 30.0, periodic=True,
                               linear_position=True)) > 100

@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from cloudyview import optical_depth
+from cloudyview import levels, optical_depth
 from cloudyview.soar import demovolume, fieldbricks
 from tests import chrome
 
@@ -79,8 +79,10 @@ def demo_files(out, sigma, bricked, **changed):
     nx, ny, nz = sigma.shape
     out.mkdir()
     files = {"map.bin": b64(np.zeros((ny, nx), np.float32).tobytes())}
+    top = 50.0 * nz
     volume = {"shape_xyz": [nx, ny, nz], "bmin": [0.0, 0.0, 0.0],
-              "bmax": [100.0 * nx, 100.0 * ny, 50.0 * nz],
+              "bmax": [100.0 * nx, 100.0 * ny, top],
+              "z_levels": levels.even_levels(nz, 0.0, top).tolist(),
               "format": "r16float", "compression": "gzip",
               **demovolume.write(
                   out, sigma, lambda path, raw: path.write_bytes(
@@ -89,8 +91,9 @@ def demo_files(out, sigma, bricked, **changed):
         volume["bricks"].update(changed)
     files.update({p.name: b64(p.read_bytes()) for p in out.iterdir()})
     files["meta.json"] = b64(json.dumps({
-        "id": "test", "title": "test", "periodic": True, "volume": volume,
-        "map": {"file": "map.bin", "shape_yx": [ny, nx]}}).encode())
+        "schema": demovolume.SCHEMA, "id": "test", "title": "test",
+        "periodic": True, "surface": "ocean", "volume": volume,
+        "map": {"shape_yx": [ny, nx]}}).encode())
     return files
 
 

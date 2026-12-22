@@ -116,11 +116,10 @@ def test_a_flight_by_day_is_glimpse_s_pictures_and_wets_its_lens():
         coarsen=None, size=SIZE, fps=30.0, quality="low", periodic=False,
         exposure=4.0, tone_map_gamma=G.DEFAULT_TONE_MAP_GAMMA,
         tone_map_white_point=G.DEFAULT_TONE_MAP_WHITE_POINT, contrast=1.0,
-        haze=G.DEFAULT_HAZE, haze_height_dependent=None, lod_strength=None,
-        surface="ocean", city_tile_offset_m=None, surface_tile_extent_m=None,
-        surface_offset_m=None, **SUN)
+        haze=G.DEFAULT_HAZE, haze_height_dependent=False, lod_strength=0.01,
+        surface="ocean", city_tile_offset_m=None, lens_water=True, **SUN)
     frame = TrackFrame(t=0.0, position=camera.position, azimuth=30.0,
-                       elevation=10.0, fov=camera.fov, surface_position=None,
+                       elevation=10.0, fov=camera.fov, surface_position=(0.0, 0.0),
                        scene_time=0.0)
     still = cv.glimpse(field, camera, size=SIZE, quality="low", **SUN)
     draws = DayFrames(s, field, lens=True)

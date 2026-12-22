@@ -18,34 +18,24 @@
 //                ...],
 //    "knocks": [[t, severity, side, duration, landing], ...]}
 // with x/y/z in the relative-coordinate convention — the CLOUD frame, folded
-// at the cloud period, exactly as v1 wrote them — and sx/sy the camera's
-// position in the scene's surface-tile frame, in TILE-RELATIVE units
-// (surfacePosition / tileExtent, so the period is 1.0 and the schema needs
-// no tile size). The two frames wrap at independent periods, which is why a
-// sample carries both: fold one into the other and a recorded city flight
-// replays over the wrong district — or the day ocean teleports under a
-// replayed crossing. Every scene's camera carries a surface frame (the day
-// ocean's included), so v2 samples are 9 columns with the first seven
-// byte-identical to v1's; a camera without one writes 7 columns, and a v1
-// track loads and resamples the same way.
+// at the cloud period — and sx/sy the camera's position in the scene's
+// surface frame, as fractions of that frame's period. The two frames wrap at
+// independent periods, which is why a sample carries both: fold one into the
+// other and a recorded city flight replays over the wrong district — or the
+// day ocean teleports under a replayed crossing.
 //
-// v3 appended scene_t, the scene clock (s) the frame was drawn at — the
-// city's steam reads it — so a re-render has the
-// motion the flight had. It is its own column rather than a function of t
-// because the clock is the scene's, not the recording's. v1 and v2 tracks
-// have none and replay at clock 0; over a surface with no clock (the sea)
-// it is carried and packs 0.
+// scene_t is the scene clock (s) the frame was drawn at — the city's steam
+// reads it — so a re-render has the motion the flight had. It is its own
+// column rather than a function of t because the clock is the scene's, not
+// the recording's. Over a surface with no clock (the sea) it is carried and
+// packs 0.
 //
-// v4 records surface_period_m, the period sx/sy are fractions of: the
-// surface frame's (constants.js SURFACE_FRAME_TILES — the tile for the city,
-// 16 tiles for the sea). v3 recorded none. Over the city a reader refuses a
-// period other than the installed one (the
-// flight would land in the wrong district); over the sea, a static field
-// repeating at its tile, any period is taken, and a track recorded at
-// another re-expressed at the installed one, continuously (track.py
-// surface_samples). The browser replays only what it recorded this
-// session, at the scene's own period. The resampler unwraps sx/sy at half
-// the period, so a track carries at most that between two samples.
+// surface_period_m is the surface frame's period (constants.js
+// SURFACE_FRAME_TILES — the tile for the city, 16 tiles for the sea). A
+// reader with another one installed refuses the track. The browser replays
+// only what it recorded this session, at the scene's own period. The
+// resampler unwraps sx/sy at half the period, so a track carries at most
+// that between two samples.
 //
 // `knocks` are the night city's crashes (collide.js), at the flight time of
 // the sample that first showed them. Everything else a crash does — the
@@ -60,6 +50,7 @@
 "use strict";
 
 export const TRACK_SCHEMA = "cloudyview.track.v4";
+const SAMPLE_COLUMNS = 10;
 
 // Relative x/y span the domain as [-1, 1], so a periodic flight-path wrap is
 // a near-full-span jump between consecutive samples and nothing else is.
@@ -216,38 +207,26 @@ export function resampleTrack(samples, fps,
       `The track collapses to ${unique.length} sample(s) with distinct ` +
       "times, which is not enough to interpolate. Fly for longer.");
   }
-  // 10 columns is a v3/v4 sample (surface frame and scene clock); 9 is v2 (no
-  // clock: replays at 0); 7 is a v1 recording — those predate the surface
-  // frame and replay with zero drift (not repairable: the fold already lost
-  // which tile copy the flight was in). A mix is a
-  // corrupt track, not a choice to make quietly.
   const widths = new Set(unique.map((s) => s.length));
-  if (widths.size !== 1
-      || !(widths.has(7) || widths.has(9) || widths.has(10))) {
-    throw new Error(
-      "Track samples must uniformly have 7 columns (v1 / no surface frame), " +
-      "9 (v2 with one) or 10 (v3/v4 with the scene clock); got widths " +
-      `{${[...widths].join(", ")}}.`);
+  if (widths.size !== 1 || !widths.has(SAMPLE_COLUMNS)) {
+    throw new Error(`Track samples have ${SAMPLE_COLUMNS} columns; got widths ` +
+                    `{${[...widths].join(", ")}}.`);
   }
-  const hasSurface = widths.has(9) || widths.has(10);
-  const hasClock = widths.has(10);
 
   const column = (j) => unique.map((s) => s[j]);
   const times = column(0);
   // Each column unwraps and folds at ITS OWN frame's period: the cloud
   // frame's x/y at REL_PERIOD as ever, the surface frame's sx/sy at 1.0
-  // (tile-relative units). Callers do not choose periods — the columns carry
+  // (fractions of the period). Callers do not choose periods — the columns carry
   // their frames, and folding either at the other's period is precisely the
   // district drift the two-frame schema exists to prevent.
   let x = column(1), y = column(2);
   if (periodic) { x = unwrapPeriodic(x); y = unwrapPeriodic(y); }
   const az = unwrapDegrees(column(4));
-  let sx = null, sy = null;
-  if (hasSurface && periodic) {
-    sx = unwrapPeriodic(column(7), 1.0, 0.5);
-    sy = unwrapPeriodic(column(8), 1.0, 0.5);
-  } else if (hasSurface) {
-    sx = column(7); sy = column(8);
+  let sx = column(7), sy = column(8);
+  if (periodic) {
+    sx = unwrapPeriodic(sx, 1.0, 0.5);
+    sy = unwrapPeriodic(sy, 1.0, 0.5);
   }
 
   const count = frameCountBetween(times[0], times[times.length - 1], fps);
@@ -263,24 +242,23 @@ export function resampleTrack(samples, fps,
     az: catmullRom(times, az, tOut),
     el: catmullRom(times, column(5), tOut),
     fov: catmullRom(times, column(6), tOut),
-    ...(hasSurface ? { sx: place(times, sx, tOut),
-                       sy: place(times, sy, tOut) } : {}),
+    sx: place(times, sx, tOut),
+    sy: place(times, sy, tOut),
     // The clock is piecewise linear by construction (it runs at the frame's
     // dt or holds), so it resamples linearly: exact, and never backwards —
     // a spline overshoots where a pause begins or ends.
-    ...(hasClock ? { st: linear(times, column(9), tOut) } : {}),
+    st: linear(times, column(9), tOut),
   };
   if (periodic) {
     // Fold back at the same period each unwrap used: x/y centred into
-    // [-1, 1) bit for bit as v1 did, sx/sy into [0, 1) — the tile frame's
-    // own convention.
+    // [-1, 1), sx/sy into [0, 1) — the tile frame's own convention.
     for (const key of ["x", "y"]) {
       for (let k = 0; k < count; k++) {
         cols[key][k] = (((cols[key][k] + 1.0) % REL_PERIOD) + REL_PERIOD)
                        % REL_PERIOD - 1.0;
       }
     }
-    for (const key of hasSurface ? ["sx", "sy"] : []) {
+    for (const key of ["sx", "sy"]) {
       for (let k = 0; k < count; k++) {
         cols[key][k] = ((cols[key][k] % 1.0) + 1.0) % 1.0;
       }
@@ -295,12 +273,9 @@ export function resampleTrack(samples, fps,
       azimuth: ((cols.az[k] % 360.0) + 360.0) % 360.0,
       elevation: Math.min(90.0, Math.max(-90.0, cols.el[k])),
       fov: cols.fov[k],
-      // Tile-relative, like the samples; null on a track with no surface
-      // frame, and the replay then folds against the static offset.
-      surfacePosition: hasSurface ? [cols.sx[k], cols.sy[k]] : null,
-      // The scene clock; a track from before the sea moved has none, and
-      // replays with the sea held at 0.
-      sceneTime: hasClock ? cols.st[k] : 0.0,
+      // Fractions of the surface period, like the samples.
+      surfacePosition: [cols.sx[k], cols.sy[k]],
+      sceneTime: cols.st[k],
     });
   }
   return frames;
@@ -385,11 +360,7 @@ export class TrackRecorder {
     // The surface frame, as fractions of its period: x/y above are folded
     // at the cloud period, which loses which tile copy the flight is in —
     // sx/sy is where that lives (the city district, or where on the sea).
-    // Appended, so the first seven columns stay byte-identical to a v1
-    // sample; the scene clock follows them.
     if (!camera.surfacePosition) {
-      // v4 is 10 columns or nothing: the clock comes after the surface
-      // frame, and every scene's camera has one.
       throw new Error("the camera has no surface frame to record.");
     }
     if (!Number.isFinite(sceneTime)) {

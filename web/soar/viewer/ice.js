@@ -101,7 +101,7 @@ export const ice = {
     // No scene at all — the gap while a load is in flight. Nothing to say
     // about ice that does not exist yet, and no scene to read iceNote from.
     if (!this.scene) return;
-    if (!this.scene.iceAvailable) {
+    if (!this.scene.hasIce) {
       this.ui.say(this.scene.iceNote, 6);
       return;
     }

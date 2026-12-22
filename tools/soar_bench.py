@@ -90,16 +90,15 @@ def flight_presets() -> dict:
 def level_from_demo(demo_dir: Path) -> NestedLevel:
     """The field of a baked demo (meta.json and the field's files, whole or
     as bricks): the half floats the browser is served."""
-    meta = json.loads((demo_dir / "meta.json").read_text())
+    meta = demovolume.read_meta(demo_dir)
     vol = meta["volume"]
     # C-order (nx, ny, nz), z fastest: the layout upload_volume takes.
     sigma = demovolume.read(demo_dir, vol)
-    z = vol.get("z_levels")
     return NestedLevel(sigma=sigma,
                        bmin=np.asarray(vol["bmin"], dtype=np.float64),
                        bmax=np.asarray(vol["bmax"], dtype=np.float64),
                        name=meta["id"],
-                       z=None if z is None else np.asarray(z, np.float64))
+                       z=np.asarray(vol["z_levels"], np.float64))
 
 
 def scene_views(scene: str, level) -> dict:

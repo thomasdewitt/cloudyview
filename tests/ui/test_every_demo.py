@@ -3,7 +3,6 @@ ice where it has any, and the page throws and logs nothing on the way."""
 
 import pytest
 
-from tests.ui.conftest import ice_is_read
 from tests.ui.soar import ROWS, WORK_S
 
 
@@ -19,11 +18,10 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
     assert tab.menu().rows() == ROWS[mode]
     assert "This panel failed to build" not in tab.words()
     if mode == "research":
-        assert tab.row("ice").is_enabled() == ice_is_read(meta)
+        assert tab.row("ice").is_enabled() == bool(meta.get("ice"))
         assert "Current: Glimpse, " in tab.row("sun").inner_text()
-        greyed = tab.lighting_screen().lighting_model("witness").is_disabled()
-        assert greyed == bool(meta.get("ice") and not ice_is_read(meta))
-        assert (tab.js("soar.beholdProblem()") is None) == (not greyed)
+        assert tab.lighting_screen().lighting_model("witness").is_enabled()
+        assert tab.js("soar.beholdProblem()") is None
         tab.menu()
     if mode == "basic":
         # The page picks: witness where the case is lit and this machine holds
@@ -37,7 +35,7 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
     else:
         assert tab.resume().drawn_by == "glimpse"
 
-    if mode == "research" and ice_is_read(meta):
+    if mode == "research" and meta.get("ice"):
         tab.ice_on()
         tab.settled()
         frame = tab.js("soar.frameIndex")

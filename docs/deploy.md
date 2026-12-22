@@ -43,14 +43,12 @@ ice's share of the extinction per block (`ice.bin.gz`), the minimap, the
 still, and witness's ready-made lightings. `tools/prebake_demos.py` makes all
 but the lightings from the model output in `data/demos`.
 
-`volume.z_levels` in `meta.json` is the height of every level of the field,
-which each renderer reads it at. A demo baked before 2026-12-16 has none and
-is drawn on even levels; from its source,
-
-    uv run python tools/prebake_demos.py --levels-only --only ID
-
-adds them to its `meta.json` and touches nothing else. A lighting made before
-then still fits where the levels are even, which the box says already.
+There is one format, and `meta.json` names it under `"schema"`. The app and the
+Python tools refuse a demo of any other (`demovolume.py` `SCHEMA`,
+`constants.js` `DEMO_SCHEMA`), so **the app and the demo set are published
+together**. A change to what a demo's files mean changes the schema, which is
+also in the address the app fetches them at, so no cache answers with an
+earlier format's file.
 
 A lighting is one file per sun, named under `"lights"`:
 
@@ -65,7 +63,8 @@ again after a re-bake.
 Since 2026-12-20 every demo has one lighting, at the sun the app opens it
 with: its own sun, raised to 30 degrees where that is lower (`scene.js`
 `startSun`). On the Fedora box `web/soar/demos` is a folder of its own that
-holds this set; the site repo's copy there is an older one.
+holds this set; the site repo's copy there is the released app's, of an earlier
+format, and is replaced when this app is published.
 
 ## Why fingerprinted filenames
 

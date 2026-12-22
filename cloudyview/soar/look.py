@@ -115,14 +115,6 @@ def haze_of_dry(haze_dry: float) -> float:
         1e-3 * atmosphere.e_folding_m(haze_dry, DEFAULT_RELATIVE_HUMIDITY))
 
 
-def dry_of_haze(haze: float) -> float:
-    """haze_of_dry's inverse; settings with air clearer than the molecules
-    alone (a setting under about -0.108) are the clearest air, 0."""
-    beta = aerial_beta_per_km(haze) * 1e-3
-    growth = float(atmosphere.haze_growth(DEFAULT_RELATIVE_HUMIDITY))
-    return max(beta - atmosphere.RAYLEIGH[1], 0.0) / growth
-
-
 def ocean_haze_extinction_per_km(haze: float) -> float:
     """Haze extinction along the sea-surface sight line, tracking the sky."""
     return _OCEAN_HAZE_BETA_RATIO * aerial_beta_per_km(haze)

@@ -102,7 +102,7 @@ def demo_files(demo_dir) -> dict:
     files, each as meta.json names it with its gzip trailer. A field stored
     as bricks is named by its atlas file."""
     demo_dir = Path(demo_dir)
-    meta = json.loads((demo_dir / "meta.json").read_text())
+    meta = demovolume.read_meta(demo_dir)
     out = {"id": meta["id"]}
     for key in ("volume", "ice"):
         block = meta.get(key)

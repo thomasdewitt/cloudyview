@@ -691,10 +691,7 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     (("ice", None, None), "ice"),
     (("trailer", "volume", 1), "volume CRC-32"),
     (("periodic", None, True), "tiling"),
-    # A demo without the key tiles, as the app reads it.
-    (("periodic", None, "absent"), "tiling"),
-    # Heights written into the demo after it was lit: even ones say what its
-    # box says already, others are another field's.
+    # Even heights say what the box says already; others are another field's.
     (("volume", "z_levels", "even"), None),
     (("volume", "z_levels", "uneven"), "levels"),
     # A demo stored as bricks, whose field is the atlas's file: right, and a
@@ -726,8 +723,6 @@ def test_a_light_names_its_demo(tmp_path, change, why):
                 k: volume.pop(k)
                 for k in ("file", "bytes", "bytes_uncompressed")}
             volume["bricks"][field] = value
-        elif key == "periodic" and value == "absent":
-            del meta["periodic"]
         elif key == "periodic":
             meta["periodic"] = value
         elif field == "z_levels":

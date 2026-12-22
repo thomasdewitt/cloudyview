@@ -61,10 +61,6 @@ export function witnessProblem(scene) {
   if (scene.nested) {
     return "Witness draws one field, and this scene has a nest.";
   }
-  if (scene.iceFileOutdated) {
-    return "Witness needs this demo's ice file, which is in an older format. " +
-           "Witness is unavailable here until it is updated.";
-  }
   return null;
 }
 

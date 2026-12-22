@@ -420,37 +420,12 @@ export class Scene {
    */
   get iceView() { return this.iceTexture?.createView() ?? null; }
 
-  /**
-   * Whether the field has ice, readable here or not. What traces the light
-   * (witness, behold) asks this: a field with ice whose fraction cannot be
-   * read must not be lit as if it were all liquid.
-   */
+  /** Whether the field has ice, its fraction read already or not. */
   get hasIce() { return Boolean(this.iceTexture || this.iceSource); }
-
-  /**
-   * Whether the demo's ice file is from before the ice was stored one value
-   * per block of voxels: its block in meta.json then gives neither the shape
-   * nor the block, and loadDemoIceVolume refuses it.
-   */
-  get iceFileOutdated() {
-    return !this.iceTexture && this.iceSource?.kind === "demo" &&
-      this.iceSource.iceShape === null && this.iceSource.voxelsPerValue === null;
-  }
-
-  /**
-   * Whether the ice fraction is here or could be fetched. False is a fact
-   * about the data — a field without ice, or a demo whose ice file is in
-   * the older format — and iceNote says which.
-   */
-  get iceAvailable() { return this.hasIce && !this.iceFileOutdated; }
 
   /** Why the ice fraction is not on offer, or null when it is. */
   get iceNote() {
-    if (this.iceAvailable) return null;
-    if (this.iceFileOutdated) {
-      return "This demo's ice file is in an older format, so ice detection " +
-             "is unavailable until it is updated.";
-    }
+    if (this.hasIce) return null;
     if (this.prebaked) {
       return "This demo has no ice data — its source field is liquid only, " +
              "so there is no phase split to show. The other demos have ice.";
@@ -557,6 +532,12 @@ function startSun(sun) {
   return { ...sun, elevation: K.MIN_START_SUN_ELEVATION };
 }
 
+/** The address of a demo's file. The schema is in it, so that a cache which
+ *  still holds that name's file of an earlier format is not asked for it;
+ *  meta.json itself is revalidated on every load. */
+export const demoFile = (baseUrl, file) =>
+  `${baseUrl}/${file}?v=${encodeURIComponent(K.DEMO_SCHEMA)}`;
+
 /**
  * What createFieldStore needs of a demo stored as its bricks, from `volume`,
  * its meta.json's volume block: the atlas's size in bricks, and the index,
@@ -587,8 +568,7 @@ async function demoPacking(baseUrl, volume) {
   if (block.index.format !== "r32uint") {
     refuse(`their index is stored as '${block.index.format}'`);
   }
-  const bytes = await fetchBytes(`${baseUrl}/${block.index.file}`, null,
-                                 volume.compression === "gzip" ? "gzip" : null);
+  const bytes = await fetchBytes(demoFile(baseUrl, block.index.file), null, "gzip");
   if (bytes.length !== counts[0] * counts[1] * counts[2] * 4) {
     refuse(`the file of their index holds ${bytes.length} bytes`);
   }
@@ -623,21 +603,21 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
                                     { surfaceKind: forcedSurface = null,
                                       onField = null } = {}) {
   progress?.("Downloading the cloud field…", 0);
-  const meta = await (await fetch(`${baseUrl}/meta.json`)).json();
-  const surfaceKind = forcedSurface ?? meta.surface ?? "ocean";
+  const meta = await (await fetch(`${baseUrl}/meta.json`,
+                                  { cache: "no-cache" })).json();
+  // One format is read. A demo of another could be drawn wrong without an
+  // error: levels at the wrong heights, a share of ice in the wrong voxels.
+  if (meta.schema !== K.DEMO_SCHEMA) {
+    throw new Error(
+      `${baseUrl}/meta.json is a demo of schema ${JSON.stringify(meta.schema)}; ` +
+      `this soar reads ${K.DEMO_SCHEMA}. Make the demo again with ` +
+      "tools/prebake_demos.py.");
+  }
+  const surfaceKind = forcedSurface ?? meta.surface;
   if (!["ocean", "city"].includes(surfaceKind)) {
     throw new Error(
       `The '${meta.id}' demo asks for surface '${surfaceKind}', which this ` +
       "viewer does not know. It knows 'ocean' and 'city'.");
-  }
-  // A pre-v5 bake ships a ghost-padded volume and a faces.bin, which this
-  // renderer would read two texels out of register on every axis. Say so
-  // rather than rendering a subtly wrong field.
-  if (meta.volume.padded_dims_xyz) {
-    throw new Error(
-      `The '${meta.id}' demo was made ghost-padded (schema ` +
-      `${meta.schema}); soar now uploads fields unpadded. Remake it with ` +
-      "tools/prebake_demos.py --skip-still.");
   }
   const shape = meta.volume.shape_xyz;
   // Stored whole, or as its bricks that hold cloud: what the file says. It
@@ -657,35 +637,29 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
   // throw before the Scene takes ownership has to give it back.
   let nestDummy = null;
   try {
-    const { bmin, bmax } = meta.volume;
-    const periodic = meta.periodic ?? true;
-    // The bake's levels' heights (tools/prebake_demos.py). One from before they
-    // were written has none, and all three renderers read it on even levels;
-    // `--levels-only` there adds them.
-    const zLevels = meta.volume.z_levels ?? evenLevels(shape[2], bmin[2], bmax[2]);
+    const { bmin, bmax, z_levels: zLevels } = meta.volume;
+    const periodic = meta.periodic;
     // All of the field but its values: what draws it can be got ready.
     onField?.({ store, bmin, bmax, periodic, zLevels, city: surfaceKind === "city" });
 
     // The small files come beside the volume, not after it.
     const beside = Promise.all([
-      fetchBytes(`${baseUrl}/${meta.map.file ?? "map.bin"}`), surface(surfaceKind)]);
+      fetchBytes(demoFile(baseUrl, "map.bin")), surface(surfaceKind)]);
     beside.catch(() => {});               // said where it is waited for
 
     // The volume ships gzipped. It is fp16 either way — the texture is
     // r16float — so this is purely wire size, and DecompressionStream means
     // a dumb static host works without any Content-Encoding negotiation.
-    const volumeFile = stored.file ?? "volume.bin";
-    const gzipped = meta.volume.compression === "gzip";
     // The gzip file's trailer: what a lighting of this demo names the
     // field it was made for by (lightfile.js requireDemo).
-    const volumeTap = gzipped ? gzipTrailerTap() : null;
+    const volumeTap = gzipTrailerTap();
     try {
       await streamWholeVolume(
         device, store.texture,
         await fetchDecompressedStream(
-          `${baseUrl}/${volumeFile}`,
+          demoFile(baseUrl, stored.file),
           (f) => progress?.("Downloading the cloud field…", f * 0.9),
-          gzipped ? "gzip" : null, volumeTap?.stream ?? null),
+          "gzip", volumeTap.stream),
         packing ? meta.volume.bricks.atlas_shape_xyz : shape);
     } catch (err) {
       // The browser's own message for a stream that dies is a bare
@@ -739,8 +713,7 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       _nestDummy: nestDummy,
       // From the bake, because it is a property of the field rather than a
       // preference: TWP-ICE is a 102 km crop out of a larger run, and
-      // wrapping it repeats a squall line. Older bakes have no `periodic`
-      // key and every one of them tiled, so absent means true.
+      // wrapping it repeats a squall line.
       periodicDefault: periodic,
       title: meta.title,
       description: meta.description,
@@ -762,18 +735,16 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       // I. `kind` is what tells toggleIceMode which loader to hand this to —
       // a demo needs no NetCDF reader, and pulling h5wasm in to tint a baked
       // field would be the download all over again. Absent `ice` block means
-      // the source carried no ice variable (DYCOMS), and iceAvailable is
-      // then false and the menu says why.
+      // the source carried no ice variable (DYCOMS), and the menu then says
+      // so (iceNote).
       iceSource: meta.ice ? {
         kind: "demo",
-        url: `${baseUrl}/${meta.ice.file}`,
+        url: demoFile(baseUrl, meta.ice.file),
         shape,
         // What the file holds: one value per voxelsPerValue^3 voxels of
         // the volume (cloudyview/ice_share.py). Checked when it is loaded.
-        iceShape: meta.ice.shape_xyz ?? null,
-        voxelsPerValue: meta.ice.voxels_per_value ?? null,
-        compression: meta.ice.compression === "gzip" ? "gzip" : null,
-        format: meta.ice.format,
+        iceShape: meta.ice.shape_xyz,
+        voxelsPerValue: meta.ice.voxels_per_value,
       } : null,
       // Under a forced city the demo's sun is a daylight sun and the
       // scene's light is a moon, so the mode's moon replaces it. A demo that
@@ -800,8 +771,7 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       // the gzip files read so far (the ice's is added when it is read).
       demoMeta: meta,
       demoBase: baseUrl,
-      demoTrailers: { volume: volumeTap ? volumeTap.trailer() : null,
-                      ice: null },
+      demoTrailers: { volume: volumeTap.trailer(), ice: null },
     });
     return scene;
   } catch (err) {
@@ -829,22 +799,10 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
  */
 export async function loadDemoIceVolume(device, source,
                                         { progress, onTrailer = null } = {}) {
-  if (source.format !== "r8unorm") {
-    throw new Error(
-      `This demo's ice fraction is stored as '${source.format}'; the viewer ` +
-      "uploads r8unorm. Remake it with tools/prebake_demos.py --ice-only.");
-  }
   // The share is stored one value per block of voxels, and meta.json says
-  // the block and the shape. An ice block without them is from before that
-  // (one value per voxel) or from something else, and uploading it at a
-  // guessed shape would tint the field with a scrambled share.
+  // the block and the shape. A shape that is not the field's would tint it
+  // with a scrambled share.
   const per = source.voxelsPerValue;
-  if (!Array.isArray(source.iceShape) || !Number.isInteger(per) || per < 1) {
-    throw new Error(
-      "This demo's ice block does not say its shape and its voxels per " +
-      "value, so its file cannot be placed on the field. Remake it with " +
-      "tools/prebake_demos.py --ice-only.");
-  }
   const want = source.shape.map((n) => Math.ceil(n / per));
   if (String(source.iceShape) !== String(want)) {
     throw new Error(
@@ -857,14 +815,14 @@ export async function loadDemoIceVolume(device, source,
     device, source.iceShape, "the demo ice fraction", "r8unorm");
   // `onTrailer` hears the gzip file's trailer, as loadDemoScene keeps the
   // volume's.
-  const tap = onTrailer && source.compression === "gzip" ? gzipTrailerTap() : null;
+  const tap = onTrailer ? gzipTrailerTap() : null;
   try {
     await streamWholeVolume(
       device, texture,
       await fetchDecompressedStream(
         source.url,
         (f) => progress?.("Downloading the ice fraction…", f * 0.9),
-        source.compression, tap?.stream ?? null),
+        "gzip", tap?.stream ?? null),
       source.iceShape,
       (f) => progress?.("Uploading the ice fraction…", 0.9 + 0.1 * f),
       VOLUME_TEXEL_BYTES.r8unorm);

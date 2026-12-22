@@ -127,8 +127,7 @@ _JS = _DOM + """
       v.ui.openLight();
       out.modes[mode] = now(v);
     }
-    for (const [name, scene] of [["old", { hasIce: true, iceFileOutdated: true }],
-                                 ["nest", { nested: true }], ["city", { city: true }]]) {
+    for (const [name, scene] of [["nest", { nested: true }], ["city", { city: true }]]) {
       const v = viewer({ scene });
       v.ui.openLight();
       v.log.length = 0;
@@ -264,7 +263,7 @@ def test_the_choice_is_on_the_screen_in_research_alone(got):
 
 
 def test_witness_is_greyed_with_the_reason_where_it_cannot_draw(got):
-    for name in ("old", "nest", "city"):
+    for name in ("nest", "city"):
         case = got[name]
         assert case["choices"][1] == ["Witness", False, case["why"]], name
         assert case["log"] == [f"say Could not switch to Witness: {case['why']}"], name

@@ -11,10 +11,9 @@ shifts by a fraction of a tile per crossing.
 The design under test: the camera tracks each frame in its own coordinates,
 wrapped at its own period — `position` folds at the CLOUD period,
 `surfacePosition` at the tile, both advanced by the same world-space delta
-on every move. Track schema v2 carries both (x/y cloud-folded exactly as
-v1, sx/sy tile-relative at period 1.0), v3 adds the scene clock (where the
-moving sea was), and resampleTrack unwraps each
-column at its own frame's period. Uniform row 24 is the per-frame surface
+on every move. A track carries both (x/y cloud-folded, sx/sy tile-relative at
+period 1.0) and the scene clock, and resampleTrack unwraps each column at its
+own frame's period. Uniform row 24 is the per-frame surface
 offset, folded into [0, tile): cam.xy - surfacePosition, or the static
 offset for a static render. The shader derives the water uv and the WHOLE
 city frame from it, and the city is a pure function of that frame — every
@@ -26,15 +25,14 @@ Pinned here under node, with the real modules:
 
  (a) a camera moved two cloud periods east has position folded into the box
      and surfacePosition advanced by the same delta mod the tile;
- (b) a day scene records v3 samples whose first seven columns are
-     byte-identical to v1, plus the ocean's sx/sy and the scene clock; and
-     the ocean frame is continuous across a cloud crossing;
+ (b) a day scene records the camera, the ocean's sx/sy and the scene clock;
+     and the ocean frame is continuous across a cloud crossing;
  (c) record -> resample -> replay of a city crossing preserves the district
      while the cloud position folds exactly as today;
- (d) a v1 7-column track still resamples, with null surface frames;
+ (d) a day flight wraps the short way across the cloud boundary, and samples
+     of another width are refused;
  (e) resampled sx wraps the short way across the tile boundary and stays in
-     [0, 1); a v2 track replays at clock 0 and a v3 track's clock resamples
-     with the flight;
+     [0, 1), and the clock resamples with the flight;
  (f) spawn identities: the cyberpunk surface frame is the pinned city
      position, and row 8 carries the static offset whatever the camera;
  (g) row 24 semantics: day zero-drift writes a bit-exact 0.0 (the golden
@@ -121,9 +119,8 @@ _JS = textwrap.dedent("""
       periodic: true, surfaceTileExtent: TILE, surfaceOffsetM: [0.0, 0.0],
     });
 
-    // (b) A day scene records v2 samples whose first seven columns are
-    // byte-identical to a v1 sample; sx/sy (the ocean's tile frame) ride
-    // behind them.
+    // (b) What a day scene records: the camera, then sx/sy (the ocean's
+    // tile frame), then the clock.
     {
       const day = dayCamera();
       day.teleport(1000, -2000);
@@ -132,9 +129,9 @@ _JS = textwrap.dedent("""
       rec.advance(0.0); rec.sample(day, 5.0);
       rec.advance(1.0); rec.sample(day, 6.0);
       const rel = day.relativePosition();
-      const v1 = [1.0, rel[0], rel[1], rel[2],
-                  day.azimuth, day.elevation, day.fov];
-      out.day = { samples: rec.stop(), v1,
+      const camera = [1.0, rel[0], rel[1], rel[2],
+                      day.azimuth, day.elevation, day.fov];
+      out.day = { samples: rec.stop(), camera,
                   surface: [...day.surfacePosition],
                   spExpected: [fold(1000, TILE) / TILE,
                                fold(-2000, TILE) / TILE] };
@@ -189,47 +186,48 @@ _JS = textwrap.dedent("""
       };
     }
 
-    // (d) A v1 7-column track still resamples, surface-frame-less, and the
-    // day wrap still goes the short way and folds into [-1, 1).
+    // (d) The day wrap goes the short way and folds into [-1, 1).
     {
-      const v1 = [
-        [0.0, 0.8, 0.0, 0.1, 0, 0, 70],
-        [1.0, 0.9, 0.0, 0.1, 0, 0, 70],
-        [2.0, -0.9, 0.0, 0.1, 0, 0, 70],
-        [3.0, -0.8, 0.0, 0.1, 0, 0, 70],
+      const day = [
+        [0.0, 0.8, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 0.0],
+        [1.0, 0.9, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 1.0],
+        [2.0, -0.9, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 2.0],
+        [3.0, -0.8, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 3.0],
       ];
-      const frames = resampleTrack(v1, 1.0, { periodic: true });
-      out.v1 = { xs: frames.map((f) => f.position[0]),
-                 surfaces: frames.map((f) => f.surfacePosition) };
+      out.dayWrap = resampleTrack(day, 1.0, { periodic: true })
+        .map((f) => f.position[0]);
+      out.narrow = [day.map((s) => s.slice(0, 9)), [day[0], day[1].slice(0, 7)]]
+        .map((samples) => {
+          try { resampleTrack(samples, 1.0); return null; }
+          catch (err) { return err.message; }
+        });
     }
 
     // (e) sx wraps the short way across the tile boundary.
     {
-      const v2 = [
-        [0.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.94, 0.5],
-        [1.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.98, 0.5],
-        [2.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.02, 0.5],
-        [3.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.06, 0.5],
+      const samples = [
+        [0.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.94, 0.5, 0.0],
+        [1.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.98, 0.5, 1.0],
+        [2.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.02, 0.5, 2.0],
+        [3.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.06, 0.5, 3.0],
       ];
-      const frames = resampleTrack(v2, 2.0, { periodic: true });
+      const frames = resampleTrack(samples, 2.0, { periodic: true });
       out.sxWrap = frames.map((f) => f.surfacePosition[0]);
-      // A v2 track has no scene clock: the sea holds at 0.
-      out.v2Clock = frames.map((f) => f.sceneTime);
     }
 
-    // (e2) A v3 track's scene clock resamples with the flight, including
+    // (e2) The scene clock resamples with the flight, including
     // across a pause in it (the recording leaves a pause out of its own t
     // and of the clock it records — but a clock that ran while t held is
     // the scene's business, and the column carries it either way).
     {
-      const v3 = [
+      const samples = [
         [0.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 100.0],
         [1.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 101.0],
         [2.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 102.0],
         [3.0, 0.0, 0.0, 0.1, 0, 0, 70, 0.5, 0.5, 103.0],
       ];
-      const frames = resampleTrack(v3, 4.0, { periodic: true });
-      out.v3Clock = frames.map((f) => [f.t, f.sceneTime]);
+      const frames = resampleTrack(samples, 4.0, { periodic: true });
+      out.clock = frames.map((f) => [f.t, f.sceneTime]);
     }
 
     // (f) The uniforms-offset identity at spawn.
@@ -373,15 +371,14 @@ def test_two_cloud_periods_east_keeps_the_district(result):
     assert moved["sp"] != pytest.approx(moved["spStart"])
 
 
-def test_a_day_recording_keeps_v1_columns_and_gains_the_ocean_frame(result):
+def test_what_a_day_recording_holds(result):
     day = result["day"]
     # The day camera carries the ocean's tile frame now.
     assert day["surface"] == pytest.approx(
         [s * 2300.0 for s in day["spExpected"]])
     assert [len(s) for s in day["samples"]] == [10, 10]
-    # The first seven columns are byte-identical to a v1 sample; sx/sy ride
-    # behind them, period-relative, and then the scene clock.
-    assert day["samples"][1][:7] == day["v1"]
+    # The camera, then sx/sy, period-relative, then the scene clock.
+    assert day["samples"][1][:7] == day["camera"]
     assert day["samples"][1][7:9] == pytest.approx(day["spExpected"])
     assert [s[9] for s in day["samples"]] == [5.0, 6.0]
 
@@ -419,10 +416,12 @@ def test_a_resampled_city_crossing_preserves_the_district(result):
     assert drift * tile == pytest.approx(800.0, abs=1e-3)
 
 
-def test_a_v1_track_still_resamples_with_null_surface_frames(result):
-    v1 = result["v1"]
-    assert v1["surfaces"] == [None] * len(v1["surfaces"])
-    xs = v1["xs"]
+def test_samples_of_another_width_are_refused(result):
+    assert ["10 columns" in (why or "") for why in result["narrow"]] == [True, True]
+
+
+def test_a_day_flight_wraps_the_short_way(result):
+    xs = result["dayWrap"]
     assert xs[0] == pytest.approx(0.8)
     assert xs[-1] == pytest.approx(-0.8)
     # The 0.9 -> -0.9 jump goes through the boundary (0.2 of travel), not
@@ -447,15 +446,11 @@ def test_resampled_sx_wraps_the_short_way(result):
     assert sum(deltas) == pytest.approx(0.12, abs=1e-9)
 
 
-def test_a_v2_track_replays_the_sea_at_clock_zero(result):
-    assert result["v2Clock"] == [0.0] * len(result["v2Clock"])
-
-
-def test_a_v3_track_carries_the_scene_clock(result):
+def test_a_track_carries_the_scene_clock(result):
     # A clock that ran with the flight resamples to the flight's own times —
     # exactly on the interior segment, where all four knots are real (the
     # clamped ends ease, as every column's do), and forward throughout.
-    frames = result["v3Clock"]
+    frames = result["clock"]
     for t, clock in frames:
         if 1.0 <= t <= 2.0:
             assert clock == pytest.approx(100.0 + t, abs=1e-9)
@@ -481,8 +476,8 @@ def test_row24_is_the_folded_surface_offset(result):
     r = result["row24"]
     tile = 2300.0
     # Zero drift, day: EXACTLY 0.0 — the water subtraction is then
-    # bit-neutral, which is the whole golden-safety argument. Frame-less
-    # day (v1 replay, Python) writes the same 0.0.
+    # bit-neutral, which is the whole golden-safety argument. A frame-less
+    # day pose (Python's) writes the same 0.0.
     assert r["zeroDrift"] == [0.0, 0.0, 0.0, 0.0]
     assert r["frameless"] == [0.0, 0.0, 0.0, 0.0]
     # The static city offset, folded into [0, tile).

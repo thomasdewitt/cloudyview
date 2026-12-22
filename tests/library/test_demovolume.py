@@ -89,7 +89,8 @@ def test_a_wrong_brick_count_is_refused(tmp_path):
 def test_a_lighting_names_the_atlas_of_a_bricked_demo(tmp_path):
     sigma = lumps()
     stored = dv.write(tmp_path, sigma, write_gz)
-    meta = {"id": "lumps", "volume": volume_block(sigma, stored)}
+    meta = {"schema": dv.SCHEMA, "id": "lumps",
+            "volume": volume_block(sigma, stored)}
     (tmp_path / "meta.json").write_text(json.dumps(meta))
     files = lightfile.demo_files(tmp_path)
     b = stored["bricks"]

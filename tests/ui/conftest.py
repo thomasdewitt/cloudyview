@@ -86,7 +86,7 @@ class Demos:
     small = property(lambda s: s.smallest("a field", lambda m: True))
     lit = property(lambda s: s.smallest("a ready-made lighting", lambda m: m.get("lights")))
     lit_icy = property(lambda s: s.smallest(
-        "ice and a ready-made lighting", lambda m: ice_is_read(m) and m.get("lights")))
+        "ice and a ready-made lighting", lambda m: m.get("ice") and m.get("lights")))
     icy = property(lambda s: s.smallest("ice", lambda m: m.get("ice")))
     iceless = property(lambda s: s.smallest("no ice", lambda m: not m.get("ice")))
 
@@ -99,21 +99,9 @@ class Demos:
         """What visitors of each demo go without, by its meta.json."""
         found = {}
         for i, meta in self.meta.items():
-            lines = []
-            if meta.get("ice") and not ice_is_read(meta):
-                lines.append("its ice file is in the older format: no ice detection, and "
-                             "no witness")
             if not meta.get("lights"):
-                lines.append("no ready-made lighting")
-            if lines:
-                found[i] = "; ".join(lines)
+                found[i] = "no ready-made lighting"
         return found
-
-
-def ice_is_read(meta):
-    """Whether the demo has an ice file the app reads: the older format says
-    nothing of its voxels (web/soar/scene.js iceNote)."""
-    return "voxels_per_value" in (meta.get("ice") or {})
 
 
 @functools.lru_cache

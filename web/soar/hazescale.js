@@ -31,8 +31,8 @@ export function hazeDryOfKm(km, relativeHumidity) {
 }
 
 /** The dry haze of the air with the distance of `haze`, a setting of glimpse's
- *  own march, at the humidity witness's air has by default: soar/look.py's
- *  dry_of_haze, as witness, behold and the commands take it. */
+ *  own march, at the humidity witness's air has by default: the inverse of
+ *  soar/look.py's haze_of_dry, as witness, behold and the commands take it. */
 export function dryOfHaze(haze) {
   return hazeDryOfKm(hazeEFoldingKm(haze), DEFAULT_RELATIVE_HUMIDITY);
 }

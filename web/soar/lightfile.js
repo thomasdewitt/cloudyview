@@ -63,11 +63,6 @@ export function parseLight(bytes) {
   const s = h.sections;
   const levels = h.levels;
   if (s.profile.shape[0] !== levels) throw new Error("the light's profile is not its levels'");
-  if (!Array.isArray(h.sea_down) || h.sea_down.length !== 3) {
-    throw new Error("this light file does not hold the light into the water " +
-                    "(sea_down): it was made before the march took it; make it " +
-                    "again (tools/demo_light.py)");
-  }
   return {
     header: h,
     field: null,
@@ -173,11 +168,9 @@ export function requireDemo(light, meta, trailers) {
   const why = [];
   if (!same(light.shape, v.shape_xyz)) why.push(`shape ${light.shape} vs ${v.shape_xyz}`);
   if (!same(light.bmin, v.bmin) || !same(light.bmax, v.bmax)) why.push("box");
-  // An older demo without the key tiled, as the app reads it (scene.js).
-  if (light.periodic !== (meta.periodic ?? true)) why.push("tiling");
+  if (light.periodic !== meta.periodic) why.push("tiling");
   if (light.hasIce !== Boolean(meta.ice)) why.push("ice");
-  // Even heights are the box's own, whether the file spells them out or not:
-  // a demo given its heights after it was lit keeps its lighting.
+  // Even heights are the box's own, whether the light spells them out or not.
   const [z, zl] = [v.z_levels, light.zLevels].map((l) => (uneven(l) ? l : null));
   if ((z === null) !== (zl === null) || (z && !same(z, zl))) why.push("levels");
   const files = light.demo;

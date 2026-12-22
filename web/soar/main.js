@@ -208,32 +208,16 @@ function reportNoGPU() {
 // substitution or a hostname compiled into the app.
 const DEMOS_URL = "./demos";
 
-/**
- * Accept either index shape and return a list of groups.
- *
- * v2 is grouped. v1 was one flat list, and a stale bake on disk or a stale
- * copy still sitting on the host must not blank the page, so it normalises
- * into a single untitled group. Anything else is not a demo index at all —
- * throw, and let the caller say the list could not be loaded, because an
- * empty rail looks like "there are no demos" rather than like a fault.
- */
-function normalizeIndex(index) {
-  const schema = index?.schema;
-  if (schema === "soar.demos.v2") {
-    if (!Array.isArray(index.groups)) throw new Error("v2 index has no groups");
-    return index.groups.map((group) => ({ ...group, demos: group.demos ?? [] }));
-  }
-  if (schema === "soar.demos.v1") {
-    if (!Array.isArray(index.demos)) throw new Error("v1 index has no demos");
-    return [{ id: "demos", title: "", demos: index.demos }];
-  }
-  throw new Error(`unrecognised index schema ${JSON.stringify(schema ?? null)}`);
-}
-
+/** The demo index's groups. A file that is no index of ours is refused: an
+ *  empty rail looks like "there are no demos" rather than like a fault. */
 async function fetchIndex(root) {
-  const response = await fetch(`${root}/index.json`);
+  const response = await fetch(`${root}/index.json`, { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return normalizeIndex(await response.json());   // throws on an unknown shape
+  const index = await response.json();
+  if (index?.schema !== "soar.demos.v2") {
+    throw new Error(`unrecognised index schema ${JSON.stringify(index?.schema ?? null)}`);
+  }
+  return index.groups;
 }
 
 /**

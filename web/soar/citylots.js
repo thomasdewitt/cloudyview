@@ -178,8 +178,8 @@ export class CityTile {
         if (!(Number.isInteger(w) && w >= 0 && w < 4096)) {
           throw new Error(
             `City tile texel ${i % n},${Math.floor(i / n)} has ${name} ` +
-            `word ${ch[i]}: not a packed 12-bit word. The tile predates ` +
-            "the lots made by tools/city_lots.py; make it again.");
+            `word ${ch[i]}: not a packed 12-bit word. Make the tile ` +
+            "again with tools/city_lots.py.");
         }
       }
     }

@@ -71,9 +71,8 @@ the columns stand upright and every texel is marched by itself (`lm_tau`).
 sample is a path from the camera. It shares `shader/transport.wgsl` with the bake
 and the march: phase functions, the air, the sea's facets.
 
-The **night city**, a field with a finer one **nested** in it, ice detection's
-false colour and demos with an ice file of the old format are not drawn this
-way. They keep *glimpse's own march* (`shader/march.wgsl`, `clouds.wgsl`), whose
+The **night city**, a field with a finer one **nested** in it and ice
+detection's false colour are not drawn this way. They keep *glimpse's own march* (`shader/march.wgsl`, `clouds.wgsl`), whose
 lighting is a stack of terms tuned by eye.
 
 ## Two hosts, one set of shaders

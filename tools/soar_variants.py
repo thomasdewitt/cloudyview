@@ -20,7 +20,6 @@ What is here:
   interleaved so that drift in the GPU's state falls on all of them alike.
 """
 
-import json
 import math
 import sys
 import time
@@ -35,6 +34,7 @@ for _p in (REPO, REPO / "tests", REPO / "tools"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from cloudyview.soar import demovolume                         # noqa: E402
 from cloudyview.soar import renderer as soar_renderer          # noqa: E402
 from cloudyview.soar import shader                            # noqa: E402
 from cloudyview.soar.renderer import SoarRenderer             # noqa: E402
@@ -353,8 +353,7 @@ def load_demo(demo: str, root=None):
     if not (d / "meta.json").exists():
         raise SystemExit(f"no baked demo at {demo} (looked for meta.json there "
                          f"and under {root}; pass --demo-dir)")
-    meta = json.loads((d / "meta.json").read_text())
-    return level_from_demo(d), meta
+    return level_from_demo(d), demovolume.read_meta(d)
 
 
 def tier_look(presets: dict, tier: str, *, city: bool = False) -> dict:

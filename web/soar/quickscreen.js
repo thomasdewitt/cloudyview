@@ -23,9 +23,9 @@
 // Another tiling is another field for the march, and so another screen
 // (renderer/quick.js).
 //
-// Which scenes: those witness can draw (witnessProblem). The night city, a
-// field with a nest and a demo with an ice file of the old format have
-// glimpse's own march (raymarch.wgsl), as does ice detection's false colour.
+// Which scenes: those witness can draw (witnessProblem). The night city and a
+// field with a nest have glimpse's own march (raymarch.wgsl), as does ice
+// detection's false colour.
 
 "use strict";
 

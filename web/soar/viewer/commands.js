@@ -96,8 +96,7 @@ export const commands = {
         light_cache: true,
         periodic: this.renderer.periodic,
         // Lens water (lens.wgsl): on for a track flown with the switch on,
-        // false for a still, which is always dry. A track without the key
-        // (older than the switch) replays dry.
+        // false for a still, which is always dry.
         lens_water: Boolean(lensWater),
         accumulate_frames: K.QUALITY_PRESETS[look.preset].parkedFrames,
         tone_map_gamma: this.toneMapGamma,

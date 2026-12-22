@@ -153,19 +153,6 @@ def test_witness_asked_for_on_a_case_with_no_light(tab, demos):
     assert button.is_disabled() and button.get_attribute("data-tip")
 
 
-def test_witness_asked_for_on_a_case_it_cannot_draw(tab, demos):
-    meta = demos.meta[demos.icy]
-    older = {k: v for k, v in meta["ice"].items()      # as scene.js tells one
-             if k not in ("shape_xyz", "voxels_per_value")}
-    tab.described(demos.icy, {**meta, "ice": older})
-    tab.fly(demos.icy, "research", "&renderer=witness")
-    why = "Witness needs this demo's ice file, which is in an older format."
-    assert why in tab.hear("Lighting model set to Glimpse.", 30)
-    greyed = tab.lighting_screen().lighting_model("witness")
-    assert greyed.is_disabled() and why in greyed.get_attribute("data-tip")
-    assert tab.drawn_by == "glimpse"
-
-
 def test_witness_asked_for_in_basic_points_at_no_row(tab, demos):
     tab.relit(demos.lit, demos.meta[demos.lit], 0)
     tab.fly(demos.lit, "basic", "&renderer=witness")

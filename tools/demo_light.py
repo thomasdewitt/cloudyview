@@ -41,24 +41,16 @@ DEMO_PHOTONS = 100_000_000
 
 def demo_field(demo_dir: Path) -> dict:
     """bake_volume's field from a demo's files."""
-    meta = json.loads((demo_dir / "meta.json").read_text())
-    vol = meta["volume"]
-    shape = tuple(int(v) for v in vol["shape_xyz"])
     try:
+        meta = demovolume.read_meta(demo_dir)
+        vol = meta["volume"]
         sigma = demovolume.read(demo_dir, vol)
     except ValueError as err:
         raise SystemExit(str(err))
     ice = None
     if meta.get("ice") is not None:
         block = meta["ice"]
-        if block["format"] != "r8unorm":
-            raise SystemExit(f"{demo_dir}: the ice is {block['format']}, not "
-                             "r8unorm")
-        if "shape_xyz" not in block or "voxels_per_value" not in block:
-            raise SystemExit(
-                f"{demo_dir}: the ice block does not say its shape and voxels "
-                "per value, so it predates the share per block; remake it "
-                "with tools/prebake_demos.py --ice-only")
+        shape = tuple(int(v) for v in vol["shape_xyz"])
         wanted = list(ice_share.coarse_shape(shape, block["voxels_per_value"]))
         if block["shape_xyz"] != wanted:
             raise SystemExit(f"{demo_dir}: the ice is {block['shape_xyz']}, "
@@ -68,8 +60,8 @@ def demo_field(demo_dir: Path) -> dict:
         # The bytes as the GPU takes them (ice_share.texels).
         ice = np.frombuffer(raw, np.uint8).reshape(block["shape_xyz"])
     return {"sigma": sigma, "ice_fraction": ice, "bmin": vol["bmin"],
-            "bmax": vol["bmax"], "z_levels": vol.get("z_levels"),
-            "periodic": bool(meta["periodic"]), "meta": meta}
+            "bmax": vol["bmax"], "z_levels": vol["z_levels"],
+            "periodic": meta["periodic"], "meta": meta}
 
 
 def main():

@@ -136,6 +136,10 @@ export const SURFACE_TILE_SCHEMAS = {
   ocean: "cloudyview.web.ocean.v2",
   city: "cloudyview.web.city.v2",
 };
+// The one meta.json schema of a demo that this viewer reads (scene.js
+// loadDemoScene), as tools/prebake_demos.py writes it: soar/demovolume.py
+// SCHEMA, held to this one by tests/app/test_demo_format.py.
+export const DEMO_SCHEMA = "cloudyview.web.demo.v6";
 // How many tiles each surface's frame folds at (the tile's surfacePeriod).
 // The city folds at its tile: its frame IS the district.
 // The sea folds at 16 tiles (1638.4 m): its static tile repeats every

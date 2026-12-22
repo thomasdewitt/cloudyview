@@ -281,8 +281,8 @@ export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
 
 /** The words of the air's profile buffer before its grid. */
 // How the bake draws a scattering's angle in cloud, in describePhase's
-// hash (lightbake.py's PHASE_DRAW, ASCII): a light baked another way (each
-// channel's own function, before 2026-12-17) is refused.
+// hash (lightbake.py's PHASE_DRAW, ASCII): a light baked another way is
+// refused.
 export const PHASE_DRAW = "one angle from the channels' mean phase function";
 
 /**

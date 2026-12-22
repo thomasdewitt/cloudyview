@@ -1,10 +1,12 @@
-"""A soar demo's cloud field on disk: every voxel, or its bricks that hold
-cloud.
+"""A soar demo on disk: its meta.json, and its cloud field, every voxel of it
+or its bricks that hold cloud.
 
-meta.json's `volume` block says the field's shape and box either way. Stored
-whole, it names `volume.bin.gz`: the field's half floats in C order, x
-outermost. Stored as bricks (fieldbricks.py), it has no file of its own and
-a `bricks` block instead:
+There is one format, SCHEMA, which meta.json names; read_meta refuses any
+other, as the page does (web/soar/scene.js loadDemoScene). The `volume` block
+says the field's shape and box either way. Stored whole, it names
+`volume.bin.gz`: the field's half floats in C order, x outermost. Stored as
+bricks (fieldbricks.py), it has no file of its own and a `bricks` block
+instead:
 
     "bricks": {"voxels": 16, "file": "bricks.bin.gz",
                "atlas_shape_xyz": [...], "count": n, "used": share,
@@ -26,15 +28,32 @@ download_bytes.
 """
 
 import gzip
+import json
 from pathlib import Path
 
 import numpy as np
 
 from . import fieldbricks
 
+# Changes when a file of the set changes its meaning: the page fetches the files
+# under it, so a new one is a new address to every cache. constants.js
+# DEMO_SCHEMA is the page's copy.
+SCHEMA = "cloudyview.web.demo.v6"
+
 VOLUME_FILE = "volume.bin.gz"
 ATLAS_FILE = "bricks.bin.gz"
 INDEX_FILE = "brick-index.bin.gz"
+
+
+def read_meta(demo_dir: Path) -> dict:
+    """The demo's meta.json, of the one format there is."""
+    path = Path(demo_dir) / "meta.json"
+    meta = json.loads(path.read_text())
+    if meta.get("schema") != SCHEMA:
+        raise ValueError(f"{path} is a demo of schema {meta.get('schema')!r}; "
+                         f"this cloudyview reads {SCHEMA}. Make the demo again "
+                         "with tools/prebake_demos.py.")
+    return meta
 
 
 def field_file(volume: dict) -> dict:

@@ -193,8 +193,6 @@ def test_a_program_is_compiled_once_a_device_and_again_after_a_failure():
 def test_one_haze_in_both_hosts():
     dry = [0.0, 5e-6, 2e-5, 5e-5, 1.5e-4]
     settings = [look.haze_of_dry(v) for v in dry]
-    for v, h in zip(dry, settings):
-        assert look.dry_of_haze(h) == pytest.approx(v, rel=1e-9, abs=1e-12)
     got = run_node(f'''
         const H = await import("{(WEB / "hazescale.js").as_uri()}");
         console.log(JSON.stringify({{ dry: INPUT.map(H.dryOfHaze), day: H.dryOfHaze(H.DAY_HAZE),

@@ -85,10 +85,6 @@ class OwnFrames:
 
     def __init__(self, s, levels, *, lens: bool):
         """`levels` are the NestedLevels, finest first."""
-        for name in ("haze_height_dependent", "lod_strength"):
-            if getattr(s, name) is None:
-                raise ValueError(f"the track header's 'render' block has no "
-                                 f"'{name}', which this scene's march needs")
         self.s, self.lens = s, lens
         self.tier = tier = QUALITY_PRESETS[s.quality]
         outer = levels[-1]
