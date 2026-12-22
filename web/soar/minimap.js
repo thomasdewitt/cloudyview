@@ -538,16 +538,6 @@ export class Minimap {
     return camera.relativePosition();
   }
 
-  /** The marker centre in screen pixels — for tests and diagnostics. */
-  markerPixel(camera, size, scene) {
-    const rect = rectForSize(size, this.albedoShape);
-    const { cameraUV } = cameraOverlayGeometry(
-      this._relativeIn(camera, scene), camera.azimuth, camera.elevation,
-      camera.fov, this.albedoShape, size[0] / size[1]);
-    return [rect[0] + cameraUV[0] * rect[2],
-            rect[1] + (1.0 - cameraUV[1]) * rect[3]];
-  }
-
   /**
    * Map a framebuffer-pixel point to world x/y, or null outside the map.
    * Inverse of the marker placement: map u = (rel_x + 1) / 2, and the map

@@ -30,7 +30,6 @@ export const LIGHT_TRANSFER_SPLIT_STRENGTH = 1.0;
 export const LIGHT_TRANSFER_FULL_ELEVATION_DEG = 45.0;
 export const LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG = 55.0;
 
-export const AERIAL_PERSPECTIVE_STRENGTH = 1.0;
 export const AERIAL_BETA_PER_KM = 0.035;
 export const AERIAL_SCALE_HEIGHT_M = 1500.0;
 // Whether the aerial haze thins with height at all. Off by default: at a
@@ -186,9 +185,7 @@ export const CITY_START_CAMERA = {
 // where R returns it to.
 export const CITY_DEFAULT_SPEED = 20.0;
 
-export const PERIODIC_AIR_TAU_CUTOFF = 3.912023005428146;  // -ln(0.02)
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
-export const STEP_VOXEL_FACTOR = 2.0;
 
 // The library defaults are 0.0 (exact legacy marching); the app opts in, and
 // the browser ships the app's values. The coarser light march is most of what
@@ -980,19 +977,19 @@ export const CITY_COST_RATIO_TO_NEXT = {
 // TWP-ICE (benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.6 to 3.5        2.6 to 4.9
-//     low -> medium      2.2 to 3.4        2.9 to 4.6, once 5.5
-//     medium -> high     2.8 to 3.7        3.1 to 5.6
+//     minimal -> low     1.0 to 3.1        2.5 to 4.4
+//     low -> medium      1.9 to 3.9        3.0 to 4.9
+//     medium -> high     2.0 to 3.6        3.2 to 5.2
 //
 // Four times the rays for each step, less what a frame costs besides them,
-// which shows on the 5080, whose Minimal is .2 to .6 ms.
+// which shows on the 5080, whose Minimal is .2 to 1 ms.
 // Of each the largest on a card that may have to decide there: at Minimal and
 // Low the Radeon's, a slow card's, at Medium the 5080's. A field or a card
 // that is dearer still is stepped back from by the probe and the governor.
 export const WITNESS_COST_RATIO_TO_NEXT = {
-  minimal: 4.9,
-  low: 4.6,
-  medium: 3.7,
+  minimal: 4.4,
+  low: 4.9,
+  medium: 3.6,
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default

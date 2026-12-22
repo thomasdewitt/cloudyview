@@ -145,6 +145,15 @@ export const loop = {
                      err.advice || "");
   },
 
+  /** Whether the frames share the card with other work of the app's: the
+   *  march's grid of the depth toward the sun being filled (a tier that asks
+   *  for another divisor), glimpse's light following the view, the table of
+   *  what the sea reflects, which follows either, or what glimpse draws with
+   *  being made under witness. */
+  _cardShared() {
+    return this.renderer.cardShared || Boolean(this._preparingGlimpse);
+  },
+
   /** Whether the frame that is asking is still the one that should be running. */
   _loopAlive(generation) {
     return !this.stop && !this._disposed
@@ -260,7 +269,7 @@ export const loop = {
     // renderer loudly like any other pipeline failure, not end the loop
     // without a word.
     // glimpse's shadows made again under witness are stepped by what asked
-    // for them (viewer/witnessing.js _prepareGlimpseCache).
+    // for them (viewer/witnessing.js _prepareGlimpse).
     if (this.renderer.lightBakePending && !this._probe && !this._preparingGlimpse) {
       try {
         if (this.renderer.stepLightBake()) this._marchPending = true;
@@ -320,7 +329,9 @@ export const loop = {
     //            next tier — but it can falsify the current one, and the
     //            probe's cadence rule (climb while the beat holds, step
     //            back when it breaks) needs nothing more.
-    if (probing && this._probe.clock === null) {
+    // Not while the card is at other work of the app's: its queue is never
+    // empty then, and a good clock would be found out as a bad one.
+    if (probing && this._probe.clock === null && !this._cardShared()) {
       await this._chooseProbeClock();
       if (!this._loopAlive(generation)) return;
     }
@@ -328,7 +339,7 @@ export const loop = {
     // Tracks the probe WITHIN this frame: it goes false the moment a queue
     // wait fails, so the rest of the frame stops pretending to time
     // anything. See _awaitQueueIdle, which also demotes the clock.
-    let measuring = probing;
+    let measuring = probing && this._probe?.clock !== null;
     let submittedAt = 0;
     try {
       if (queueClock && measuring) {
@@ -387,14 +398,10 @@ export const loop = {
     // no longer exists — and everything below it touches state that release
     // has already torn down.
     if (!this._loopAlive(generation)) return;
-    // A frame drawn while witness's grid of the depth toward the sun is
-    // being filled (a tier that asks for another divisor), or glimpse's stored
-    // sun shadows under it, shares the card with the fill: no tier's cost, so
-    // neither the probe nor the governor hears of it. The probe's warm-up
-    // starts again after.
-    const sharing = this.renderer.witnessActive &&
-      (this.renderer.witness.gridFilling || Boolean(this._preparingGlimpse));
-    if (sharing) {
+    // A frame drawn while the card is shared is no tier's cost, so neither the
+    // probe nor the governor hears of it. The probe's warm-up starts again
+    // after.
+    if (this._cardShared()) {
       if (this._probe) {
         this._probe.frame = 0;
         this._probe.samples = [];

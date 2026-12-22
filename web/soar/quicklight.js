@@ -16,14 +16,17 @@
 
 "use strict";
 
-import { BrickBuilder } from "./bricks.js";
+import { brickBuilder } from "./bricks.js";
 import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
-         describePhase, dot3, roundHalfEven } from "./lightbake.js";
-import { airScattered, floorOf, floorWind, seaDown, sunLinesParams } from "./lightmarch.js";
+         describePhase, dot3, fieldForm, roundHalfEven,
+         witnessLayouts } from "./lightbake.js";
+import { airScattered, floorOf, floorWind, seaDown, sharedJobS,
+         sunLinesParams } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
+import { formKey, once } from "./programcache.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 
@@ -33,16 +36,16 @@ export const SIDES = [1, 3].flatMap((m) => [3, 4, 5, 6, 7, 8].map((k) => m * 2 *
 export const Z_MOST = 128;
 export const VOLUME_CELLS = 2 ** 20;
 export const TAPS = 3;
-export const CLEAR_SIGMA = [4.0, 4.0, 0.3];
+export const CLEAR_SIGMA = [8.0, 8.0, 0.15];
 export const ROUNDS = 2;
 export const ORDERS = 6;
 export const CYCLES = 2;
 export const COARSEST_RELAXATIONS = 8;
-export const BANDS = 6;
-export const AZIMUTHS = 8;
+export const DIRECTIONS = [6, 8];
 export const REACH = 0.4;
 export const PROFILE_POINTS = 128;
 export const COPIES = 4;
+export const BLOCK = 2;
 export const COLUMNS_MOST = 128;
 
 // The time a job may take on the card (s).
@@ -54,17 +57,24 @@ const VOLUME_FORMAT = "rgba16float";
 // The bindings of group 2 each entry point uses.
 export const USES = {
   ql_kernel_fill: [0, 3], ql_first_fill: [0, 17], ql_clear: [0, 18],
-  ql_scatter: [0, 1, 2, 3, 17, 18], ql_transport: [0, 1, 2, 16, 17, 18],
-  ql_views_fill: [0, 1, 2, 8, 16, 18],
-  ql_fill: [0, 4], ql_graze: [0, 4], ql_setup: [0, 4, 5, 6, 8],
+  ql_sea_fill: [0, 21],
+  ql_scatter: [0, 1, 2, 3, 17, 18], ql_transport: [0, 1, 2, 16, 17, 18, 21],
+  ql_views_fill: [0, 1, 2, 8, 16, 17, 18], ql_sea_views: [0, 1, 7, 8, 18, 21],
+  ql_fill: [0, 4], ql_depth: [0, 4], ql_setup: [0, 4, 5, 6, 7, 8],
   ql_coarsen: [0, 5], ql_relax: [0, 5, 6, 7],
   ql_restrict: [0, 5, 6, 7], ql_prolong: [0, 7],
   ql_emit: [0, 4, 7, 11], ql_shrink: [9, 11],
   ql_profile: [0, 4, 8, 9, 10, 18],
-  ql_gather: [0, 4, 8, 9, 10, 12, 13], ql_grid: [0, 4, 8, 9, 10, 14],
+  ql_gather: [0, 4, 7, 8, 9, 10, 13, 20], ql_flux: [0, 4, 10, 12, 13, 19],
+  ql_grid: [0, 4, 7, 8, 9, 10, 14],
 };
 
 const product = (a) => a.reduce((n, v) => n * v, 1);
+
+/** The blocks of the march's cells along x, y and z (quicklight.py's
+ *  block_dims). */
+export const blockDims = ([cx, cy, cz]) =>
+  [Math.ceil(cx / BLOCK), Math.ceil(cy / BLOCK), cz];
 
 /** The volume's cells along x, y and z (quicklight.py's volume_dims). */
 export function volumeDims(shape, extent) {
@@ -96,7 +106,8 @@ export function multigridLevels(dims) {
  * QlParams for the outline `light`, but for the members each pass sets:
  * quicklight.py's quick_params, word for word. `meta` is the phase package's.
  */
-export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tauLines }) {
+export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tauLines,
+                                            directions: [bands, azimuths] = DIRECTIONS }) {
   if (tauLines === undefined) throw new Error("quickParams: give the marcher's tauLines");
   const extent = bmax.map((v, k) => v - bmin[k]);
   // numpy's mean of three.
@@ -118,21 +129,20 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tau
     sea_alpha2: wind === null ? 0.0 : COX_MUNK[0] + COX_MUNK[1] * wind,
     grid_lo: light.airGridLo, grid_cell: light.airGridCell,
     grid_dims: light.airGridDims, profile_points: PROFILE_POINTS,
-    bands: BANDS, azimuths: AZIMUTHS, reach: REACH,
-    ...sunLinesParams(tauLines),
+    bands, azimuths, reach: REACH, ...sunLinesParams(tauLines),
   });
 }
 
-/** Every pass of a light, in order (quicklight.py's _passes): { entry,
+/** Every pass of a light that looks in `sectors` directions, in order
+ *  (quicklight.py's _passes): { entry,
  *  groups, cost, params, copies }. */
-export function passes(dims, cellDims, gridDims) {
+export function passes(dims, cellDims, gridDims, sectors) {
   const groups = (cells, size) => cells.map((n, k) => Math.ceil(n / size[k]));
   const pass = (entry, workgroups, cost, params = {}, copies = null) => {
     const [x, y = 1, z = 1] = workgroups;
     return { entry, groups: [x, y, z], cost, params, copies };
   };
   const bins = MU_BINS * PHI_BINS;
-  const sectors = BANDS * AZIMUTHS;
   const levels = multigridLevels(dims);
   const cells = levels.map((d) => product(d) / 1e6);         // millions
   const box = groups(dims, [4, 4, 4]);
@@ -140,55 +150,57 @@ export function passes(dims, cellDims, gridDims) {
 
   const column = (orders) => [
     ...Array.from({ length: orders }, () => [
-      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 30.0),
-      pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 0 }),
-      pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 1 })]).flat(),
-    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.0)];
+      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 1.7),
+      pass("ql_transport", [Math.ceil(bins / 32)], 1.1, { colour: 0 }),
+      pass("ql_transport", [Math.ceil(bins / 32)], 1.1, { colour: 1 })]).flat(),
+    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.8),
+    pass("ql_sea_views", [1], 6.0)];
   const relax = (level, times) => {
     const across = groups(levels[level].slice(0, 2), [16, 8]);
     return Array.from({ length: times }, () => [0, 1].map((colour) =>
-      pass("ql_relax", across, 18.0 * cells[level], { level, colour }))).flat();
+      pass("ql_relax", across, 14.0 * cells[level], { level, colour }))).flat();
   };
   const cycle = () => {
     const last = levels.length - 1;
     const out = [];
     for (let l = 0; l < last; l++) {
       out.push(...relax(l, 1), pass("ql_restrict", groups(levels[l + 1], [4, 4, 4]),
-                                    20.0 * cells[l], { level: l + 1 }));
+                                    18.0 * cells[l], { level: l + 1 }));
     }
     out.push(...relax(last, COARSEST_RELAXATIONS));
     for (let l = last - 1; l >= 0; l--) {
-      out.push(pass("ql_prolong", groups(levels[l], [4, 4, 4]), 10.0 * cells[l],
+      out.push(pass("ql_prolong", groups(levels[l], [4, 4, 4]), 3.0 * cells[l],
                     { level: l }), ...relax(l, 1));
     }
     return out;
   };
   const emission = () => {
-    const out = [pass("ql_emit", box, 8.0 * cells[0], {}, [null, 0])];
+    const out = [pass("ql_emit", box, 4.5 * cells[0], {}, [null, 0])];
     for (let m = 1; m < COPIES; m++) {
       const half = dims.map((n) => Math.max(n >> m, 1));
       out.push(pass("ql_shrink", groups(half, [4, 4, 4]), 8.0 * cells[0] / 8 ** m,
                     {}, [m - 1, m]));
     }
-    out.push(pass("ql_profile", [Math.ceil(means / 16)], PROFILE_POINTS * means * 3e-5));
+    out.push(pass("ql_profile", [Math.ceil(means / 16)], PROFILE_POINTS * means * 1.6e-5));
     return out;
   };
 
   const todo = [
-    pass("ql_kernel_fill", [256, Math.ceil(bins * bins / 16384)], 15.0),
-    pass("ql_first_fill", [Math.ceil(bins / 64)], 0.1),
-    pass("ql_clear", [Math.ceil(means / 64)], 0.1)];
+    pass("ql_kernel_fill", [256, Math.ceil(bins * bins / 16384)], 7.5),
+    pass("ql_first_fill", [Math.ceil(bins / 64)], 0.3),
+    pass("ql_sea_fill", [256, Math.ceil(bins / 2 * (bins / 2 + 1) / 16384)], 13.0),
+    pass("ql_clear", [Math.ceil(means / 64)], 0.3)];
   for (let i = 0; i < box[0]; i++) {
     todo.push(pass("ql_fill", [1, box[1], box[2]], 2.4 * TAPS ** 3 * cells[0] / box[0],
                    { first: 4 * i }));
   }
-  todo.push(pass("ql_graze", groups(dims.slice(0, 2), [8, 8]), 5.0 * cells[0]));
+  todo.push(pass("ql_depth", groups(dims.slice(0, 2), [8, 8]), 5.0 * cells[0]));
   for (let r = 0; r < ROUNDS; r++) {
     todo.push(...column(r === 0 ? ORDERS : Math.floor(ORDERS / 2)));
     todo.push(pass("ql_setup", box, 25.0 * cells[0]));
     if (r === 0) {
       for (let l = 1; l < levels.length; l++) {
-        todo.push(pass("ql_coarsen", groups(levels[l], [4, 4, 4]), 20.0 * cells[l],
+        todo.push(pass("ql_coarsen", groups(levels[l], [4, 4, 4]), 12.0 * cells[l],
                        { level: l }));
       }
     }
@@ -197,51 +209,46 @@ export function passes(dims, cellDims, gridDims) {
   }
   todo.push(...column(Math.floor(ORDERS / 2)));
   const [cx, cy, cz] = cellDims;
-  for (let x = 0; x < cx; x++) {
-    todo.push(pass("ql_gather", groups([cz, cy, 1], [4, 4, 1]),
-                   cz * cy * sectors * 1.5e-5, { first: x }));
+  const [bx, by] = blockDims(cellDims);
+  for (let x = 0; x < bx; x++) {
+    todo.push(pass("ql_gather", groups([cz, by, 1], [4, 4, 1]),
+                   cz * by * sectors * 6e-5, { first: x }));
+  }
+  for (let x = 0; x < cx; x += 4) {
+    todo.push(pass("ql_flux", groups([cz, cy, 4], [4, 4, 4]), 4 * cz * cy * 2e-5,
+                   { first: x }));
   }
   const [gx, gy, gz] = gridDims;
   for (let x = 0; x < gx; x += 4) {
     todo.push(pass("ql_grid", [1, Math.ceil(gy / 4), Math.ceil(gz / 4)],
-                   4 * gy * gz * sectors * 3e-5, { first: x }));
+                   4 * gy * gz * sectors * 3e-4, { first: x }));
   }
   return todo;
 }
 
-/** One entry point's pipeline and layout per device and form of field: a
- *  light made again, or another field's, compiles nothing. */
-const PROGRAMS = new WeakMap();
-
-function programs(field, source) {
-  const d = field.device;
-  if (!PROGRAMS.has(d)) PROGRAMS.set(d, new Map());
-  const held = PROGRAMS.get(d);
-  const key = `${field.periodic}|${field.uneven}|${field.store.bricks}`;
-  if (!held.has(key)) {
-    const made = compile(field, source);
-    held.set(key, made);
-    // One that failed is tried again, and says so again.
-    made.catch(() => held.delete(key));
-  }
-  return held.get(key);
+/** Every entry point's pipeline and layout for fields of `form` (fieldForm),
+ *  kept for the device (programcache.js): a light made again, or another
+ *  field's, compiles nothing. */
+export function quickPrograms(device, form, source) {
+  return once(device, `quicklight|${formKey(form)}`, () => compile(device, form, source));
 }
 
-async function compile(field, source) {
-  const d = field.device;
+async function compile(d, form, source) {
+  const layouts = witnessLayouts(d);
   const module = d.createShaderModule({
     label: "quicklight",
     code: specializeShader(source, {
-      periodic: field.periodic, nested: false, lightCache: false,
-      unevenLevels: field.uneven, fieldBricks: field.store.bricks }) });
+      periodic: form.periodic, nested: false, lightCache: false,
+      unevenLevels: form.uneven, fieldBricks: form.bricks }) });
   const volume = { storageTexture: { access: "write-only", format: VOLUME_FORMAT,
                                      viewDimension: "3d" } };
   const kinds = {
-    0: { buffer: { type: "uniform", hasDynamicOffset: true } },
+    0: { buffer: { type: "uniform" } },
     9: { texture: { sampleType: "float", viewDimension: "3d" } },
     10: { sampler: { type: "filtering" } },
     11: volume, 12: volume, 13: { buffer: { type: "read-only-storage" } },
-    14: volume };
+    14: volume, 19: { texture: { sampleType: "float", viewDimension: "3d" } },
+    20: volume };
   const out = {};
   await Promise.all(Object.entries(USES).map(async ([name, uses]) => {
     const layout = d.createBindGroupLayout({ label: name, entries: uses.map((binding) => ({
@@ -250,7 +257,7 @@ async function compile(field, source) {
     const pipeline = await d.createComputePipelineAsync({
       label: name,
       layout: d.createPipelineLayout({
-        bindGroupLayouts: [field.layouts.scene, field.layouts.empty, layout] }),
+        bindGroupLayouts: [layouts.scene, layouts.empty, layout] }),
       compute: { module, entryPoint: name } });
     out[name] = { layout, pipeline };
   }));
@@ -274,8 +281,8 @@ export class QuickLight {
     q.meta = phase.meta;
     const [named, made, bricks] = await Promise.all([
       describePhase(phase, field.iceView !== null),
-      programs(field, sources.quick),
-      BrickBuilder.create(q.device, sources.bricks, { periodic: field.periodic })]);
+      quickPrograms(q.device, fieldForm(field), sources.quick),
+      brickBuilder(q.device, sources.bricks, { periodic: field.periodic })]);
     q.phase = named;
     q.programs = made;
     openAllocations(q.device);
@@ -336,11 +343,15 @@ export class QuickLight {
   /**
    * The outline `light` with its light in it. `march` is the outline's
    * LightMarcher, whose grid of the optical depth toward the sun (tauTex,
-   * which lies as tauLines says) this reads. onJob(share) after
-   * every job on the card and between the steps on the page; what it throws
-   * ends the making, and its memory is given back.
+   * which lies as tauLines says) this reads. In
+   * jobs of BUDGET_S on the card, or with `sharing` of what leaves the card to
+   * the frames drawn meanwhile (sharedJobS). onJob(share) after every job on
+   * the card and between the steps on the page; what it throws ends the
+   * making, and its memory is given back. `directions` are DIRECTIONS or
+   * fewer, for a light to be drawn with until a better one is made.
    */
-  async fill(light, { tauTex, tauLines }, { budgetS = BUDGET_S, onJob = null } = {}) {
+  async fill(light, { tauTex, tauLines }, { sharing = false, onJob = null,
+                                            directions = DIRECTIONS } = {}) {
     const t0 = performance.now();
     const f = this.field;
     const d = this.device;
@@ -348,15 +359,16 @@ export class QuickLight {
     const { cellDims } = light;
     const gridDims = light.airGridDims;
     const params = quickParams(this.layout, light, {
-      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce,
-      tauLines });
+      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce, tauLines,
+      directions });
     const cells = product(dims);
     const every = multigridLevels(dims).reduce((n, l) => n + product(l), 0);
     const bins = MU_BINS * PHI_BINS;
-    const sectors = BANDS * AZIMUTHS;
+    const sectors = product(directions);
     const rows = {                                                 // vec4s
       1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every, 6: every, 7: every,
-      8: LEVELS * (3 + sectors), 16: LEVELS * bins, 18: gridDims[2] * (sectors + 1) };
+      8: (LEVELS + 1) * (3 + sectors), 16: LEVELS * bins, 18: gridDims[2] * (sectors + 1),
+      21: bins / 2 * (bins / 2 + 1) };
     openAllocations(d);
     const buffer = (label, size) => d.createBuffer({
       label: `quicklight-${label}`, size,
@@ -372,7 +384,8 @@ export class QuickLight {
     const emission = volume("quicklight-emission", dims, { mipLevelCount: COPIES });
     const fluxTex = volume("witness-flux", [...cellDims].reverse());
     const gridTex = volume("the air's grid", gridDims);
-    const own = [...Object.values(buffers), emission];
+    const around = volume("quicklight-around", blockDims(cellDims));
+    const own = [...Object.values(buffers), emission, around];
     await closeAllocations(d, "the quick light", 16 * (cells + 3 * every),
                            [...own, fluxTex, gridTex]);
     try {
@@ -381,6 +394,7 @@ export class QuickLight {
       shared[9] = emission.createView();
       shared[10] = this.sampler;
       shared[12] = fluxTex.createView();
+      shared[19] = shared[20] = around.createView();
       shared[13] = { buffer: this.majorantBuf };
       shared[14] = gridTex.createView();
       const copies = Array.from({ length: COPIES }, (_, m) =>
@@ -388,8 +402,8 @@ export class QuickLight {
       d.queue.writeBuffer(this.uniformBuf, 0,
                           f.uniforms(light.sunAzimuth, light.sunElevation));
       const scene = f.sceneGroup(tauTex.createView(), this.uniformBuf);
-      const jobs = await this._run(passes(dims, cellDims, gridDims), params, shared,
-                                   copies, scene, { budgetS, onJob });
+      const jobs = await this._run(passes(dims, cellDims, gridDims, sectors), params, shared,
+                                   copies, scene, { sharing, onJob });
       const words = new Float32Array(await this._read(buffers[1]));
       const made = await airOf(light, words, params, this.layout, onJob);
       own.forEach((r) => r.destroy());
@@ -401,10 +415,10 @@ export class QuickLight {
     }
   }
 
-  /** Run `todo` in jobs of about `budgetS` of the card's own time, each sized
+  /** Run `todo` in jobs of so much of the card's own time (fill), each sized
    *  by what the last one's cost came to in time. Resolves to the jobs'
    *  times (s). */
-  async _run(todo, params, shared, copies, scene, { budgetS, onJob }) {
+  async _run(todo, params, shared, copies, scene, { sharing, onJob }) {
     const d = this.device;
     const f = this.field;
     const slot = SLOT / 4;
@@ -418,27 +432,26 @@ export class QuickLight {
       label: "quicklight-params", size: blocks.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(uniforms, 0, blocks);
-    const groups = new Map();
-    const group = (p) => {
-      const key = `${p.entry}|${p.copies}`;
-      if (!groups.has(key)) {
-        const own = { ...shared, 0: { buffer: uniforms, size: this.layout.nbytes } };
-        if (p.copies) {
-          const [read, write] = p.copies;
-          own[11] = copies[write];
-          if (read !== null) own[9] = copies[read];
-        }
-        groups.set(key, d.createBindGroup({
-          label: p.entry, layout: this.programs[p.entry].layout,
-          entries: USES[p.entry].map((binding) => ({ binding, resource: own[binding] })) }));
+    // Every pass has a bind group of its own, for its own parameters.
+    const group = (p, k) => {
+      const own = { ...shared, 0: { buffer: uniforms, offset: k * SLOT,
+                                    size: this.layout.nbytes } };
+      if (p.copies) {
+        const [read, write] = p.copies;
+        own[11] = copies[write];
+        if (read !== null) own[9] = copies[read];
       }
-      return groups.get(key);
+      return d.createBindGroup({
+        label: p.entry, layout: this.programs[p.entry].layout,
+        entries: USES[p.entry].map((binding) => ({ binding, resource: own[binding] })) });
     };
     const whole = todo.reduce((s, p) => s + p.cost, 0);
     const times = [];
     let spent = 0;
     let at = 0;
     let perCost = 1e-3;                     // s per unit of cost, to begin
+    let budgetS = sharing ? sharedJobS(0) : BUDGET_S;
+    let from = performance.now();
     try {
       while (at < todo.length) {
         const begun = at;
@@ -451,7 +464,7 @@ export class QuickLight {
                (at === begun || (cost + todo[at].cost) * perCost <= budgetS)) {
           const p = todo[at];
           cp.setPipeline(this.programs[p.entry].pipeline);
-          cp.setBindGroup(2, group(p), USES[p.entry].includes(0) ? [at * SLOT] : []);
+          cp.setBindGroup(2, group(p, at));
           cp.dispatchWorkgroups(...p.groups);
           cost += p.cost;
           at += 1;
@@ -460,14 +473,22 @@ export class QuickLight {
         // The job's own time on the card, past what was queued before it (the
         // viewer's frames).
         const ahead = d.queue.onSubmittedWorkDone().then(() => performance.now());
+        const sent = performance.now();
         d.queue.submit([enc.finish()]);
         const done = d.queue.onSubmittedWorkDone().then(() => performance.now());
         const [tAhead, tDone] = await Promise.all([ahead, done]);
-        const took = (tDone - tAhead) / 1000;
+        // The browser looks at the queue now and then, and may find both ends
+        // at once: of the time since it was sent, at least half is taken as
+        // the job's own. (Without that, a weak card's jobs came to seven times
+        // their size.)
+        const took = Math.max(tDone - tAhead, (tDone - sent) / 2) / 1000;
         times.push(took);
         spent += cost;
-        // No more than 8 times quicker from one job to the next.
-        perCost = Math.max(took / cost, perCost / 8);
+        // The kinds of pass differ: no more than 3 times quicker from one job
+        // to the next.
+        perCost = Math.max(took / cost, perCost / 3);
+        if (sharing) budgetS = Math.min(sharedJobS((tAhead - from) / 1000), BUDGET_S);
+        from = tDone;
         onJob?.(spent / whole);
       }
     } finally {

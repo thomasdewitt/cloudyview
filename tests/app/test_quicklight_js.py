@@ -16,8 +16,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
 SETTINGS = ["SIDES", "Z_MOST", "VOLUME_CELLS", "TAPS", "CLEAR_SIGMA", "ROUNDS",
-            "ORDERS", "CYCLES", "COARSEST_RELAXATIONS", "BANDS", "AZIMUTHS",
-            "REACH", "PROFILE_POINTS", "COPIES", "COLUMNS_MOST", "BUDGET_S",
+            "ORDERS", "CYCLES", "COARSEST_RELAXATIONS", "DIRECTIONS", "REACH",
+            "PROFILE_POINTS", "COPIES", "COLUMNS_MOST", "BUDGET_S",
             "SLOT"]
 
 # (voxels, extent in m): a stratocumulus slab, a deep field, a long one, one
@@ -44,22 +44,22 @@ def test_the_settings_are_the_same():
 
 def test_the_passes_are_the_same():
     asks = []
-    for shape, extent in FIELDS:
+    for (shape, extent), sectors in zip(FIELDS, (48, 48, 16, 48, 16)):
         dims = ql.volume_dims(shape, extent)
         cells = [-(-n // 4) for n in shape]
-        asks.append(dict(shape=shape, extent=extent, cells=cells,
+        asks.append(dict(shape=shape, extent=extent, cells=cells, sectors=sectors,
                          grid=[max(round(extent[0] / 1000), 1),
                                max(round(extent[1] / 1000), 1), 17]))
         asks[-1]["ours"] = [
             [list(dims)], [list(n) for n in ql.multigrid_levels(dims)],
             [[p.entry, [*p.groups, 1, 1][:3], p.params, list(p.copies) or None]
-             for p in ql._passes(dims, tuple(cells), tuple(asks[-1]["grid"]))],
+             for p in ql._passes(dims, tuple(cells), tuple(asks[-1]["grid"]), sectors)],
             [p.cost for p in ql._passes(dims, tuple(cells),
-                                        tuple(asks[-1]["grid"]))]]
+                                        tuple(asks[-1]["grid"]), sectors)]]
     theirs = js("""
         console.log(JSON.stringify(INPUT.map((a) => {
           const dims = QL.volumeDims(a.shape, a.extent);
-          const all = QL.passes(dims, a.cells, a.grid);
+          const all = QL.passes(dims, a.cells, a.grid, a.sectors);
           return [[dims], QL.multigridLevels(dims),
                   all.map((p) => [p.entry, p.groups, p.params, p.copies]),
                   all.map((p) => p.cost)];

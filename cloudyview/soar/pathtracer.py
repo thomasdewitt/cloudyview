@@ -887,13 +887,6 @@ class PathTracer:
         return np.frombuffer(self.device.queue.read_buffer(
             self._majorant_buf), np.float32).reshape(self._brick_dims).copy()
 
-    def sun_guide(self) -> np.ndarray:
-        """The last render's sun guide, (bx, by, bz) float32 (pt_sun_tau)."""
-        if self._guide is None:
-            raise RuntimeError("no render with the sun's roulette yet")
-        return np.frombuffer(self.device.queue.read_buffer(
-            self._guide[1]), np.float32).reshape(self._brick_dims).copy()
-
     def render(self, state: SceneState, view: ViewState, *, spp: int,
                air: "atmosphere.Air",
                wind_speed: Optional[float] = None,

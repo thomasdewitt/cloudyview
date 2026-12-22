@@ -52,6 +52,10 @@ export function wantedWitnessFloor(search = location.search) {
   return asked;
 }
 
+/** The ready-made lightings `scene`'s demo names: [] for a file, or a demo
+ *  without any. */
+export const lightingsOf = (scene) => (scene?.demoMeta ? demoLights(scene.demoMeta) : []);
+
 /** Why witness is not flown where the case has no lighting made for it. */
 export const NO_LIGHTING =
   "no precomputed Witness photon density field exists";
@@ -59,11 +63,7 @@ export const NO_LIGHTING =
 const NOT_WANTED = new Error("glimpse is no longer wanted");
 
 export const witnessing = {
-  /** The lightings this scene's demo names: [] for a file, or a demo
-   *  without any. */
-  get sceneLightings() {
-    return this.scene?.demoMeta ? demoLights(this.scene.demoMeta) : [];
-  },
+  get sceneLightings() { return lightingsOf(this.scene); },
 
   /** Why witness cannot draw this scene with any lighting, or null when
    *  it can (a lighting may still have to be loaded or computed). */
@@ -108,7 +108,7 @@ export const witnessing = {
     this.renderer.setWitness(screen);
     this.renderer.onWitnessProblem = (message) => this.ui.say(message, 10);
     this.renderer.onWitnessGrid = (event) => this._witnessGridEvent(event);
-    await this.renderer.prepareWitness();
+    await this.renderer.prepareScreen(screen);
   },
 
   /** What the renderer says of witness's grid being filled again for a
@@ -120,8 +120,7 @@ export const witnessing = {
                      () => this.renderer.witnessActive
                            && this.renderer.witness?.grid.wanted === divisor);
     } else if (state === "failed") {
-      this.ui.say("Witness could not change its shadow resolution: " +
-                  `${error?.message || error}`, 10);
+      this.ui.say(`The shadow resolution could not be changed: ${error?.message || error}`, 10);
     } else if (state === "done") {
       if (this.ui.panel === "quality") this.ui.open("quality");
       this._wake("witness grid");
@@ -130,14 +129,14 @@ export const witnessing = {
 
   /**
    * Draw with `kind`'s march, as it stands: the checks are the caller's.
-   * witness lets glimpse's stored sun shadows go; glimpse needs them held,
-   * and after witness _showGlimpse makes them again first.
+   * witness lets go of what glimpse draws with; glimpse needs it held, and
+   * after witness _showGlimpse makes it again first.
    */
   _showRenderer(kind) {
     // witness draws no false colour: ice detection goes off before it.
     if (kind === "witness") this.disableIceMode();
     this.renderer.setRendererKind(kind);
-    if (kind === "witness") this.renderer.releaseLightCache();
+    if (kind === "witness") this.renderer.releaseGlimpse();
     // The two cost differently: the tier is measured again, where it is the
     // app's choice.
     this._beginAutoTier();
@@ -148,42 +147,99 @@ export const witnessing = {
     else if (kind === "witness" && this.ui.panel === "sun") this.ui.openLight();
   },
 
-  /** glimpse, from witness or not: its stored sun shadows made first
-   *  where witness let them go (_prepareGlimpseCache), the one wait, with
+  /** glimpse, from witness or not: what it draws with made first where
+   *  witness let it go (_prepareGlimpse), the one wait, with
    *  witness drawing. `wanted` is asked meanwhile and after: where it says
    *  no, witness stays. Throws what stops it, witness still drawing. */
   async _showGlimpse(wanted = () => true) {
     const { scene } = this;
-    // No longer where another that waited for the same shadows has shown it.
+    // No longer where another that waited for the same light has shown it.
     const due = () => this.scene === scene && wanted() && this.renderer.witnessActive;
     do {
-      await this._prepareGlimpseCache(wanted);
+      await this._prepareGlimpse(wanted);
       // A still or a video begun meanwhile has the renderer until it ends,
-      // and a still lets the shadows go then (saveScreenshot).
+      // and a still lets glimpse's light go then (_captureWith).
       await this._capture?.ended;
-    } while (due() && !this.renderer.lightCacheHeld);
+    } while (due() && !this.renderer.glimpseReady);
     if (due()) this._showRenderer("glimpse");
   },
 
   /**
-   * glimpse's cache of the depth toward the sun, let go while witness
-   * drew, made again and filled, witness's frames going on between its
-   * planes (shareLightBake) and their times told to neither the probe nor
-   * the governor (the loop's _preparingGlimpse). How far it is stays on
-   * screen until it is done. For a still, which owns the card, it is filled
-   * at once and not spoken of. A change of sun inside glimpse bakes it 8
-   * planes a frame instead (setSun), as it always has.
+   * What glimpse draws the scene with, made for the view: by day its quick
+   * light (quickscreen.js), for which the scene's ice is read where it has
+   * any; else the stored sun shadows of its own march, which are baked a few
+   * planes a frame from here on, the march going to the sun itself meanwhile.
+   * `sharing` where frames are drawn meanwhile. `progress(message, share)`.
+   */
+  async _makeGlimpseLight(progress = null, {
+    sharing = false, onShare = null, scene = this.scene, renderer: r = this.renderer,
+    view = null, wanted = () => this.renderer === r } = {}) {
+    view ??= this._viewKwargs();
+    if (!r.glimpseIsQuick) {
+      await r.allocateLightCache();
+      r.startLightBake(view);
+      return;
+    }
+    if (scene.hasIce && !scene.iceTexture) {
+      await this.readIceFraction(scene, (message, share) => progress?.(message, share),
+                                 { renderer: r, wanted });
+    }
+    if (!wanted()) return;
+    r.onGlimpseLight = (err) => this._glimpseLightEvent(err);
+    r.onWitnessProblem = (message) => this.ui.say(message, 10);
+    r.onWitnessGrid = (event) => this._witnessGridEvent(event);
+    await r.lightGlimpse(view, {
+      floor: wantedWitnessFloor(), sharing,
+      onProgress: (share) => {
+        progress?.("Lighting the cloud…", share);
+        onShare?.(share);
+      } });
+  },
+
+  /** glimpse's light has followed the view to another sun, haze or tiling:
+   *  the picture is drawn again. Where it could not, that is said, and the
+   *  light in hand stays. */
+  _glimpseLightEvent(err) {
+    if (err) {
+      console.error(err);
+      this.ui.say(`Glimpse could not light this view: ${err.message}`, 8);
+    }
+    this._wake("glimpse's light");
+  },
+
+  /** A scene that has lost its nest is one glimpse draws by day: its light is
+   *  made, its own march drawing meanwhile, whose shadows then go. */
+  async _glimpseWithoutNest() {
+    const { renderer: r } = this;
+    if (!r.glimpseIsQuick || r.witnessActive) return;
+    try {
+      await this._makeGlimpseLight(null, { sharing: true });
+      if (this.renderer === r && !r.iceModeActive) r.releaseLightCache();
+    } catch (err) {
+      if (this.renderer === r) this._glimpseLightEvent(err);
+      return;
+    }
+    this._wake("glimpse's light");
+  },
+
+  /**
+   * What glimpse draws with, let go while witness drew, made again while
+   * witness's frames go on, their times told to neither the probe nor the
+   * governor (the loop's _preparingGlimpse): its quick light by day, or its
+   * own march's stored sun shadows (shareLightBake). How far it is stays on
+   * screen until it is done. For a still, which owns the card, it is made at
+   * once and not spoken of.
    *
    * A second call waits for the first. Once no caller's `wanted` says yes,
-   * or on a failure, the cache is let go again: witness is still drawing.
+   * or on a failure, it is let go again: witness is still drawing.
    */
-  _prepareGlimpseCache(wanted = () => true) {
+  _prepareGlimpse(wanted = () => true) {
     const { scene, renderer: r } = this;
     if (this._preparingGlimpse?.scene === scene) {
       this._preparingGlimpse.wanted.push(wanted);
       return this._preparingGlimpse.promise;
     }
-    if (r.lightCacheHeld) return Promise.resolve();
+    if (r.glimpseReady) return Promise.resolve();
     const fill = { scene, wanted: [wanted] };
     this._preparingGlimpse = fill;
     let said = null;
@@ -199,21 +255,23 @@ export const witnessing = {
     fill.promise = (async () => {
       try {
         say(0);
-        await r.allocateLightCache();
+        await this._makeGlimpseLight(null, { sharing: !this._capturing,
+          onShare: (share) => { asked(); say(share); } });
         asked();
-        r.startLightBake(this._viewKwargs());
-        if (this._capturing) await r.finishLightBake();
-        else await r.shareLightBake({ onProgress: (share) => { asked(); say(share); } });
+        if (r.lightBakePending) {
+          if (this._capturing) await r.finishLightBake();
+          else await r.shareLightBake({ onProgress: (share) => { asked(); say(share); } });
+        }
         // Done on the card before glimpse's first frame and its probe.
         await r.device.queue.onSubmittedWorkDone();
         asked();
       } catch (err) {
-        // Another field's cache, where there is one by now, is its own.
-        if (this.scene === scene && r.witnessActive) r.releaseLightCache();
+        // Another field's light, where there is one by now, is its own.
+        if (this.scene === scene && r.witnessActive) r.releaseGlimpse();
         if (err !== NOT_WANTED) throw err;
       } finally {
         if (this._preparingGlimpse === fill) this._preparingGlimpse = null;
-        this._wake("glimpse's shadows");
+        this._wake("glimpse's light");
       }
     })();
     return fill.promise;

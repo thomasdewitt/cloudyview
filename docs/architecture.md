@@ -5,24 +5,207 @@ renderers and one app:
 
 - **peek**: a 2D view from above, the two-stream albedo of each column.
   matplotlib, no GPU.
-- **glimpse**: a volumetric ray marcher on the GPU. Fast enough to fly
-  through, with lighting tuned by eye against photographs.
-- **witness**: a Monte Carlo light bake on the GPU (`soar/lightbake.py`),
-  then a ray march through it (`soar/lightmarch.py`): radiance, as behold's,
-  for any number of views of one bake. No sea yet.
-- **behold**: a Monte Carlo path tracer on the GPU, with droplets, ice, air,
-  haze and sea, in colour. It returns radiance (`radiance.py`), and
-  `image.py` makes the picture.
-- **soar**: the browser app (`web/soar/`). It flies through a field with the
-  glimpse renderer, and takes stills and videos. Its stills can also be
-  path traced by behold, in the browser (`web/soar/viewer/beholding.js`).
+- **glimpse**: a picture in a second or two, with nothing to prepare. By day
+  over the sea it is witness's march in a light made without photons.
+- **witness**: photons from the sun fill the cloud and the air with light once
+  (the *bake*), and any number of views are ray-marched through it (the
+  *march*).
+- **behold**: a Monte Carlo path tracer, with droplets, ice, air, haze and
+  sea, in colour. Slow, and the reference the others are held to.
+- **soar**: the browser app (`web/soar/`). It flies through a field drawn by
+  glimpse or witness, and takes stills (also behold's) and videos.
 
-glimpse and soar are one renderer. The rest of this page is about that
-renderer. peek is one file. behold is `behold.py` over
-`soar/pathtracer.py`, whose shader, `soar/shader/pathtrace.wgsl`, says how it
-works. witness is `witness.py` over `soar/lightbake.py` and
-`soar/lightmarch.py`, whose shaders say how they work; witness and behold
-take the field, camera, sun and air the same way (`scene.py`).
+witness and behold return radiance (`radiance.py`), and `image.py` makes the
+picture.
+
+## The rule
+
+**Geometry is exact; lighting may be approximate.** Where a cloud is, how big
+it looks, what is in front of what, where its shadow falls: these come from the
+field, the camera and the sun. Lower tiers may take longer steps with distance,
+at a fixed *angle*, and draw fewer rays; High and every still do not. No tier
+invents detail the field does not have, and none fills in a picture from
+guesses.
+
+What is approximate is the light, and each renderer says by how much against
+behold, in `benchmarking/`.
+
+## The three stages
+
+glimpse by day and witness are one pipeline with two first stages:
+
+```
+field ── light, by photons  (lightbake)  ─┐
+      └─ light, by diffusion (quicklight) ─┴─ BakedLight ── march ── picture
+```
+
+**The light** (`BakedLight`, `soar/lightbake.py`) is what either makes and the
+march reads: per cell of 4 x 4 x 4 voxels near cloud the flux of scattered
+light; the clear air's light by height and direction (the *profile*); the
+flux in the air on a coarse grid; and what it was made for, the sun, the air,
+the phase functions and the sea. It is saved as `.npz` by Python, and as one
+binary file for a demo (`lightfile.py`, `lightfile.js`).
+
+- *By photons*, `shader/lightbake.wgsl`: a random walk from the sun through the
+  field, the air and the sea, tallied as integers, so a bake is the same photons
+  whatever the card or the size of its jobs. Its noise falls with their number.
+- *By diffusion*, `shader/quicklight/`: the clear sky by orders of scattering in
+  height and direction, the cloud's inside by a diffusion equation on a coarse
+  volume, and each cell by what it sees from there. No noise, and an error that
+  more time does not take away.
+
+**The march** (`soar/lightmarch.py`, `shader/lightmarch/`) follows a ray through
+cloud and air. At each point it adds the sun's light scattered once, exactly,
+from a grid of the optical depth toward the sun, and the light scattered more
+often from the light above. Where the ray meets the sea it goes on from a facet
+of the waves. It draws random numbers where that saves work (which steps of air
+to light, when to end a dim ray), always so that the mean is not moved.
+
+**behold** (`soar/pathtracer.py`, `shader/pathtrace.wgsl`) has no stages: every
+sample is a path from the camera. It shares `shader/transport.wgsl` with the bake
+and the march: phase functions, the air, the sea's facets.
+
+The **night city**, a field with a finer one **nested** in it, ice detection's
+false colour and demos with an ice file of the old format are not drawn this
+way. They keep *glimpse's own march* (`shader/march.wgsl`, `clouds.wgsl`), whose
+lighting is a stack of terms tuned by eye.
+
+## Two hosts, one set of shaders
+
+All of the above is WGSL under `cloudyview/soar/shader/`. A *host* compiles it,
+fills its parameters, binds its textures and runs it. There are two: Python
+through wgpu (`cloudyview/soar/*.py`) and JavaScript in the browser
+(`web/soar/*.js`). `web/soar/shader`, `ocean` and `city` are symlinks into
+`cloudyview/soar/`, so there is one copy of the shaders and the tiles. A host's
+file and its twin have the same name in both:
+
+| | Python | JavaScript |
+|---|---|---|
+| light by photons | `lightbake.py` | `lightbake.js` |
+| light by diffusion | `quicklight.py` | `quicklight.js` |
+| march | `lightmarch.py`, `seasky.py` | `lightmarch.js`, `seasky.js` |
+| path tracer | `pathtracer.py` | `pathtracer.js` |
+| glimpse's own march | `renderer.py` | `renderer.js`, `renderer/` |
+| parameters of that march | `uniforms.py` | `uniforms.js` |
+| the field's bricks; empty space | `fieldbricks.py`; `bricks.py` | `fieldbricks.js`; `bricks.js` |
+| uneven levels | `levels.py` | `levels.js` |
+| tiers | `tiers.py` | `constants.js` |
+| the city's passes and blocks | `passgraph.py`, `blocktable.py` | `passgraph.js`, `blocktable.js` |
+| sizes of GPU jobs | `batches.py` | `batches.js` |
+
+Since the shader is shared, the hosts can differ only in what they hand it, and
+that is what the parity tests pin, byte for byte where they can
+(`tests/app/test_*_parity.py`, `test_witness_js.py`, `test_quicklight_js.py`),
+and otherwise side by side on a GPU (`tests/renderer/test_*_browser.py`). **A
+change to a shader's parameters is a change to both hosts.**
+
+`shader/manifest.json` lists the files each program is joined from, and
+`shader.py` and `shader.js` join them. The *programs* are the bake, the quick
+light, the march, the path tracer and the grid of empty cells. The other modules
+are glimpse's own march with a *surface*, `ocean` or `city`: a module holds one
+surface's files and every other's `absent` file of stand-ins, so a new surface
+is a set of files, an `absent` file and an entry in the manifest.
+
+What does not change while a program is in use is a constant at the head of its
+module, so that the branch not taken costs nothing.
+
+**No job on the GPU may be long.** A driver resets the device under a job of
+about 2 s, and a page's own frames wait behind it. Everything that takes longer
+is cut into jobs by a time budget, from the measured rate of the jobs before
+(`batches`), and no result depends on where the cuts fall.
+
+## The field
+
+`cv.load` (and the browser's `ingest/`, in a worker) resolve which variables are
+liquid and ice, which dimensions are x, y and z, and what the units are,
+without guessing. They read a file the same way and are tested on the same
+cases. Where a file leaves a question open they differ on purpose: the browser
+asks it, and the library stops and names the option that answers it.
+
+- Cloud water becomes extinction (`optical_depth.py`, `optical.js`): liquid as
+  geometric optics at a 10 um effective radius, ice by Ebert and Curry (1992) at
+  30 um.
+- Empty levels above and below the cloud are cropped at load.
+- On the card it is half floats, as one 3D texture or, where little of it holds
+  cloud, as the *bricks* of 16 voxels a side that do (`fieldbricks`), read
+  through an index. Trilinear interpolation is the same in both.
+- Marches and walks cross empty space by a grid of the largest extinction in
+  each cell, with how far it is to the next cloud (`bricks`).
+- Levels may be **uneven** in z, as LES grids often are. Each is read at its own
+  height and nothing is resampled (`levels`; `level_coord_z` in `volume.wgsl`).
+- A field can be **periodic** in x and y: it wraps, and rays never leave
+  sideways.
+
+## A frame of soar
+
+1. **The surface** (the night city only): the opaque city under each ray, by a
+   small deferred renderer into a target of its own. One pass finds what each ray
+   meets, and each kind of thing is shaded by a program of its own; the passes and
+   the textures between them are a list in the manifest that both hosts run.
+   From Medium down the cloud is marched at every second or third pixel of that
+   and weighed by distance (`city/cloudlayer.wgsl`).
+2. **The march**: one ray a pixel, jittered within it, at the tier's scale.
+   `renderer/quick.js` says which march it is. A second output, the *motion
+   guide*, holds the mean and variance of inverse distance over what the pixel
+   shows.
+3. **The average.** A view held still is averaged in place, frame after frame. A
+   moving one is a *reprojected history* (`reproject.js`): a picture at a finer
+   size of its own, that follows the rays from one camera to the next and takes
+   in each sample where its ray went. It is believed for as long as the guide
+   says one motion fits the pixel. That is how a march of a sixteenth of the pixels
+   fills a finer grid within a few frames; every sample in it is a real ray
+   through the field.
+4. **Present**: the average, with lens water, the minimap and the bird or paper
+   plane.
+
+When the camera stops, the average begins again and takes the place of the
+history over its first samples, while the march climbs to finer settings one
+step at a time as long as each stays affordable (`renderer/holding.js`). A still
+or a video frame is the top of that climb with a set number of rays a pixel, drawn
+off screen (`renderer/offline.js`).
+
+Auto quality (`viewer/autotier.js`) picks the tier by timing real frames.
+
+By day the light follows the view: a sun or a haze that changes has its quick
+light made beside the frames, which go on in the old one until it is whole
+(`quickscreen.js`). Witness's own light belongs to one sun, so another is computed
+on the sun screen, or comes ready-made with a demo.
+
+### The tiers
+
+Four are flown: High, Medium, Low and Minimal (`QUALITY_PRESETS` in
+`constants.js`, with what Python needs of them in `tiers.py`). `glimpse
+--quality max` is a fifth, for stills from Python.
+
+**Glimpse by day and witness** have the same (`QUALITY_PRESETS[tier].witness`).
+Each is flown at half the scale of the one above it, a quarter of the rays, so
+that a frame's cost falls about evenly. What is lost is sharpness, which the
+history gives part of back. The last columns are a frame in flight at 1920 x
+1080, ms, over several views of four fields
+(`benchmarking/2026-12-21-overnight/sea-and-tiers.md`):
+
+| | march's scale | history's scale | step no shorter than, at a distance | one light for the air per optical depth of | grid toward the sun | Radeon 610M | RTX 5080 |
+|---|---|---|---|---|---|---|---|
+| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 183 to 1028 | 3 to 12 |
+| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half | 50 to 197 | 1 to 5.2 |
+| Low | 0.25 | 0.6 | 0.6° | 0.2 | half | 12 to 62 | 0.3 to 1.4 |
+| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter | 5 to 16 | 0.2 to 1 |
+
+(The Radeon 610M is a very small integrated card, two compute units.) In
+flight the sea's reflection is read from a table of the light that comes down on
+it; held, a tier climbs to its hold scale (1, 1, 0.5 and 0.25), then drops the
+distance step for High's, and last takes the reflection from real facets. A still
+(`WITNESS_STILL`) and a video march without the distance step and with real
+facets from the start.
+
+**The night city** has scales of its own, 0.7, 0.5, 0.4 and 0.25, over a history
+the size of the output (0.75 of it at Minimal), and from Medium down its clouds
+are marched at every second or third pixel. Its times are in
+`benchmarking/2026-12-21-overnight/city.md`.
+
+**Glimpse's own march** by day, over a nested field, coarsens its steps with the
+tier and thickens the haze: a ray ends where the air has absorbed it, so thicker
+air is a shorter march. Glimpse by day and witness have one haze at every tier.
 
 ## Where things are
 
@@ -34,256 +217,56 @@ cloudyview/               the Python package
   peek.py glimpse.py witness.py behold.py   the four renderers, each with its CLI
   scene.py                what witness and behold share: the cloud, the air's
                           defaults, the view, metadata, CLI arguments
-  track.py                `soar TRACK.json`: a recorded flight, to video
+  held.py                 a field held on the GPU for several renders
   scattering.py           phase functions and albedos of droplets and ice
-  atmosphere.py           the molecules and haze behold traces
-  levels.py               model levels: the table that reads each at its
-                          own height (web/soar/levels.js is its twin)
+  atmosphere.py           the molecules and haze
   radiance.py             RadianceImage: what a renderer measured
   image.py                radiance -> picture; saving; a soar still's metadata
   develop.py              `develop view.npz`: a picture from saved radiance
-  soar/                   the renderer glimpse and the browser share
-    shader/               the WGSL shader, in files (see below)
+  track.py                `soar TRACK.json`: a recorded flight, to video
+  soar/                   the GPU hosts (table above)
+    shader/               the WGSL
     ocean/, city/         the surface tiles (binary, pre-baked)
-    shader.py             joins the shader files into a module
-    uniforms.py           the uniform block: SceneState, ViewState, pack_uniforms
-    surfaces.py           the surface tiles
-    passgraph.py          the passes the city is drawn in (web/soar/passgraph.js
-                          is its twin), as the shader's manifest lists them
-    blocktable.py         the city's blocks, worked out once from its tile
-                          (web/soar/blocktable.js)
-    tiers.py              the quality tiers' tables
-    look.py               haze curves and the low-sun colour model
-    renderer.py           SoarRenderer: the wgpu host
 web/soar/                 the browser app (ES modules, no build step)
   main.js, index.html     the start page
-  viewer.js, viewer/      a flight: the Viewer, one concern a file (loading,
-                          the frame loop, input, captures, witness's lighting…)
-  ui.js, panels/          the menu: the UI, a file a panel, and widgets.js,
-                          what the panels are made of
+  viewer.js, viewer/      a flight: loading, the frame loop, input, captures,
+                          witness's lighting, a file a concern
+  renderer.js, renderer/  a frame on the GPU, a file a concern
+  witnessscreen.js, quickscreen.js   the march on screen, in witness's light or
+                          the quick one
+  ui.js, panels/          the menu
   ingest/                 a dropped NetCDF file, in a worker
-  renderer.js             the WebGPU host of the shader
 tools/                    tile and demo bakers, deploy staging, and checks
 tests/                    library/ (the package and CLIs), app/ (web/soar under
-                          node), renderer/ (the shader on a GPU, the sea),
-                          city/, lint/ (source checks), tooling/ (tools/)
+                          node), renderer/ (the shaders on a GPU), city/, lint/
+                          (source checks), tooling/ (tools/), ui/ (the app in a
+                          browser)
+benchmarking/             a folder a study: the script, and what it measured
 docs/
 ```
 
-`web/soar/shader`, `web/soar/ocean` and `web/soar/city` are symlinks into
-`cloudyview/soar/`, so there is one copy of the shader and the tiles.
-
-## One shader, two hosts
-
-The renderer is the WGSL under `cloudyview/soar/shader/`. A *host* compiles
-it, fills its uniform block, binds its textures and draws. There are two:
-JavaScript in the browser (`web/soar/renderer.js`, its methods a file a
-concern under `web/soar/renderer/`) and Python through wgpu
-(`cloudyview/soar/renderer.py`, which `glimpse` and `soar TRACK.json` use).
-Because the shader is shared, a host can only differ from the other in what
-it hands the shader, and that is what the tests pin.
-
-### The module a host compiles
-
-`shader/manifest.json` lists the files:
-
-- ten shared ones: `uniforms` (what the host hands over), `math` (hashes,
-  stratified sequences, phase function), `volume` (reading the field),
-  `clouds` (the lighting model's constants and marches), `sky`, `ice` (the
-  ice-detection view), `tonemap`, `camera`, `passes` (the small entry
-  points) and `march` (`fs_main`, the cloud march);
-- for each *surface* the world can stand on, the files that draw it and an
-  `absent` file of stand-ins. Today the surfaces are `ocean` (`ocean.wgsl`)
-  and `city` (`city/`, the night city).
-
-A module is the shared files, one surface's files, and every other
-surface's `absent` file, joined in that order. So a module holds the code of
-exactly one surface. A new surface is a set of files, an `absent` file with
-neutral bodies for whatever shared code calls, and an entry in the manifest.
-
-The host puts a header of compile-time switches in front:
-`PERIODIC_DOMAIN`, `NESTED`, `TONE_MAP`, `LIGHT_CACHE`, `MOTION_GUIDE`. They are
-constants so that the branch not taken costs nothing. `shader.py` and
-`web/soar/shader.js` build the module the same way, and
-`tests/app/test_uniform_parity.py` checks they produce the same string.
-
-### The uniform block
-
-One block of 21 rows of four floats, declared as the `Uniforms` struct in
-`shader/uniforms.wgsl`, which says what every slot is. `pack_uniforms` in
-`soar/uniforms.py` and `packUniforms` in `web/soar/uniforms.js` fill it. The
-same test diffs the two packers byte for byte over about forty scenes, and
-checks the struct's layout against both.
-
-The block carries the scene and the view: camera, sun, the field's box and
-step sizes, the lighting colours for this sun elevation, the haze, the
-surface tile's description, the tone map. It does not carry the look's fixed
-strengths; those are constants in the shader, next to the terms they scale.
-
-## What a frame is
-
-1. **The surface** (the city only): the opaque city under each ray is
-   traced and shaded first, into its own target, by a small deferred renderer:
-   one pass finds what each ray meets, and each kind of thing it can meet is
-   shaded by a pipeline of its own. The passes, and the textures between them,
-   are a list in `shader/manifest.json` that both hosts run; `city/passes.wgsl`
-   says what each does. The rays are walked over a table of the city's blocks
-   and a pyramid of their heights (`city/blocks.wgsl`), which the host has the
-   GPU work out once when the scene opens. The sea needs none of this; it is a
-   plane, shaded at the end of the march.
-2. **The march** (`fs_main`): one ray per pixel through the volume. At each
-   cloud sample it needs the optical depth toward the sun, and combines the
-   lighting terms described at the top of `clouds.wgsl`. The result is one
-   noisy, tone-mapped sample of the image.
-3. **Accumulation**: samples of a still view are averaged. Each frame
-   jitters the ray within its pixel and the march's sampling phases, using
-   sequences stratified over the accumulation (`math.wgsl`), so the average
-   converges to an antialiased image.
-4. **Present**: the average, with lens water and the overlays (minimap,
-   the bird or paper plane), goes to the screen.
-
-Step 3 has two forms. A view that is not moving is averaged in place, on
-the grid it was marched on: a still, a video frame, everything Python
-renders, and a view held in the browser. A view that is moving in the
-browser is shown from a **reprojected history** (`web/soar/reproject.js`;
-`?reproject=0` goes back to a blend at fixed screen positions): an image at its own, finer size that follows the rays from
-one frame's camera to the next, so a moving view is an average too. For
-that, the march is compiled with `MOTION_GUIDE` and also returns, per pixel,
-the first two moments of inverse distance over what the pixel shows. The
-mean says where the pixel's content was a frame ago. The variance says how
-badly one motion fits a pixel made of cloud at several depths, and the
-history is kept only as long as that misfit stays small: indefinitely under
-a turn, a few frames beside a near cloud edge at speed. Each march sample is
-blended in where its jittered ray landed, which is how a march at 0.3 of the
-output's size fills a grid at 0.6 over a few frames. When the camera stops,
-the in-place average starts again from nothing, and for its first eight
-samples the view is shown as a mix of that average and the history it
-stopped on, so the picture is carried over and not restarted.
-
-The optical depth toward the sun is the expensive part. It is either marched
-per sample (`light_march_tau`) or read from the **light cache**: a 3D
-texture at half the field's resolution, baked for the current sun by
-`fs_bake_light` one slice at a time. Every tier flown reads the cache for the
-sun; `glimpse --quality max` marches to it. The cache's second channel is the optical depth of the cloud
-overhead, which every tier reads for how much sky a shadowed sample sees.
-
-While the camera moves the browser renders at the tier's *flight* settings.
-When it stops, it climbs a ladder of finer settings as long as each step
-stays affordable (the *hold* ladder), and accumulates. A still or a video
-frame is the top of that ladder, accumulated for the tier's sample count,
-and `glimpse --quality` renders the same thing from Python.
-
-### The tiers
-
-Glimpse's:
-
-| | render scale in flight | history scale | view step (voxels) | light step (voxels) | haze e-folding |
-|---|---|---|---|---|---|
-| High | 1.0 | 1.0 | 2 | 2 | 70 km |
-| Medium | 0.7 | 1.0 | 2.5 | 4 | 25 km |
-| Low | 0.3 | 0.6 | 3 | 8 | 15 km |
-| Minimal | 0.125 | 0.375 | 4 | 12 | 8 km |
-
-The history scale is the reprojected history's size as a fraction of the
-output's.
-
-Witness's (`QUALITY_PRESETS[tier].witness`). Each tier is flown at half the
-scale of the one above it, a quarter of the rays, so that a frame's cost falls
-about evenly, some four times a tier. What is lost is sharpness, which the
-history gives part of back. The last columns are a frame in flight at 1920 x
-1080, ms, over several views of four fields
-(`benchmarking/2026-12-21-overnight/sea-and-tiers.md`):
-
-| | render scale in flight | history scale | step no shorter than, at a distance | air's cells, optical depth | grid toward the sun | Radeon 610M | RTX 5080 |
-|---|---|---|---|---|---|---|---|
-| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 219 to 1136 | 3 to 12 |
-| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half | 62 to 301 | 1 to 3.7 |
-| Low | 0.25 | 0.6 | 0.6° | 0.2 | half | 14 to 76 | 0.3 to 1.4 |
-| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter | 5 to 23 | 0.2 to 0.6 |
-
-Held, every tier climbs to its hold scale (1, 1, 0.5 and 0.25), then drops the
-distance step for High's, and last takes the sea's reflection from real facets
-instead of the table a flight reads it from. A still (`WITNESS_STILL`) and a
-video march without the distance step and with real facets from the start.
-
-Over the night city the history is the whole output (half of it at
-Minimal), and the tiers fly at their own render scales: High 0.7, Medium
-0.5, Low 0.2, Minimal 0.125. The city's frame is its surface passes,
-whose cost goes with the pixels marched, and its picture is the kind a
-history resolves best, so it marches fewer pixels than the day scene for a
-picture that is closer to the converged one than a full-size march without
-the history was. Where the steam is drawn after the accumulation (Medium
-and above) it is drawn over the history, on the history's grid.
-
-Thicker haze at the lower tiers is a performance setting as much as a look:
-in a periodic domain a ray ends where the air has absorbed it, so thicker
-air is a shorter march. The tables are in `web/soar/constants.js`, with the
-part Python needs repeated in `soar/tiers.py`.
-
-## Geometry is exact; lighting is tuned
-
-This is the rule the renderer is built on. Where a cloud is, how big it
-looks, what is in front of what, where its shadow falls: these come straight
-from the field, the camera and the sun, with no approximation that would
-make the picture say something untrue about the model output. Sampling
-choices coarsen with distance at a fixed *angle*, never by cutting anything
-off.
-
-How bright and what colour each point is, on the other hand, is a stack of
-approximations to multiple scattering, tuned against photographs. They are
-described where they are implemented, in `clouds.wgsl` and `march.wgsl`.
-
-## Fields in
-
-`cv.load` (and the browser's `ingest/`) resolve which variables are liquid
-and ice, which dimensions are x, y and z, and what the units are, without
-guessing. They read a file the same way and are tested on the same cases.
-Where a file leaves a question open they differ on purpose: the browser asks
-it, and the library stops and names the option that answers it. What the
-browser was told comes back out as flags in the `glimpse` and `behold`
-commands it prints.
-
-- Cloud water becomes extinction (`optical_depth.py`, `web/soar/optical.js`):
-  liquid as geometric optics at a 10 um effective radius, ice by Ebert and
-  Curry (1992) at 30 um.
-- Empty levels above and below the cloud are cropped at load, which is where
-  the sparseness of cloud fields is used.
-- The volume is uploaded as a half-float 3D texture with width = z, height =
-  y, depth = x, so a C-order `(nx, ny, nz)` array uploads as it lies.
-- Levels may be **uneven** in z, as LES grids often are. Each is read at
-  its own height and nothing is resampled: the host hands the shader a table
-  from height to level (`levels.py`, `levels.js`), and one function in
-  `volume.wgsl`, `level_coord_z`, reads it. The table is compiled in only
-  under `UNEVEN_LEVELS`, so an even field runs the code it ran before. x and
-  y stay even.
-- A field can be **periodic** in x and y (LES output usually is): the
-  texture wraps in hardware and rays never leave sideways.
-- One finer field can be **nested** inside a coarser one. The finer one wins
-  where it covers, and tapers to zero at its edge.
-
 ## Checking a change
 
-- `uv run --extra dev python -m pytest tests/` runs everything but the
-  browser suite in `tests/ui`. GPU tests skip without a real adapter;
-  node-driven tests run the browser's own modules under node. The tests that
+- `uv run --extra dev python -m pytest tests/` runs everything but `tests/ui`,
+  whose command it prints. GPU tests skip without a real adapter. The tests that
   hold the browser's renderers to Python's need a Chrome started with
   `--remote-debugging-port=9333` (the command is at the head of
-  `tools/tint_check.mjs`); without one they skip, and the run's last lines say
-  how many did. `CLOUDYVIEW_REQUIRE_BROWSER=1` makes that a failure.
-- `tools/soar_shader_ab.py` renders a fixed set of views to raw float and
-  holds them against a saved set or a second shader directory. It is how a
-  change that should not move pixels shows that it did not.
-- In a browser (a Chrome started with `--remote-debugging-port`):
-  `tools/tint_check.mjs` compiles every module with Chrome's WGSL compiler,
-  which is stricter than the one Python uses; `tools/pinned_still.mjs`
-  renders stills with every input pinned and hashes them.
-- `tools/flight_quality.mjs` flies a scripted path through the browser's
-  renderer and scores frames against the picture the same tier converges to
-  at each pose. It is how a change to what a moving view looks like is
-  measured.
-- `tests/reference_images/` holds eight reference views of the glimpse
-  renderer. They guard the look; they are re-baked deliberately when the
-  look is meant to change (`tests/generate_references.py`).
+  `tools/tint_check.mjs`); without one they skip, and the run's last lines say how
+  many did. `CLOUDYVIEW_REQUIRE_BROWSER=1` makes that a failure.
+- `tools/tint_check.mjs` compiles every module with Chrome's WGSL compiler, which
+  is stricter than the one Python uses. Run it after any change to a shader.
+- `tools/soar_shader_ab.py` renders a fixed set of views to raw float and holds
+  them against a saved set or a second shader directory. It is how a change that
+  should not move pixels shows that it did not.
+- `tools/pinned_still.mjs` does the same in the browser, with every input pinned.
+- `tools/flight_quality.mjs` flies a scripted path and scores its frames against
+  the picture the same tier converges to at each pose. It is how a change to what a
+  moving view looks like is measured.
+- Light is held to exact solutions (`tests/renderer/test_slab.py`) and to the path
+  tracer.
+- `tests/reference_images/` holds eight reference views of glimpse. They guard the
+  look, and are re-baked on purpose when it is meant to change
+  (`tests/generate_references.py`).
 
 ## Deploying soar
 

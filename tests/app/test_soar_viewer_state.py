@@ -148,8 +148,9 @@ def test_a_renderer_that_is_present_is_still_told_directly(result):
 # The light march integrates the fine nest at its own resolution, so a cache
 # baked with a nest carries its shadows; a bake still in flight when the nest
 # goes would finish its remaining slices without it. removeNest therefore does
-# what setSun and togglePeriodic do: invalidate, then start a fresh bake, after
-# the bind group has dropped the nest. Driven under node against a stub viewer.
+# what setSun and togglePeriodic do, bake them again, after the bind group has
+# dropped the nest; and glimpse is given the light it draws the field with now
+# that it has none (viewer/witnessing.js _glimpseWithoutNest). Driven under node against a stub viewer.
 # =============================================================================
 
 
@@ -164,13 +165,12 @@ _REMOVAL_JS = textwrap.dedent("""
         scene: { removeNest: () => hadNest },
         renderer: {
           refreshBindGroup: () => calls.push("refreshBindGroup"),
-          invalidateLightCache: () => calls.push("invalidateLightCache"),
-          startLightBake: () => calls.push("startLightBake"),
+          rebakeLightCache: () => calls.push("rebakeLightCache"),
           resetAccumulation: () => calls.push("resetAccumulation"),
-          lightCacheHeld: true,
         },
         ui: { say() {}, open() {} },
         _viewKwargs: () => ({}),
+        _glimpseWithoutNest: () => calls.push("glimpse by day"),
         _wake() {},
       };
       Viewer.prototype.removeNest.call(self);
@@ -193,9 +193,8 @@ def calls():
 @_NEEDS_NODE
 def test_removing_a_nest_rebakes_after_the_bind_group_drops_it(calls):
     c = calls["removed"]
-    assert "invalidateLightCache" in c and "startLightBake" in c
-    assert c.index("refreshBindGroup") < c.index("invalidateLightCache") \
-        < c.index("startLightBake")
+    assert c.index("refreshBindGroup") < c.index("rebakeLightCache") \
+        < c.index("glimpse by day")
 
 
 @_NEEDS_NODE

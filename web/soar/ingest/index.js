@@ -809,7 +809,6 @@ export async function loadFileScene(
     // can say so on screen rather than only in the console.
     scene.skipped = problems ?? [];
 
-    progress("Ready.", 1);
     return scene;
   } catch (err) {
     // Each receiver's chain is drained first: a volume allocation still in
@@ -891,7 +890,6 @@ export async function loadIceVolume(device, source, { progress, slabBudget } = {
         `ice-fraction parts of '${label}' reached the GPU. The ice field ` +
         "would have holes in it.");
     }
-    progress?.("Ready.", 1);
     return receiver.state.iceTexture;
   } catch (err) {
     // Same drain-then-fence as loadFileScene's cleanup, same reasons.

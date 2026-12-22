@@ -187,11 +187,12 @@ held view ending on High's march with no angle and real facets.
 | Minimal | 0.125 | 1.2° | 0.2 | half, or a quarter |
 
 Whole frame in flight, ms, as they ship (`cost.mjs`, 1920 x 1080), and each tier
-over the one below it. The least of each over one to four sittings: the box was
-shared through the night, and other work on it only ever lengthens a frame. The
-rows are in `tier_times.jsonl`. The march is the one of that evening; a faster one
-moves the times, and where it moves the steps between them the ratios below want
-timing again:
+over the one below it. The march is the one of adb9b35, with the night's three
+speedups in it. One page load a field, the least of three runs a row, with the
+card's and the box's locks held (two for congestus on the Radeon); on the Radeon
+nothing else drew meanwhile. The rows are in
+`tier_times.jsonl`. A faster march moves the times, and where it moves the steps
+between them the ratios below want timing again:
 
     node benchmarking/2026-12-21-overnight/cost.mjs --cdp PORT --demo dycoms \
         --views opening,under,down30 --rounds 3 --out FILE.jsonl --look "minimal|minimal|" \
@@ -199,56 +200,94 @@ timing again:
 
 | | Minimal | Low | Medium | High | times |
 |---|---|---|---|---|---|
-| 5080, DYCOMS, opening | 0.22 | 0.57 | 1.93 | 7.13 | 2.6, 3.4, 3.7 |
-| 5080, DYCOMS, under cloud | 0.23 | 0.65 | 2.19 | 7.32 | 2.8, 3.4, 3.3 |
-| 5080, DYCOMS, 30 degrees down | 0.18 | 0.34 | 1.06 | 3.20 | 1.9, 3.1, 3.0 |
-| 5080, stratified, opening | 0.33 | 1.13 | 3.53 | 12 | 3.5, 3.1, 3.3 |
-| 5080, stratified, under cloud | 0.45 | 1.13 | 3.56 | 11 | 2.5, 3.2, 3.2 |
-| 5080, stratified, 30 degrees down | 0.27 | 0.46 | 1.01 | 3.05 | 1.7, 2.2, 3.0 |
-| 5080, congestus, opening | 0.45 | 0.98 | 2.61 | 7.70 | 2.2, 2.6, 3.0 |
-| 5080, congestus, under cloud | 0.59 | 1.19 | 3.31 | 9.70 | 2.0, 2.8, 2.9 |
-| 5080, congestus, 30 degrees down | 0.57 | 0.88 | 2.14 | 6.00 | 1.6, 2.4, 2.8 |
-| 5080, TWP-ICE, opening | 0.53 | 1.43 | 3.62 | 12 | 2.7, 2.5, 3.3 |
-| 5080, TWP-ICE, under cloud | 0.57 | 1.41 | 3.68 | 12 | 2.5, 2.6, 3.1 |
-| 5080, TWP-ICE, 30 degrees down | 0.51 | 0.88 | 2.29 | 8.30 | 1.7, 2.6, 3.6 |
-| Radeon, DYCOMS, opening | 12 | 40 | 178 | 746 | 3.2, 4.5, 4.2 |
-| Radeon, DYCOMS, under cloud | 9.38 | 44 | 161 | 901 | 4.7, 3.6, 5.6 |
-| Radeon, DYCOMS, 30 degrees down | 6.66 | 22 | 88 | 357 | 3.4, 4.0, 4.0 |
-| Radeon, stratified, opening | 16 | 71 | 301 | 1136 | 4.5, 4.2, 3.8 |
-| Radeon, stratified, under cloud | 13 | 64 | 295 | 1069 | 4.9, 4.6, 3.6 |
-| Radeon, stratified, 30 degrees down | 5.00 | 14 | 62 | 219 | 2.8, 4.4, 3.5 |
-| Radeon, congestus, opening | 18 | 45 | 202 | 623 | 2.6, 4.5, 3.1 |
-| Radeon, congestus, under cloud | 11 | 42 | 228 | 733 | 3.6, 5.5, 3.2 |
-| Radeon, congestus, 30 degrees down | 9.54 | 23 | 103 | 332 | 2.4, 4.5, 3.2 |
-| Radeon, TWP-ICE, opening | 22 | 73 | 211 | 995 | 3.3, 2.9, 4.7 |
-| Radeon, TWP-ICE, under cloud | 23 | 76 | 229 | 927 | 3.3, 3.0, 4.0 |
+| 5080, DYCOMS, opening | 0.22 | 0.58 | 1.86 | 6.55 | 2.6, 3.2, 3.5 |
+| 5080, DYCOMS, under cloud | 0.26 | 0.62 | 2.08 | 6.72 | 2.4, 3.3, 3.2 |
+| 5080, DYCOMS, 30 degrees down | 0.19 | 0.33 | 0.94 | 2.80 | 1.8, 2.8, 3.0 |
+| 5080, stratified, opening | 0.34 | 1.05 | 3.34 | 11 | 3.1, 3.2, 3.2 |
+| 5080, stratified, under cloud | 0.41 | 1.00 | 3.15 | 9.90 | 2.4, 3.2, 3.1 |
+| 5080, stratified, 30 degrees down | 0.29 | 0.46 | 0.94 | 3.03 | 1.6, 2.0, 3.2 |
+| 5080, congestus, opening | 0.97 | 0.95 | 2.42 | 6.65 | 1.0, 2.5, 2.8 |
+| 5080, congestus, under cloud | 0.49 | 0.97 | 2.77 | 7.80 | 2.0, 2.9, 2.8 |
+| 5080, congestus, 30 degrees down | 0.77 | 1.14 | 2.19 | 4.80 | 1.5, 1.9, 2.2 |
+| 5080, TWP-ICE, opening | 0.61 | 1.33 | 5.21 | 11 | 2.2, 3.9, 2.0 |
+| 5080, TWP-ICE, under cloud | 0.73 | 1.45 | 3.41 | 12 | 2.0, 2.4, 3.6 |
+| 5080, TWP-ICE, 30 degrees down | 0.52 | 0.85 | 2.17 | 7.67 | 1.6, 2.6, 3.5 |
+| Radeon, DYCOMS, opening | 7.28 | 26 | 119 | 412 | 3.5, 4.6, 3.5 |
+| Radeon, DYCOMS, under cloud | 7.68 | 28 | 129 | 447 | 3.6, 4.7, 3.5 |
+| Radeon, DYCOMS, 30 degrees down | 4.64 | 14 | 54 | 183 | 2.9, 4.0, 3.4 |
+| Radeon, stratified, opening | 14 | 53 | 197 | 1028 | 3.8, 3.7, 5.2 |
+| Radeon, stratified, under cloud | 10 | 46 | 184 | 880 | 4.4, 4.0, 4.8 |
+| Radeon, stratified, 30 degrees down | 4.77 | 12 | 50 | 240 | 2.5, 4.2, 4.8 |
+| Radeon, congestus, opening | 9.24 | 37 | 182 | 646 | 4.0, 4.9, 3.5 |
+| Radeon, congestus, under cloud | 9.38 | 37 | 178 | 573 | 3.9, 4.8, 3.2 |
+| Radeon, congestus, 30 degrees down | 6.85 | 19 | 70 | 256 | 2.8, 3.6, 3.6 |
+| Radeon, TWP-ICE, opening | 14 | 49 | 181 | 807 | 3.6, 3.7, 4.5 |
+| Radeon, TWP-ICE, under cloud | 16 | 62 | 188 | 840 | 3.8, 3.0, 4.5 |
+| Radeon, TWP-ICE, 30 degrees down | 11 | 34 | 125 | 599 | 3.1, 3.7, 4.8 |
 
 Before tonight the Radeon over DYCOMS's opening read 10.8, 58, 336 and 2891 ms:
 5.4, 5.8 and 8.6 times.
 
+How far to trust a single time on the Radeon: to a third. Inside one page load a look repeats
+to 3 %, whatever was drawn before it. From one load to another the same look, Low
+over stratified's opening, read 45, 45, 49, 56, 59 and 72 to 76 ms on one and the
+same march, with nothing else on the card. The cause was not found. The card's own 2 GB were
+full (2036 MiB) about when it read slowest and a little less so (1960 at most) when it read faster,
+which fits a field placed in slower memory and does not show it. So the ratios are
+each taken inside one load, and times of different loads are not to be compared
+closely.
+
+An earlier version of this table was timed on the evening's march under the wrong
+lock (the box's and not the Radeon's own), with other sessions drawing on the card
+at times. Timed again on that march with both, stratified came out within 8 % at the
+opening and under the cloud and up to 22 % shorter looking down, and DYCOMS from
+45 % shorter to 52 % longer.
+
 **What the app picks.** The ratio a climb is priced by
-(`WITNESS_COST_RATIO_TO_NEXT`) was 7.0, 4.2 and 6.9 and is 4.9, 4.6 and 3.7. In
+(`WITNESS_COST_RATIO_TO_NEXT`) was 7.0, 4.2 and 6.9 and is 4.4, 4.9 and 3.6. In
 flight a climb is now tried only where the card's own time for a frame and that
 ratio put the next tier inside the rate; before, holding
 the rate was enough, which says nothing of by how much, and a card found out by
 seconds of slow flight, and again after each wait. `settle.mjs` runs the app's own probe and governor over the
 times above, 40 s a view and back to the first:
 
-- 5080: High at 1920 x 1080 and at 2560 x 1440 on every field, without a move
-  after the first seconds. At 3840 x 2160 High on DYCOMS, Medium on the others
-  with High where the view is cheap.
-- Radeon: Minimal at 1920 x 1080, with Low looking down over DYCOMS and
-  stratified. At 3840 x 2160 witness is given up after 6 s for glimpse, as it is
-  meant to be where Minimal misses the rate.
+- 5080: High at 1920 x 1080 on every field, without a move after the first
+  seconds, and at 2560 x 1440 too, but that TWP-ICE opens at Medium there and goes
+  up under the cloud. At 3840 x 2160 High on DYCOMS, Medium on the others with High
+  where the view is cheap.
+- Radeon at 1920 x 1080: Low over DYCOMS (Minimal before the march's last
+  speedups), Minimal on the others, with Low looking down over stratified and
+  congestus. At
+  3840 x 2160 witness is given up after 6 or 7 s for glimpse on stratified and TWP-ICE,
+  as it is meant to be where Minimal misses the rate.
 - Where the browser lets the queue be no clock (Firefox), there is only the beat
   to go by, so a dearer tier is still tried and left within 1 to 3 s, once a view.
 
-Live in Chrome on the 5080 (`settle_live.mjs`, W held for 12 to 25 s): DYCOMS and
+Live in Chrome on the 5080 (`settle_live.mjs`, W held for 12 to 25 s; flown before
+the march's last speedups, with the ratios at 4.9, 4.6 and 3.7): DYCOMS and
 stratified go from Minimal to High in 6 to 7.5 s and stay, DYCOMS at 3840 x 2160
 too. Congestus at
 2560 x 1440 stayed at Medium by the old ratios (6 to 9 ms a frame); by the new ones
 it starts at High and stays (15 ms). There the page had chosen the beat for its
 clock, on the others the queue.
+
+**The probe's clock, on an integrated card.** The replay above takes the queue for a
+clock. In Chrome on the Radeon the probe did not: in five of six loads it found a
+wait on an empty queue to take 2.4 to 5.7 ms, over its limit of 2, and went by the
+beat alone. The queue was not empty. After a load the full table of what the sea
+reflects is filled behind the frames, there for some 5 s in 124 jobs of about 11 ms, and
+the page did not count that as sharing the card, as it does the grid's fill. So the
+clock was tested, and the first tiers timed, among those jobs; with the card idle
+the same wait takes .1 ms. It came in with the table, that evening, and under
+Glimpse by day its light is made behind the frames as well. The interface session
+found the same fault from its side, on Utah's coarse field, and the fix is its own
+(dcffc4e): that work counts as sharing the card, and the probe chooses its clock once
+the card is idle. With it six loads of six go by the queue, each at Minimal, 8.8 to
+11.2 ms a frame where it had read 19.5 among the jobs. Of the six before, one had
+come to Minimal, four to High and one to Medium; but this Chrome had no window, and
+without one the beat never slows, so in a window they would likely have come down again after
+some slow flight. The verdict on that card is said at 8 s after the load and not at
+5. Not yet loaded on the 5080, whose fill is short, nor in a window on the Radeon.
 
 **What a held view may try.** It takes its next rung only where the most that can
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the
@@ -257,7 +296,10 @@ at 1.2 (`WITNESS_LOD_SAVES` had 3.9, 6.5 and 11.1), and the sea's table 5.5 (10)
 So on that card a held view now goes further before it stops. By the old numbers
 High on the 5080 at 3840 x 2160 would have stopped short of real facets, some
 700 ms at the most they allowed for a frame that is about 120; now it is on them
-2.5 s after letting go (DYCOMS, live).
+2.5 s after letting go (DYCOMS, live). On the faster march, DYCOMS on the Radeon,
+they save less still: 2.5 at 0.3 degrees, 3.9 at 0.6, 5.0 at 1.2, and the table 3.4.
+The constants stay, as the most it can be; the view that set each was not timed
+again.
 
 **Held.** Every tier climbs to the hold scale by its own march, then drops the
 distance step, then takes real facets, one change at a time and each from the
@@ -272,6 +314,40 @@ a level, once .49 where Medium goes to full scale. DYCOMS at High: 2.96, 2.11,
 .7 at its rungs.
 In the live page the flights at 1920 x 1080 and 2560 x 1440 were on real facets
 within half a second of letting go.
+
+**After the march.** What a flight's frame costs besides its march, on the Radeon,
+each pass timed by itself over the textures of a real frame (DYCOMS's opening,
+1920 x 1080, ms):
+
+| | Minimal | Low | Medium |
+|---|---|---|---|
+| whole frame | 7.1 | 25.1 | 117 |
+| the history (`reproject.js`) | 1.22 | 3.12 | 8.60 |
+| of which the nine samples' sub-pixel draws | 0.47 | 1.19 | 3.33 |
+| the present, a hash a channel | 1.31 | 1.31 | 1.03 |
+| the present, one hash | 0.98 | 0.98 | 0.71 |
+
+So at Low the rest is some 4 ms, not the 10 to 15 that `march.md` has from a whole
+frame less a march timed elsewhere; Low's frame was 38 ms in that sitting and is
+25 here. The dither now draws its six numbers from one hash of the pixel where it
+drew three hashes, the same one at an offset. That is also the better noise: over
+3840 x 2160 the worst correlation between pixels up to 8 apart went from .036 to
+.0075, and the strongest line of its spectrum from 2300 times the mean to 26 (15 is
+what chance gives). `tests/app/test_present_dither.py` holds it; the old one fails it.
+
+Tried on the same frame and left:
+
+- A half-precision history, read by filtered reads instead of whole loads: at Low
+  3.11 ms as a format alone, 2.95 with nine reads, 2.91 with five. The reads are not
+  what the pass costs, and a half-precision history has to be rounded by hand
+  or it darkens as it feeds back.
+- A filtered read in the present in place of four loads: .33 ms, but only with that
+  half-precision history.
+- The seeds of the sub-pixel draws kept in a texture: 2.6 ms for 3.1 at Low, 1.02 for
+  1.22 at Minimal. Nine more loads cost most of what the nine hashes did. Two per cent
+  of a frame, for a texture the size of the march.
+- The dither's pattern kept in a 256 x 256 tile: .62 ms for 1.31, .36 less than the one
+  hash, for a texture and its binding.
 
 **Max.** It flew at more than one sample a frame, with settings of its own for
 the light, and nobody could fly it. Gone from the browser: the tier, the columns

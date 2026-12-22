@@ -21,7 +21,7 @@ export const witnessbands = {
   /** What a frame at the size and settings in hand is taken to cost on the
    *  card, ms, by the marches before it; null before one was timed. */
   witnessFrameMs() {
-    const cost = this.witnessActive ? this._witnessPixelCost(this.witness) : null;
+    const cost = this.screen ? this._witnessPixelCost(this.screen) : null;
     const t = this._targets;
     return cost === null || !t ? null : cost * t.w * t.h * 1000;
   },
@@ -123,13 +123,13 @@ export const witnessbands = {
     const guide = this.reproject.on;
     if (guide) this._ensureGuideTarget(targets);
     const { w, h } = targets;
-    witness.requireSun(view);
+    view = witness.under(view);
     witness.prepare({ ...view, renderSize: [w, h] });
     this.device.queue.writeBuffer(witness.frameUniformBuf, 0, packUniforms(
       witness.sceneState(),
       { ...view, outputSize, renderSize: [w, h], filterFootprint: 1.0 }));
     const key = this._witnessMarchKey(witness);
-    const same = () => this._targets === targets && this.witness === witness
+    const same = () => this._targets === targets && this.screen === witness
       && this._witnessMarchKey(witness) === key;
     const run = async () => {
       // The first band's time is to be its own, not the queue's before it.

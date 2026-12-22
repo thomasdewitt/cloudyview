@@ -31,14 +31,16 @@ _JS = """
     let now = 0;
     performance.now = () => now;
 
-    // A viewer drawing with `kind`, its tiers settled or not.
+    // A viewer drawing with `kind`, its tiers settled or not: "day" is
+    // glimpse by day, which draws with witness's march.
     const viewer = (kind, tier = "minimal") => ({
       ...autotier, _autoTier: true, qualityTier: tier, tierMeasured: {},
-      canvas: {}, _disposed: false,
+      canvas: {}, _disposed: false, scene: { city: false },
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
-      scene: {},
-      renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: tier,
+      renderer: { witnessActive: kind === "witness", qualityTier: tier,
+                  rendererKind: kind === "day" ? "glimpse" : kind,
+                  screen: kind === "glimpse" ? null : {}, cardShared: false,
                   witnessFrameMs: () => null,
                   setQualityTier(t) { this.qualityTier = t; } } });
 
@@ -128,6 +130,7 @@ _JS = """
       far: flight([{ ms: 1.1 * K.GOVERNOR_BAD_MISS * RATE, seconds: 60 }],
                   { kind: "glimpse", tier: "low" }),
       byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
+      day: flight([{ ms: SLOW, seconds: 60 }], { kind: "day" }),
     };
 
     // Low on a card that holds it in one view and is far from it in another,
@@ -153,6 +156,8 @@ _JS = """
                                { ms: LIGHT, seconds: 600 }], low),
       heldThenHours: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 3600 }], low),
       // Back for a while between two such views.
+      day: flight([{ ms: { minimal: SLOW, low: 2 * SLOW }, seconds: 20 }],
+                  { ...low, kind: "day" }),
       heldAgain: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 300 },
                          { ms: LIGHT, seconds: 300 }, { ms: HEAVY, seconds: 200 }], low),
     };
@@ -162,7 +167,7 @@ _JS = """
       ms: { minimal: 17, low: (since) => since < seconds ? 35 : 1.05 * RATE } }], low);
     out.line = { on: goodFor(8), lasting: goodFor(20) };
     // What a tier that has held is marked by, which lifts its refusal.
-    out.held = Object.fromEntries(["glimpse", "witness"].map((kind) => {
+    out.held = Object.fromEntries(["glimpse", "witness", "day"].map((kind) => {
       const v = viewer(kind, "low");
       v._armGovernor();
       for (let i = 0; i < 400; i++) { now += 30; v._governorFrame(30); }
@@ -173,11 +178,8 @@ _JS = """
     // from the governor all that is no flight. What the loop needs besides is
     // stood in for, and draws nothing.
     globalThis.window = { devicePixelRatio: 1 };
-    const looped = async (stretches) => {
-      let asked = null;
-      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
-      globalThis.cancelAnimationFrame = () => { asked = null; };
-      const v = { ...loop, ...viewer("witness", "low"),
+    const looping = (kind, tier) => {
+      const v = { ...loop, ...viewer(kind, tier),
         stop: false, _raf: null, _loopGeneration: 0, _lastSignature: null, _probe: null,
         _confirmTimer: null, frameIndex: 0, sceneTime: 0, recorder: {}, scene: {},
         camera: { at: 0, position: [0, 0, 0], constrain() {}, signature() { return `${this.at}`; },
@@ -192,6 +194,13 @@ _JS = """
                                   drawFrame: async () => {
                                     if (v._preparingGlimpse) out.shadows.drawn += 1;
                                     return true; } });
+      return v;
+    };
+    const looped = async (stretches) => {
+      let asked = null;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      globalThis.cancelAnimationFrame = () => { asked = null; };
+      const v = looping("witness", "low");
       v._armGovernor();
       v._governor.refusedUntil.medium = Infinity;
       v._startLoop();
@@ -199,7 +208,7 @@ _JS = """
       for (const { ms, seconds = 0, still = false, capturing = false, filling = false,
                    shadows = false } of stretches) {
         Object.assign(v, { still, _capturing: capturing, _preparingGlimpse: shadows ? {} : null });
-        v.renderer.witness.gridFilling = filling;
+        v.renderer.cardShared = filling;
         v.renderer.lightBakePending = shadows;
         const until = now + seconds * 1000;
         do {
@@ -222,6 +231,27 @@ _JS = """
                                     { ms: HEAVY, seconds: 0.5 }]),
       away: await looped([{ ms: HEAVY, seconds: 4 }, { ms: 3600e3 }, { ms: HEAVY, seconds: 0.5 }]),
     };
+
+    // The probe's clock at the start of a flight: the card at work of the app's
+    // for `busy` frames, each wait for its queue 40 ms, and none once it is idle.
+    const clocked = async (busy) => {
+      let asked = null, waits = 0;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      const v = looping("witness", "minimal");
+      v.device = { queue: { async onSubmittedWorkDone() {
+        waits += 1;
+        if (v.renderer.cardShared) now += 40; } } };
+      v._beginAutoTier();
+      v.renderer.cardShared = true;
+      v._startLoop();
+      for (let i = 0; i < busy; i++) { now += BEAT; await asked(); }
+      const meanwhile = { waits, clock: v._probe.clock, tier: v.renderer.qualityTier };
+      v.renderer.cardShared = false;
+      now += BEAT;
+      await asked();
+      return { meanwhile, clock: v._probe.clock };
+    };
+    out.clocked = await clocked(20);
 
     // A minute at Minimal on the beat, its frame `card` ms on the card by a
     // clock that reads the queue or one that does not; every tier holds.
@@ -287,6 +317,14 @@ def test_the_governor_tries_only_what_the_cards_own_time_allows(js):
     not, the trial decides, as before."""
     assert js["worth"] == {"room": "low", "none": "minimal",
                            "untimed": "high", "noClock": "high"}
+
+
+def test_the_probes_clock_is_tried_on_an_idle_card(js):
+    """Glimpse's light goes on being made once the flight is open, and a wait
+    for the queue is then a wait for that: the clock is chosen after it."""
+    got = js["clocked"]
+    assert got["meanwhile"] == {"waits": 0, "clock": None, "tier": "minimal"}
+    assert got["clock"] == "queue"
 
 
 @pytest.mark.parametrize("slow", ["low", "medium", "high"])
@@ -424,9 +462,20 @@ def test_a_tier_up_for_longer_than_that_comes_back_each_minute(js):
     assert waits(got) == pytest.approx([js["cooldown"]] * len(waits(got)), abs=3)
 
 
-def test_only_witness_marks_a_tier_as_held(js):
-    """glimpse never steps down, and refuses a tier by two failed trials."""
+def test_only_witness_s_march_marks_a_tier_as_held(js):
+    """glimpse's own march never steps down, and refuses a tier by two failed
+    trials; by day glimpse draws with witness's, and is judged as it is."""
     assert js["held"]["glimpse"] == [] and "low" in js["held"]["witness"]
+    assert "low" in js["held"]["day"]
+
+
+def test_glimpse_by_day_steps_down_but_refuses_no_renderer(js):
+    """At a tier too slow it leaves for the one below, and at the cheapest it
+    flies on: there is no other renderer to leave for."""
+    got = js["down"]["day"]
+    assert got["tiers"][1][1] == "minimal"
+    assert got["flown"] == "minimal" and got["refused"] == []
+    assert js["miss"]["day"]["refused"] == []
 
 
 def test_a_heavy_view_that_lasts_ends_by_the_trials(js):

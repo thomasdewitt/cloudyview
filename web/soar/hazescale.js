@@ -8,8 +8,8 @@
 "use strict";
 
 import * as K from "./constants.js";
-import { DEFAULT_RELATIVE_HUMIDITY, hazeGrowth, RAYLEIGH } from "./behold.js";
-import { hazeEFoldingKm } from "./spectral.js";
+import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, hazeGrowth, RAYLEIGH } from "./behold.js";
+import { hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
 
 /** The haziest air a slider reaches, glimpse's own limit. */
 export const HAZIEST_KM = hazeEFoldingKm(K.HAZE_MAX);
@@ -36,6 +36,11 @@ export function hazeDryOfKm(km, relativeHumidity) {
 export function dryOfHaze(haze) {
   return hazeDryOfKm(hazeEFoldingKm(haze), DEFAULT_RELATIVE_HUMIDITY);
 }
+
+/** The setting whose air is the one witness's lightings and behold have by
+ *  default, 9.4 km: glimpse's own default by day. */
+export const DAY_HAZE = hazeFromEFoldingKm(kmOfAir({
+  hazeDry: DEFAULT_HAZE, relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }));
 
 /** A haze slider's place, 0 (the distance `clearest`) to 1 (HAZIEST_KM), and
  *  back: by the distance's ratio, so that every step changes the air as

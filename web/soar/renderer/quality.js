@@ -9,12 +9,12 @@ import { renderTargetSize } from "../uniforms.js";
 export const quality = {
   get flightRenderScale() { return this._flightRenderScale; },
 
-  /** The render scale `tier` flies at in this scene: under witness its
-   *  witness's, else its own, or over the night city with the reprojected
+  /** The render scale `tier` flies at in this scene: where witness's march
+   *  draws its witness's, else its own, or over the night city with the reprojected
    *  history on, its cityRenderScale. */
   _tierFlightScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
-    if (this.witnessActive) return preset.witness.renderScale;
+    if (this.screen) return preset.witness.renderScale;
     return this.scene.city && this.reproject.on
       ? preset.cityRenderScale : preset.renderScale;
   },
@@ -34,7 +34,7 @@ export const quality = {
   /** What a view held at `tier` climbs to in this scene. */
   _tierHoldScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
-    if (this.witnessActive) return preset.holdRenderScale;
+    if (this.screen) return preset.holdRenderScale;
     return this.scene.city && this.reproject.on
       ? preset.cityHoldRenderScale : preset.holdRenderScale;
   },

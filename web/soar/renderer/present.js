@@ -32,13 +32,16 @@ const DITHER_WGSL = `
 // Near the 0 and 1 rails the dither tapers to nothing so a clipped highlight
 // or a true black stays exactly clipped. Clipping the dithered value instead
 // would bias exactly where there is no quantization error to hide.
-// Two independent uniforms per call, from pcg2d. The input here is an exact
-// integer pixel coordinate, and the usual float sine/fract hashes are lattice
-// sequences on integer input — measurably biased (the first version of this
-// cost 0.03 LSB of mean brightness). An integer bit-mix has no such structure.
-// The three channels are decorrelated by an offset in the input, so each
-// stream keeps its own mean of 0.5: a shared stream would tint the noise.
-fn dither_hash2(p: vec2<u32>) -> vec2<f32> {
+// The noise is one pcg2d hash of the pixel: its 64 bits hold two uniforms of
+// ten bits for each of three channels. The input is an exact integer pixel
+// coordinate, and the usual float sine/fract hashes are lattice sequences on
+// integer input, measurably biased (the first version of this cost 0.03 LSB of
+// mean brightness). An integer bit-mix has no such structure. The hash is most
+// of what the dither costs on an integrated card, so it is drawn once: a hash
+// a channel, the same one at an offset, made the pass a third longer and
+// left pixels a few apart correlated by up to 4 %
+// (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
+fn dither_tpdf(p: vec2<u32>) -> vec3<f32> {
     var v = p * 1664525u + vec2<u32>(1013904223u);
     v.x = v.x + v.y * 1664525u;
     v.y = v.y + v.x * 1664525u;
@@ -46,7 +49,11 @@ fn dither_hash2(p: vec2<u32>) -> vec2<f32> {
     v.x = v.x + v.y * 1664525u;
     v.y = v.y + v.x * 1664525u;
     v = v ^ (v >> vec2<u32>(16u));
-    return vec2<f32>(v) * (1.0 / 4294967296.0);
+    let fields = vec3<u32>(0u, 10u, 20u);
+    let sum = ((vec3<u32>(v.x) >> fields) & vec3<u32>(1023u))
+            + ((vec3<u32>(v.y) >> fields) & vec3<u32>(1023u));
+    // The mean of the two fields' sum is 1023.
+    return (vec3<f32>(sum) - vec3<f32>(1023.0)) * (1.0 / 1024.0);
 }
 
 fn dither_present(rgb: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
@@ -54,13 +61,7 @@ fn dither_present(rgb: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
     let v = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let taper = clamp(min(v, vec3<f32>(1.0) - v) / lsb, vec3<f32>(0.0),
                       vec3<f32>(1.0));
-    let p = vec2<u32>(frag_xy);
-    let hr = dither_hash2(p);
-    let hg = dither_hash2(p + vec2<u32>(17u, 23u));
-    let hb = dither_hash2(p + vec2<u32>(41u, 59u));
-    let tpdf = vec3<f32>(hr.x + hr.y, hg.x + hg.y, hb.x + hb.y)
-             - vec3<f32>(1.0);
-    return v + tpdf * lsb * taper;
+    return v + dither_tpdf(vec2<u32>(frag_xy)) * lsb * taper;
 }
 `;
 

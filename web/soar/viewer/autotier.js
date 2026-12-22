@@ -46,23 +46,24 @@ export const autotier = {
     this._armProbe(floor);
   },
 
-  /** What a tier costs over the one below it, for the renderer drawing:
-   *  glimpse's by day, its over the night city, or witness's (constants.js). */
+  /** What a tier costs over the one below it, for the march drawing:
+   *  witness's, which glimpse's by day is too, or glimpse's own, over the
+   *  night city or not (constants.js). */
   _costRatios() {
-    if (this.renderer.witnessActive) return K.WITNESS_COST_RATIO_TO_NEXT;
+    if (this.renderer.screen) return K.WITNESS_COST_RATIO_TO_NEXT;
     return this.scene.city ? K.CITY_COST_RATIO_TO_NEXT
                            : K.AUTO_TIER_COST_RATIO_TO_NEXT;
   },
 
   /**
    * Whether a frame of `next` may be drawn at all, after one of `tier` took
-   * `measuredMs`. glimpse's always may: its adjacent tiers' costs keep it
-   * far from the limit. witness's may where the most it can cost is under
+   * `measuredMs`. glimpse's own march always may: its adjacent tiers' costs
+   * keep it far from the limit. witness's may where the most it can cost is under
    * WITNESS_TRY_MAX_MS. Asked of every climb the app makes by itself; what
    * is worth flying is another question (escalateQualityTier, the beat).
    */
   _mayTry(next, tier, measuredMs) {
-    if (!this.renderer.witnessActive) return true;
+    if (!this.renderer.screen) return true;
     return measuredMs * K.witnessTierCostAtMost(tier, next) <= K.WITNESS_TRY_MAX_MS;
   },
 
@@ -184,7 +185,7 @@ export const autotier = {
     if (!probe) return;
     probe.frame += 1;
     const warmup = probe.clock !== "cadence" ? K.AUTO_TIER_WARMUP_FRAMES
-      : this.renderer.witnessActive ? K.WITNESS_WARMUP_FRAMES_CADENCE
+      : this.renderer.screen ? K.WITNESS_WARMUP_FRAMES_CADENCE
       : K.AUTO_TIER_WARMUP_FRAMES_CADENCE;
     if (probe.frame <= warmup) return;
     probe.samples.push(ms);
@@ -422,7 +423,7 @@ export const autotier = {
     } else if (holds) {
       const wasTrial = g.trialFrom !== null;
       g.trialFrom = null;   // this tier is proven now, trial or not
-      if (this.renderer.witnessActive) g.held[this.qualityTier] = true;
+      if (this.renderer.screen) g.held[this.qualityTier] = true;
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
       if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
           && this._mayTry(next, this.qualityTier, median)
@@ -465,9 +466,9 @@ export const autotier = {
   },
 
   /**
-   * Under witness, leave a tier that has missed the rate for
+   * Where witness's march draws, leave a tier that has missed the rate for
    * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
-   * not tried again before the cooldown has passed; and at the cheapest
+   * not tried again before the cooldown has passed; and at witness's cheapest
    * tier, where the other renderer is the one way down, by refusing witness
    * on this field (refuseWitness). Above the cheapest a miss is
    * WITNESS_STEP_DOWN_MISS times the limit a trial must hold. True where the
@@ -487,7 +488,7 @@ export const autotier = {
    * counted before it stays.
    */
   _witnessMisses(median, full) {
-    if (!this.renderer.witnessActive) return false;
+    if (!this.renderer.screen) return false;
     const g = this._governor;
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const tier = this.qualityTier;
@@ -505,7 +506,7 @@ export const autotier = {
       g.refusedUntil[tier] = performance.now() + this._governorWait(tier);
       this._governorSetTier(order[at - 1], tier, median, "stepped down",
                             this._settledOn(order[at - 1]));
-    } else if (!this.tierMeasured.witnessRefused) {
+    } else if (this.renderer.witnessActive && !this.tierMeasured.witnessRefused) {
       this.refuseWitness(
         `${median.toFixed(0)} ms a frame in flight at the cheapest tier`);
     } else {

@@ -54,6 +54,7 @@ _JS = textwrap.dedent("""
     function underWitness(tier, hold = K.QUALITY_PRESETS[tier].holdRenderScale) {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
+      r.witness = {};
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = hold;
@@ -208,7 +209,7 @@ def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
     Minimal (12.4 ms) it does not climb. By glimpse's ratios 6 ms at Minimal
     would climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
     does not (29): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 4.9, "low": 4.6, "medium": 3.7}
+    assert js["ratios"] == {"minimal": 4.4, "low": 4.9, "medium": 3.6}
     assert js["climbs"] == ["low", "medium", None, None, None, None]
     assert js["glimpseClimb"] == "low"
 
@@ -224,6 +225,7 @@ _FILL_JS = textwrap.dedent("""
         tauDivisor: 2,
         async setTauDivisor(d) {
           w.calls.push(d);
+          await null;
           if (d === fails) throw new Error("out of memory (stand-in)");
           this.tauDivisor = d;
           return true;

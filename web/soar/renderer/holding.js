@@ -23,8 +23,8 @@ export const holding = {
    */
   _buildHoldLadder() {
     const preset = K.QUALITY_PRESETS[this.qualityTier];
-    this._holdLadder = this.witnessActive ? this._witnessRungs(preset)
-                                          : this._glimpseRungs(preset);
+    this._holdLadder = this.screen ? this._witnessRungs(preset)
+                                   : this._glimpseRungs(preset);
     this._holdRung = 0;
     this._holdCapped = false;
   },
@@ -130,12 +130,15 @@ export const holding = {
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
-    const witnessMoved = this.witness?.setSettings(
-      rung.witness, { fillGrid: !this._witnessGridHeld }) ?? false;
+    let marchMoved = false;
+    for (const screen of [this.witness, this.quick]) {
+      const moved = screen?.setSettings(rung.witness, { fillGrid: !this._witnessGridHeld });
+      if (moved && screen === this.screen) marchMoved = true;
+    }
     this._watchWitnessGrid();
     // A new rung is the same view sampled differently: the count starts
     // again, and a reprojected history is kept to begin from.
-    if (changed || (witnessMoved && this.witnessActive)) {
+    if (changed || marchMoved) {
       this._resetAccumulation({ keepHistory: true });
     }
   },

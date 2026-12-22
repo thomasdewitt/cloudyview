@@ -946,9 +946,9 @@ def cli():
               a nested field (`--nest-group`) are drawn by a march of their own.
 
             Quality:
-              `--quality` renders as the in-app capture at that soar tier
-              (minimal/low/medium/high/max): its steps, lighting method and
-              sample count.
+              `--quality` renders as a still in soar at that tier
+              (minimal/low/medium/high; max is this command's alone): how
+              many rays a pixel is the mean of, and how finely they march.
               `--size WIDTH HEIGHT` sets the image size (default {DEFAULT_SIZE[0]}x{DEFAULT_SIZE[1]}).
 
             Image controls (the same knobs the browser app exposes):
@@ -1040,11 +1040,11 @@ def cli():
                              "and slower and never coarser. Soar writes its "
                              f"flown value here (default: {DEFAULT_LOD_STRENGTH})")
     parser.add_argument("--quality", choices=sorted(QUALITY_PRESETS),
-                        help="Render as the in-app capture at this soar "
-                             "quality tier: parked (High) sampling, the "
-                             "tier's lighting method (sun-tau cache, sky "
-                             "probe) and its parked sample count, all from "
-                             "the one preset")
+                        help="Render as a still in soar at this quality "
+                             "tier: the rays a pixel is the mean of, how "
+                             "finely they are marched, and how fine the grid "
+                             "of shadows is (default by day: "
+                             f"{DEFAULT_DAY_QUALITY})")
     parser.add_argument("--surface-origin", type=float, nargs=2,
                         metavar=('X', 'Y'),
                         help="The surface offset of the flight being "

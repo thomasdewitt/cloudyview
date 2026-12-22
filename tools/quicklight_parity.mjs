@@ -9,9 +9,10 @@
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
 // bmin, bmax, zLevels, sigma, ice, iceShape, windSpeed, asks, view } ] }, the
 // field as tools/witness_parity.mjs takes it. `asks` is a list of { sunAzimuth,
-// sunElevation, hazeDry, margin }: the first light is made with the marcher,
-// the next each beside the one before (LightMarcher.beside), as the app does
-// when the sun is moved. Every one is drawn in `view` (packUniforms' view, its
+// sunElevation, hazeDry, margin, directions }: the first light is made with the
+// marcher, the next each beside the one before (LightMarcher.beside), as the app
+// does when the sun or the haze is moved: under the same sun with the same grid
+// of the depth toward it. Every one is drawn in `view` (packUniforms' view, its
 // sun the light's).
 // lights.json: { adapter, results: { label: [ { params, flux, grid, j,
 // profile, seaDown, radiance, jobs, seconds } ] }, errors }.
@@ -94,20 +95,22 @@ async (input) => {
     const quick = await QL.QuickLight.create(field, sources, phase);
     let march = null;
     const out = [];
-    for (const { hazeDry, ...ask } of c.asks) {
+    for (const { hazeDry, directions, ...ask } of c.asks) {
       const t0 = performance.now();
       const light = quick.outline({ ...ask, windSpeed: c.windSpeed,
         air: LB.witnessAir({ hazeDry, relativeHumidity: BH.DEFAULT_RELATIVE_HUMIDITY }) });
+      const sameTau = march?.light.sunAzimuth === light.sunAzimuth &&
+                      march.light.sunElevation === light.sunElevation;
       const next = march
-        ? await march.beside(light, { lit: false })
+        ? await march.beside(light, { lit: false, sameTau, sharing: true })
         : await LM.LightMarcher.create(field, light, sources, phase,
                                        { majorantBuf: quick.majorantBuf, lit: false });
       const t1 = performance.now();
-      const filled = await quick.fill(light, next);
+      const filled = await quick.fill(light, next, { sharing: march !== null, directions });
       const [flux, grid] = [await halves(filled.fluxTex), await halves(filled.gridTex)];
       const t2 = performance.now();
       await next.take(filled);
-      march?.destroy({ field: false });
+      march?.destroy({ field: false, tau: !sameTau });
       march = next;
       const seconds = { grid: (t1 - t0) / 1000, fill: filled.seconds,
                         take: (performance.now() - t2) / 1000 };
@@ -118,7 +121,7 @@ async (input) => {
       out.push({
         params: toB64(QL.quickParams(quick.layout, light, {
           dims, bmin: field.bmin, bmax: field.bmax, meta: phase.meta,
-          hasIce: light.hasIce, tauLines: march.tauLines })),
+          hasIce: light.hasIce, directions, tauLines: march.tauLines })),
         flux: toB64(flux), grid: toB64(grid), j: toB64(filled.j),
         profile: toB64(filled.profile), seaDown: filled.seaDown,
         radiance: toB64(drawn.radiance), jobs: filled.jobs, seconds });
