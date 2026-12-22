@@ -29,7 +29,8 @@ export const capturePanel = {
         [[names.glimpse, "glimpse", busy ?? {}],
          [names.witness, "witness", busy ?? (whyNotWitness
            ? { disabled: true, tip: whyNotWitness } : {})],
-         [names.behold, "behold"]],
+         [names.behold, "behold", app.scene.city
+           ? { disabled: true, tip: app.beholdProblem() } : {}]],
         (v) => v === app.captureKind,
         (v) => { app.captureRenderer = v; this.open("capture"); })),
       choiceRow("Size", segmented(

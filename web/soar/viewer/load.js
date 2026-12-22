@@ -14,6 +14,7 @@ import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
 import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
+import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
 const CITY_URL = "city";
@@ -460,8 +461,17 @@ export const load = {
       "The Behold picture has not been saved. Open another field without it?");
   },
 
-  /** Fly `file`, releasing the current field. */
+  /** Fly `file`, releasing the current field: not for a file that is none. */
   async openFile(file) {
+    if (this.scene) {
+      try {
+        await assertHdf5(file);
+      } catch (err) {
+        this.ui.say([err.message, err.advice].filter(Boolean).join(" "), 6);
+        if (this.paused) this.ui.open("main");
+        return;
+      }
+    }
     this.paused = true;
     this.setLoadingVisible?.(true);
     try {

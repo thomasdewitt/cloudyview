@@ -75,11 +75,13 @@ def test_the_button_flies_the_less_detailed_clouds(tab, name, ground):
     tab.loaded()
     assert tab.js("soar.ui.mode") == name
     assert tab.js("Boolean(soar.scene.city)") == (ground == "city")
+    tab.open("capture", "capture")
+    assert tab.button("Behold").is_disabled() == (ground == "city")
 
 
 def test_back_to_the_start_page(tab, demos):
     tab.fly(demos.small, "basic")
-    tab.page.evaluate("history.replaceState(null, '', location.pathname)")
     tab.menu().row("leave").click()
+    tab.page.wait_for_url("**/soar/")            # without the ?demo that flew it
     tab.page.wait_for_selector("#viewer", state="hidden")
     assert choices(tab)

@@ -1,0 +1,74 @@
+# The interface, 21 December 2026
+
+Branch `claude/soar-interface-7d63e7`. Checked on the Fedora box: RTX 5080, Playwright's Chromium 1228, and the
+installed Firefox 162 with `dom.webgpu.enabled` on (it is off by default there; the page says how).
+
+## Changed, from Thomas's list
+
+- **Pause menu, messages, start page** (items 5, 6): normal case, his rows and wordings. A message is at the top
+  while a menu is open, and above the flight hint otherwise.
+- **Glimpse without Max** (item 9): offered under Witness only. A session that had it starts at High.
+- **Render image** (item 10): one row a choice, "Rays per pixel", no mono capitals. Questions for him are in the
+  hand-over note.
+- **Behold on every demo** (item 11): the refusal is deleted. A field without heights is asked about: "No z
+  coordinates found. Assume constant dz?", with the value. A coordinate without units is asked about too, and is
+  `--coord-units` in the commands. `tools/prebake_demos.py --levels-only` adds the heights to four demos' `meta.json`;
+  it has been run on copies only.
+- **Haze** (item 2, the interface's half): one slider in kilometres, the distance at the ground over which light falls
+  to 1/e, in the quality panel, on Witness's screen and for Behold. Witness's screen opens at the haze Glimpse flies.
+  Behold starts at the view's haze and has no humidity slider: one humidity for all the air only scales the haze.
+
+## Found and fixed
+
+Lost work, or a flight lost:
+
+- Space (climb) straight after clicking a demo loaded the demo again: its button still had the focus. Tab with the
+  menu open walked the covered start page, and Enter there loaded another demo. The start page is `inert` in flight.
+- "Back to the start page" from a `?demo=` address loaded the demo again.
+- Escape on "Flight recorded", or cancelling its video, threw the recording away. It is kept until discarded, with a
+  row in the pause menu while there is one.
+- "Back to the start page", or opening another file, dropped an unsaved Behold picture without asking.
+- A file dropped on a flight was taken by the browser, which left the page. It is opened, in research mode.
+- A file that is not NetCDF ended the flight it was opened from. It is said, and the flight goes on.
+
+Firefox:
+
+- It asks the card what has finished every 100 ms and at every submit. Batches sized by the time the last one took
+  never grew, and the slabs of a grid, whose own time read as nothing, grew without bound. `gpu.js` (`hearAtOnce`)
+  submits nothing every 4 ms while anything waits, where an empty queue takes over 20 ms to say it is done.
+  Utah coarse, one run each, other sessions on the card:
+
+  | | before | after |
+  |---|---|---|
+  | 10 M photons and the grid for a new sun | 1 % in 25 s | 13.5 s |
+  | Behold, 64 samples, 1280 x 720 | "41 min left" | 7.7 s |
+  | Witness from the ready-made light | 4.7 s | 0.3 s |
+
+  Median frame in flight 17.1 ms both ways. Chromium does not take that path.
+- Sliders had a white track and a grey knob.
+
+Said wrongly or not at all:
+
+- A just-started Chrome answers the first request for an adapter with nothing, and the page said there was no GPU.
+  It asks up to four times.
+- When the graphics card was lost, a raw error replaced the panel that says so and what to do.
+- A file that is not NetCDF gave "error - name not defined!".
+- "Fields up to 16384 × 16384 × 16384 cells (4398.0 billion voxels)" on Firefox. It states the longest axis.
+- "Recording…" stayed up after the recording had stopped. The video button never showed its note.
+- Behold could be picked in cyberpunk, to say that it cannot and to point at a switch there is none of. It is greyed.
+- A phone or tablet was not told that flying needs a keyboard and a mouse.
+
+Input and layout:
+
+- Ctrl, Cmd and Alt shortcuts were flight keys too: Ctrl+R started a recording, Ctrl+Shift+I read the ice.
+- A demo's download could not be cancelled.
+- The Fullscreen button lay over the minimap; it is at the top left. The quality panel was cut off in a small window.
+
+## Left
+
+- **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
+  Told FRAME.
+- **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
+  for both is LIGHT's and Thomas's to choose.
+- "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
+- Safari and Windows have not been tried. Firefox was driven by hand-written scripts, not by `tests/ui`.

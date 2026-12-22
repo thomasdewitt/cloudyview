@@ -52,9 +52,7 @@ export const beholding = {
     const s = this.scene;
     if (!s) return "Nothing is loaded yet.";
     if (s.city) {
-      return "Behold traces clouds over the sea or over nothing; it has no " +
-        "night city to trace. Switch the surface back to the sea to render " +
-        "this field with Behold.";
+      return "Behold does not render the night city.";
     }
     if (s.iceFileOutdated) {
       return "Behold needs this demo's ice file, which is in an older " +

@@ -95,6 +95,18 @@ def test_a_file_dropped_on_the_flight(opened):
     assert opened.js("soar.scene !== window.__old")
 
 
+def test_a_wrong_file_dropped_on_the_flight(opened, tmp_path):
+    """Said, and the flight goes on."""
+    wrong = tmp_path / "notes.nc"
+    wrong.write_text("not a cloud")
+    opened.js("window.__old = soar.scene")
+    if opened.panel:
+        opened.js("soar.resume({ capture: false })")
+    assert drop(opened, wrong)
+    opened.hear("notes.nc is not a netCDF file.")
+    assert opened.js("soar.scene === window.__old && !soar.paused")
+
+
 def test_a_file_dropped_where_none_is_opened(tab, demos):
     """In the basic flight, which has no row for it: said, and it flies on."""
     tab.fly(demos.small, "basic")
