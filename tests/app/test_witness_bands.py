@@ -410,8 +410,8 @@ _JS = textwrap.dedent("""
     }
 
     // A held view with a history: the same light twice, a finer grid of it,
-    // another light, and that light again. What the history held as the frame
-    // began, and how much of the picture is the frame's own.
+    // another light, that light again, and one more in flight. What the history
+    // held as the frame began, and how much of the picture is the frame's own.
     {
       const r = stub();
       pixelS = 0;
@@ -434,7 +434,8 @@ _JS = textwrap.dedent("""
       };
       r._encodeBridge = () => {};
       for (const [n, lightKey, grid] of [[0, "a", 2], [1, "a", 2], [2, "a", 1],
-                                         [3, "b", 1], [4, "b", 1]]) {
+                                         [3, "b", 1], [4, "b", 1], [5, "c", 1]]) {
+        r._cameraMoving = n === 5;
         r.witness.lightKey = lightKey;
         r.witness.tauDivisor = grid;
         while (!await live(r, n)) await probed(r);
@@ -604,4 +605,5 @@ def test_another_light_ends_the_history_and_a_finer_grid_does_not(frames):
     sixteenth = 1 / 16
     assert frames["relit"] == [[True, sixteenth], [True, 2 * sixteenth],
                                [True, sixteenth],
-                               [False, sixteenth], [True, 2 * sixteenth]]
+                               [False, sixteenth], [True, 2 * sixteenth],
+                               [False, sixteenth]]
