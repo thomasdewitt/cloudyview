@@ -31,14 +31,16 @@ _JS = """
     let now = 0;
     performance.now = () => now;
 
-    // A viewer drawing with `kind`, its tiers settled or not.
+    // A viewer drawing with `kind`, its tiers settled or not: "day" is
+    // glimpse by day, which draws with witness's march.
     const viewer = (kind, tier = "minimal") => ({
       ...autotier, _autoTier: true, qualityTier: tier, tierMeasured: {},
-      canvas: {}, _disposed: false,
+      canvas: {}, _disposed: false, scene: { city: false },
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
-      scene: {},
-      renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: tier,
+      renderer: { witnessActive: kind === "witness", qualityTier: tier,
+                  rendererKind: kind === "day" ? "glimpse" : kind,
+                  screen: kind === "glimpse" ? null : {}, cardShared: false,
                   witnessFrameMs: () => null,
                   setQualityTier(t) { this.qualityTier = t; } } });
 
@@ -128,6 +130,7 @@ _JS = """
       far: flight([{ ms: 1.1 * K.GOVERNOR_BAD_MISS * RATE, seconds: 60 }],
                   { kind: "glimpse", tier: "low" }),
       byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
+      day: flight([{ ms: SLOW, seconds: 60 }], { kind: "day" }),
     };
 
     // Low on a card that holds it in one view and is far from it in another,
@@ -153,6 +156,8 @@ _JS = """
                                { ms: LIGHT, seconds: 600 }], low),
       heldThenHours: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 3600 }], low),
       // Back for a while between two such views.
+      day: flight([{ ms: { minimal: SLOW, low: 2 * SLOW }, seconds: 20 }],
+                  { ...low, kind: "day" }),
       heldAgain: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 300 },
                          { ms: LIGHT, seconds: 300 }, { ms: HEAVY, seconds: 200 }], low),
     };
@@ -162,7 +167,7 @@ _JS = """
       ms: { minimal: 17, low: (since) => since < seconds ? 35 : 1.05 * RATE } }], low);
     out.line = { on: goodFor(8), lasting: goodFor(20) };
     // What a tier that has held is marked by, which lifts its refusal.
-    out.held = Object.fromEntries(["glimpse", "witness"].map((kind) => {
+    out.held = Object.fromEntries(["glimpse", "witness", "day"].map((kind) => {
       const v = viewer(kind, "low");
       v._armGovernor();
       for (let i = 0; i < 400; i++) { now += 30; v._governorFrame(30); }
@@ -199,7 +204,7 @@ _JS = """
       for (const { ms, seconds = 0, still = false, capturing = false, filling = false,
                    shadows = false } of stretches) {
         Object.assign(v, { still, _capturing: capturing, _preparingGlimpse: shadows ? {} : null });
-        v.renderer.witness.gridFilling = filling;
+        v.renderer.cardShared = filling;
         v.renderer.lightBakePending = shadows;
         const until = now + seconds * 1000;
         do {
@@ -424,9 +429,20 @@ def test_a_tier_up_for_longer_than_that_comes_back_each_minute(js):
     assert waits(got) == pytest.approx([js["cooldown"]] * len(waits(got)), abs=3)
 
 
-def test_only_witness_marks_a_tier_as_held(js):
-    """glimpse never steps down, and refuses a tier by two failed trials."""
+def test_only_witness_s_march_marks_a_tier_as_held(js):
+    """glimpse's own march never steps down, and refuses a tier by two failed
+    trials; by day glimpse draws with witness's, and is judged as it is."""
     assert js["held"]["glimpse"] == [] and "low" in js["held"]["witness"]
+    assert "low" in js["held"]["day"]
+
+
+def test_glimpse_by_day_steps_down_but_refuses_no_renderer(js):
+    """At a tier too slow it leaves for the one below, and at the cheapest it
+    flies on: there is no other renderer to leave for."""
+    got = js["down"]["day"]
+    assert got["tiers"][1][1] == "minimal"
+    assert got["flown"] == "minimal" and got["refused"] == []
+    assert js["miss"]["day"]["refused"] == []
 
 
 def test_a_heavy_view_that_lasts_ends_by_the_trials(js):

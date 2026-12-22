@@ -23,7 +23,8 @@
 // The arrays hold every level one after another (ql_base).
 
 // Per cell the means of sigma' (x) and of sigma' exp(-tau') (y), the depth in
-// sigma' straight up from its middle (z), and the share of y that stays (w).
+// sigma' straight up from its middle (z), and tau' over tau from it toward the
+// sun (w): 1 - omega g of the cloud on the way, which may be ice over droplets.
 @group(2) @binding(4) var<storage, read_write> ql_cloud: array<vec4<f32>>;
 // Conductances to x + 1, y + 1, z + 1, and out of the box, per volume.
 @group(2) @binding(5) var<storage, read_write> ql_coupling: array<vec4<f32>>;
@@ -32,6 +33,8 @@
 // ql_views_fill's: the clear sky by level (quicklight/gather.wgsl).
 @group(2) @binding(8) var<storage, read_write> ql_views: array<vec4<f32>>;
 
+
+const QL_SHARE_POINTS: u32 = 16u;
 
 fn ql_dims(level: u32) -> vec3<u32> {
     return vec3<u32>(ql.dims.x >> level, ql.dims.y >> level, ql.dims.z);
@@ -59,6 +62,7 @@ fn ql_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let n = ql.taps;
+    let share = ql_share_toward_sun(u.bmin + (vec3<f32>(c) + 0.5) * ql.cell);
     var sum = vec2<f32>(0.0);
     for (var i = 0u; i < n * n * n; i = i + 1u) {
         let part = (vec3<f32>(f32(i / (n * n)), f32((i / n) % n), f32(i % n))
@@ -68,21 +72,36 @@ fn ql_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (sigma <= 0.0) {
             continue;
         }
-        let scaled = ql_scaled_share(p);
         let tau = sample_light_cache(p).r;
-        sum = sum + sigma * scaled * vec2<f32>(1.0, exp(-scaled * tau));
+        sum = sum + sigma * ql_scaled_share(p) * vec2<f32>(1.0, exp(-share * tau));
     }
-    ql_cloud[ql_flat(c, ql.dims)] = vec4<f32>(sum / f32(n * n * n), 0.0, 1.0);
+    ql_cloud[ql_flat(c, ql.dims)] = vec4<f32>(sum / f32(n * n * n), 0.0, share);
 }
 
-// Light that comes in at a grazing angle leaves again more easily than
-// diffusion has it: a few forward scatterings turn half of it back out. The
-// share that stays, against diffusion's, by the cosine m of the angle to the
-// cloud's surface: a fit to exact transmissions of slabs of depth tau' from 1
-// to 10 at g = 0.865 (benchmarking/2026-12-21-overnight/quick-light.md). m is
-// the depth straight up over the depth toward the sun, 1 at a cloud's side.
+// The mean of ql_scaled_share over the cloud from p toward the sun, at points
+// evenly spread on the way.
+fn ql_share_toward_sun(p: vec3<f32>) -> f32 {
+    if (ql.has_ice == 0u) {
+        return ql.liquid_scaled;
+    }
+    var span = ray_box(p, safe_inv_dir(u.sun_dir)).y;
+    if (PERIODIC_DOMAIN) {
+        // @domain: a tiled field has the sun above the horizon (the host's)
+        span = (u.bmax.z - p.z) / u.sun_dir.z;
+    }
+    var sum = vec2<f32>(1e-12 * ql_scaled_share(p), 1e-12);
+    for (var i = 0u; i < QL_SHARE_POINTS; i = i + 1u) {
+        // @domain: the points and their spread are in [0, 1]
+        let part = f32(i) / f32(QL_SHARE_POINTS - 1u);
+        let q = p + u.sun_dir * span * part * part;
+        sum = sum + sample_sigma(q) * max(part, 0.02) * vec2<f32>(ql_scaled_share(q), 1.0);
+    }
+    return sum.x / sum.y;
+}
+
+// ql_cloud's depth straight up.
 @compute @workgroup_size(8, 8, 1)
-fn ql_graze(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn ql_depth(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= ql.dims.xy)) {
         return;
     }
@@ -92,12 +111,21 @@ fn ql_graze(@builtin(global_invocation_id) gid: vec3<u32>) {
         let at = column + ql.dims.z - 1u - i;
         let cloud = ql_cloud[at];
         let own = 0.5 * cloud.x * ql.cell.z;
-        above = above + own;
-        let slant = -log(max(cloud.y / max(cloud.x, 1e-20), 1e-20));
-        let m = clamp(above / max(slant, 1e-6), 0.0, 1.0);
-        ql_cloud[at] = vec4<f32>(cloud.xy, above, 1.0 - 0.36 * exp(-m / 0.18));
-        above = above + own;
+        ql_cloud[at] = vec4<f32>(cloud.xy, above + own, cloud.w);
+        above = above + 2.0 * own;
     }
+}
+
+// Light that comes in at a grazing angle leaves again more easily than
+// diffusion has it: a few forward scatterings turn half of it back out. The
+// share that stays, against diffusion's, by the cosine m of the angle to the
+// cloud's surface: a fit to exact transmissions of slabs of depth tau' from 1
+// to 10 at g = 0.865 (benchmarking/2026-12-21-overnight/quick-light.md). m is
+// the depth straight up over the depth toward the sun, 1 at a cloud's side.
+fn ql_stays(cloud: vec4<f32>) -> f32 {
+    let slant = -log(max(cloud.y / max(cloud.x, 1e-20), 1e-20));
+    let m = clamp(cloud.z / max(slant, 1e-6), 0.0, 1.0);
+    return 1.0 - 0.36 * exp(-m / 0.18);
 }
 
 // 1 - omega g at p, by the ice's share there.
@@ -128,8 +156,9 @@ fn ql_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     let out = 1.0 / (ql.cell * (1.5 * s * ql.cell + 2.0));
     var leak = 0.0;
     let height = u.bmin.z + (f32(c.z) + 0.5) * ql.cell.z;
-    var right = here.y * here.w * ql_beam(height)
-              + ql_views[ql_view_row(height) + 2u + ql_sectors()].rgb;
+    let air = ql_views[ql_view_row(height) + 2u + ql_sectors()];
+    var right = here.y * ql_stays(here) * ql_beam(height)
+              + air.rgb * ql_sunlit_cell(c) / max(air.a, 1e-3);
     if (c.z == d.z - 1u) {
         g.z = 0.0;
         leak = leak + out.z;
@@ -139,7 +168,7 @@ fn ql_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
         leak = leak + out.z;
         let below = u.bmin.xy + (vec2<f32>(c.xy) + 0.5) * ql.cell.xy;
         right = right + out.z * 4.0 * ql_views[ql_view_row(u.bmin.z) + 1u].rgb
-              * ql_from_sea(ql_sunlit_below(vec3<f32>(below, u.bmin.z)));
+              * ql_from_below(vec3<f32>(below, u.bmin.z));
     }
     if (!PERIODIC_DOMAIN) {
         // The sides see half the sky and half what is below.
@@ -161,16 +190,26 @@ fn ql_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     ql_right[at] = vec4<f32>(right, 0.0);
 }
 
-// ql_sunlit averaged over the floor that lights the box's underside at p:
-// a disc as wide as twice the box's height over the floor.
-fn ql_sunlit_below(p: vec3<f32>) -> f32 {
+// ql_sunlit averaged over the volume's cell c.
+fn ql_sunlit_cell(c: vec3<u32>) -> f32 {
+    var sum = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        sum = sum + 0.25 * ql_sunlit(u.bmin + (vec3<f32>(c) + ql_spread(i)) * ql.cell);
+    }
+    return sum;
+}
+
+// ql_from_sea averaged over the sea that lights the box's underside at p: a
+// disc as wide as twice the box's height over it.
+fn ql_from_below(p: vec3<f32>) -> f32 {
     let r = p.z - u.surface_z;
     var sum = 0.0;
     for (var i = 0u; i < 8u; i = i + 1u) {
         let a = 2.399963 * f32(i);
         // @domain: a sum of a count and a half
         let q = p.xy + r * sqrt((f32(i) + 0.5) / 8.0) * vec2<f32>(cos(a), sin(a));
-        sum = sum + 0.125 * ql_sunlit(vec3<f32>(q, u.surface_z));
+        sum = sum + 0.125 * ql_from_sea(vec3<f32>(q, u.surface_z),
+                                        ql_views[ql_sea_row() + ql_sectors()].x);
     }
     return sum;
 }

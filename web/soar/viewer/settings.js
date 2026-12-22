@@ -5,6 +5,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { DAY_HAZE } from "../hazescale.js";
 import { mod360, hazeFromEFoldingKm, HAZE_MIN } from "../spectral.js";
 
 // Lens water's setting, per browser: default on. Storage can be missing or
@@ -43,12 +44,13 @@ export const settings = {
     }
     this.sunAzimuth = sun.azimuth;
     this.sunElevation = sun.elevation;
-    // The light cache's sun channel is a function of the sun; while it
-    // re-bakes the march goes to the sun itself, so dragging the sun is
-    // correct throughout and merely slower until the fresh cache lands. The
-    // texture is reused, so this never re-risks the load-time memory probe.
-    this.renderer.invalidateLightCache();
-    this.renderer.startLightBake(this._viewKwargs());
+    // By day glimpse's light follows the view, the one in hand drawn with
+    // until the next is made (quickscreen.js). Where glimpse's own march
+    // draws, its stored sun shadows are baked again, and the march goes to
+    // the sun itself until they are, so dragging the sun is correct
+    // throughout and merely slower. The texture is reused, so this never
+    // re-risks the load-time memory probe.
+    this.renderer.rebakeLightCache(this._viewKwargs());
     this._wake("sun");
   },
 
@@ -166,7 +168,7 @@ export const settings = {
    */
   _applyTierDefaults(tier) {
     if (!this._byHand.has("haze")) {
-      this.setHaze(K.QUALITY_PRESETS[tier].haze, { byHand: false });
+      this.setHaze(this.tierHaze(tier), { byHand: false });
     }
     if (!this._byHand.has("autoExposure")) {
       this.setAutoExposure(K.QUALITY_PRESETS[tier].autoExposure ?? false,
@@ -180,6 +182,14 @@ export const settings = {
       ? this.motionSmoothing
       : K.QUALITY_PRESETS[tier].motionSmoothing;
     this.setMotionSmoothing(smoothing, { byHand: false });
+  },
+
+  /** The haze `tier` flies in where none is set by hand. By day one air at
+   *  every tier, the one witness and behold have by default, so that nothing
+   *  changes with the model or the machine; where glimpse's own march draws
+   *  the tier's, as a thick haze is what lets that march end early. */
+  tierHaze(tier, renderer = this.renderer) {
+    return renderer.glimpseIsQuick ? DAY_HAZE : K.QUALITY_PRESETS[tier].haze;
   },
 
   /** Where the motion-smoothing slider sits, in its own units. */
@@ -332,10 +342,8 @@ export const settings = {
     // non-periodic, the sun ray tapers into zero at the domain wall, and
     // reading that cache in a periodic fly paints a lighting seam on every
     // lateral face. Same recovery as setSun: live march while the fresh
-    // bake lands. Under witness there is no cache to bake: it is made for
-    // the tiling then when glimpse draws again (_prepareGlimpseCache).
-    this.renderer.invalidateLightCache();
-    if (this.renderer.lightCacheHeld) this.renderer.startLightBake(this._viewKwargs());
+    // bake lands. (The renderer sees to glimpse's light by day.)
+    this.renderer.rebakeLightCache(this._viewKwargs());
     this._wake("periodic");
   },
 };

@@ -8,18 +8,40 @@ import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
-import { NO_LIGHTING, wantedRenderer } from "./witnessing.js";
+import { NO_LIGHTING, lightingsOf, wantedRenderer } from "./witnessing.js";
 import { Minimap } from "../minimap.js";
 import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
 import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
+import { fieldForm } from "../lightbake.js";
+import { warmMarch } from "../marchwarm.js";
+import { witnessProblem } from "../witnessscreen.js";
+import { FRAME_VARIANT, METER_VARIANT } from "../renderer/witness.js";
 import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
 const CITY_URL = "city";
 
+/** Whether a moving picture is built from the ones before it: ?reproject=0|1
+ *  overrides REPROJECT_DEFAULT, for comparing the two ways. */
+function reprojects() {
+  const asked = new URLSearchParams(location.search).get("reproject");
+  return asked === null ? K.REPROJECT_DEFAULT : asked !== "0";
+}
+
 export const load = {
+  /**
+   * Begin to compile what draws `field` by day, of which only the form need be
+   * known (a Scene, or what loadDemoScene's onField is told). What fails here
+   * is asked for again, and says so, when the first picture needs it.
+   */
+  _warmFor(field, periodic) {
+    if (witnessProblem(field)) return;
+    warmMarch(this.device, fieldForm(field, periodic),
+              [FRAME_VARIANT(reprojects()), METER_VARIANT]).catch(() => {});
+  },
+
   /**
    * Release everything the current field owns, once the GPU has finished with
    * it. Destroying a texture that submitted commands still reference is legal
@@ -96,6 +118,7 @@ export const load = {
 
     let scene = null, renderer = null, minimap = null, flyers = null;
     let sun = null, minimapProblem = null, flyerProblem = null;
+    let lit = null;
     try {
       const surface = (kind) => this._surfaceTile(kind);
 
@@ -106,7 +129,8 @@ export const load = {
           // Cyberpunk mode flies the same demos every other mode does and
           // stands them on the city; the landing page is what decides that,
           // so it arrives with the source rather than being read here.
-          { surfaceKind: source.surfaceKind ?? null });
+          { surfaceKind: source.surfaceKind ?? null,
+            onField: (field) => this._warmFor(field, field.periodic) });
         sun = scene.sun ?? null;
       } else {
         const { loadFileScene } = await import("../ingest/index.js");
@@ -118,16 +142,14 @@ export const load = {
           });
       }
 
+      this._warmFor(scene, scene.periodicDefault ?? true);
       renderer = new Renderer(this.device, this.shaders, scene,
                               { canvasFormat: this.canvasFormat,
                                 lensSource: this.lensSource,
                                 mathSource: this.mathSource,
                                 surfaceGraphs: this.surfaceGraphs });
-      // ?reproject=0|1 overrides REPROJECT_DEFAULT, for comparing the two
-      // ways of building a moving picture. Before init(), which compiles
-      // the march the answer selects.
-      const reproject = new URLSearchParams(location.search).get("reproject");
-      if (reproject !== null) renderer.reproject.on = reproject !== "0";
+      // Before init(), which compiles the march the answer selects.
+      renderer.reproject.on = reprojects();
       if (scene.periodicDefault === false) renderer.setPeriodic(false);
       // Choose the tier BEFORE init(), because init() is what compiles and
       // validates the shader, and the shader is specialized on the tier's
@@ -135,6 +157,17 @@ export const load = {
       // tier no frame is ever drawn at, and would make the probe's first
       // frame pay for a second compile.
       renderer.setQualityTier(this._startingQualityTier());
+      if (!this._byHand.has("haze")) {
+        this.haze = this.tierHaze(renderer.qualityTier, renderer);
+      }
+      // Its light by day is made while the rest of this is: awaited below.
+      if (renderer.glimpseIsQuick && !this._opensWithWitness(scene)) {
+        lit = this._makeGlimpseLight(progress, {
+          scene, renderer, wanted: () => true,
+          view: { sunAzimuth: sun?.azimuth ?? this.sunAzimuth,
+                  sunElevation: sun?.elevation ?? this.sunElevation, haze: this.haze } });
+        lit.catch(() => {});
+      }
       progress("Compiling the shader…", 0.97);
       // The city's are some thirty programs, and a graphics driver that has
       // not met them takes from a quarter of a minute (Chrome) to over half
@@ -194,6 +227,7 @@ export const load = {
       destroyFlyers(flyers);
       minimap?.destroy();
       renderer?.destroy();
+      await lit?.catch(() => {});             // it reads the field until it ends
       scene?.destroy();
       throw err;
     }
@@ -285,13 +319,15 @@ export const load = {
     }
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
-    // The light cache is a standing resource — every tier reads its sky
-    // and its sun channel — so it is allocated HERE, where failing is still a
-    // clean load rejection: the allocation is the memory probe (WebGPU has no
-    // free-VRAM query), and a field whose cache does not fit fails like any
-    // other GPU-OOM instead of degrading silently.
-    await this.renderer.allocateLightCache();
-    this.renderer.startLightBake(this._viewKwargs());
+    // What glimpse draws with is a standing resource: its light by day, or
+    // the light cache of its own march, whose sky channel every tier reads.
+    // It is allocated HERE, where failing is still a clean load rejection:
+    // the allocation is the memory probe (WebGPU has no free-VRAM query),
+    // and a field whose light does not fit fails like any other GPU-OOM
+    // instead of degrading silently.
+    // Where witness opens the field, glimpse has none until it is flown.
+    const witnessOpens = this._opensWithWitness(scene);
+    if (!witnessOpens) await (lit ?? this._makeGlimpseLight(progress));
 
     this.tierMeasured = {};
     this._beginAutoTier();
@@ -300,8 +336,7 @@ export const load = {
     // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
     // glimpse flies and the reason is said, in a mode that has the choice;
     // nothing of witness is loaded unasked.
-    const asked = (wantedRenderer() ?? this.rendererPicked ??
-                   K.DEFAULT_RENDERER) === "witness";
+    const asked = this._asksForWitness;
     const refused = (message) => {
       console.info(`soar: ${message}`);
       if (this.ui.allows("lightingModel")) this.ui.say(message, 10);
@@ -311,14 +346,28 @@ export const load = {
     } else if (asked && !this.sceneLightings.length) {
       // Nothing is computed unasked.
       refused(`Lighting model set to Glimpse (${NO_LIGHTING}).`);
-    } else if (asked) {
+    }
+    if (witnessOpens) {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {
         console.error(err);
         this.ui.say(`Lighting model set to Glimpse. ${err.message}`, 10);
+        await this._makeGlimpseLight(progress);
       }
     }
+  },
+
+  /** Whether a field is to open with witness: the page's word (?renderer), the
+   *  mode's, or the default. */
+  get _asksForWitness() {
+    return (wantedRenderer() ?? this.rendererPicked ?? K.DEFAULT_RENDERER) === "witness";
+  },
+
+  /** Whether `scene` does: where witness can draw it, in a lighting it has. */
+  _opensWithWitness(scene) {
+    return this._asksForWitness && witnessProblem(scene) === null
+      && lightingsOf(scene).length > 0;
   },
 
   /**
@@ -506,10 +555,9 @@ export const load = {
       // The baked sun-tau cache marched its shadows through the nest (the
       // light march integrates it at its own resolution), and a bake still
       // in flight would finish its remaining slices without it. Same
-      // recovery as setSun: live march while the fresh bake lands (under
-      // witness, when glimpse draws again: _prepareGlimpseCache).
-      this.renderer.invalidateLightCache();
-      if (this.renderer.lightCacheHeld) this.renderer.startLightBake(this._viewKwargs());
+      // recovery as setSun: live march while the fresh bake lands.
+      this.renderer.rebakeLightCache(this._viewKwargs());
+      this._glimpseWithoutNest();
       this.renderer.resetAccumulation();
       this.frameIndex = 0;
       this.ui.say("Nested field removed.");

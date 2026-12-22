@@ -188,6 +188,9 @@ export const pipelines = {
     // each passing state would compile variants no frame will use — each
     // compile a chance at bug 22.
     if (!this._prefetchArmed) return;
+    // Nor where witness's march draws: glimpse's own is compiled when a frame
+    // first asks for it (ice detection).
+    if (this.glimpseIsQuick && !this.iceModeActive) return;
     // The current tier first: compiles run roughly in request order, and
     // the variant a frame is waiting on must not queue behind a neighbour's.
     const order = K.QUALITY_TIER_NAMES;

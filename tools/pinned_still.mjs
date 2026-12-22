@@ -90,7 +90,7 @@ try {
       if (L.classList.contains("failed") && !L.hidden) throw new Error(L.innerText);
       return window.soar?.scene && L.hidden; })()`, 180000);
     await tab.waitFor(`(window.soar.renderer._pendingPipelines?.size ?? 0) === 0
-      && !window.soar.renderer.lightBakePending`, 180000);
+      && window.soar.renderer.litFor(window.soar._viewKwargs())`, 180000);
     for (const tier of tiers) {
       const r = await tab.eval(`(async () => {
         const s = window.soar;

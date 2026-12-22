@@ -48,7 +48,7 @@ def cases():
             periodic=True, shape=shape, bmin=[0.0, 0.0, float(bottom)],
             bmax=[4800.0, 4000.0, float(top)], z_levels=z.tolist(),
             sigma=clouds(shape, 4), ice=ice,
-            asks=[(250.0, 45.0, 5e-5), (80.0, 12.0, 5e-5)],
+            asks=[(250.0, 45.0, 5e-5), (80.0, 12.0, 5e-5), (80.0, 12.0, 2e-5)],
             camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0))}
 
 
