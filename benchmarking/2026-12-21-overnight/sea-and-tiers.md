@@ -260,7 +260,7 @@ the rate was enough, which says nothing of by how much, and a card found out by
 seconds of slow flight, and again after each wait. `settle.mjs` runs the app's own probe and governor over the
 times above, 40 s a view and back to the first:
 
-- 5080: High at 1920 x 1080 on every field, without a move after the first
+- 5080: High at 1920 x 1080 on every field of the table (RCE (CM1) is not in it: below), without a move after the first
   seconds, and at 2560 x 1440 too, but that TWP-ICE opens at Medium there and goes
   up under the cloud. At 3840 x 2160 High on DYCOMS, Medium on the others with High
   where the view is cheap.
@@ -335,6 +335,38 @@ The table's times against that tree's:
   ways: the spread from load to load again, by the trees timed in turn over stratified at Low and
   Medium. Over congestus only the opening was timed in turn, with others on the card part of the
   time: Minimal and Low some 30 % quicker than before the lines, Medium 12 %.
+
+**RCE (CM1) on the 5080 settles on Medium, and the march is not why.** It was seen to take
+High before the joined tree and Medium after. Timed with nothing else on the card, 1920 x
+1080, the least of two loads of each tree in turn, ms: the march before the lines
+(197c9c2), the joined tree (8313cdb), and now (d84f62a):
+
+| | before the lines | joined | now |
+|---|---|---|---|
+| opening, Low | 3.14 | 3.15 | 3.17 |
+| opening, Medium | 8.32 | 8.74 | 8.42 |
+| opening, High | 29.3 | 30.2 | 29.2 |
+| under cloud, Low | 2.83 | 2.92 | 2.82 |
+| under cloud, Medium | 7.28 | 7.32 | 7.25 |
+| under cloud, High | 22.3 | 23.0 | 22.8 |
+
+So -1 to +2 % now, and 0 to +5 with the `direct_tau` test. High is just dear on this field, 29 ms
+at the opening. The probe goes on to High only where three quarters of the rate, 25 ms,
+would hold it: at 3.6 times Medium's 8.5 it would not (30.6). On automatic, by loads:
+
+- before the lines: Medium twice, by the queue; High twice, by the beat, after a wait on
+  a queue that was not empty (2.2 and 3.4 ms). That is the clock's fault told above, and in a
+  Chrome without a window the beat never slows, so by it every tier holds.
+- joined: Medium three times, Low once. Now: Medium seven times, Low twice. All by the queue.
+
+In flight the governor climbs where the whole rate, 33 ms, holds the next tier, so it goes up
+to High within 2 to 3 s of flight in most loads (three of four flown for 2 s, two of three flown for
+20 s; the third went from Low to Medium). Whether High at 30 ms flies well there was not seen: without a window
+the frames come in faster than that and pile up.
+
+Not explained: the probe reads some 1 to 2 ms more than the frames cost here (Low 5.2 to 6.5
+for 3.2, Medium 9.2 to 10.8 for 8.5), on the old march as well. By it Low sometimes misses
+the step to Medium (5.1 ms). The card's clock is not it: it is at 2.8 GHz by then.
 
 **The sea's fill froze a flight begun at once.** On the Radeon the full table takes 4 s
 of the card over stratified and 8 over congestus, and was held to the grid's plan of
