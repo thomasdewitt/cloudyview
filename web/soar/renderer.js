@@ -757,9 +757,10 @@ export class Renderer {
     // It begins again from this frame, and a held view is carried over from
     // that. In flight too, which the tier probe's frames count as.
     const lightKey = witness?.lightKey ?? null;
-    const relit = lightKey !== null && this._accumLight != null
-      && lightKey !== this._accumLight;
-    if (relit) this._resetAccumulation();
+    if (lightKey !== null && this._accumLight != null
+        && lightKey !== this._accumLight) {
+      this._resetAccumulation();
+    }
     this._accumLight = lightKey;
     // The live steam's clock is kept out of the key, as the sampling flags
     // are: written back once the plan is made (the march does not read it;
@@ -768,9 +769,6 @@ export class Renderer {
     if (steamLive) u[SLOT.SCENE_CLOCK] = 0.0;
     const plan = this._accumulationPlan(u, deltaSeconds);
     let history = null;
-    // Whether the history held a picture before this frame: what a held
-    // view can be carried over from.
-    let hadHistory = false;
     if (historyOn) {
       // With a history to average over, a moving frame takes the whole
       // jitter (the in-place blend holds it back; see _accumulationPlan).
@@ -778,7 +776,6 @@ export class Renderer {
         plan.subpixel = true;
         plan.jitterScale = this.reproject.jitterScale;
       }
-      hadHistory = relit || Boolean(this._history?.valid);
       history = this._reprojectionPlan(u, deltaSeconds, outputSize,
                                        renderSize, plan);
     } else if (this._history) {
@@ -866,7 +863,7 @@ export class Renderer {
     // of it), the rest being the history it is carried over from.
     const own = !historyOn ? 1.0
       : !inPlace ? 0.0
-      : this._bridgeWeight(plan.nextCount, hadHistory);
+      : this._bridgeWeight(plan.nextCount);
     const exact = (tex) => tex.width === outputW && tex.height === outputH;
     if (own >= 1.0) {
       outTex = accTex;

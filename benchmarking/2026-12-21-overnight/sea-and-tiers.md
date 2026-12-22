@@ -138,6 +138,15 @@ looked into.
 concern, with no line of a method changed; pinned stills hash the same before
 and after.
 
+**The first frame of a view with no history** (a flight's first, the switch to witness)
+was the one raw sample alone, and the frame after it mostly the history, begun by then.
+The history begun with the first frame itself is what the resolve makes of that sample, softer
+than the sample, and is now carried over from like any other (Lenticular Lou's
+suggestion, after doing it for another sun). Off the settled picture in the first frame, mean of 255, on the
+5080 at 960 x 540, before and after: DYCOMS 1.66 and 1.13 at High, 1.43 and 1.26 at
+Low, 1.61 and 1.44 at Minimal; stratified 2.04 and 1.66, and 2.18 and 2.09 at Minimal; congestus 0.55
+and 0.37, and 0.75 both at Low. From the second frame on it is as before.
+
 ## The tiers
 
 What a tier may differ in, scored in flight (`flight.mjs`, `flight.py`): four

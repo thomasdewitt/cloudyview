@@ -440,7 +440,12 @@ _JS = textwrap.dedent("""
         r.witness.tauDivisor = grid;
         while (!await live(r, n)) await probed(r);
       }
-      out.relit = seen;
+      out.relit = seen.slice();
+      // And with the history let go outright, as at the first frame of a flight.
+      r._cameraMoving = false;
+      r.resetAccumulation();
+      while (!await live(r, 6)) await probed(r);
+      out.letGo = seen.at(-1);
       taken();
     }
 
@@ -607,3 +612,9 @@ def test_another_light_ends_the_history_and_a_finer_grid_does_not(frames):
                                [True, sixteenth],
                                [False, sixteenth], [True, 2 * sixteenth],
                                [False, sixteenth]]
+
+
+def test_a_held_view_with_no_history_is_not_its_one_raw_sample(frames):
+    """The first frame of a flight, or of witness: the history begins with it,
+    and that is most of the picture until the view's own average is there."""
+    assert frames["letGo"] == [False, 1 / 16]
