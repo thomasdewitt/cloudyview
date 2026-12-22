@@ -70,6 +70,12 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
     return tau;
 }
 
+// The grid of the optical depth toward the sun at p.
+fn lm_tau_grid(p: vec3<f32>) -> f32 {
+    return sample_sun_grid(p, SunLines(lm.tau_shear, lm.tau_ring, lm.tau_past,
+                                       lm.tau_levels));
+}
+
 // The optical depth toward the sun from p as the march reads it: marched
 // for the first lm.near_m, then the grid's value where that leaves off. The
 // grid interpolates across every shadow edge on the way, a cloud's own
@@ -78,16 +84,19 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
 // than 5 %; marching the first 4, 16, 64 voxels, 0.7, 0.13, 0.005 %, at
 // 4, 13, 55 times the grid's cost (benchmarking/2026-12-16-witness).
 fn lm_tau_sun(p: vec3<f32>) -> f32 {
+    if (lm.direct_tau != 0u) {
+        return lm_tau_toward(p, u.sun_dir);
+    }
     if (lm.near_m <= 0.0) {
         // Nothing marched first (every tier that flies): the grid alone,
         // without working out where the ray toward the sun leaves the box.
-        return sample_light_cache(p).r;
+        return lm_tau_grid(p);
     }
     let near = lm_tau_to(p, u.sun_dir, lm.near_m);
     if (lm.near_m >= lm_span(p, u.sun_dir).y) {
         return near;
     }
-    return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;
+    return near + lm_tau_grid(p + u.sun_dir * lm.near_m);
 }
 
 // The cloud's part of the beam at a point of clear air (the head of the
@@ -108,11 +117,15 @@ fn lm_cloud_beam(p: vec3<f32>, in_box: bool) -> vec3<f32> {
 }
 
 // The cloud's optical depth toward the sun from p, a point outside the box:
-// lm_tau's grid where the ray toward the sun meets the box, or none.
+// lm_tau's grid where the ray toward the sun meets the box, or none; marched
+// with lm.direct_tau.
 fn lm_tau_from_outside(p: vec3<f32>) -> f32 {
     let span = lm_span(p, u.sun_dir);
+    if (lm.direct_tau != 0u) {
+        return lm_tau_toward(p, u.sun_dir);
+    }
     if (span.y > max(span.x, 0.0)) {
-        return sample_light_cache(p + u.sun_dir * max(span.x, 0.0)).r;
+        return lm_tau_grid(p + u.sun_dir * max(span.x, 0.0));
     }
     return 0.0;
 }

@@ -96,7 +96,7 @@ class Held:
                 wind_speed=wind_speed, margin=self.margin(sun_elevation))
             march = LightMarcher(self.baker, light, liquid=liquid, ice=ice,
                                  tau_divisor=tau_divisor, lit=False)
-            march.take(self.quick.fill(light, march.tau_tex, liquid=liquid,
+            march.take(self.quick.fill(light, march, liquid=liquid,
                                        ice=ice))
             self.light, self.march = asked, march
         return self.march

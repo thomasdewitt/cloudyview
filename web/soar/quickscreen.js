@@ -99,7 +99,7 @@ export class QuickScreen extends WitnessScreen {
    *  `sharing` and onJob are QuickLight.fill's. */
   async _light(marcher, outline, { draft, sharing, onJob }) {
     const directions = draft ? DRAFT_DIRECTIONS : DIRECTIONS;
-    await marcher.take(await this.quick.fill(outline, marcher.tauTex,
+    await marcher.take(await this.quick.fill(outline, marcher,
                                              { directions, sharing, onJob }));
     await this._firstSea(marcher, () => onJob(1));
   }

@@ -66,9 +66,11 @@ async function compile(d, form, source) {
   // compiled for the first one.
   p.pixelPipeline = () => once(d, `lm_pixel|${formKey(form)}`,
                                () => pipeline("lm_pixel", p.layout));
-  [p.evenPipeline, p.tauPipeline, p.upPipeline, p.seaSkyPipeline] = await Promise.all([
+  [p.evenPipeline, p.tauPipeline, p.linesPipeline, p.upPipeline,
+   p.seaSkyPipeline] = await Promise.all([
     pipeline("lm_even", p.evenLayout), pipeline("lm_tau", p.tauLayout),
-    pipeline("lm_up_fill", p.upLayout), pipeline("lm_sea_sky_fill", p.seaSkyLayout)]);
+    pipeline("lm_tau_lines", p.tauLayout), pipeline("lm_up_fill", p.upLayout),
+    pipeline("lm_sea_sky_fill", p.seaSkyLayout)]);
   return p;
 }
 

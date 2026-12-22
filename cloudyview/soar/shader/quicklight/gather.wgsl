@@ -392,7 +392,7 @@ fn ql_depth_beyond(p: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let inside = p + u.sun_dir * max(span.x, 0.0);
-    return sample_light_cache(inside).r * vec2<f32>(1.0, ql_depths_at(inside).y);
+    return ql_tau_grid(inside) * vec2<f32>(1.0, ql_depths_at(inside).y);
 }
 
 // Numbers spread evenly over [0, 1)^3, the n-th.
