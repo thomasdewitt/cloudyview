@@ -106,6 +106,31 @@ What is left is the rain shaft under TWP-ICE's anvil with the sun at 12 degrees 
 (case D): the cells there have about half the reference's light, and none of its warmth. They
 hold a fifteenth of what the lit side does, and the reference's own noise there is 40 % a cell.
 
+## A pass that hung the card
+
+In Chrome on the 5080 the app lost its device now and then while the light was made again: Xid 109
+(a job that does not yield) and 31 (a read near address 0). On Utah convection, the light made over and
+over in flight (2026-12-22, the versions in turn, the card's lock held):
+
+| `ql_grid_point` | runs | lights made |
+|---|---|---|
+| leaves its loop by `break` at the first point outside cloud | hung 3 of 3 | 2 to 4 before the hang, where counted |
+| goes through all four points and keeps the first | 0 of 2 hung | 18 and 26 |
+
+The job left on the card was always the light's last, with `ql_grid` in it. Leaving `ql_grid` out, or
+giving each kind of pass its own job, did not hang either (2 or 3 runs each), but in that hour the unchanged version
+did not hang (4 runs), so that says nothing. The loop had a bound of four, so
+the shader as written ends; that the driver's compiled code locks up at the early exit is an
+inference. The loop as it is now also samples the volume every time, not only behind the `||`, and
+which of the two mattered was not tried. Not the cause: memory (4 to 5 GB of 16 in use), a change
+of tier (2 runs, none hung), frames drawn meanwhile (it hung without any), the march's step limit.
+
+The jobs were also sized wrongly. A job takes passes until their costs come to its time, at the rate
+of the jobs before it. On the Radeon `ql_grid` took 7 to 16 times its cost and `ql_flux` 0.2 to 0.6,
+and both ends of a job may be read off the queue at once, as no time at all; the app had jobs of
+0.67 s where 0.1 is asked for. The costs are now the Radeon's measured times (`quick_light_times.py
+--passes`), and at least half the time since a job was sent is taken as its own.
+
 ## A fault this found in the bake
 
 A photon's flight through a cell near cloud goes into the air's profile and grid at the level the
@@ -113,5 +138,6 @@ cell's middle is in (`lb_flush` in `lightbake.wgsl`). Where cells are taller tha
 levels, a level with no cell's middle in it gets nothing from the cloudy cells and its neighbour
 gets twice its share. In TWP-ICE's light, 18 of 80 levels hold from four fifths down to a sixth of the light of
 the levels beside them, and the profile's others up to 1.5 times too much. In a picture it is
-stripes in the haze between clouds at those heights. Not put right here: the bake is not this
-piece's.
+stripes in the haze between clouds at those heights. Put right the same night, in the bake's new
+walk (`bake.md`, 5e2dbbc). The references here were baked before that, so their air has the fault;
+the cells' flux, which the light's error by cell is taken against, does not come from the profile.

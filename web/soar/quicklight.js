@@ -148,46 +148,46 @@ export function passes(dims, cellDims, gridDims) {
 
   const column = (orders) => [
     ...Array.from({ length: orders }, () => [
-      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 2.5),
-      pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 0 }),
-      pass("ql_transport", [Math.ceil(bins / 32)], 3.5, { colour: 1 })]).flat(),
-    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.0),
-    pass("ql_sea_views", [1], 5.0)];
+      pass("ql_scatter", [Math.ceil(bins / 64), LEVELS], 1.7),
+      pass("ql_transport", [Math.ceil(bins / 32)], 1.1, { colour: 0 }),
+      pass("ql_transport", [Math.ceil(bins / 32)], 1.1, { colour: 1 })]).flat(),
+    pass("ql_views_fill", [Math.ceil(LEVELS / 16)], 1.8),
+    pass("ql_sea_views", [1], 6.0)];
   const relax = (level, times) => {
     const across = groups(levels[level].slice(0, 2), [16, 8]);
     return Array.from({ length: times }, () => [0, 1].map((colour) =>
-      pass("ql_relax", across, 18.0 * cells[level], { level, colour }))).flat();
+      pass("ql_relax", across, 14.0 * cells[level], { level, colour }))).flat();
   };
   const cycle = () => {
     const last = levels.length - 1;
     const out = [];
     for (let l = 0; l < last; l++) {
       out.push(...relax(l, 1), pass("ql_restrict", groups(levels[l + 1], [4, 4, 4]),
-                                    20.0 * cells[l], { level: l + 1 }));
+                                    18.0 * cells[l], { level: l + 1 }));
     }
     out.push(...relax(last, COARSEST_RELAXATIONS));
     for (let l = last - 1; l >= 0; l--) {
-      out.push(pass("ql_prolong", groups(levels[l], [4, 4, 4]), 10.0 * cells[l],
+      out.push(pass("ql_prolong", groups(levels[l], [4, 4, 4]), 3.0 * cells[l],
                     { level: l }), ...relax(l, 1));
     }
     return out;
   };
   const emission = () => {
-    const out = [pass("ql_emit", box, 8.0 * cells[0], {}, [null, 0])];
+    const out = [pass("ql_emit", box, 4.5 * cells[0], {}, [null, 0])];
     for (let m = 1; m < COPIES; m++) {
       const half = dims.map((n) => Math.max(n >> m, 1));
       out.push(pass("ql_shrink", groups(half, [4, 4, 4]), 8.0 * cells[0] / 8 ** m,
                     {}, [m - 1, m]));
     }
-    out.push(pass("ql_profile", [Math.ceil(means / 16)], PROFILE_POINTS * means * 3e-5));
+    out.push(pass("ql_profile", [Math.ceil(means / 16)], PROFILE_POINTS * means * 1.6e-5));
     return out;
   };
 
   const todo = [
-    pass("ql_kernel_fill", [256, Math.ceil(bins * bins / 16384)], 15.0),
-    pass("ql_first_fill", [Math.ceil(bins / 64)], 0.1),
-    pass("ql_sea_fill", [256, Math.ceil(bins / 2 * (bins / 2 + 1) / 16384)], 10.0),
-    pass("ql_clear", [Math.ceil(means / 64)], 0.1)];
+    pass("ql_kernel_fill", [256, Math.ceil(bins * bins / 16384)], 7.5),
+    pass("ql_first_fill", [Math.ceil(bins / 64)], 0.3),
+    pass("ql_sea_fill", [256, Math.ceil(bins / 2 * (bins / 2 + 1) / 16384)], 13.0),
+    pass("ql_clear", [Math.ceil(means / 64)], 0.3)];
   for (let i = 0; i < box[0]; i++) {
     todo.push(pass("ql_fill", [1, box[1], box[2]], 2.4 * TAPS ** 3 * cells[0] / box[0],
                    { first: 4 * i }));
@@ -198,7 +198,7 @@ export function passes(dims, cellDims, gridDims) {
     todo.push(pass("ql_setup", box, 25.0 * cells[0]));
     if (r === 0) {
       for (let l = 1; l < levels.length; l++) {
-        todo.push(pass("ql_coarsen", groups(levels[l], [4, 4, 4]), 20.0 * cells[l],
+        todo.push(pass("ql_coarsen", groups(levels[l], [4, 4, 4]), 12.0 * cells[l],
                        { level: l }));
       }
     }
@@ -210,16 +210,16 @@ export function passes(dims, cellDims, gridDims) {
   const [bx, by] = blockDims(cellDims);
   for (let x = 0; x < bx; x++) {
     todo.push(pass("ql_gather", groups([cz, by, 1], [4, 4, 1]),
-                   cz * by * sectors * 1.5e-5, { first: x }));
+                   cz * by * sectors * 6e-5, { first: x }));
   }
   for (let x = 0; x < cx; x += 4) {
-    todo.push(pass("ql_flux", groups([cz, cy, 4], [4, 4, 4]), 4 * cz * cy * 6e-5,
+    todo.push(pass("ql_flux", groups([cz, cy, 4], [4, 4, 4]), 4 * cz * cy * 2e-5,
                    { first: x }));
   }
   const [gx, gy, gz] = gridDims;
   for (let x = 0; x < gx; x += 4) {
     todo.push(pass("ql_grid", [1, Math.ceil(gy / 4), Math.ceil(gz / 4)],
-                   4 * gy * gz * sectors * 3e-5, { first: x }));
+                   4 * gy * gz * sectors * 3e-4, { first: x }));
   }
   return todo;
 }
@@ -446,7 +446,7 @@ export class QuickLight {
     const times = [];
     let spent = 0;
     let at = 0;
-    let perCost = 5e-4;                     // s per unit of cost, to begin
+    let perCost = 1e-3;                     // s per unit of cost, to begin
     let budgetS = sharing ? sharedJobS(0) : BUDGET_S;
     let from = performance.now();
     try {
@@ -470,14 +470,19 @@ export class QuickLight {
         // The job's own time on the card, past what was queued before it (the
         // viewer's frames).
         const ahead = d.queue.onSubmittedWorkDone().then(() => performance.now());
+        const sent = performance.now();
         d.queue.submit([enc.finish()]);
         const done = d.queue.onSubmittedWorkDone().then(() => performance.now());
         const [tAhead, tDone] = await Promise.all([ahead, done]);
-        const took = (tDone - tAhead) / 1000;
+        // The browser looks at the queue now and then, and may find both ends
+        // at once: of the time since it was sent, at least half is taken as
+        // the job's own. (Without that, a weak card's jobs came to seven times
+        // their size.)
+        const took = Math.max(tDone - tAhead, (tDone - sent) / 2) / 1000;
         times.push(took);
         spent += cost;
-        // A time read off the queue may come out short, and the kinds of pass
-        // differ: no more than 3 times quicker from one job to the next.
+        // The kinds of pass differ: no more than 3 times quicker from one job
+        // to the next.
         perCost = Math.max(took / cost, perCost / 3);
         if (sharing) budgetS = Math.min(sharedJobS((tAhead - from) / 1000), BUDGET_S);
         from = tDone;

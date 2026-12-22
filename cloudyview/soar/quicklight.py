@@ -182,15 +182,15 @@ def _passes(dims, cell_dims, grid_dims) -> list:
 
     def column(orders):
         return [p for _ in range(orders) for p in (
-            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 2.5),
-            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 0}),
-            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 1}))
-            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0),
-                 _Pass("ql_sea_views", (1,), 5.0)]
+            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 1.7),
+            _Pass("ql_transport", (-(-bins // 32),), 1.1, {"colour": 0}),
+            _Pass("ql_transport", (-(-bins // 32),), 1.1, {"colour": 1}))
+            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.8),
+                 _Pass("ql_sea_views", (1,), 6.0)]
 
     def relax(level, times):
         across = _groups(levels[level][:2], (16, 8))
-        return [_Pass("ql_relax", across, 18.0 * cells[level],
+        return [_Pass("ql_relax", across, 14.0 * cells[level],
                       {"level": level, "colour": colour})
                 for _ in range(times) for colour in (0, 1)]
 
@@ -198,25 +198,25 @@ def _passes(dims, cell_dims, grid_dims) -> list:
         last = len(levels) - 1
         down = [p for l in range(last) for p in relax(l, 1) + [
             _Pass("ql_restrict", _groups(levels[l + 1], (4, 4, 4)),
-                  20.0 * cells[l], {"level": l + 1})]]
+                  18.0 * cells[l], {"level": l + 1})]]
         up = [p for l in reversed(range(last)) for p in [
             _Pass("ql_prolong", _groups(levels[l], (4, 4, 4)),
-                  10.0 * cells[l], {"level": l})] + relax(l, 1)]
+                  3.0 * cells[l], {"level": l})] + relax(l, 1)]
         return down + relax(last, COARSEST_RELAXATIONS) + up
 
     def emission():
-        out = [_Pass("ql_emit", box, 8.0 * cells[0], copies=(None, 0))]
+        out = [_Pass("ql_emit", box, 4.5 * cells[0], copies=(None, 0))]
         for m in range(1, COPIES):
             half = [max(n >> m, 1) for n in dims]
             out.append(_Pass("ql_shrink", _groups(half, (4, 4, 4)),
                              8.0 * cells[0] / 8 ** m, copies=(m - 1, m)))
         return out + [_Pass("ql_profile", (-(-means // 16),),
-                            PROFILE_POINTS * means * 3e-5)]
+                            PROFILE_POINTS * means * 1.6e-5)]
 
-    todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 15.0),
-            _Pass("ql_first_fill", (-(-bins // 64),), 0.1),
-            _Pass("ql_sea_fill", (256, -(-(bins // 2) * (bins // 2 + 1) // 16384)), 10.0),
-            _Pass("ql_clear", (-(-means // 64),), 0.1)]
+    todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 7.5),
+            _Pass("ql_first_fill", (-(-bins // 64),), 0.3),
+            _Pass("ql_sea_fill", (256, -(-(bins // 2) * (bins // 2 + 1) // 16384)), 13.0),
+            _Pass("ql_clear", (-(-means // 64),), 0.3)]
     todo += [_Pass("ql_fill", (1, box[1], box[2]),
                    2.4 * TAPS ** 3 * cells[0] / box[0], {"first": 4 * i})
              for i in range(box[0])]
@@ -226,7 +226,7 @@ def _passes(dims, cell_dims, grid_dims) -> list:
         todo.append(_Pass("ql_setup", box, 25.0 * cells[0]))
         if r == 0:
             todo += [_Pass("ql_coarsen", _groups(levels[l], (4, 4, 4)),
-                           20.0 * cells[l], {"level": l})
+                           12.0 * cells[l], {"level": l})
                      for l in range(1, len(levels))]
         for _ in range(CYCLES if r == 0 else 1):
             todo += cycle()
@@ -234,15 +234,15 @@ def _passes(dims, cell_dims, grid_dims) -> list:
     todo += column(ORDERS // 2)
     bx, by, cz = block_dims(cell_dims)
     todo += [_Pass("ql_gather", _groups((cz, by, 1), (4, 4, 1)),
-                   cz * by * sectors * 1.5e-5, {"first": x})
+                   cz * by * sectors * 6e-5, {"first": x})
              for x in range(bx)]
     cx, cy, _ = cell_dims
     todo += [_Pass("ql_flux", _groups((cz, cy, 4), (4, 4, 4)),
-                   4 * cz * cy * 6e-5, {"first": x})
+                   4 * cz * cy * 2e-5, {"first": x})
              for x in range(0, cx, 4)]
     gx, gy, gz = grid_dims
     todo += [_Pass("ql_grid", (1, -(-gy // 4), -(-gz // 4)),
-                   4 * gy * gz * sectors * 3e-5, {"first": x})
+                   4 * gy * gz * sectors * 3e-4, {"first": x})
              for x in range(0, gx, 4)]
     return todo
 
