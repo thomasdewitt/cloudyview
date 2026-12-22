@@ -58,6 +58,8 @@ Said wrongly or not at all:
 - Behold could be picked in cyberpunk, to say that it cannot and to point at a switch there is none of. It is greyed.
 - A phone or tablet was not told that flying needs a keyboard and a mouse.
 
+- The city's first load sat on "Compiling the shader…" with the bar full. The loading screen counts: "(12 of 29)".
+
 Input and layout:
 
 - Ctrl, Cmd and Alt shortcuts were flight keys too: Ctrl+R started a recording, Ctrl+Shift+I read the ice.
@@ -79,10 +81,39 @@ Input and layout:
 - `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass; before d4236125.
 - Firefox 162 by script: mouse, keys, fullscreen, a still and a video at c9335f8; Witness, Behold and an own file earlier.
 
+## An ordinary visit, walked at 23:30 to 23:55
+
+The merged app (a5bfa9e with ff8071c's fixes), RTX 5080, 1440 x 820, files from a server on the same machine, the card
+shared with other work. As a first-time visitor: the start page, each field by its button, W held, the menu, the
+lighting screen, back to the start page. All ten demos, Basic's first button and the city in Chrome 149 and Firefox 162;
+Basic's second button in Chrome only. No page threw, and none logged an error but
+`/favicon.ico`, which the local server does not have.
+
+| First picture after the click | Chrome | Firefox |
+|---|---|---|
+| Fields of 13 to 80 MB | 1.1 to 2.2 s | 1.6 to 2.9 s |
+| TWP-ICE (199 MB) and congestus (267 MB) | 2.4 and 3.0 s | 3.1 and 3.8 s |
+| Utah, large (585 MB) | 4.6 s | not flown |
+| The city, driver's shader cache empty | 14.0 to 16.0 s | 37.8 and 38 to 41 s |
+
+On a 50 Mbit/s line the 585 MB alone are a minute and a half.
+
+- **The city's first visit in Firefox stops for some 30 s just after it opens.** The exposure meter asks for the
+  city's surface programs a second time, without the tone map, and Firefox builds them one after another and draws
+  nothing meanwhile. Chrome goes on at 60 frames a second. FRAME's 6efab88 has one set for both; measured on it the same
+  way, one run: 28 programs asked for in place of 56, no stop, 60 frames a second about 5 s after the first picture.
+  The wait before that picture stays (46 s in that run).
+- With an empty cache the city took 20.7 s in Chrome before tonight.
+- A field starts in the thick haze of the lowest tier and clears when its tier is chosen. The one day haze of the
+  quick light's branch ends that.
+- An own file (`TWPICE_subvolume_256x256_5km.nc`) dropped on the start page flies in both browsers, after the question
+  which variable is ice; a light of 1 million photons took 8 to 11 s; a still was saved. A text file is refused by name.
+
 ## Left
 
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
-  Told FRAME.
+  By day this ends with the quick light's branch: FRAME measured the sea there within one level of Witness's. It stays
+  for a visitor's own nested file, which Glimpse's old march draws.
 - **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
   for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.

@@ -208,6 +208,18 @@ fn city_overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
     return max(min(a1, b1) - max(a0, b0), 0.0);
 }
 
+// The area of the footprint [c - hb, c + hb] that lies on the face: what
+// the windows' sums are a mean over. The rest of a footprint that hangs over
+// the face's edge is no part of the building; counted as unlit wall, it took
+// a fifth of the far city's light away.
+fn city_on_face(f: CityFace, c: vec2<f32>, hb: vec2<f32>) -> f32 {
+    var du = 2.0 * hb.x;
+    if (f.aligned) {
+        du = city_overlap(c.x - hb.x, c.x + hb.x, 0.0, f.len);
+    }
+    return du * city_overlap(c.y - hb.y, c.y + hb.y, f.z0, f.z1);
+}
+
 // Length of [u0, u1] covered by the interval [r0, r1] repeated every
 // `pitch` from `start` over `n` periods (r0 <= r1 within one period).
 fn city_periodic_cover(u0: f32, u1: f32, start: f32, pitch: f32, n: f32,
@@ -450,7 +462,7 @@ fn city_windows_exact(cc: CityCell, f: CityFace, g: CityWinGeom,
     acc = city_win_add(acc, l_wall + select(vec3<f32>(0.0), refl, skin),
                        max(a_bays - a_open - a_plant, 0.0), fog, shown);
     return city_win_add(acc, l_wall,
-                        max(4.0 * hb.x * hb.y - a_bays, 0.0), fog, shown);
+                        max(city_on_face(f, c, hb) - a_bays, 0.0), fog, shown);
 }
 
 // A zone's window geometry: a loft's or a shop's own panes in place of the
@@ -523,8 +535,8 @@ fn city_pent_rows(cc: CityCell, f: CityFace, g: CityWinGeom, c: vec2<f32>,
                  * city_overlap(v0, v1, f.z0, f.z1);
     acc = city_win_add(acc, l_wall + select(vec3<f32>(0.0), refl, skin),
                        max(a_bays - a_open, 0.0), fog, shown);
-    return city_win_add(acc, l_wall, max(4.0 * hb.x * hb.y - a_bays, 0.0),
-                        fog, shown);
+    return city_win_add(acc, l_wall,
+                        max(city_on_face(f, c, hb) - a_bays, 0.0), fog, shown);
 }
 
 fn city_windows_rows(cc: CityCell, f: CityFace, g: CityWinGeom,
@@ -713,7 +725,7 @@ fn city_windows_rows(cc: CityCell, f: CityFace, g: CityWinGeom,
     acc = city_win_add(acc, l_wall + select(vec3<f32>(0.0), refl, skin),
                        max(a_bays - a.z - a.w, 0.0), fog, shown);
     return city_win_add(acc, l_wall,
-                        max(4.0 * hb.x * hb.y - a_bays, 0.0), fog, shown);
+                        max(city_on_face(f, c, hb) - a_bays, 0.0), fog, shown);
 }
 
 // The windows and wall under one pixel's footprint `fp_filter`, as the
@@ -772,10 +784,16 @@ fn city_windows_seen(cc: CityCell, f: CityFace, st: CityShellStyle,
 // The lattice's windows and wall under the footprint [c - hb, c + hb], as
 // the mean of what each shows (city_windows_seen).
 fn city_windows_mean(cc: CityCell, f: CityFace, zp: vec3<u32>,
-                     off: vec2<f32>, i_shift: i32, c: vec2<f32>,
+                     off: vec2<f32>, i_shift: i32, c_in: vec2<f32>,
                      hb: vec2<f32>, l_wall: vec3<f32>, l_plant: vec3<f32>,
                      refl: vec3<f32>, through: f32, fog: vec4<f32>,
                      skin: bool, shown: bool) -> CityWinSum {
+    // A point on the wall can lie a rounding off its face; held to it, at
+    // least a quarter of the footprint is on the face.
+    var c = vec2<f32>(c_in.x, clamp(c_in.y, f.z0, f.z1));
+    if (f.aligned) {
+        c.x = clamp(c.x, 0.0, f.len);
+    }
     var g: CityWinGeom;
     g.plo = city_pane_lo(cc, f);
     g.phi = city_pane_hi(cc, f);
@@ -808,7 +826,9 @@ fn city_windows_mean(cc: CityCell, f: CityFace, zp: vec3<u32>,
         sum = CityWinSum(mix(sum.shown, rows.shown, w),
                          mix(sum.light, rows.light, w));
     }
-    let area = 4.0 * hb.x * hb.y;
+    // @domain: a quarter of the footprint or more, whose half-widths are
+    // at least a millimetre (city_windows_seen)
+    let area = city_on_face(f, c, hb);
     return CityWinSum(sum.shown / area, sum.light / area);
 }
 
