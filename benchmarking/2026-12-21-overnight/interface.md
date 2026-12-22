@@ -72,11 +72,12 @@ Input and layout:
 
 ## Checked
 
-On c9335f8 (monte-carlo-core 7f54985 merged in): `tests/app`, `library`, `lint` and `tooling` pass; `tests/ui` without
-`test_every_demo` 130 of 130; `tests/renderer` passes but for the eight golden images, which await the new look, 225 of
-its tests a few commits earlier (b7887fb and after). `test_every_demo` was run on b7887fb, before the last four small
-commits: DEMOS_RESULT. `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass. In Firefox 162 by
-script: mouse, keys, fullscreen, Witness, Behold, a still, a video, an own file.
+- `tests/app`, `library`, `lint`, `tooling`: pass at 9a587221 (monte-carlo-core d4236125 merged in).
+- `tests/ui` without `test_every_demo`: 130 of 130 at c9335f8. `test_every_demo`: 20 of 20 at b7887fb, four small
+  commits earlier.
+- `tests/renderer`, in parts between b7887fb and c9335f8: all but the eight golden images, which await the new look.
+- `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass; before d4236125.
+- Firefox 162 by script: mouse, keys, fullscreen, a still and a video at c9335f8; Witness, Behold and an own file earlier.
 
 ## Left
 
