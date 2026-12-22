@@ -123,6 +123,31 @@ On a 50 Mbit/s line the 585 MB alone are a minute and a half.
 - An own file (`TWPICE_subvolume_256x256_5km.nc`) dropped on the start page flies in both browsers, after the question
   which variable is ice; a light of 1 million photons took 8 to 11 s; a still was saved. A text file is refused by name.
 
+## Walked again with Glimpse's new light, 22 December, 01:15 to 01:50
+
+197c9c2 with this branch's changes, Chrome 149, 1440 x 820, one run each; the card was shared at times. Cold is a new
+browser with an empty driver cache; "again" the same page after going back to the start page; "returning" a new browser
+with the driver's cache kept.
+
+| RTX 5080, first picture after the click | cold | again | returning | a new sun, until its light is whole |
+|---|---|---|---|---|
+| Utah coarse | 1.4 s | 1.0 s | 1.1 s | 0.7 s |
+| Marine congestus coarse | 1.8 s | 1.4 s | 1.5 s | 2.2 s |
+| RCE (CM1), RCE (DALES) | 1.6, 1.6 s | 1.1, 1.0 s | 1.2, 1.1 s | 2.2, 1.9 s |
+| RCE (SAM) | 6.6 s | 1.0 s | 1.3 s | 14.9 s |
+| DYCOMS | 1.8 s | 1.4 s | 1.4 s | 1.0 s |
+| Stratified | 2.2 s | 2.3 s | 1.7 s | 11.3 s |
+
+The three long ones have not been repeated on a quiet card. To Witness and back took 0.2 to 1.5 s, and the two pictures'
+means are within 4 of 255 (Utah's was not measured). No page threw and the card was not lost.
+
+Radeon 610M: Utah coarse 2.9 s and DYCOMS 3.2 s to the first picture, a new sun 17.1 and 9.0 s, Witness 7.5 and 2.3 s,
+back 5.0 and 2.8 s. A file with a nest (made from the TWP-ICE test field): both questions, the flight on Glimpse's old
+march, Witness greyed with the reason, another sun, ice detection and a still.
+
+Not walked yet, the 5080 being needed for the hang: TWP-ICE, congestus and Utah large, an own file tiled and not, stills and
+videos by each renderer, the city and back, Basic; and Firefox.
+
 ## Left
 
 - **The graphics card was lost once with Glimpse by day drawn by Witness's march**: `test_every_demo` on the large Utah
