@@ -975,38 +975,24 @@ export const CITY_COST_RATIO_TO_NEXT = {
   low: 2.8,
   medium: 5.3,
 };
-// witness's, for the tiers as they are since 2026-12-20 (distance steps of
-// 1.8, 1.2 and 0.3 degrees in Minimal, Low and Medium): the whole frame in
-// Chrome at 1920 x 1080 and 100 degrees, the opening view of DYCOMS,
-// stratified, congestus and Utah, each tier's frame over the one below it
-// (benchmarking/2026-12-18-witness-perf/band_flight.mjs, the median of 3
-// to 7 frames; results.md, "The cost table with the usage gone", timed
-// again once the volume textures lost a usage that slowed every read):
+// witness's: the whole frame in Chrome at 1920 x 1080, each tier's over the
+// one below it, over three views each of DYCOMS, stratified, congestus and
+// TWP-ICE (benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers"):
 //
 //                        RTX 5080          Radeon 610M (integrated)
-//     minimal -> low     1.0 to 1.9        5.5 to 6.9
-//     low -> medium      2.9 to 4.5        3.5 to 7.1
-//     medium -> high     2.6 to 6.8        2.8 to 9.6
+//     minimal -> low     1.6 to 3.5        RADLOW
+//     low -> medium      2.2 to 3.4        RADMED
+//     medium -> high     2.8 to 3.7        RADHIGH
 //
-// The spread within a card is the field's: a distance step saves about ten
-// times on a flat layer seen to the horizon (DYCOMS) and about two on a
-// tower (congestus), so the step up to a tier with a smaller angle costs
-// that much more on the one than on the other, and no setting evens it.
-// On the 5080 Minimal and Low are mostly what does not shrink with the
-// march (2.2 to 4.5 ms whatever the field), so its first ratio says
-// nothing of a card that has to decide there, and its second is as loose
-// as that floor (DYCOMS: 4.0 in one sitting, 4.5 in the next, Low's frame
-// 2.4 and 2.2 ms).
-//
-// The table: minimal -> low the Radeon's largest, since a card deciding at
-// Minimal is a slow one; the other two the 5080's, the card whose frames
-// at those tiers are near the target. A slower card on a flat layer can so
-// land on a Medium 1.7 times dearer than predicted, or a High 1.4 times;
-// the probe steps back from a tier it climbed to that misses.
+// Four times the rays for each step, less what a frame costs besides them,
+// which shows on the 5080, whose Minimal is a quarter to half a millisecond.
+// Of each the largest on a card that may have to decide there: at Minimal and
+// Low the Radeon's, a slow card's, at Medium the 5080's. A field or a card
+// that is dearer still is stepped back from by the probe and the governor.
 export const WITNESS_COST_RATIO_TO_NEXT = {
-  minimal: 7.0,
-  low: 4.2,
-  medium: 6.9,
+  minimal: 4.9,
+  low: 4.6,
+  medium: 3.7,
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default

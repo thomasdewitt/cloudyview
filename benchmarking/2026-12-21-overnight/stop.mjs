@@ -145,7 +145,7 @@ try {
         return px;
       },
       state: () => ({ scale: R.renderScale, rung: R.holdRung,
-                      accum: R.accumCount, spp: R.sppPerFrame }),
+                      accum: R.accumCount }),
       end() { readback.destroy(); target.texture.destroy(); s._capturing = false; },
     };
     return { start, speed: v, bmin: cam.bmin, bmax: cam.bmax, exposure: s.exposure,

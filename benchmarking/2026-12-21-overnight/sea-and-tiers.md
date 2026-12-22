@@ -131,3 +131,56 @@ looked into.
 **The renderer in files.** `renderer.js` is now a class over `renderer/*.js` by
 concern, with no line of a method changed; pinned stills hash the same before
 and after.
+
+## The tiers
+
+What a tier may differ in, scored in flight (`flight.mjs`, `flight.py`): four
+flights at 30 frames a second, each frame against the view held to convergence
+at the same camera, RMS in levels. "Ahead" is over congestus, "level" over DYCOMS
+at 200 m/s, "turning" over DYCOMS at 1500 m/s and 20 degrees a second, "low sun"
+over stratified.
+
+| | scale | step no shorter than | grid | ahead | level | turning | low sun |
+|---|---|---|---|---|---|---|---|
+| High | 1 | 0.15° | full | .71 | 1.88 | 2.15 | 3.99 |
+| | 1 | 0.3° | full | .74 | 1.88 | 2.15 | 4.03 |
+| Medium | .5 | 0.3° | full | 1.18 | 2.28 | 2.46 | 4.19 |
+| | .5 | 0.3° | half | 1.18 | 2.29 | 2.46 | 4.22 |
+| | .5 | 0.6° | half | 1.20 | 2.29 | 2.47 | 4.22 |
+| Low, before | .35 | 1.2° | half | 1.74 | 2.46 | 2.66 | 4.43 |
+| | .3 | 0.6° | half | 1.83 | 2.60 | 2.80 | 4.51 |
+| | .25 | 0.6° | half | 2.13 | 2.77 | 2.95 | 4.57 |
+| Minimal, before | .125 | 1.8° | small | 3.95 | 3.33 | 3.58 | 5.12 |
+| | .125 | 1.2° | small | 3.81 | 3.34 | 3.60 | 5.09 |
+| | .125 | 1.2°, step 1 | small | 3.84 | 3.34 | 3.60 | 5.09 |
+
+(Congestus's grid is at half whatever is asked: the full one is over the budget.)
+
+So the render scale is the one thing that shows. The angle, the grid and the
+step do not, at any scale, and the history hides most of the scale: from High
+to Medium a quarter of the rays is .1 to .5 of a level. Held, Medium on the half
+grid is .2 levels from the full one.
+
+What they save is not even over the cards and fields. On the Radeon over DYCOMS,
+opening view, whole frame: High 2891 ms with no angle, 1420 at 0.15, 870 at 0.3;
+Medium 310 on the full grid and 199 on the half. On congestus there the same
+three Highs are 771, 941 and 796, and the two Mediums 232 and 239: nothing. On
+the 5080 over DYCOMS High is 28, 19 and 12.6 ms. Longer cells of the air at
+Medium (0.05 to 0.2 in optical depth) and Minimal's step of 1.5 voxels save
+nothing any more: the march's own speedups of this night took that time already.
+
+The table, then: each tier at half the scale of the one above it, the angle and
+the grid where they save and do not show, one step length for all, and every
+held view ending on High's march with no angle and real facets.
+
+| | scale | step no shorter than | air's cells | grid |
+|---|---|---|---|---|
+| High | 1 | 0.3° | 0.05 | full where it fits |
+| Medium | 0.5 | 0.3° | 0.1 | half |
+| Low | 0.25 | 0.6° | 0.2 | half |
+| Minimal | 0.125 | 1.2° | 0.2 | half, or a quarter |
+
+Whole frame in flight, ms, as they ship (`cost.mjs`, 1920 x 1080, the median of
+three to seven runs), and each tier over the one below it:
+
+TIMES
