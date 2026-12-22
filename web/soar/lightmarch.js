@@ -655,7 +655,8 @@ export class LightMarcher {
    * with, whose disc averages must be for the light's sun. `tauDivisor` is
    * voxels per texel side of the grid of the optical depth toward the sun;
    * `majorantBuf`, the field's majorants at the light's cells when they are
-   * on the GPU already (a LightBaker's), else they are built here.
+   * on the GPU already (a LightBaker's), else they are built here; only the
+   * making reads them, for how far a ray may hop.
    * onProgress(share) after every slab of that grid, the one long wait
    * here, and longer the lower the sun; what it throws ends the making.
    */
@@ -708,19 +709,21 @@ export class LightMarcher {
     m.tauDivisor = tauDivisor;
     m.hasIce = f.iceView !== null;
     m.meta = meta;
-    m.ownsMajorants = majorantBuf === null;
-    if (m.ownsMajorants) {
-      const bricks = await BrickBuilder.create(d, sources.bricks,
-                                               { periodic: f.periodic });
-      openAllocations(d);
+    const bricks = await BrickBuilder.create(d, sources.bricks,
+                                             { periodic: f.periodic });
+    openAllocations(d);
+    // The majorants are wanted only for how far a ray may hop.
+    const ownsMajorants = majorantBuf === null;
+    if (ownsMajorants) {
       majorantBuf = d.createBuffer({
         label: "witness-majorants", size: geom.cells * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        usage: GPUBufferUsage.STORAGE });
       bricks.build(f.store, geom.cellVoxels, majorantBuf);
-      await closeAllocations(d, "witness's majorant grid", geom.cells * 4 * 3,
-                             majorantBuf);
     }
-    m.majorantBuf = majorantBuf;
+    m.hopsTex = bricks.hops(majorantBuf, geom.cellDims);
+    if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
+    await closeAllocations(d, "witness's grid of the empty cells", geom.cells * 4 * 4,
+                           m.hopsTex);
     const module = d.createShaderModule({
       label: "lightmarch",
       code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
@@ -734,18 +737,19 @@ export class LightMarcher {
     const ro = { buffer: { type: "read-only-storage" } };
     const rw = { buffer: { type: "storage" } };
     const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
     const samp = { sampler: { type: "filtering" } };
     const store = { storageTexture: { access: "write-only", format: "rgba16float",
                                       viewDimension: "3d" } };
     m.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
-      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, ro),
+      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, hops),
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
       entry(6, samp), entry(7, rw), entry(10, ro), entry(11, tex3d),
       entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)] });
     m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
       entry(0, uni), entry(1, tex3d), entry(8, store), entry(15, rw)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
-      entry(0, uni), entry(4, ro), entry(9, rw), entry(15, rw)] });
+      entry(0, uni), entry(4, hops), entry(9, rw), entry(15, rw)] });
     m.upLayout = d.createBindGroupLayout({ label: "lm_up_fill", entries: [
       entry(0, uni), entry(11, tex3d), entry(12, samp), entry(15, rw),
       entry(16, { storageTexture: { access: "write-only", format: "rgba16float",
@@ -1067,7 +1071,7 @@ export class LightMarcher {
     const scene = f.sceneGroup();
     const group = d.createBindGroup({ layout: this.tauLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
-      { binding: 4, resource: { buffer: this.majorantBuf } },
+      { binding: 4, resource: this.hopsTex.createView() },
       { binding: 9, resource: { buffer: stage } },
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
     await closeAllocations(d, "the grid of the optical depth toward the sun",
@@ -1199,7 +1203,7 @@ export class LightMarcher {
       { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
       { binding: 2, resource: this.fluxSampler },
       { binding: 3, resource: { buffer: this.phaseBuf } },
-      { binding: 4, resource: { buffer: this.majorantBuf } },
+      { binding: 4, resource: this.hopsTex.createView() },
       { binding: 5, resource: this._skyView() },
       { binding: 6, resource: this.skySampler },
       { binding: 7, resource: { buffer: out } },
@@ -1352,12 +1356,13 @@ export class LightMarcher {
     const vis = GPUShaderStage.FRAGMENT;
     const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
     const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
     const samp = { sampler: { type: "filtering" } };
     const ro = { buffer: { type: "read-only-storage" } };
     this._screenLayoutHeld = this.device.createBindGroupLayout({
       label: "lm_screen", entries: [
         entry(0, { buffer: { type: "uniform" } }), entry(1, tex3d), entry(2, samp),
-        entry(3, ro), entry(4, ro),
+        entry(3, ro), entry(4, hops),
         entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
         entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
         entry(13, tex3d), entry(14, samp),
@@ -1373,7 +1378,7 @@ export class LightMarcher {
         { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
         { binding: 2, resource: this.fluxSampler },
         { binding: 3, resource: { buffer: this.phaseBuf } },
-        { binding: 4, resource: { buffer: this.majorantBuf } },
+        { binding: 4, resource: this.hopsTex.createView() },
         { binding: 5, resource: this._skyView() },
         { binding: 6, resource: this.skySampler },
         { binding: 10, resource: { buffer: this.profileBuf } },
@@ -1413,6 +1418,6 @@ export class LightMarcher {
                              this.fluxTex, this.profileBuf, this.airTex,
                              this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
                              ...(this.upTex ? [this.upTex] : []),
-                             ...(this.ownsMajorants ? [this.majorantBuf] : []));
+                             this.hopsTex);
   }
 }

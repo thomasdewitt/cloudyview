@@ -24,6 +24,7 @@ import numpy as np
 
 from .. import levels, scattering
 from . import shader
+from .bricks import BrickBuilder, brick_dims
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised,
                         sun_direction)
@@ -381,6 +382,8 @@ class LightMarcher:
             shader.assemble_program("lightmarch"),
             periodic=f.periodic, nested=False, uneven_levels=f.uneven,
             field_bricks=f.store.bricks))
+        self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
+            baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
         vis = wgpu.ShaderStage.COMPUTE
         self.layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
@@ -390,7 +393,7 @@ class LightMarcher:
             {"binding": 3, "visibility": vis,
              "buffer": {"type": "read-only-storage"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 5, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "2d"}},
             {"binding": 6, "visibility": vis, "sampler": {"type": "filtering"}},
@@ -518,7 +521,7 @@ class LightMarcher:
         self.tau_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
-             "buffer": {"type": "read-only-storage"}},
+             "texture": {"sample_type": "uint", "view_dimension": "3d"}},
             {"binding": 9, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
         ])
@@ -653,9 +656,7 @@ class LightMarcher:
         group = d.create_bind_group(layout=self.tau_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.params_buf,
                                         "offset": 0, "size": self.params_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 9, "resource": {"buffer": stage, "offset": 0,
                                         "size": stage.size}},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
@@ -832,9 +833,7 @@ class LightMarcher:
             {"binding": 2, "resource": self.flux_sampler},
             {"binding": 3, "resource": {"buffer": self.phase_buf, "offset": 0,
                                         "size": self.phase_buf.size}},
-            {"binding": 4, "resource": {
-                "buffer": self.baker.majorant_buf, "offset": 0,
-                "size": self.baker.majorant_buf.size}},
+            {"binding": 4, "resource": self.hops_tex.create_view()},
             {"binding": 5, "resource": self.sky_tex.create_view()},
             {"binding": 6, "resource": self.sky_sampler},
             {"binding": 7, "resource": {"buffer": out, "offset": 0,

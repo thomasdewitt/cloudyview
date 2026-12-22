@@ -250,8 +250,9 @@ struct LmParams {
 // the forward peak (scattering.PhaseFunction.without_peak), for the ray on
 // from the sea.
 @group(2) @binding(3) var<storage, read> mc_phase: array<vec4<f32>>;
-// The bake's majorant grid: a cell's majorant, or minus its empty reach.
-@group(2) @binding(4) var<storage, read> lm_majorant: array<f32>;
+// How far a ray may hop from each of the bake's cells, by the octant of its
+// direction (bricks.wgsl's head); texel (z, y, x).
+@group(2) @binding(4) var lm_hops: texture_3d<u32>;
 // The sky's radiance over the upper hemisphere, and its sampler; with air,
 // lm_up_fill's table of the air above the grid's top (the head of the
 // file) instead.

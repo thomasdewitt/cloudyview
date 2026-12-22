@@ -16,11 +16,24 @@
 // too, at most BR_REACH_CAP. Bricks beyond the grid hold no cloud; when tiled
 // (PERIODIC_DOMAIN), the grid wraps along x and y.
 //
+// And, for witness's march (lightmarch/field.wgsl), the way a ray may hop: a
+// texture of one u32 a brick (texel (z, y, x)), four bits for each of the eight
+// octants a direction can lie in (octant ox + 2 oy + 4 oz, each 1 where the
+// direction's component is positive). An octant's code is 0 where the brick
+// has cloud, else that of the largest cube of empty bricks with this brick at
+// its corner, on the side the octant goes to: 1 to 10 for sides of 1, 2, 3, 4,
+// 6, 8, 12, 16, 24 and 32 bricks. A ray leaving a cloud, or passing over one,
+// hops twice as far with these as by the reach, whose cube ends at the
+// nearest cloud on any side, behind the ray too
+// (benchmarking/2026-12-21-overnight/march.md).
+//
 // The passes, one thread a brick: br_brick_max, then br_reach once per axis
 // (the host swaps the distance buffers between passes), then br_reach_finish.
 // A pass over a big field is several dispatches, each of the bricks from
 // br.first on and each a submit of its own (the hosts say why): every brick
-// of a pass is written before the next pass reads any.
+// of a pass is written before the next pass reads any. The hops' passes are
+// br_hop_first, br_hop_grow once per code from 2 to BR_HOP_CODES (the buffers
+// swapped as the reach's), and br_hop_out.
 
 struct BrParams {
     // Bricks per field axis (x, y, z), and their number.
@@ -40,9 +53,10 @@ struct BrParams {
     // The first brick of this dispatch: thread x is brick first + x.
     first: u32,
     // The field's size in voxels (x, y, z): `vol`, when it is the atlas of
-    // the field's bricks, has not the field's size. A spare.
+    // the field's bricks, has not the field's size. The code a br_hop_grow
+    // pass gives.
     field_dims: vec3<u32>,
-    spare2: u32,
+    code: u32,
 };
 
 @group(2) @binding(0) var<uniform> br: BrParams;
@@ -53,6 +67,9 @@ struct BrParams {
 // the second.
 @group(2) @binding(2) var<storage, read_write> br_dist_in: array<u32>;
 @group(2) @binding(3) var<storage, read_write> br_dist_out: array<u32>;
+
+// br_hop_out's texture.
+@group(2) @binding(4) var br_hops: texture_storage_3d<r32uint, write>;
 
 // The farthest the reach passes look, in bricks.
 const BR_REACH_CAP: u32 = 32u;
@@ -183,4 +200,83 @@ fn br_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
         let d = br_dist_in[i];
         br_majorant[i] = -f32(min(max(d, 1u) - 1u, BR_REACH_CAP));
     }
+}
+
+// The side of the cube a hop code stands for, in bricks (the head of the
+// file); lightmarch/field.wgsl's lm_hop_side is the same.
+fn br_hop_side(code: u32) -> u32 {
+    return select((2u + (code & 1u)) << (max(code >> 1u, 1u) - 1u), code,
+                  code < 2u);
+}
+
+// Every octant's first code: 1 for an empty brick, 0 for one with cloud.
+@compute @workgroup_size(64)
+fn br_hop_first(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    br_dist_out[i] = select(0x11111111u, 0u, br_majorant[i] > 0.0);
+}
+
+// The octants whose cube grows to br.code's: the cube of that side is the
+// union of eight of the side before, at offsets of the difference along each
+// axis (which is no more than the side before), so it is empty where all
+// eight have the code before, the most any brick has yet. The 27 bricks at
+// those offsets either way serve the eight octants at once, each octant's
+// answer in the low bit of its four.
+@compute @workgroup_size(64)
+fn br_hop_grow(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let held = br_dist_in[i];
+    let before = 0x11111111u * (br.code - 1u);
+    let c = br_unflat(i);
+    let dims = vec3<i32>(br.brick_dims);
+    let d = i32(br_hop_side(br.code) - br_hop_side(br.code - 1u));
+    // The octants on an axis's positive side.
+    let sides = array<u32, 3>(0x10101010u, 0x11001100u, 0x11110000u);
+    var grows = 0x11111111u;
+    for (var n = 0; n < 27 && grows != 0u; n = n + 1) {
+        let o = vec3<i32>(n / 9, (n / 3) % 3, n % 3) - vec3<i32>(1);
+        // The octants that this brick is in the way of.
+        var asks = 0x11111111u;
+        var q = c + o * d;
+        var inside = true;
+        for (var axis = 0; axis < 3; axis = axis + 1) {
+            if (o[axis] > 0) {
+                asks = asks & sides[axis];
+            } else if (o[axis] < 0) {
+                asks = asks & ~sides[axis];
+            }
+            if (q[axis] < 0 || q[axis] >= dims[axis]) {
+                if (PERIODIC_DOMAIN && axis < 2) {
+                    q[axis] = br_wrap_index(q[axis], dims[axis]);
+                } else {
+                    inside = false;
+                }
+            }
+        }
+        if (inside) {
+            // The octants whose four bits are not the code before's.
+            var not_yet = br_dist_in[br_flat(q)] ^ before;
+            not_yet = not_yet | (not_yet >> 1u);
+            not_yet = not_yet | (not_yet >> 2u);
+            grows = grows & ~(asks & not_yet);
+        }
+    }
+    br_dist_out[i] = held + grows;
+}
+
+@compute @workgroup_size(64)
+fn br_hop_out(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let c = br_unflat(i);
+    textureStore(br_hops, vec3<i32>(c.z, c.y, c.x),
+                 vec4<u32>(br_dist_in[i], 0u, 0u, 0u));
 }

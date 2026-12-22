@@ -175,10 +175,10 @@ struct LmAirCell {
     end: f32,
     at: f32,
     weight: vec3<f32>,
-    // The draw that is left for the next choice between the point held and
-    // one of the stretch just gathered, and the place in a stretch, moved on
-    // by the golden ratio each cell.
-    pick: f32,
+    // The state of the draws that choose between the point held and one of the
+    // stretch just gathered (lm_air_gather), and the place in a stretch, moved
+    // on by the golden ratio each cell.
+    draw: u32,
     place: f32,
 };
 
@@ -204,17 +204,16 @@ fn lm_air_open(z: f32, mu: f32, t: f32, cell: ptr<function, LmAirCell>) {
 
 // `weight` more gathered over a stretch whose point is `at`: the point held
 // is given up for it with the chance that keeps every point's in proportion
-// to its weight. One draw serves a cell: what is left of it after a choice is
-// uniform again.
+// to its weight. The draw is a step of a 32-bit linear congruential generator
+// (Numerical Recipes'), its high bits, begun by the march's own draw. (One
+// uniform draw stretched again after each choice is as good on paper and has
+// no bits left after some 16 choices: it then follows the rounding, which is
+// not the same in the two hosts' compilers.)
 fn lm_air_gather(weight: vec3<f32>, at: f32, cell: ptr<function, LmAirCell>) {
     (*cell).weight = (*cell).weight + weight;
-    let p = weight.y / max((*cell).weight.y, 1e-37);
-    if ((*cell).pick < p) {
+    (*cell).draw = (*cell).draw * 1664525u + 1013904223u;
+    if (f32((*cell).draw >> 8u) * 5.9604645e-8 * (*cell).weight.y < weight.y) {
         (*cell).at = at;
-        (*cell).pick = (*cell).pick / p;
-    } else {
-        // @domain: pick >= p and pick < 1, so p < 1
-        (*cell).pick = ((*cell).pick - p) / (1.0 - p);
     }
 }
 
@@ -231,7 +230,7 @@ fn lm_air_close(origin: vec3<f32>, dir: vec3<f32>, box: vec2<f32>,
     let beam = lm.sun_irradiance * lm_air_sun(p.z) * lm_cloud_beam(p, in_box);
     let level = lm_air_profile(p.z);
     var ratio: vec3<f32>;
-    if (in_box && lm_cell_at(wrap_to_domain(p)).held > 0.0) {
+    if (in_box && lm_cell_at(wrap_to_domain(p)).hops == 0u) {
         ratio = lm_air_ratio(lm_flux_at(p), level);
     } else {
         ratio = lm_air_grid_ratio(p, level);

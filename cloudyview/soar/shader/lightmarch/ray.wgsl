@@ -68,10 +68,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
     let forward_liquid = lm.liquid_albedo * lm.liquid_g;
     let forward_ice = lm.ice_albedo * lm.ice_g;
-    // The air along this ray (read only with air), and its open cell, whose
-    // two draws are the march's one cut in two: the high bits and the low.
+    // The air along this ray (read only with air), and its open cell.
     let ray_air = lm_ray_air(dir);
-    var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), fract(jitter * 256.0),
+    var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), bitcast<u32>(jitter),
                          jitter);
     // How far along the ray the air has been taken, and how far it is to be
     // before the march goes on: the march goes over empty cells first, and
