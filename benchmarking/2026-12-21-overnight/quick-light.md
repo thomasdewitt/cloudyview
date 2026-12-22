@@ -134,6 +134,11 @@ Minimal draws at 1/8 of the size; Low now at 0.25 and before at 0.3, so a pixel 
 says, up to twice what it did. While the light or the sea's table is still being made
 behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
 
+Auto quality on that card, in six cold loads of the night's merged tree: Minimal for marine congestus,
+Low for DYCOMS and Utah, two of two each, and first pictures as in the table (2.98 to 3.13, 2.46, 2.12 and
+2.21 s). Before that merge it had taken High in two loads: it timed the wait for an empty queue while the light was still
+being made behind the frames, took the queue for no clock, and went by the beat of the frames.
+
 ## Fewer photons do not win
 
 DYCOMS, sun 50 degrees up; the noise is the median over cells near cloud.
