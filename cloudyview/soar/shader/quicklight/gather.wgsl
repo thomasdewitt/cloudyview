@@ -443,8 +443,9 @@ fn ql_flux(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(ql_flux_out, texel, vec4<f32>(0.0));
         return;
     }
-    let blocks = vec3<f32>(textureDimensions(ql_around, 0))
-               * vec3<f32>(f32(QL_BLOCK), f32(QL_BLOCK), 1.0);
+    // The blocks' cells, which go past the last ones where a side is odd.
+    let blocks = vec3<f32>(vec3<u32>((ql.cell_dims.xy + QL_BLOCK - 1u) / QL_BLOCK * QL_BLOCK,
+                                     ql.cell_dims.z));
     // The cell's own block is made, so a is over a half.
     let around = textureSampleLevel(ql_around, ql_emission_samp,
                                     (vec3<f32>(c) + 0.5) / blocks, 0.0);

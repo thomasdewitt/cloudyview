@@ -252,29 +252,28 @@ fn sample_level(t: texture_3d<f32>, zt: texture_2d<f32>, q: vec3<f32>,
 // quadrature jitter, so it carries no solar-disc penumbra; trilinear
 // filtering is its only softening.
 //
-// Coordinates are sample_level's over the same outer box (texel i at data
-// coordinate i; see fs_bake_light), with the same lateral wrap in a periodic
-// domain, but there is no edge taper: tau is not extinction, and ramping it
-// to zero at the domain edge would let sunlight into the boundary column.
-// Clamp-to-edge is right on the vertical: above the top slice tau is ~0,
-// and below the bottom slice the nearest baked value is the best available.
+// The read is at the point's fraction of the box, whose first and last texels
+// are half a texel inside its faces (see fs_bake_light), with sample_level's
+// lateral wrap in a periodic domain. There is no edge taper: tau is not extinction, and ramping it to zero at the domain edge
+// would let sunlight into the boundary column. Clamp-to-edge is right on the
+// vertical: above the top slice tau is ~0, and below the bottom slice the
+// nearest baked value is the best available.
+//
+// Do not ask light_tau its size here. This function used to multiply the
+// fraction by textureDimensions(light_tau) and divide by it again, and an
+// RTX 5080 (driver 620.73.04) then hung within seconds in some of the programs
+// that read it (benchmarking/2026-12-21-overnight/quick-light.md, "What hung
+// the card").
 fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     let q = wrap_to_domain(p);
-    let tex_dims = vec3<f32>(textureDimensions(light_tau, 0));
-    let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    var data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    var at = (q - u.bmin) / (u.bmax - u.bmin);
     if (UNEVEN_LEVELS) {
-        data_g.z = level_frac_z(q.z) * dims.z - 0.5;
+        at.z = level_frac_z(q.z);
     }
-    let tex_coord = vec3<f32>(
-        data_g.z + 0.5,
-        data_g.y + 0.5,
-        data_g.x + 0.5
-    ) / tex_dims;
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0).rg;
+        return textureSampleLevel(light_tau, vol_wrap_samp, at.zyx, 0.0).rg;
     }
-    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
+    return textureSampleLevel(light_tau, vol_samp, at.zyx, 0.0).rg;
 }
 
 // Extinction (m^-1) from the outer level stored as bricks (FIELD_BRICKS;

@@ -106,32 +106,75 @@ What is left is the rain shaft under TWP-ICE's anvil with the sun at 12 degrees 
 (case D): the cells there have about half the reference's light, and none of its warmth. They
 hold a fifteenth of what the lit side does, and the reference's own noise there is 40 % a cell.
 
-## Offsets that hung the card
+## What hung the card
 
-In Chrome on the 5080 (driver 620.73.04) the app lost its device now and then while the light was made
-again: Xid 109, a job that does not yield. It took no other load on the card and no frames drawn, and
-the job left on it was always one of the light's.
+While the light was made over and over on the 5080 (driver 620.73.04), a job of it sooner or later
+never ended: Xid 109 in the kernel log, then an Xid 31 when the program was stopped, always a read by
+the constant cache near address 0. In Chrome the app lost its device; in Python the light never
+came. It took no other load on the card.
 
-Every pass reads its own block of parameters. They were bound as one group a kind of pass, with the
-block's offset set as each pass was run (`hasDynamicOffset`, the only use of it in the app). Now each
-pass has a group of its own at a fixed offset. Utah convection, the light made over and over with frames
-drawn or without, 2026-12-22 from 00:19 to 00:41, the versions in turn, the card's lock held:
+It is the read of the grid of the depth toward the sun, `sample_light_cache` in `volume.wgsl`. That
+function asked the grid its size, multiplied the point's fraction of the box by it, divided by it
+again, and sampled there. Now it samples at the fraction. The values are the same to rounding.
 
-| the offset | `ql_grid_point` | runs that hung | lights made |
+**One pass, run again and again** in Python, on one congestus light (`ql_grid` unless said):
+
+| the pass | runs that hung | after |
+|---|---|---|
+| as it was | 5 of 5 | 1.2 s four times, one not timed |
+| as it was, without the driver's cache of programs on disk | 1 of 1 | 6.6 s |
+| as it was, 12 s of rest before the first run | 1 of 1 | 1.2 s |
+| its parameters in a storage buffer | 2 of 2 | 6.1 and 2.0 s |
+| no `break` in `ql_grid_point`; no early return in `ql_depth_beyond` | 2 of 2 | 6.4 and 6.7 s |
+| without the look, without the beam, without the point outside cloud | 4 of 4 | 6.1 to 6.8 s; a second run 2.6 s |
+| the beam alone, twice; the depth toward the sun alone | 3 of 3 | 6.1 to 6.8 s |
+| six cut-down versions that do not read the grid | 0 of 6 | ran 13 to 15 s |
+| one `sample_light_cache` a texel, in no loop | 3 of 3 | 2.0 to 2.1 s |
+| the same, a texture of one texel bound for the grid | 1 of 1 | 2.0 s |
+| the grid's size asked, no sample | 0 of 1 | ran 10 s |
+| the grid sampled at the fraction, size not asked | 0 of 1 | ran 10 s |
+| `ql_profile`; `ql_emit`, as they were | 2 of 2 | 2.8 and 1.2 s |
+| `ql_gather`; `ql_flux`, as they were | 0 of 3 | ran 30, 20 and 25 s |
+| **`ql_grid`; `ql_profile`; `ql_emit`, as they are now** | 0 of 3 | ran 25, 15 and 12 s |
+
+**Whole lights in Python**, the sun turned 0.7 degrees from one to the next:
+
+| | field | runs that hung | lights made |
 |---|---|---|---|
-| set as run | leaves its loop at the first point outside cloud | 6 of 6 | 2 to 4 before the hang (two not counted) |
-| set as run | goes through all four points | 3 of 6 | 18, 25 and 26; 10 and 36 before the hang (one not counted) |
-| fixed | leaves its loop | 0 of 3 | 40, 42 and 36 |
-| fixed | goes through all four | 0 of 2 (no frames) | 50 and 33 |
+| before (every pass a job of its own in two runs, `ql_grid` left out in one) | congestus | 4 of 4 | 3, 5, 5 and 24 before the hang |
+| before, one block of parameters kept and copied into | congestus | 1 of 1 | 26 |
+| before | stratified | 1 of 1 | 28 |
+| now | congestus | 0 of 2 | 128 and 59 |
+| now | stratified | 0 of 1 | 161 |
 
-The third row is the code as it is. It also made 44 lights on congestus, where the second row's had hung,
-and 20 in Utah through the app's own remaking on a change of the grid.
+**Whole lights in Chrome**, the version that hung most (it had hung in 6 of 6 runs
+on Utah convection, after 2 to 4 lights) and the same with this one function changed, in turn:
 
-Why is not known. The Python host set offsets the same way and never hung in some hundreds of lights,
-so it takes something of Chrome's besides; both hosts now bind alike. Going through all four points
-made the hang rarer and did not end it, and is not kept. What did not matter: memory (4 to 5 GB of 16 in
-use); keeping the buffers and textures from light to light (hung after 32); the march's step limit;
-a change of tier (2 runs, none hung).
+| | field | runs that hung | lights made |
+|---|---|---|---|
+| that version | Utah, congestus | 2 of 2 | one not counted; 3 |
+| that version with the read changed | Utah | 0 of 2 | 68; 91 with no frames drawn |
+| that version with the read changed | congestus | 0 of 1 | 85 |
+| the code as it is now | Utah, congestus | 0 of 2 | 56 and 67 |
+
+The old march of glimpse reads the same function. Its pictures are bit for bit what they were: the
+judge's views, the tier High with and without tiling, the night city and a nested field
+(`tools/soar_shader_ab.py`; a version made wrong on purpose showed up in it).
+
+Why the driver does it is not known. The time to the hang was the same from run to run and went by
+how lately the program had been built, not by how many jobs had run, and the memory in use rose by
+6 MB at the hang. That would fit a second build of the program that the driver makes in
+the background and changes to. It is a guess.
+
+I first took the cause for `hasDynamicOffset`, by which the passes got their parameters: with an offset
+fixed in a group for every pass, Chrome made 162 lights without a hang. It only made the hang rarer
+there; Python hung with it. Each pass has kept its own group.
+
+**Same shape, never seen to hang**: other functions ask a texture its size and then sample it, and have
+drawn and baked for hours: the field (`sample_level`, the bricks), the ice's share, the sky's tables
+and the sea's. `ocean_sun_depth` (`ocean.wgsl`, glimpse's old march over nested fields) still asks
+the grid its size and then reads it; It has not been run in a loop. Whoever meets the next Xid 109 should
+look at these first.
 
 The jobs were also sized wrongly. A job takes passes until their costs come to its time, at the rate
 of the jobs before it. On the Radeon `ql_grid` took 7 to 16 times its cost and `ql_flux` 0.2 to 0.6,
