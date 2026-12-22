@@ -21,6 +21,64 @@ Machine: RTX 5080 and the Radeon 610M in the same box, 2026-12-21. "The referenc
 of 10 M photons. Cases: A sun 50 degrees up, B 12, both with the default haze (5e-5 /m dry
 at the ground); C and D the same suns with a tenth of it. Azimuths are the demos' own.
 
+## How close it comes
+
+Ten demos, the four cases, four views each (the demo's opening, level with the cloud, from above,
+straight up), 800 x 400, both lights drawn by the same march with the finest steps. Mean luminance of each
+region over the reference's, and the red and blue shares of the colour, median over demos and views
+(`quick_light_score.py --table`):
+
+| case | region | median | 10 to 90 % | worst | red | blue |
+|---|---|--:|--:|---|--:|--:|
+| A | lit cloud | 0.95 | 0.90 to 1.00 | 0.83, rce level | 1.00 | 1.00 |
+| A | sea | 1.06 | 0.97 to 1.14 | 1.28, twpice opening | 1.02 | 0.98 |
+| A | shaded cloud | 0.99 | 0.96 to 1.09 | 1.31, twpice opening | 1.01 | 0.99 |
+| A | sky | 1.02 | 0.97 to 1.07 | 1.20, twpice opening | 1.00 | 0.99 |
+| B | lit cloud | 0.94 | 0.87 to 1.00 | 0.73, twpice opening | 1.00 | 1.00 |
+| B | sea | 1.05 | 0.99 to 1.11 | 1.32, twpice level | 1.02 | 0.97 |
+| B | shaded cloud | 1.03 | 0.96 to 1.13 | 1.17, utah-convection up | 1.01 | 0.98 |
+| B | sky | 1.02 | 0.97 to 1.07 | 1.10, utah-convection-coarse up | 1.00 | 0.99 |
+| C | lit cloud | 0.94 | 0.90 to 0.97 | 0.82, rce level | 1.00 | 1.00 |
+| C | sea | 1.03 | 0.98 to 1.07 | 1.12, twpice above | 1.00 | 0.99 |
+| C | shaded cloud | 0.97 | 0.93 to 1.14 | 1.27, twpice opening | 1.00 | 0.99 |
+| C | sky | 1.02 | 0.99 to 1.05 | 1.11, rce-sam level | 1.00 | 0.99 |
+| D | lit cloud | 0.94 | 0.90 to 1.02 | 0.54, twpice up | 1.00 | 1.00 |
+| D | sea | 1.04 | 0.98 to 1.07 | 0.69, twpice opening | 1.01 | 0.98 |
+| D | shaded cloud | 1.04 | 0.92 to 1.11 | 0.46, twpice up | 1.01 | 0.98 |
+| D | sky | 1.03 | 0.97 to 1.06 | 1.06, rce-dales opening | 1.00 | 0.99 |
+
+Of the 520 regions 88 % are within 10 % and 98 % within 20 %. All eleven that are further out are
+TWP-ICE's: 1.27 to 1.32 of the reference in the sea and the shaded cloud (A, B, C), and with a 12 degree sun
+0.73 and 0.78 in lit cloud with haze and 0.46 to 0.69 with little. Why its opening view is too bright under a high
+sun is known only in part ("The leak behind the storm's wall"). The references' own noise, 40 % a cell under
+that anvil, is in the numbers for D.
+
+The contact sheets, 40 of them, were all looked at beside the reference and the old glimpse: no
+break at a box's edge, no tiling, no step at a cloud's base. The one difference that shows at a glance is
+TWP-ICE under the anvil in case D, darker and greyer than it should be.
+
+## The draft
+
+The browser draws first with a draft: the grid of the depth toward the sun a texel a cell, and 4 x 4
+directions a cell for 6 x 8. Flux in the cells near cloud over the light the draft is
+replaced by (the grid a texel every two voxels, 48 directions): mean, and rms of the log.
+
+| field | A, 48 directions | A, 16 | B, 48 | B, 16 |
+|---|--:|--:|--:|--:|
+| RCE | 1.064, 0.063 | 1.102, 0.082 | - | 1.045, 0.085 |
+| RCE, SAM | - | 1.053, 0.078 | - | 1.023, 0.099 |
+| RCE, DALES | - | 1.030, 0.084 | - | 1.021, 0.087 |
+| TWP-ICE | - | 1.003, 0.039 | - | 0.983, 0.054 |
+| congestus | 0.996, 0.030 | 1.035, 0.047 | 0.992, 0.038 | 1.026, 0.056 |
+| marine congestus, coarse | 0.989, 0.047 | 1.026, 0.061 | 0.983, 0.061 | 1.024, 0.079 |
+| DYCOMS | - | 1.014, 0.015 | - | 1.016, 0.027 |
+| stratified | - | 1.003, 0.021 | - | 1.011, 0.040 |
+| Utah, coarse | 0.949, 0.062 | 0.985, 0.080 | 0.931, 0.104 | 0.963, 0.120 |
+| Utah | 0.991, 0.017 | 1.022, 0.047 | - | - |
+
+A dash: the number was not kept. 2 x 4 directions are up to 12 % off in the mean and were left.
+
+TIMES
 ## Fewer photons do not win
 
 DYCOMS, sun 50 degrees up; the noise is the median over cells near cloud.
@@ -47,6 +105,8 @@ The noise is blotches 4 voxels wide that change with every new sun. The quick li
 - The light always from the coarsest grid of the depth toward the sun (a texel a cell). On
   coarse voxels the error grows, on RCE at 50 degrees from 0.16 rms to 0.27 (before the
   same fix). It is what the browser draws first (below), not what it keeps.
+- The light from all around taken at every cell and not in blocks of 2 x 2: four times the work, and the
+  even term 0.3 to 2.4 % rms another.
 - One workgroup a row in the column's scattering: slower on both cards.
 
 ## The beam under ice
@@ -172,9 +232,14 @@ there; Python hung with it. Each pass has kept its own group.
 
 **Same shape, never seen to hang**: other functions ask a texture its size and then sample it, and have
 drawn and baked for hours: the field (`sample_level`, the bricks), the ice's share, the sky's tables
-and the sea's. `ocean_sun_depth` (`ocean.wgsl`, glimpse's old march over nested fields) still asks
-the grid its size and then reads it; It has not been run in a loop. Whoever meets the next Xid 109 should
+and the sea's. `ocean_sun_tau_cached` (`ocean.wgsl`, glimpse's old march over nested fields) still asks
+the grid its size and then reads it; it has not been run in a loop. Whoever meets the next Xid 109 should
 look at these first.
+
+## Two other faults on the way
+
+`%` of a negative integer is not defined under Vulkan, and wgpu hands it on: a tiled field's columns
+past the seam were read from the wrong place. `ql_column_at` adds the side first.
 
 The jobs were also sized wrongly. A job takes passes until their costs come to its time, at the rate
 of the jobs before it. On the Radeon `ql_grid` took 7 to 16 times its cost and `ql_flux` 0.2 to 0.6,
