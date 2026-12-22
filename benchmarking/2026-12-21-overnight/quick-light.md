@@ -133,6 +133,7 @@ other with the camera turning and one wait at the end, 1280 x 720, a demo's open
 Minimal draws at 1/8 of the size; Low now at 0.25 and before at 0.3, so a pixel of Low costs more than the table
 says, up to twice what it did. While the light or the sea's table is still being made
 behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
+
 ## Fewer photons do not win
 
 DYCOMS, sun 50 degrees up; the noise is the median over cells near cloud.

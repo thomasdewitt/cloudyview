@@ -254,10 +254,11 @@ fn sample_level(t: texture_3d<f32>, zt: texture_2d<f32>, q: vec3<f32>,
 //
 // The read is at the point's fraction of the box, whose first and last texels
 // are half a texel inside its faces (see fs_bake_light), with sample_level's
-// lateral wrap in a periodic domain. There is no edge taper: tau is not extinction, and ramping it to zero at the domain edge
-// would let sunlight into the boundary column. Clamp-to-edge is right on the
-// vertical: above the top slice tau is ~0, and below the bottom slice the
-// nearest baked value is the best available.
+// lateral wrap in a periodic domain. There is no edge taper: tau is not
+// extinction, and ramping it to zero at the domain edge would let sunlight into
+// the boundary column. Clamp-to-edge is right on the vertical: above the top
+// slice tau is ~0, and below the bottom slice the nearest baked value is the
+// best available.
 //
 // Do not ask light_tau its size here. This function used to multiply the
 // fraction by textureDimensions(light_tau) and divide by it again, and an

@@ -99,7 +99,7 @@ export const BIN_POINTS = 8;
 export const J_MU_NODES = MU_BINS + 1;
 export const J_PHI_NODES = PHI_BINS + 1;
 // The grid of the optical depth toward the sun: the texture the march binds
-// as light_tau, which lm_tau fills a slab at a time through a buffer of
+// as light_tau, which lm_tau_lines or lm_tau fills a slab at a time through a buffer of
 // packed halves (lightmarch/params.wgsl lm_tau_out), and the most that buffer may
 // hold (bytes).
 export const TAU_FORMAT = "r16float";
@@ -109,18 +109,16 @@ export const TAU_SLAB_BYTES = 64 << 20;
 // field for another divisor) shares the card with the viewer's frames. Its
 // slabs are sized to GRID_FILL_SLAB_S of the fill's own time on the card,
 // and never so few planes that the rest would outlast GRID_FILL_PLAN_S at
-// the pace the frames leave it (tauSlabPlanes): with the even term after
-// it, the whole fill ends within GRID_FILL_DEADLINE_S, unless the frames
-// queued ahead of each slab cost more than the slab's buffer of planes
+// the pace the frames leave it (tauSlabPlanes), unless the frames queued
+// ahead of each slab cost more than the slab's buffer of planes
 // (TAU_SLAB_BYTES) can make up for.
 export const GRID_FILL_SLAB_S = 0.012;
 export const GRID_FILL_PLAN_S = 8;
-export const GRID_FILL_DEADLINE_S = 10;
 // The most of the card's own time a slab is sized to, whatever the plan
 // (s): a driver ends a job that has run two seconds, and the fence after
 // it returns as if the slab had been written. A card that cannot fill the
-// grid in GRID_FILL_PLAN_S at this takes longer than the deadline. The
-// Python host's SUBMIT_BUDGET_S.
+// grid in GRID_FILL_PLAN_S at this takes longer. The Python host's
+// SUBMIT_BUDGET_S.
 export const GRID_FILL_JOB_S = 0.25;
 const THROUGH = ["thinned", "scaled", "exact"];
 
