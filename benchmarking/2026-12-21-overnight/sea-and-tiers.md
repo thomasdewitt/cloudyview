@@ -278,14 +278,16 @@ beat alone. The queue was not empty. After a load the full table of what the sea
 reflects is filled behind the frames, there for some 5 s in 124 jobs of about 11 ms, and
 the page did not count that as sharing the card, as it does the grid's fill. So the
 clock was tested, and the first tiers timed, among those jobs; with the card idle
-the same wait takes .1 ms. It came in with the table, that evening. Now it counts
-(`WitnessScreen.filling`), and the probe chooses its clock once the card is the
-page's own: six loads of six by the queue, each at Minimal, 9.0 to 9.5 ms a frame
-where it had read 19.5 among the jobs. Of the six before, one had come to Minimal,
-four to High and one to Medium; but this Chrome had no window, and without one the
-beat never slows, so in a window they would have come down again after some slow
-flight. The verdict on that card is said at 8 s after the load and not at 5. Not yet
-loaded on the 5080, whose fill is short, nor in a window on the Radeon.
+the same wait takes .1 ms. It came in with the table, that evening, and under
+Glimpse by day its light is made behind the frames as well. The interface session
+found the same fault from its side, on Utah's coarse field, and the fix is its own
+(dcffc4e): that work counts as sharing the card, and the probe chooses its clock once
+the card is idle. With it six loads of six go by the queue, each at Minimal, 8.8 to
+11.2 ms a frame where it had read 19.5 among the jobs. Of the six before, one had
+come to Minimal, four to High and one to Medium; but this Chrome had no window, and
+without one the beat never slows, so in a window they would likely have come down again after
+some slow flight. The verdict on that card is said at 8 s after the load and not at
+5. Not yet loaded on the 5080, whose fill is short, nor in a window on the Radeon.
 
 **What a held view may try.** It takes its next rung only where the most that can
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the
