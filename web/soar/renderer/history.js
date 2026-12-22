@@ -147,12 +147,11 @@ export const history = {
    * `count` samples of it: all of it once there are REPROJECT_BRIDGE_FRAMES,
    * and before that the rest is the history the view is carried over from,
    * so that stopping, or climbing a hold rung, does not put a one-sample
-   * picture on screen. With no history to come from it is the average
-   * alone. In live hold mode the held picture is the flight's, so it stays
-   * the history.
+   * picture on screen. A history begun with this very frame serves as well:
+   * the resolve draws it softer than the sample alone is. In live hold mode
+   * the held picture is the flight's, so it stays the history.
    */
-  _bridgeWeight(count, hadHistory) {
-    if (!hadHistory) return 1.0;
+  _bridgeWeight(count) {
     if (this._holdMode === "live") return 0.0;
     return Math.min(1.0, count / this.reproject.bridgeFrames);
   },

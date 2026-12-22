@@ -138,6 +138,15 @@ looked into.
 concern, with no line of a method changed; pinned stills hash the same before
 and after.
 
+**The first frame of a view with no history** (a flight's first, the switch to witness)
+was the one raw sample alone, and the frame after it mostly the history, begun by then.
+The history begun with the first frame itself is what the resolve makes of that sample, softer
+than the sample, and is now carried over from like any other (Lenticular Lou's
+suggestion, after doing it for another sun). Off the settled picture in the first frame, mean of 255, on the
+5080 at 960 x 540, before and after: DYCOMS 1.66 and 1.13 at High, 1.43 and 1.26 at
+Low, 1.61 and 1.44 at Minimal; stratified 2.04 and 1.66, and 2.18 and 2.09 at Minimal; congestus 0.55
+and 0.37, and 0.75 both at Low. From the second frame on it is as before.
+
 ## The tiers
 
 What a tier may differ in, scored in flight (`flight.mjs`, `flight.py`): four
@@ -287,7 +296,60 @@ the card is idle. With it six loads of six go by the queue, each at Minimal, 8.8
 come to Minimal, four to High and one to Medium; but this Chrome had no window, and
 without one the beat never slows, so in a window they would likely have come down again after
 some slow flight. The verdict on that card is said at 8 s after the load and not at
-5. Not yet loaded on the 5080, whose fill is short, nor in a window on the Radeon.
+5. Not loaded in a window on the Radeon.
+
+**The joined tree** (8313cdb: the quick light, the grid toward the sun by lines, the
+probe's clock), loaded once a field on witness and automatic at 1920 x 1080, then W
+held for 15 s:
+
+| | the probe settles on | flies at after 15 s | the sea's full table is in |
+|---|---|---|---|
+| 5080, DYCOMS, stratified, congestus | High, High, High | High, High, High | with the first frames, in 0.03 to 0.13 s |
+| Radeon, DYCOMS | Minimal | Low, from 3 s | 5 s after the load |
+| Radeon, stratified | Minimal | Minimal | 14 s |
+| Radeon, congestus | Minimal | Low, from 11 s | 16 s |
+
+That is what the replay said, but for Low over congestus (25 ms a frame there), where
+the replay stays at Minimal. Loaded again with the two changes below, the Radeon stayed at
+Minimal over congestus for all of the 15 s and did as before on the other two, so
+congestus lies between the two tiers. The 5080 was loaded three times and said the same each time; on congestus it once stopped at Low for a second to
+measure again. A grid finer than the one the page opened with is filled at the
+first moment the camera is still, as meant.
+
+The table's times against that tree's:
+
+- *5080.* No row slower by more than a third. Medium and High were 13 to 23 % slower
+  over DYCOMS and stratified, at the opening and under the cloud, than on the march
+  before the lines, three loads of each tree in turn. It was not the grid by lines: with that off it was as slow. It was the test of
+  `direct_tau` at each read of the grid, which soar never sets (march.md, "A branch
+  that cost more than it looked"). With the switch in its place (367986c), two loads
+  of each in turn, Medium and High are within -1 to +2 % of the march before the lines.
+  Quicker by more than a third are two rows of congestus: Minimal at the opening
+  (0.97 to 0.48) and Low looking down (1.14 to 0.73).
+- *Radeon.* That test cost nothing measurable there: Low and Medium over DYCOMS and
+  stratified are within -8 to +5 % of each other before the lines, with them and with
+  the switch, two loads of each in turn. Rows more than a third off are High over
+  stratified in all three views (595, 566 and 143 for 1028, 880 and 240), and of congestus
+  Medium and High at the opening (100 and 344 for 182 and 646), Low under the cloud
+  (51 for 37) and Medium looking down (102 for 70). These are single loads, and go both
+  ways: the spread from load to load again, by the trees timed in turn over stratified at Low and
+  Medium. Over congestus only the opening was timed in turn, with others on the card part of the
+  time: Minimal and Low some 30 % quicker than before the lines, Medium 12 %.
+
+**The sea's fill froze a flight begun at once.** On the Radeon the full table takes 4 s
+of the card over stratified and 8 over congestus, and was held to the grid's plan of
+8 s. A card that cannot keep the plan has frames waiting behind each job, the rule
+took their waiting for a reason to make the next job longer, and that let more of them
+wait, up to jobs of a quarter second: with W held from the first frame, 14 gaps over
+150 ms in 11 s over stratified and 16 in 10 s over congestus, the longest 288. Nothing waits
+on this table, since the small one is drawn meanwhile, so it has no plan now, only
+jobs of 12 ms or one plane: no gap over 52 ms on the three fields. It ends as soon as
+before over DYCOMS (3 s) and stratified (10 s), and takes 17 to 19 s over congestus where it had
+taken 8 to 10 and once 20. The probe waits for it, so over congestus its verdict comes at 26 s
+after the load and not at 17, the flight at Minimal until then. A plan of 30 s still ran away
+over congestus (9 to 13 gaps over 150 ms). In this Chrome without a window frames are not held
+back by the card, which makes the piling up worse than a window would; a window
+was not tried.
 
 **What a held view may try.** It takes its next rung only where the most that can
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the

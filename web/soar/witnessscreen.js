@@ -28,9 +28,8 @@ import * as K from "./constants.js";
 import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
-import { CAPPED, GRID_FILL_PLAN_S, GRID_FILL_SLAB_S, LightMarcher,
-         MARCH_SETTINGS, encodeScreen, floorWind,
-         marchLightOf } from "./lightmarch.js";
+import { CAPPED, GRID_FILL_SLAB_S, LightMarcher, MARCH_SETTINGS, encodeScreen,
+         floorWind, marchLightOf } from "./lightmarch.js";
 import { SEA_MODES, SEA_SKY, SEA_SKY_FIRST } from "./seasky.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
@@ -421,12 +420,14 @@ export class WitnessScreen {
 
   /** Fill the full table of what the sea reflects in the background; the
    *  frames read the small one until it is in its place, and go on with
-   *  that where the fill fails, which the console is told. */
+   *  that where the fill fails, which the console is told. In small jobs
+   *  however long it takes, and to no plan as the grid's fill is: a card that
+   *  cannot keep one gets jobs of a quarter second, and each is a freeze. */
   _fillSea() {
     if (this.windSpeed === null) return;
     const { marcher } = this;
     const run = marcher.fillSeaSky(SEA_SKY, {
-      slabS: GRID_FILL_SLAB_S, planS: GRID_FILL_PLAN_S,
+      slabS: GRID_FILL_SLAB_S,
       onSlab: () => {
         if (this._destroyed || this.marcher !== marcher) throw NOT_WANTED;
       } }).then(() => {
