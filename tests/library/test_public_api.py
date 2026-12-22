@@ -243,6 +243,23 @@ def test_peek_matches_cli_albedo(monkeypatch, tmp_path):
     np.testing.assert_array_equal(captured["albedo"], library_albedo)
 
 
+def test_a_picture_goes_in_a_folder_or_by_its_own_name(tmp_path):
+    """Every command's --output: a name ending in .png was once made a folder
+    of by peek and glimpse, and a file by witness and behold."""
+    from cloudyview.image import picture_path
+    assert picture_path(str(tmp_path / "renders"), "peek_cloud") == (
+        tmp_path / "renders" / "peek_cloud.png")
+    assert (tmp_path / "renders").is_dir()
+    assert picture_path(str(tmp_path / "new" / "top.png"), "peek_cloud") == (
+        tmp_path / "new" / "top.png")
+    assert not (tmp_path / "new" / "top.png").exists()
+    assert picture_path(None, "peek_cloud") == Path("peek_cloud.png")
+
+    top = tmp_path / "top.png"
+    peek_mod.main(str(_twpice_path()), output=str(top))
+    assert top.is_file()
+
+
 # =============================================================================
 # cv.glimpse
 # =============================================================================

@@ -53,7 +53,7 @@ def test_peek_cli_passes_dataset_override_args(monkeypatch):
 
     peek.cli()
 
-    assert captured["args"] == ("input.nc", ".", False)
+    assert captured["args"] == ("input.nc", None, False)
     assert captured["kwargs"]["dataset_group"] == "physics/clouds"
     assert captured["kwargs"]["liquid_water_var"] == "qc_cloud"
     assert captured["kwargs"]["ice_water_var"] == "qi_cloud"

@@ -24,9 +24,10 @@ from .camera import (
     direction_from_azimuth_elevation,
 )
 from .cli import (
-    CloudyViewHelpFormatter,
     DATA_SELECTION_HELP,
+    OUTPUT_HELP,
     add_dataset_selection_arguments,
+    CloudyViewHelpFormatter,
     dataset_selection_kwargs,
 )
 from .field import CloudField, load as _load_field
@@ -197,7 +198,7 @@ def main(
     filename : str
         Path to NetCDF file
     output : str, optional
-        Output directory for plots (default: current directory)
+        Folder to write to, or the picture's own name (image.picture_path)
     label_dirs : bool, optional
         If True, label N/S/W/E sections of domain (default: False)
     label : bool, optional
@@ -278,13 +279,6 @@ def main(
         else:
             print(f"⚠ No ice water variable found (only liquid water will be used)")
 
-        # Create output directory if needed
-        if output:
-            output_dir = Path(output)
-            output_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            output_dir = Path(".")
-
         # Informational lines for the CLI: the optical-depth library logs
         # rather than prints.
         if field.iwc is None:
@@ -322,10 +316,11 @@ def main(
             )
 
         # Plot visual albedo
-        od_path = output_dir / f"cloudyview_peek_top_view_{base_filename}.png"
         # Imported here so that cv.peek(), which only returns the array,
         # does not import matplotlib.
         from . import image
+        od_path = image.picture_path(
+            output, f"cloudyview_peek_top_view_{base_filename}")
         image.plot_optical_depth(
             albedo_oriented,
             output_path=str(od_path),
@@ -373,8 +368,8 @@ def cli():
               - Physical x/y/z coordinate arrays are required so vertical spacing is known.
 
             Output:
-              A PNG named `cloudyview_peek_top_view_<input-stem>.png` written to the
-              output directory.
+              A PNG named `cloudyview_peek_top_view_<input-stem>.png` in the output folder, or
+              the picture `--output` names.
 
             Camera overlay:
               `--label` draws the current `glimpse` camera position and field-of-view on
@@ -400,8 +395,8 @@ def cli():
         help="NetCDF file with cloud data (liquid water variable required, ice optional; one timestep, chosen with --timestep on multi-step files)"
     )
     parser.add_argument(
-        "--output", "-o", default=".",
-        help="Output directory for saving plots (default: current directory)"
+        "--output", "-o",
+        help=OUTPUT_HELP,
     )
     parser.add_argument(
         "--label-dirs", action="store_true", default=False,

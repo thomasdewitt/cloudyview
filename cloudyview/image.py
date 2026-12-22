@@ -170,6 +170,17 @@ def quantize_uint8(
     return np.clip(np.rint(v), 0.0, 255.0).astype(np.uint8)
 
 
+def picture_path(output: Optional[str], name: str) -> Path:
+    """Where a command writes its picture, the folder made if it is not there:
+    `<name>.png` in the folder `output` (none: here), or `output` itself where
+    that ends in .png."""
+    path = Path(output or ".")
+    if path.suffix != ".png":
+        path = path / f"{name}.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def save_image(
     image: np.ndarray,
     output_path: str,

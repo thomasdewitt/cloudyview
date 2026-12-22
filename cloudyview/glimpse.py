@@ -52,10 +52,11 @@ from . import optical_depth
 from .atmosphere import DEFAULT_HAZE
 from .camera import Camera
 from .cli import (
-    LOAD_KEYWORDS,
-    CloudyViewHelpFormatter,
     DATA_SELECTION_HELP,
+    LOAD_KEYWORDS,
+    OUTPUT_HELP,
     add_dataset_selection_arguments,
+    CloudyViewHelpFormatter,
     dataset_selection_kwargs,
 )
 from .field import CloudField, load as _load_field
@@ -818,7 +819,8 @@ def _glimpse_by_day(field, camera, *, size, sun_azimuth, sun_elevation,
 def main(filename: str, output: str = None, *, nest_group: str = None,
          custom_size: tuple = None, **options) -> None:
     """What the `glimpse` command does with its parsed arguments: load the
-    field, render it, and save `glimpse_<input-stem>.png` in `output`.
+    field, render it, and save `glimpse_<input-stem>.png` where `output` says
+    (image.picture_path).
 
     `options` are the other arguments, under the names the library uses:
     camera_position, camera_azimuth, camera_elevation and camera_fov for the
@@ -892,11 +894,8 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
         image = glimpse(field, camera=Camera(**camera_kwargs), nest=nest,
                         verbose=True, **options)
 
-        output_dir = Path(output) if output else Path(".")
-        output_dir.mkdir(parents=True, exist_ok=True)
-        output_file = output_dir / f"glimpse_{Path(filename).stem}.png"
-
-        from .image import save_image
+        from .image import picture_path, save_image
+        output_file = picture_path(output, f"glimpse_{Path(filename).stem}")
         save_image(image, str(output_file))
         print(f"  Saved: {output_file}")
         print(f"  Complete ({time.perf_counter() - start_time:.1f}s)")
@@ -984,7 +983,7 @@ def cli():
     parser.add_argument("filename",
                         help="NetCDF file with cloud data")
     parser.add_argument("--output", "-o",
-                        help="Output directory (default: current directory)")
+                        help=OUTPUT_HELP)
     parser.add_argument("--camera-position", type=float, nargs=3,
                         metavar=('X', 'Y', 'Z'),
                         help="Camera position in relative coords (default: "

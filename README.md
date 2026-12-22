@@ -35,7 +35,7 @@ Generates a matplotlib visualization of column optical depth.
 
 Options:
 
-- `--output`, `-o`: Output directory (default: current directory)
+- `--output`, `-o`: Folder to write to, or the picture's own name, ending in `.png` (default: here)
 - `--label-dirs`: Label N/S/W/E sections of the domain
 - `--label`: Overlay camera marker and field-of-view on the top view
 - `--camera-position X Y Z`, `--camera-azimuth`, `--camera-elevation`, `--fov`:
@@ -62,7 +62,7 @@ Options:
 
 | Argument                  | Default      | Description                                                                   |
 | ------------------------- | ------------ | ----------------------------------------------------------------------------- |
-| `--output`, `-o`          | `.`          | Output directory                                                              |
+| `--output`, `-o`          | `.`          | Folder to write to, or the picture's own name, ending in `.png`               |
 | `--camera-position X Y Z` | `0 0 -0.999` | Camera position in relative coords (±1.0 = domain edge)                       |
 | `--camera-azimuth`        | `0`          | Camera azimuth in degrees (0=N, 90=E, 180=S, 270=W)                           |
 | `--camera-elevation`      | `35`         | Camera elevation in degrees (angle above horizon)                             |

@@ -56,6 +56,12 @@ DATA_SELECTION_HELP = dedent(
 ).strip()
 
 
+# What --output takes in every command that writes a picture
+# (image.picture_path).
+OUTPUT_HELP = ("folder to write to, or the picture's own name, ending in .png "
+               "(default: here)")
+
+
 def add_dataset_selection_arguments(parser: argparse.ArgumentParser) -> None:
     """Add shared dataset override flags to a parser."""
     parser.add_argument(

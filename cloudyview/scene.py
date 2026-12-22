@@ -20,6 +20,7 @@ import numpy as np
 from . import ice_share, optical_depth, scattering
 from .atmosphere import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY  # noqa: F401
 from .camera import Camera
+from .cli import OUTPUT_HELP
 from .field import CloudField, load as _load_field
 from .glimpse import RE_LIQUID_UM
 from .radiance import RadianceImage
@@ -136,11 +137,11 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
         camera: Optional[dict], load: Optional[dict],
         picture: Optional[argparse.Namespace]) -> None:
     """A command's run: load the file, render it with `render(field,
-    camera)`, and write `<name>_<input-stem>.png` in the folder `output`, or
-    the picture `output` itself where that ends in .png, and with `radiance`
-    the radiance beside it as .npz. Arguments that are None
+    camera)`, and write `<name>_<input-stem>.png` where `output` says
+    (image.picture_path), and with `radiance` the radiance beside it as .npz. Arguments that are None
     were not given and are left to the library's defaults."""
     from .develop import write_picture
+    from .image import picture_path
 
     start = time.perf_counter()
     print(f"CloudyView {name.capitalize()}: {filename}")
@@ -149,10 +150,7 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
     camera = Camera(**{k: v for k, v in (camera or {}).items()
                        if v is not None})
     view = render(field, camera)
-    png = Path(output) if output else Path(".")
-    if png.suffix != ".png":
-        png = png / f"{name}_{Path(filename).stem}.png"
-    png.parent.mkdir(parents=True, exist_ok=True)
+    png = picture_path(output, f"{name}_{Path(filename).stem}")
     if radiance:
         print(f"  Saved: {view.save(png.with_name(png.name[:-4] + '.npz'))}")
     write_picture(view, png, picture)
@@ -164,9 +162,7 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
 
 def add_file_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("filename", help="Path to the input NetCDF file")
-    parser.add_argument("--output", "-o",
-                        help="folder to write to, or the picture's own name, "
-                             "ending in .png (default: here)")
+    parser.add_argument("--output", "-o", help=OUTPUT_HELP)
     parser.add_argument("--radiance", action="store_true",
                         help="also save the radiance, for `develop`")
 
