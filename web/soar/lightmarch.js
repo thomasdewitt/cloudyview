@@ -71,9 +71,9 @@ export const MARCH_SETTINGS = Object.freeze(
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 500.0;
 // The most texels in x or y that a line to the sun may cross between two levels
-// of the grid of the optical depth toward it for that grid to be of such lines
-// (sunLines).
-export const LINES_SHEAR = 4.0;
+// of the grid of the optical depth toward it: past that the grid takes twice the
+// levels and half the texels one way (sunLines).
+export const LINES_SHEAR = 3.0;
 // The widest a 3D texture may be in every browser, which such a grid's texels
 // past the sides of an open field must stay within (lightmarch.py).
 export const TEXTURE_SIDE = 2048;
@@ -318,11 +318,12 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
  * How the grid of the optical depth toward the sun lies where it is of lines to
  * the sun (lm_tau_lines): { shear, the texels a line goes in x and y toward the
  * sun per metre of height; ring, the grid's texels in x and y; past, those of
- * them past each side of a field that is not tiled; levels }. null where it is to be of places (lm_tau): under a
- * sun so low that a line crosses more than LINES_SHEAR texels between two of
- * the grid's levels, across which the grid is read as if even; or where the
- * texels it needs past an open field's sides would not fit a texture
- * (lightmarch.py's sun_lines).
+ * them past each side of a field that is not tiled; levels }. Under a sun so low
+ * that a line crosses more than LINES_SHEAR texels between two of the grid's
+ * levels, across which the grid is read as if even, it has half the texels along
+ * the side of the box the sun is more along and twice the levels, over again
+ * until a line does not. null where the grid is to be of places (lm_tau): where
+ * one of lines would not fit a texture (lightmarch.py's sun_lines).
  */
 export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivisor,
                            sunAzimuth, sunElevation }) {
@@ -330,18 +331,26 @@ export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivis
   if (toward[2] <= 0) return null;
   const ext = bmax.map((v, k) => v - bmin[k]);
   const texels = shape.map((n) => Math.ceil(n / tauDivisor));
-  const shear = [0, 1].map((k) => toward[k] / toward[2] * texels[k] / ext[k]);
-  let apart = ext[2] / texels[2];
+  // The furthest apart two of the field's levels are.
+  let level = ext[2] / shape[2];
   if (zLevels) {
-    let widest = 0;
+    level = 0;
     for (let i = 1; i < zLevels.length; i++) {
-      widest = Math.max(widest, zLevels[i] - zLevels[i - 1]);
+      level = Math.max(level, zLevels[i] - zLevels[i - 1]);
     }
-    apart = tauDivisor * widest;
   }
-  const crossed = Math.max(...shear.map(Math.abs)) * apart;
-  if (crossed > LINES_SHEAR) return null;
-  const past = periodic ? 0 : 1 + Math.ceil(crossed);
+  let shear;
+  let crossed;
+  for (;;) {
+    shear = [0, 1].map((k) => toward[k] / toward[2] * texels[k] / ext[k]);
+    crossed = shear.map((s) => Math.abs(s) * level * shape[2] / texels[2]);
+    if (Math.max(...crossed) <= LINES_SHEAR) break;
+    const along = crossed[0] >= crossed[1] ? 0 : 1;
+    texels[along] = Math.ceil(texels[along] / 2);
+    texels[2] *= 2;
+    if (texels[2] > TEXTURE_SIDE) return null;
+  }
+  const past = periodic ? 0 : 1 + Math.ceil(Math.max(...crossed));
   const ring = [texels[0] + 2 * past, texels[1] + 2 * past];
   if (past && Math.max(...ring) > TEXTURE_SIDE) return null;
   return { shear, ring, past, levels: texels[2] };
@@ -1239,7 +1248,10 @@ export class LightMarcher {
     const d = this.device;
     let [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
     const lines = this._lines(tauDivisor);
-    if (lines !== null) [cx, cy] = lines.ring;
+    if (lines !== null) {
+      [cx, cy] = lines.ring;
+      cz = lines.levels;
+    }
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,

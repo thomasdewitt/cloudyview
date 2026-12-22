@@ -591,13 +591,15 @@ def depth_toward(sigma, bmin, bmax, periodic, z_levels, points, toward,
 @gpu
 @pytest.mark.parametrize("periodic", [True, False])
 @pytest.mark.parametrize("uneven", [False, True])
-@pytest.mark.parametrize("bricks", [False, True])
+@pytest.mark.parametrize("bricks, el", [(False, 40.0), (True, 40.0),
+                                        (False, 11.0)])
 def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
-                                                  bricks):
+                                                  bricks, el):
     """Where the grid toward the sun is of lines (sun_lines), each of its
     texels holds the optical depth from its own place (sample_sun_lines') to
     the sun, as marched there on the CPU: in tiled and open fields, whose
-    lines leave the box at a side, on uneven levels, and from bricks."""
+    lines leave the box at a side, on uneven levels, from bricks, and under
+    a sun so low that the grid has half the lines and twice the levels."""
     rng = np.random.default_rng(11)
     sigma = np.zeros((40, 32, 24), np.float32)
     sigma[6:19, 4:15, 3:12] = rng.uniform(0.0, 0.02, (13, 11, 9))
@@ -605,7 +607,7 @@ def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
     z = None
     if uneven:
         z = 20.0 + np.cumsum(np.linspace(30.0, 70.0, 24))
-    az, el = 65.0, 40.0
+    az = 65.0
     m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), periodic, az, el,
                    bmin=(-300.0, 100.0, 0.0), z_levels=z, bricks=bricks,
                    photons=1 << 12)
@@ -613,12 +615,14 @@ def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
     f = m.field
     bmin, bmax = (np.asarray(b, np.float64) for b in (f.bmin, f.bmax))
     tau = m.read_tau()
-    past = m.tau_lines.past
+    past, levels = m.tau_lines.past, m.tau_lines.levels
     assert past == (0 if periodic else 3)
-    assert tau.shape == (20 + 2 * past, 16 + 2 * past, 12)
+    wide, deep = (20, 12) if el == 40.0 else (10, 24)
+    assert tau.shape == (wide + 2 * past, 16 + 2 * past, deep)
+    assert levels == deep
     ring = np.array(tau.shape[:2])
     texel = (bmax - bmin)[:2] / (ring - 2 * past)
-    level = (np.arange(12) + 0.5) / 12
+    level = (np.arange(deep) + 0.5) / deep
     height = (bmin[2] + level * (bmax[2] - bmin[2]) if z is None else
               np.interp(level * 24 - 0.5, np.arange(24), z))
     x, y, k = (v.ravel() for v in np.indices(tau.shape))
@@ -633,6 +637,28 @@ def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
     got = tau.ravel()
     assert (want > 0.5).sum() > 500 and (want == 0.0).sum() > 100
     np.testing.assert_allclose(got, want, rtol=0.02, atol=0.02)
+
+
+@gpu
+@pytest.mark.parametrize("sun_el", [60.0, 12.0])
+def test_a_line_through_thin_cloud_all_the_way(device, sun_el):
+    """A line stops at each of the grid's levels as well as at each step, all
+    the way down a tall field with thin cloud in every voxel, and does not
+    run into its loop's cap (the marcher raises where one does). The depth
+    is sigma times the height above over the sine, but for the half voxel
+    over which the cloud fades out at the box's top."""
+    sigma = np.full((16, 16, 384), 1e-4, np.float32)
+    m, light = marcher(device, sigma, (50.0, 50.0, 25.0), True, 33.0, sun_el,
+                       photons=1 << 12)
+    m = lmh.LightMarcher(m.baker, light, liquid=scattering.liquid(),
+                         tau_divisor=1)
+    tau = m.read_tau()
+    levels = m.tau_lines.levels
+    assert levels >= 384
+    voxel = 1e-4 * 25.0 / math.sin(math.radians(sun_el))
+    want = voxel * 384 * (1.0 - (np.arange(levels) + 0.5) / levels)
+    np.testing.assert_allclose(tau, np.broadcast_to(want, tau.shape),
+                               rtol=2e-3, atol=0.25 * voxel)
 
 
 def grid_and_march_at(m, points):
@@ -678,7 +704,7 @@ fn at_points(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @gpu
 @pytest.mark.parametrize("uneven", [False, True])
-@pytest.mark.parametrize("sun_el", [45.0, 25.0])
+@pytest.mark.parametrize("sun_el", [45.0, 25.0, 10.0])
 def test_lines_by_the_walls_of_an_open_field(device, monkeypatch, sun_el,
                                              uneven):
     """Between two of the grid's levels a point by a side of the box reads

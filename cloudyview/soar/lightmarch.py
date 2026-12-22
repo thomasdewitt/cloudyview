@@ -57,9 +57,9 @@ CLOSE_AT = 3e-3
 AIR_DTAU = 0.05
 AIR_DZ = 500.0
 # The most texels in x or y that a line to the sun may cross between two levels
-# of the grid of the optical depth toward it for that grid to be of such lines
-# (sun_lines).
-LINES_SHEAR = 4.0
+# of the grid of the optical depth toward it: past that the grid takes twice the
+# levels and half the texels one way (sun_lines).
+LINES_SHEAR = 3.0
 # The widest a 3D texture may be in every browser, which such a grid's texels
 # past the sides of an open field must stay within. (Its rows, padded to 256
 # bytes, then stay within Direct3D 12's 2 GiB too, for every field whose grid
@@ -378,25 +378,33 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
 def sun_lines(field, tau_divisor: int, sun_azimuth: float,
               sun_elevation: float) -> Optional[SunLines]:
     """How the grid of the optical depth toward the sun lies where it is of
-    lines to the sun (lm_tau_lines). None where it is to be of places
-    (lm_tau): under a sun so low that a line crosses more than LINES_SHEAR
-    texels between two of the grid's levels, across which the grid is read
-    as if even; or where the texels it needs past an open field's sides
-    would not fit a texture."""
+    lines to the sun (lm_tau_lines). Under a sun so low that a line crosses
+    more than LINES_SHEAR texels between two of the grid's levels, across
+    which the grid is read as if even, it has half the texels along the side
+    of the box the sun is more along and twice the levels, over again until
+    a line does not: lines side by side toward a low sun are close together,
+    and their texels along them far apart. None where the grid is to be of
+    places (lm_tau): where one of lines would not fit a texture."""
     toward = sun_direction(sun_azimuth, sun_elevation)
     if toward[2] <= 0:
         return None
     ext = np.subtract(field.bmax, field.bmin).astype(np.float64)
     texels = [-(-n // tau_divisor) for n in field.shape]
-    shear = tuple(float(toward[k] / toward[2] * texels[k] / ext[k])
-                  for k in range(2))
-    apart = ext[2] / texels[2]
-    if field.uneven:
-        apart = tau_divisor * float(np.max(np.diff(field.z_levels)))
-    crossed = max(abs(s) for s in shear) * apart
-    if crossed > LINES_SHEAR:
-        return None
-    past = 0 if field.periodic else 1 + math.ceil(crossed)
+    # The furthest apart two of the field's levels are.
+    level = (float(np.max(np.diff(field.z_levels))) if field.uneven
+             else ext[2] / field.shape[2])
+    while True:
+        shear = tuple(float(toward[k] / toward[2] * texels[k] / ext[k])
+                      for k in range(2))
+        crossed = [abs(s) * level * field.shape[2] / texels[2] for s in shear]
+        if max(crossed) <= LINES_SHEAR:
+            break
+        along = 0 if crossed[0] >= crossed[1] else 1
+        texels[along] = -(-texels[along] // 2)
+        texels[2] *= 2
+        if texels[2] > TEXTURE_SIDE:
+            return None
+    past = 0 if field.periodic else 1 + math.ceil(max(crossed))
     ring = tuple(n + 2 * past for n in texels[:2])
     if past and max(ring) > TEXTURE_SIDE:
         return None
@@ -733,7 +741,7 @@ class LightMarcher:
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
         lines = self.tau_lines
         if lines is not None:
-            cx, cy = lines.ring
+            (cx, cy), cz = lines.ring, lines.levels
         tex = d.create_texture(
             size=(cz, cy, cx), dimension="3d", format="r16float",
             usage=(wgpu.TextureUsage.TEXTURE_BINDING
