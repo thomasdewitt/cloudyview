@@ -73,7 +73,7 @@ Input and layout:
 ## Checked
 
 - `tests/app`, `library`, `lint`, `tooling`: pass at 9a587221 (monte-carlo-core d4236125 merged in).
-- `tests/ui` without `test_every_demo`: 130 of 130 at c9335f8. `test_every_demo`: 20 of 20 at b7887fb, four small
+- `tests/ui` without `test_every_demo`: 130 of 130 at c9335f8. `test_every_demo`: 20 of 20 at b7887fb, three small
   commits earlier.
 - `tests/renderer`, in parts between b7887fb and c9335f8: all but the eight golden images, which await the new look.
 - `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass; before d4236125.
