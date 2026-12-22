@@ -537,3 +537,37 @@ def test_a_hitch_does_not_end_a_trial(js, kind):
     """A few bad frames among good ones: Low has held, and the climb goes on."""
     assert js["trial"][kind]["hitch"]["strikes"] == 0
     assert js["trial"][kind]["hitch"]["flown"] == "high"
+
+
+def test_a_tier_picked_keeps_the_exposure_the_meter_found():
+    """Back at the default the picture is too bright until it is metered again.
+    One set by hand is an Advanced setting, which a preset resets; and Minimal
+    has no meter, so it takes the default."""
+    script = """
+      globalThis.location = { search: "" };
+      const K = await import("SOAR/constants.js");
+      const { settings } = await import("SOAR/viewer/settings.js");
+      const { exposure } = await import("SOAR/viewer/exposure.js");
+      const out = { normal: K.DEFAULT_EXPOSURE };
+      const pick = (tier, auto, byHand) => {
+        const v = { renderer: { setQualityTier() {}, resetAccumulation() {} }, exposure: 2.5,
+                    _byHand: new Set(byHand), _wake() {} };
+        for (const m of [settings, exposure]) {
+          Object.defineProperties(v, Object.getOwnPropertyDescriptors(m));
+        }
+        v._applyTierDefaults = () => {};
+        v.autoExposure = auto;
+        v.setQualityTier(tier);
+        return v.exposure;
+      };
+      out.metered = pick("high", true, ["haze"]);
+      out.hand = pick("high", false, ["autoExposure"]);
+      out.minimal = pick("minimal", true, []);
+      console.log(JSON.stringify(out));
+    """.replace("SOAR", SOAR.as_uri())
+    ran = subprocess.run(["node", "--input-type=module", "-e", script],
+                         capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    got = json.loads(ran.stdout)
+    assert got == {"normal": got["normal"], "metered": 2.5,
+                   "hand": got["normal"], "minimal": got["normal"]}

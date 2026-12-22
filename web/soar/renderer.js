@@ -755,10 +755,10 @@ export class Renderer {
     // Under another sun or haze (quickscreen.js) the picture is another one:
     // what the history holds of the last would show through it as outlines.
     // It begins again from this frame, and a held view is carried over from
-    // that.
+    // that. In flight too, which the tier probe's frames count as.
     const lightKey = witness?.lightKey ?? null;
     const relit = lightKey !== null && this._accumLight != null
-      && lightKey !== this._accumLight && !this._cameraMoving;
+      && lightKey !== this._accumLight;
     if (relit) this._resetAccumulation();
     this._accumLight = lightKey;
     // The live steam's clock is kept out of the key, as the sampling flags
