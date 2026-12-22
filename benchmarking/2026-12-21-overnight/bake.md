@@ -70,6 +70,22 @@ thread with fancy indexing, and every half float compared three times. It is now
 0.5 s instead of 2.5 s for 0.5 G voxels, byte for byte the same. A field narrower
 than one brick (16 voxels) along x used to crash there, and does not now.
 
+## In the browser
+
+A new sun on the sun screen, 10 M photons, from the click to the picture, in
+Chrome (2026-12-22, at 39b27df):
+
+| | photons | in all |
+|---|---|---|
+| DYCOMS, RTX 5080 | 0.8 s | 1.1 s |
+| stratified, RTX 5080 | 0.8 s | 1.3 s |
+| DYCOMS, Radeon 610M | 15 to 17 s | 18 s |
+| congestus, Radeon 610M | 46 to 49 s | 66 to 70 s |
+
+The 5080's are the best of six on a card others were using. Of congestus's other
+20 s on the Radeon, 11 are the march's grid of the depth toward the sun, 5 the
+rest of its set-up, and 3.4 the bake's.
+
 ## The same light
 
 `bake_time.py --compare`, 40 million photons each. z is the difference in units
@@ -114,3 +130,8 @@ worth making again; the others gain little.
 
 What is left of witness's error on that view is not the bake's: the band of
 pixels at the horizon is 20 % too bright, the sea at the bottom 13 % too dark.
+Under the overcast the opening view's sea is 14 % too dark as well. DYCOMS's
+sea is dark for a known reason, that a cell gives the light it scattered many
+times out evenly to all sides
+(`benchmarking/2026-12-16-witness/results.md`, its proposals 1 and 2); whether
+this is the same was not tested.

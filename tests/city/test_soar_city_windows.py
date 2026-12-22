@@ -34,6 +34,11 @@ once per pixel:
    city_room_color gives, for mixed and monochrome houses across the
    palette bias. (A share that let a band lying wholly above 1 claim the
    draws clamped onto 1 summed to 1.72 and turned rare towers blue.)
+4. A coarse picture keeps the city's light. The same view at 1280 pixels
+   across and at 160, in linear light: a footprint wider than a building's
+   face is averaged over the face alone. (Averaged over the whole footprint,
+   with the part past the face's edge taken as unlit wall, the far city lost
+   a fifth of its light at the small sizes a slow machine draws.)
 
 Needs a real GPU; skips cleanly without one.
 
@@ -45,7 +50,13 @@ import pytest
 
 pytest.importorskip("wgpu")
 
-from tests.city.probe import CityProbe, require_city, sweep_view
+from tests.city.probe import (
+    CityProbe,
+    city_renderer,
+    require_city,
+    sweep_view,
+)
+from tests.conftest import build_soar_level
 
 # The frame's two coordinates, each spanning [0, 1] at fov 90 over 16:9.
 COORDS = """        let a = clamp(0.5 + 0.7 * dir.x, 0.0, 1.0);
@@ -235,3 +246,35 @@ def test_palette_shares_are_the_draws(city):
     assert colour_err <= SHARE_COLOUR_TOL, (
         f"the shares' mean colour is {colour_err:.4f} off the draws' "
         f"(bound {SHARE_COLOUR_TOL:.4f})")
+
+
+# The far city from 1500 m up, and how far its mean light may move between
+# the two sizes. Measured (2026-12-22): 1.021 of it at the small one; with
+# the part of a footprint past the face's edge as unlit wall, 0.803.
+COARSE_WIDTH, FINE_WIDTH = 160, 1280
+COARSE_LIGHT_TOL = 0.05
+
+
+@pytest.mark.gpu
+def test_a_coarse_picture_keeps_the_citys_light():
+    from cloudyview.soar.uniforms import ViewState
+
+    require_city()
+    level = build_soar_level()
+    r, state = city_renderer(level=level)
+    r.tone_map = False
+    r.upload_volume(np.zeros_like(level.sigma))   # nothing over the city
+    mean = {}
+    for width in (COARSE_WIDTH, FINE_WIDTH):
+        size = (width, width * 9 // 16)
+        view = ViewState(
+            camera_position=[92630.0, 55690.0, 1500.0], azimuth=10.0,
+            elevation=-16.0, fov=50.0, output_size=size, render_size=size,
+            jitter=True, subpixel=True, sun_azimuth=310.0,
+            sun_elevation=22.0, exposure=6.0, view_step_lod_degrees=0.0)
+        mean[width] = float(np.asarray(
+            r.render(state, view, frames=32), np.float64).mean())
+    ratio = mean[COARSE_WIDTH] / mean[FINE_WIDTH]
+    assert abs(ratio - 1.0) <= COARSE_LIGHT_TOL, (
+        f"the city {COARSE_WIDTH} pixels across holds {ratio:.3f} of the "
+        f"light it has at {FINE_WIDTH} (bound {COARSE_LIGHT_TOL})")

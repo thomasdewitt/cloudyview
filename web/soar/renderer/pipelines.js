@@ -166,6 +166,13 @@ export const pipelines = {
     return pending;
   },
 
+  /** How many of the march's pipelines are built, and how many were asked
+   *  for: [done, all]. */
+  get programs() {
+    const done = this._pipelines.size;
+    return [done, done + this._pendingPipelines.size];
+  },
+
   /**
    * Start compiling, in the background, every march pipeline this session
    * can reach from here without a reload: the current tier and its two

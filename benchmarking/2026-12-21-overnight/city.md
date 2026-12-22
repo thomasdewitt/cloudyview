@@ -68,11 +68,30 @@ better); sharp is the share of the held picture's fine detail (1 is all).
 
 Strafing and turning the camera give the same order.
 
+## The far city's light at small sizes
+
+The far city got darker as the picture got smaller: seen from the air at
+480 x 270 it had 0.82 of the light it has at 3840 x 2160. A pixel wider than
+a building's face averages the windows under it, and the part of the pixel
+past the face's edge was counted as unlit wall. The average is now over the
+face alone (`city_on_face`, `shader/city/windows.wgsl`). In linear light, the
+view of `test_a_coarse_picture_keeps_the_citys_light`, as a share of the light
+at 1280 pixels across:
+
+| Pixels across | Before | Now |
+|---|---|---|
+| 80 | 0.68 | 1.03 |
+| 160 | 0.80 | 1.02 |
+| 320 | 0.90 | 1.01 |
+| 640 | 0.96 | 1.00 |
+
+It moves the finer pictures too: at 3840 x 2160 the city is 4 % brighter from
+the air, as a pixel over an edge is there at every size.
+
 ## What is left
 
-- The coarse city's light is not quite the fine one's. Averaged over the same
-  pixels, the city alone at 480 x 270 has 0.85 of the light in views from the
-  air and toward the horizon, 1.00 to 1.12 in the streets. Not looked into.
+- In the streets the coarse city's light is up to 1.07 of the fine one's
+  (480 x 270 against 3840 x 2160). Not looked into.
 - Nearest the street, what costs most on the city's side is the relief of the
   fronts and the things on them ("things": 8 to 21 ms on the Radeon at Low and
   Minimal's opening views).
