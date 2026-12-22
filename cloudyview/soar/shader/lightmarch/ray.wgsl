@@ -72,14 +72,11 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let ray_air = lm_ray_air(dir);
     var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), bitcast<u32>(jitter),
                          jitter);
-    // How far along the ray the air has been taken, and how far it is to be
-    // before the march goes on: the march goes over empty cells first, and
-    // takes the air of all it went over at once, when it comes to cloud or to
-    // the end of the air's cell.
+    // How far along the ray the air has been taken. The march goes ahead over
+    // empty cells, and the air follows, a cell of its own a turn: what is
+    // left of the last when the march has come to cloud, which waits for it.
     var aired = 0.0;
-    var wanted = 0.0;
     if (air) {
-        wanted = select(t_end, t0, t1 > t0);
         lm_air_open(origin.z, dir.z, 0.0, carry.scaled, &cell);
     }
     // One loop does it all, each turn at most one of each kind of work, in
@@ -113,7 +110,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             atomicAdd(&lm_capped[1], 1u);
             break;
         }
-        if (stage == LM_SEEK && aired >= wanted) {
+        if (stage == LM_SEEK) {
             // The less of the leg's light is left, the longer the step: by
             // the root of it, which is the step's length that costs the
             // least for a given noise (a step's part of the noise goes as
@@ -154,13 +151,12 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 || (t >= t1 && (reads < 2.0
                     || a + fract(jitter * reads) / reads * dt >= t1))) {
                 stage = LM_LAST;
-                wanted = t_end;
             } else {
                 p = origin + dir * t;
                 var run = 0.0;
                 sigma = 0.0;
                 if (t < t1) {
-                    run = lm_empty_run(p, dir);
+                    run = lm_empty_ahead(origin, dir, t, t1);
                     if (run <= 0.0) {
                         sigma = sample_sigma(p);
                     }
@@ -194,7 +190,6 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 }
                 if (sigma > 0.0) {
                     stage = LM_STEP;
-                    wanted = a;
                 } else if (run > 0.0) {
                     // Past the empty cells, to the first step beyond them.
                     var b = a + dt * max(1.0, ceil(run / dt));
@@ -211,17 +206,18 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                         }
                     }
                     a = b;
-                    if (air && a >= cell.end) {
-                        wanted = min(a, t1);
-                    }
                 } else {
                     a = a + dt;
                 }
             }
         }
-        if (air && aired < wanted) {
-            aired = lm_air_stretch(origin, dir, aired, min(cell.end, wanted),
-                                   &cell, &carry);
+        if (air) {
+            // Up to the step in cloud, or the ray's end; and while the march
+            // goes ahead, each cell it has left behind.
+            let due = min(cell.end, select(t_end, a, stage == LM_STEP));
+            if (aired < due && (stage != LM_SEEK || a >= cell.end)) {
+                aired = lm_air_stretch(origin, dir, aired, due, &cell, &carry);
+            }
         }
         if (stage == LM_STEP && (!air || aired >= a)) {
             var here = LmAirHere(vec3<f32>(0.0), vec3<f32>(0.0));
@@ -278,7 +274,6 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             depth = depth + sigma * dt;
             a = a + dt;
             aired = a;
-            wanted = a;
             stage = LM_SEEK;
             let left_s = max(max(carry.scaled.x, carry.scaled.y), carry.scaled.z);
             let left_t = max(max(carry.thinned.x, carry.thinned.y), carry.thinned.z);
@@ -321,7 +316,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         }
         // The ray's end: the box's for one without air, or t_end. (A ray out
         // of the air has gone all of its way: MC_FAR.)
-        let last = stage == LM_LAST && (!air || aired >= wanted);
+        let last = stage == LM_LAST && (!air || aired >= t_end);
         if (air && (aired >= cell.end || last || !going)) {
             lm_air_close(origin, dir, vec2<f32>(t0, t1), ray_air, &cell,
                          &carry);

@@ -16,9 +16,9 @@ WORKGROUP = 64
 # 65535 a dimension may have.
 ROW = 1 << 21
 REACH_CAP = 32             # bricks.wgsl's BR_REACH_CAP
-# The hop codes past 0, and the side in bricks of the cube each stands for
-# (bricks.wgsl, the head's; br_hop_side).
-HOP_SIDES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
+# The boxes the hop codes past 0 stand for, in bricks: width and height
+# (bricks.wgsl's head).
+HOP_BOXES = tuple((1 << k + r, 1 << k) for k in range(5) for r in range(3))
 # The most reads of the field, or of the grid, in one submit. A driver gives
 # a job some 2 s and then resets the device, every context on it lost
 # (amdgpu's default lockup timeout; Windows's TdrDelay), and the whole grid
@@ -74,9 +74,10 @@ class BrickBuilder:
             "br_brick_max": layout((0, uni), (1, rw), (3, rw)),
             "br_reach": layout((0, uni), (2, rw), (3, rw)),
             "br_reach_finish": layout((0, uni), (1, rw), (2, rw)),
-            "br_hop_first": layout((0, uni), (1, rw), (3, rw)),
-            "br_hop_grow": layout((0, uni), (2, rw), (3, rw)),
-            "br_hop_out": layout((0, uni), (2, rw), (4, {"storage_texture": {
+            "br_hop_first": layout((0, uni), (1, rw), (3, rw), (5, rw)),
+            "br_hop_wide": layout((0, uni), (2, rw), (3, rw), (5, rw)),
+            "br_hop_tall": layout((0, uni), (2, rw), (3, rw), (5, rw)),
+            "br_hop_out": layout((0, uni), (5, rw), (4, {"storage_texture": {
                 "access": "write-only", "format": "r32uint",
                 "view_dimension": "3d"}})),
         }
@@ -187,7 +188,8 @@ class BrickBuilder:
         dims = tuple(int(n) for n in dims)
         count = int(np.prod(dims))
         usage = wgpu.BufferUsage.STORAGE
-        held = [d.create_buffer(size=count * 4, usage=usage) for _ in range(2)]
+        *held, codes = [d.create_buffer(size=count * 4, usage=usage)
+                        for _ in range(3)]
         tex = d.create_texture(size=dims[::-1], dimension="3d",
                                format="r32uint",
                                usage=(wgpu.TextureUsage.STORAGE_BINDING
@@ -201,13 +203,18 @@ class BrickBuilder:
         per_brick = self._passes(params, layout, block, count, submit_reads)
         src, dst = held
         per_brick("br_hop_first", self._group("br_hop_first", {
-            0: params, 1: majorant_buf, 3: src}), 1)
-        for code in range(2, len(HOP_SIDES) + 1):
-            per_brick("br_hop_grow", self._group("br_hop_grow", {
-                0: params, 2: src, 3: dst}), 27, code=code)
+            0: params, 1: majorant_buf, 3: src, 5: codes}), 1)
+        # The boxes 1 high, then each height's from the last's.
+        for code in range(2, len(HOP_BOXES) + 1):
+            if code > 3 and code % 3 == 2:
+                continue                       # made with the one before it
+            name, reads = (("br_hop_tall", 6) if code > 3 and code % 3 == 1
+                           else ("br_hop_wide", 9))
+            per_brick(name, self._group(name, {
+                0: params, 2: src, 3: dst, 5: codes}), reads, code=code)
             src, dst = dst, src
         per_brick("br_hop_out", self._group("br_hop_out", {
-            0: params, 2: src, 4: tex.create_view()}), 1)
-        for buf in (*held, params):
+            0: params, 5: codes, 4: tex.create_view()}), 1)
+        for buf in (*held, codes, params):
             buf.destroy()
         return tex

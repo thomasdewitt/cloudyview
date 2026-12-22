@@ -20,20 +20,25 @@
 // texture of one u32 a brick (texel (z, y, x)), four bits for each of the eight
 // octants a direction can lie in (octant ox + 2 oy + 4 oz, each 1 where the
 // direction's component is positive). An octant's code is 0 where the brick
-// has cloud, else that of the largest cube of empty bricks with this brick at
-// its corner, on the side the octant goes to: 1 to 10 for sides of 1, 2, 3, 4,
-// 6, 8, 12, 16, 24 and 32 bricks. A ray leaving a cloud, or passing over one,
-// hops twice as far with these as by the reach, whose cube ends at the
-// nearest cloud on any side, behind the ray too
-// (benchmarking/2026-12-21-overnight/march.md).
+// has cloud, else that of the best box of empty bricks with this brick at its
+// corner, on the side the octant goes to. The boxes stand on 1, 2, 4, 8 or 16
+// bricks of height (2^k), as wide as that, twice or four times (2^r): code
+// 1 + 3 k + r, and the highest whose box is empty is the one kept. Wide ones,
+// because clouds lie in layers and rays go level more than up; one code a
+// brick, because a ray's reads of this texture are most of what empty air
+// costs it, and a box is one read whatever its size. A ray goes twice as far
+// a read with these as by the reach, whose cube ends at the nearest cloud on
+// any side, behind the ray too, and up to twice as far again as by cubes a
+// quarter as wide (benchmarking/2026-12-21-overnight/march.md).
 //
 // The passes, one thread a brick: br_brick_max, then br_reach once per axis
 // (the host swaps the distance buffers between passes), then br_reach_finish.
 // A pass over a big field is several dispatches, each of the bricks from
 // br.first on and each a submit of its own (the hosts say why): every brick
 // of a pass is written before the next pass reads any. The hops' passes are
-// br_hop_first, br_hop_grow once per code from 2 to BR_HOP_CODES (the buffers
-// swapped as the reach's), and br_hop_out.
+// br_hop_first and br_hop_wide for the boxes 1 high, br_hop_tall and
+// br_hop_wide for each next height (the masks' buffers swapped as the
+// reach's), and br_hop_out.
 
 struct BrParams {
     // Bricks per field axis (x, y, z), and their number.
@@ -53,8 +58,8 @@ struct BrParams {
     // The first brick of this dispatch: thread x is brick first + x.
     first: u32,
     // The field's size in voxels (x, y, z): `vol`, when it is the atlas of
-    // the field's bricks, has not the field's size. The code a br_hop_grow
-    // pass gives.
+    // the field's bricks, has not the field's size. The code of the box a hop
+    // pass begins with.
     field_dims: vec3<u32>,
     code: u32,
 };
@@ -68,6 +73,8 @@ struct BrParams {
 @group(2) @binding(2) var<storage, read_write> br_dist_in: array<u32>;
 @group(2) @binding(3) var<storage, read_write> br_dist_out: array<u32>;
 
+// The hops' codes so far, four bits an octant.
+@group(2) @binding(5) var<storage, read_write> br_codes: array<u32>;
 // br_hop_out's texture.
 @group(2) @binding(4) var br_hops: texture_storage_3d<r32uint, write>;
 
@@ -202,51 +209,41 @@ fn br_reach_finish(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// The side of the cube a hop code stands for, in bricks (the head of the
-// file); lightmarch/field.wgsl's lm_hop_side is the same.
-fn br_hop_side(code: u32) -> u32 {
-    return select((2u + (code & 1u)) << (max(code >> 1u, 1u) - 1u), code,
-                  code < 2u);
-}
+// The hops' passes keep a mask a brick, of the boxes of one height: byte r has
+// a bit for each octant whose box 2^r times as wide as high is empty.
 
-// The octants on an axis's positive side, each as the low bit of its four.
+// The octants on an axis's positive side, as bits.
 fn br_hop_octants(axis: i32) -> u32 {
-    return select(select(0x11110000u, 0x11001100u, axis == 1), 0x10101010u,
-                  axis == 0);
+    return select(select(0xf0u, 0xccu, axis == 1), 0xaau, axis == 0);
 }
 
-// Every octant's first code: 1 for an empty brick, 0 for one with cloud.
-@compute @workgroup_size(64)
-fn br_hop_first(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = br.first + gid.x;
-    if (i >= br.bricks) {
-        return;
-    }
-    br_dist_out[i] = select(0x11111111u, 0u, br_majorant[i] > 0.0);
+// The bits of `fits`, an octant each, as the low bits of the octants' fours.
+fn br_hop_fours(fits: u32) -> u32 {
+    var x = (fits | (fits << 12u)) & 0x000f000fu;
+    x = (x | (x << 6u)) & 0x03030303u;
+    return (x | (x << 3u)) & 0x11111111u;
 }
 
-// The octants whose cube grows to br.code's: the cube of that side is the
-// union of eight of the side before, at offsets of the difference along each
-// axis (which is no more than the side before), so it is empty where all
-// eight have the code before, the most any brick has yet. The 27 bricks at
-// those offsets either way serve the eight octants at once, each octant's
-// answer in the low bit of its four.
-@compute @workgroup_size(64)
-fn br_hop_grow(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = br.first + gid.x;
-    if (i >= br.bricks) {
-        return;
-    }
-    let held = br_dist_in[i];
-    let before = 0x11111111u * (br.code - 1u);
-    let c = br_unflat(i);
+// `code` for the octants of brick i that `fits` has.
+fn br_hop_keep(i: u32, fits: u32, code: u32) {
+    let fours = br_hop_fours(fits);
+    br_codes[i] = (br_codes[i] & ~(fours * 15u)) | (fours * code);
+}
+
+// The octants of mask byte `r` whose boxes are empty at all of the bricks `d`
+// away from c along the axes of `along` (each 1 or 0) as well as at c: the box
+// twice as long along those is the union of the ones there. The bricks on
+// either side serve the octants of that side. Off the grid all is empty.
+fn br_hop_union(c: vec3<i32>, along: vec3<i32>, d: i32, r: u32) -> u32 {
     let dims = vec3<i32>(br.brick_dims);
-    let d = i32(br_hop_side(br.code) - br_hop_side(br.code - 1u));
-    var grows = 0x11111111u;
-    for (var n = 0; n < 27 && grows != 0u; n = n + 1) {
+    var fits = 0xffu;
+    for (var n = 0; n < 27 && fits != 0u; n = n + 1) {
         let o = vec3<i32>(n / 9, (n / 3) % 3, n % 3) - vec3<i32>(1);
+        if (any(abs(o) > along)) {
+            continue;
+        }
         // The octants that this brick is in the way of.
-        var asks = 0x11111111u;
+        var asks = 0xffu;
         var q = c + o * d;
         var inside = true;
         for (var axis = 0; axis < 3; axis = axis + 1) {
@@ -264,14 +261,55 @@ fn br_hop_grow(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         if (inside) {
-            // The octants whose four bits are not the code before's.
-            var not_yet = br_dist_in[br_flat(q)] ^ before;
-            not_yet = not_yet | (not_yet >> 1u);
-            not_yet = not_yet | (not_yet >> 2u);
-            grows = grows & ~(asks & not_yet);
+            fits = fits & ~(asks & ~(br_dist_in[br_flat(q)] >> (8u * r)));
         }
     }
-    br_dist_out[i] = held + grows;
+    return fits;
+}
+
+// The boxes of one brick: code 1 for an empty one, 0 for one with cloud.
+@compute @workgroup_size(64)
+fn br_hop_first(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let empty = br_majorant[i] <= 0.0;
+    br_dist_out[i] = select(0u, 0xffu, empty);
+    br_codes[i] = select(0u, 0x11111111u, empty);
+}
+
+// The boxes of br.code, from those of the same height and half the width.
+@compute @workgroup_size(64)
+fn br_hop_wide(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let k = (br.code - 1u) / 3u;
+    let r = (br.code - 1u) % 3u;
+    let fits = br_hop_union(br_unflat(i), vec3<i32>(1, 1, 0),
+                            1 << (k + r - 1u), r - 1u);
+    br_dist_out[i] = br_dist_in[i] | (fits << (8u * r));
+    br_hop_keep(i, fits, br.code);
+}
+
+// The boxes of br.code and the next, which are as wide as high and twice as
+// wide, from those of half the height: there they were two and four times as
+// wide as high.
+@compute @workgroup_size(64)
+fn br_hop_tall(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let c = br_unflat(i);
+    let d = 1 << ((br.code - 1u) / 3u - 1u);
+    let first = br_hop_union(c, vec3<i32>(0, 0, 1), d, 1u);
+    let second = br_hop_union(c, vec3<i32>(0, 0, 1), d, 2u);
+    br_dist_out[i] = first | (second << 8u);
+    br_hop_keep(i, first, br.code);
+    br_hop_keep(i, second, br.code + 1u);
 }
 
 @compute @workgroup_size(64)
@@ -282,5 +320,5 @@ fn br_hop_out(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = br_unflat(i);
     textureStore(br_hops, vec3<i32>(c.z, c.y, c.x),
-                 vec4<u32>(br_dist_in[i], 0u, 0u, 0u));
+                 vec4<u32>(br_codes[i], 0u, 0u, 0u));
 }

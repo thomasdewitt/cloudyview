@@ -330,6 +330,9 @@ const LM_LONG_READS: f32 = 2.0;
 // whose steps begin longer.
 const LM_GROW: f32 = 8.0;
 const LM_GROW_ON: f32 = 2.0;
+// The boxes of empty cells a turn of the march's loop goes over at most
+// (lm_empty_ahead).
+const LM_HOPS: u32 = 2u;
 // How many times as much a ray under lm.cutoff carries where it goes on, one
 // time in as many (lm_ray).
 const LM_CHANCE: f32 = 4.0;
