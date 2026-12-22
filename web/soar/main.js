@@ -630,9 +630,9 @@ async function buildRail() {
 // button that says "Fly less detailed clouds" reads as a property of the demo;
 // the word is what makes the control name what it switches.
 const MODES = [
-  { id: "research", label: "research mode" },
-  { id: "basic", label: "basic mode" },
-  { id: "cyberpunk", label: "cyberpunk mode" },
+  { id: "research", label: "Research mode" },
+  { id: "basic", label: "Basic mode" },
+  { id: "cyberpunk", label: "Cyberpunk mode" },
 ];
 
 const MODE_KEY = "soar.mode";

@@ -107,6 +107,10 @@ export function missingWebGPUAdvice(ua = navigator.userAgent) {
   };
 }
 
+// How often an adapter is asked for before there is none, and how far apart.
+const ADAPTER_ASKS = 4;
+const ADAPTER_WAIT_MS = 250;
+
 /**
  * Get an adapter, or throw WebGPUUnavailable with advice attached.
  * Kept separate from the device so the landing page can report what this
@@ -117,11 +121,17 @@ export async function acquireAdapter() {
     const advice = missingWebGPUAdvice();
     throw new WebGPUUnavailable(advice.title, advice.body);
   }
+  // Asked again where the answer is none: a browser that has just started, or
+  // whose GPU process is starting anew after a crash, has none for the first
+  // request and one a moment later (seen of Chrome 149 on Linux, 2026-12-21).
   let adapter = null;
   try {
-    adapter = await navigator.gpu.requestAdapter({
-      powerPreference: "high-performance",
-    });
+    for (let ask = 0; !adapter && ask < ADAPTER_ASKS; ask++) {
+      if (ask) await new Promise((r) => setTimeout(r, ADAPTER_WAIT_MS));
+      adapter = await navigator.gpu.requestAdapter({
+        powerPreference: "high-performance",
+      });
+    }
   } catch (err) {
     throw new WebGPUUnavailable(
       "Asking for a GPU adapter failed.", String(err && err.message || err));
