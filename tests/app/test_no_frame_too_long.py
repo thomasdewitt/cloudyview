@@ -24,6 +24,9 @@ SOAR = REPO / "web" / "soar"
 # (benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
 STEPPED_MINIMAL = 19
 STEPPED_LOW = 133
+# A card half again as slow at that Minimal: still on the beat, and a Low at
+# 0.35 without a distance step can cost it 1.3 s (WITNESS_LOD_SAVES).
+SLOW_MINIMAL = 28
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -130,12 +133,12 @@ _JS = """
     out.radeon = all("witness", radeon);
     out.queued = Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map(
       (ahead) => [ahead, { radeon: queued(ahead, radeon), fast: queued(ahead, fast) }]));
-    // Minimal alone with its distance step and at its eighth:
-    // STEPPED_MINIMAL ms, under the target, below a Low that is still 1351.
+    // Minimal alone with its distance step and at its eighth, under the
+    // target, below a Low that is still 1351.
     K.QUALITY_PRESETS.minimal.witness.renderScale = shippedScale;
     setLod({ minimal: shippedLod.minimal });
     const stepped = { ...radeon, minimal: STEPPED_MINIMAL };
-    out.lonely = all("witness", stepped);
+    out.lonely = all("witness", { ...radeon, minimal: SLOW_MINIMAL });
     out.lonelyLadder = ladder("minimal");
     // The same card and tiers under glimpse: no limit, as before.
     out.glimpse = probe("cadence", "glimpse", { ...stepped, low: 100 });
@@ -158,7 +161,8 @@ def js():
         ["node", "--input-type=module", "-e",
          _JS.replace("SOAR", SOAR.as_uri())
             .replace("STEPPED_MINIMAL", str(STEPPED_MINIMAL))
-            .replace("STEPPED_LOW", str(STEPPED_LOW))],
+            .replace("STEPPED_LOW", str(STEPPED_LOW))
+            .replace("SLOW_MINIMAL", str(SLOW_MINIMAL))],
         capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
@@ -171,7 +175,7 @@ def test_a_weak_card_stays_at_the_bottom(js, climb):
 
 @pytest.mark.parametrize("climb", CLIMBS)
 def test_a_tier_on_the_beat_does_not_lead_to_one_near_the_limit(js, climb):
-    """Minimal with its distance step is under the target (19 ms, 52 frames
+    """Minimal with its distance step is under the target (28 ms, 36 frames
     a second), and a Low above it without one is 1.35 s."""
     assert js["lonely"][climb]["drawn"] == ["minimal"]
     assert js["lonely"][climb]["settled"] == "minimal"

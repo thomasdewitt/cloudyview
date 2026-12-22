@@ -95,14 +95,13 @@ export const meter = {
       const lighting = { lightCache: false };
       const spec = this._shaderSpec({ toneMap: false, lighting,
                                       motionGuide: false });
-      // Its march and its surface passes (the city's), on that
-      // specialization, through the same async cache as the frame's: a
-      // first meter in a city scene would otherwise compile the whole city
-      // trace on the main thread, right after load, on the live AE path.
+      // Its march on that specialization, and the frame's own surface passes
+      // (the city's), which take the meter's linear picture from the block
+      // (toneMapped below); through the same async cache as the frame's.
       // While either is still compiling this interval has no answer; the
       // next one asks again, and a pipeline that failed throws from here.
       const pipeline = this._pipeline("fs_main", ACCUM_FORMAT, spec);
-      const surfaces = this._surfacePipelines({ toneMap: false });
+      const surfaces = this._surfacePipelines();
       const compiling = [pipeline, ...surfaces]
         .filter((q) => q && isPending(q));
       if (compiling.length > 0) {
@@ -113,7 +112,7 @@ export const meter = {
       // same split renderScale relies on. One deterministic sample.
       const u = packUniforms(this._sceneState(), {
         ...view, outputSize, renderSize: [mw, mh],
-        subpixel: false, jitterScale: 1.0, ...lighting,
+        subpixel: false, jitterScale: 1.0, toneMapped: false, ...lighting,
       });
       this.device.queue.writeBuffer(this._meterUniformBuf, 0, u);
       const bindGroup = this._rayGroup("soar-meter", this._meterUniformBuf);

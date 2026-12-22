@@ -88,10 +88,11 @@ _JS = textwrap.dedent("""
 
 @pytest.fixture(scope="module")
 def js():
-    # DYCOMS's opening view, the whole frame at 1920 x 1080 (band_flight.mjs,
-    # 2026-12-20): Minimal, Low and Medium on an RTX 5080, Minimal on an
-    # integrated Radeon; then a frame glimpse's table climbs from, and High.
-    climbs = [["minimal", 2.4], ["low", 2.4], ["medium", 9.7], ["minimal", 19.0],
+    # DYCOMS's opening view, the whole frame at 3840 x 2160 (four times
+    # tier_times.jsonl's, 2026-12-21): Minimal, Low and Medium on an RTX 5080;
+    # Minimal at 1920 x 1080 on an integrated Radeon; then a frame glimpse's
+    # table climbs from, and High.
+    climbs = [["minimal", 0.9], ["low", 2.3], ["medium", 7.7], ["minimal", 12.4],
               ["minimal", 6.0], ["high", 1.0]]
     src = _JS % {"constants": (SOAR / "constants.js").as_posix(),
                  "renderer": (SOAR / "renderer.js").as_posix(),
@@ -201,14 +202,14 @@ def test_a_still_is_a_held_view_at_half_the_step(js):
 
 
 def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
-    """The table as constants.js says it was got. On DYCOMS's opening on an
-    RTX 5080 the gate climbs from Minimal (2.4 ms) and from Low (2.4 ms;
-    Medium predicted at 10.1, measured 9.7) and stops at Medium (High
-    predicted at 67, measured 66.6); from the integrated Radeon's Minimal
-    (19 ms) it does not climb. By glimpse's ratios 6 ms at Minimal would
-    climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
-    does not (42): the renderer drawing picks the table."""
-    assert js["ratios"] == {"minimal": 7.0, "low": 4.2, "medium": 6.9}
+    """The table as constants.js says it was got. On DYCOMS's opening at
+    3840 x 2160 on an RTX 5080 the gate climbs from Minimal (0.9 ms) and from
+    Low (2.3 ms; Medium predicted at 10.6, timed 7.7) and stops at Medium
+    (High predicted at 28.5, which it is); from the integrated Radeon's
+    Minimal (12.4 ms) it does not climb. By glimpse's ratios 6 ms at Minimal
+    would climb (4.0 x 6 = 24 ms, under the 25 ms gate) where by witness's it
+    does not (29): the renderer drawing picks the table."""
+    assert js["ratios"] == {"minimal": 4.9, "low": 4.6, "medium": 3.7}
     assert js["climbs"] == ["low", "medium", None, None, None, None]
     assert js["glimpseClimb"] == "low"
 
@@ -395,7 +396,7 @@ _LEFT_JS = textwrap.dedent("""
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
       Object.assign(r, { _rendererKind: "witness", witness: s.w,
-        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
@@ -426,7 +427,7 @@ _LEFT_JS = textwrap.dedent("""
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
       Object.assign(r, { _rendererKind: "witness", witness: s.w,
-        _witnessGridHeld: false, _cameraMoving: false, lightCacheMode: "auto",
+        _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};

@@ -94,10 +94,8 @@ export const offline = {
     }
     this._offline = { scale: this.flightRenderScale,
                       tier: this.qualityTier,
-                      lightCacheMode: this.lightCacheMode,
                       parkedSppOverride: this.parkedSppOverride };
     this.setQualityTier(tier);
-    this.lightCacheMode = "auto";
     this.parkedSppOverride = null;
     this.setRenderScale(1.0);
     // Parked sampling, applied after setRenderScale (whose rung rebuild resets
@@ -161,7 +159,6 @@ export const offline = {
     this._queueFences = [];
     this.setQualityTier(saved.tier);
     this.setRenderScale(saved.scale);
-    this.lightCacheMode = saved.lightCacheMode;
     this.parkedSppOverride = saved.parkedSppOverride;
     this.resetAccumulation();
     // Every still is checked for witness's capped loops.

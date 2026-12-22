@@ -221,3 +221,16 @@ def test_both_hosts_run_the_same_passes(js):
                  textures, graph.bind(textures), (8, 4))
     assert js["passes"] == enc.passes
     assert js["textures"] == sum("over" not in t for t in TARGETS.values())
+
+
+def test_the_surface_passes_do_not_ask_whether_the_picture_is_tone_mapped():
+    """They are the city's longest compile, and one set of them serves the
+    frame and the exposure meter: what differs between the two they read from
+    the block (city_picture_shown). A TONE_MAP in any of their code would draw
+    the meter's picture as the frame's, with no error. fs_main's own cloud
+    layer is not one of these passes."""
+    city = shader.SHADER_DIR / "city"
+    asks = sorted(
+        str(path.relative_to(city)) for path in city.rglob("*.wgsl")
+        if re.search(r"\bTONE_MAP\b", re.sub(r"//[^\n]*", "", path.read_text())))
+    assert asks == ["cloudlayer.wgsl"]
