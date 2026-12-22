@@ -241,7 +241,7 @@ async function compile(d, form, source) {
   const volume = { storageTexture: { access: "write-only", format: VOLUME_FORMAT,
                                      viewDimension: "3d" } };
   const kinds = {
-    0: { buffer: { type: "uniform", hasDynamicOffset: true } },
+    0: { buffer: { type: "uniform" } },
     9: { texture: { sampleType: "float", viewDimension: "3d" } },
     10: { sampler: { type: "filtering" } },
     11: volume, 12: volume, 13: { buffer: { type: "read-only-storage" } },
@@ -426,21 +426,22 @@ export class QuickLight {
       label: "quicklight-params", size: blocks.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(uniforms, 0, blocks);
-    const groups = new Map();
-    const group = (p) => {
-      const key = `${p.entry}|${p.copies}`;
-      if (!groups.has(key)) {
-        const own = { ...shared, 0: { buffer: uniforms, size: this.layout.nbytes } };
-        if (p.copies) {
-          const [read, write] = p.copies;
-          own[11] = copies[write];
-          if (read !== null) own[9] = copies[read];
-        }
-        groups.set(key, d.createBindGroup({
-          label: p.entry, layout: this.programs[p.entry].layout,
-          entries: USES[p.entry].map((binding) => ({ binding, resource: own[binding] })) }));
+    // Every pass has a bind group of its own, its parameters at a fixed offset.
+    // With one group a kind of pass and the offset set as each was run
+    // (hasDynamicOffset), a job now and then never came back from an RTX 5080
+    // in Chrome, and the device was lost
+    // (benchmarking/2026-12-21-overnight/quick-light.md).
+    const group = (p, k) => {
+      const own = { ...shared, 0: { buffer: uniforms, offset: k * SLOT,
+                                    size: this.layout.nbytes } };
+      if (p.copies) {
+        const [read, write] = p.copies;
+        own[11] = copies[write];
+        if (read !== null) own[9] = copies[read];
       }
-      return groups.get(key);
+      return d.createBindGroup({
+        label: p.entry, layout: this.programs[p.entry].layout,
+        entries: USES[p.entry].map((binding) => ({ binding, resource: own[binding] })) });
     };
     const whole = todo.reduce((s, p) => s + p.cost, 0);
     const times = [];
@@ -461,7 +462,7 @@ export class QuickLight {
                (at === begun || (cost + todo[at].cost) * perCost <= budgetS)) {
           const p = todo[at];
           cp.setPipeline(this.programs[p.entry].pipeline);
-          cp.setBindGroup(2, group(p), USES[p.entry].includes(0) ? [at * SLOT] : []);
+          cp.setBindGroup(2, group(p, at));
           cp.dispatchWorkgroups(...p.groups);
           cost += p.cost;
           at += 1;

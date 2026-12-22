@@ -106,24 +106,29 @@ What is left is the rain shaft under TWP-ICE's anvil with the sun at 12 degrees 
 (case D): the cells there have about half the reference's light, and none of its warmth. They
 hold a fifteenth of what the lit side does, and the reference's own noise there is 40 % a cell.
 
-## A pass that hung the card
+## Offsets that hung the card
 
-In Chrome on the 5080 the app lost its device now and then while the light was made again: Xid 109
-(a job that does not yield) and 31 (a read near address 0). On Utah convection, the light made over and
-over in flight (2026-12-22, the versions in turn, the card's lock held):
+In Chrome on the 5080 (driver 620.73.04) the app lost its device now and then while the light was made
+again: Xid 109, a job that does not yield. It took no other load on the card and no frames drawn, and
+the job left on it was always one of the light's.
 
-| `ql_grid_point` | runs | lights made |
-|---|---|---|
-| leaves its loop by `break` at the first point outside cloud | hung 3 of 3 | 2 to 4 before the hang, where counted |
-| goes through all four points and keeps the first | 0 of 2 hung | 18 and 26 |
+Every pass reads its own block of parameters. They were bound as one group a kind of pass, with the
+block's offset set as each pass was run (`hasDynamicOffset`, the only use of it in the app). Now each
+pass has a group of its own at a fixed offset. Utah convection, the light made over and over with frames
+drawn or without, 2026-12-22 from 00:19 to 00:36, the versions in turn, the card's lock held:
 
-The job left on the card was always the light's last, with `ql_grid` in it. Leaving `ql_grid` out, or
-giving each kind of pass its own job, did not hang either (2 or 3 runs each), but in that hour the unchanged version
-did not hang (4 runs), so that says nothing. The loop had a bound of four, so
-the shader as written ends; that the driver's compiled code locks up at the early exit is an
-inference. The loop as it is now also samples the volume every time, not only behind the `||`, and
-which of the two mattered was not tried. Not the cause: memory (4 to 5 GB of 16 in use), a change
-of tier (2 runs, none hung), frames drawn meanwhile (it hung without any), the march's step limit.
+| the offset | `ql_grid_point` | runs that hung | lights made |
+|---|---|---|---|
+| set as run | leaves its loop at the first point outside cloud | 5 of 5 | 2 to 4 before the hang (one not counted) |
+| set as run | goes through all four points | 3 of 6 | 18, 25 and 26; 10 and 36 before the hang (one not counted) |
+| fixed | leaves its loop | 0 of 2 (no frames) | 40 and 42 |
+| fixed | goes through all four | 0 of 2 (no frames) | 50 and 33 |
+
+Why is not known. The Python host set offsets the same way and never hung in some hundreds of lights,
+so it takes something of Chrome's besides; both hosts now bind alike. Going through all four points
+made the hang rarer and did not end it, and is not kept. What did not matter: memory (4 to 5 GB of 16 in
+use); keeping the buffers and textures from light to light (hung after 32); the march's step limit;
+a change of tier (2 runs, none hung).
 
 The jobs were also sized wrongly. A job takes passes until their costs come to its time, at the rate
 of the jobs before it. On the Radeon `ql_grid` took 7 to 16 times its cost and `ql_flux` 0.2 to 0.6,

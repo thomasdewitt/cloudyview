@@ -488,23 +488,18 @@ fn ql_near_beam(p: vec3<f32>) -> f32 {
          - exp(-beyond.x);
 }
 
-// A point of the air's grid's cell, outside cloud where the cell has any: the
-// first of four that is, or the last. The loop goes through all four: with a
-// `break` at the one found, NVIDIA's driver never came back from ql_grid, one
-// light in every few of Utah's (benchmarking/2026-12-21-overnight/quick-light.md).
+// A point of the air's grid's cell, outside cloud where the cell has any.
 fn ql_grid_point(c: vec3<u32>, n: u32) -> vec3<f32> {
     var p = vec3<f32>(0.0);
-    var found = false;
     for (var i = 0u; i < 4u; i = i + 1u) {
         let part = ql_spread(n + 61u * i);
-        let next = vec3<f32>(ql.grid_lo + (vec2<f32>(c.xy) + part.xy) * ql.grid_cell,
-                             (f32(c.z) + part.z) * ql.level_dz);
-        p = select(next, p, found);
+        p = vec3<f32>(ql.grid_lo + (vec2<f32>(c.xy) + part.xy) * ql.grid_cell,
+                      (f32(c.z) + part.z) * ql.level_dz);
         let g = (p - u.bmin) / (u.bmax - u.bmin);
-        let outside = g.z < 0.0 || g.z > 1.0 || (!PERIODIC_DOMAIN
-            && (any(g.xy < vec2<f32>(0.0)) || any(g.xy > vec2<f32>(1.0))));
-        let cloud = textureSampleLevel(ql_emission, ql_emission_samp, g, 0.0).a;
-        found = found || outside || cloud <= 1e-6;
+        if (g.z < 0.0 || g.z > 1.0 || (!PERIODIC_DOMAIN && (any(g.xy < vec2<f32>(0.0)) || any(g.xy > vec2<f32>(1.0))))
+            || textureSampleLevel(ql_emission, ql_emission_samp, g, 0.0).a <= 1e-6) {
+            break;
+        }
     }
     return p;
 }

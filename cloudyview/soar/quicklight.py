@@ -261,7 +261,7 @@ class QuickLight:
         volume = {"storage_texture": {
             "access": "write-only", "format": VOLUME_FORMAT,
             "view_dimension": "3d"}}
-        kinds = {0: {"buffer": {"type": "uniform", "has_dynamic_offset": True}},
+        kinds = {0: {"buffer": {"type": "uniform"}},
                  9: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  10: {"sampler": {"type": "filtering"}},
                  11: volume, 12: volume, 14: volume, 20: volume,
@@ -406,23 +406,22 @@ class QuickLight:
             layout.write(block[:params.size], **p.params)
         uniforms = d.create_buffer_with_data(
             data=blocks, usage=self.wgpu.BufferUsage.UNIFORM)
-        groups = {}
 
-        def group(p):
-            if (p.entry, p.copies) not in groups:
-                own = dict(shared)
-                own[0] = {"buffer": uniforms, "offset": 0,
-                          "size": layout.nbytes}
-                if p.copies:
-                    read, write = p.copies
-                    own[11] = copies[write]
-                    if read is not None:
-                        own[9] = copies[read]
-                groups[p.entry, p.copies] = d.create_bind_group(
-                    layout=self.layouts[p.entry], entries=[
-                        {"binding": b, "resource": own[b]}
-                        for b in USES[p.entry]])
-            return groups[p.entry, p.copies]
+        def group(p, k):
+            # Every pass has a bind group of its own, its parameters at a
+            # fixed offset: in Chrome, offsets set as the passes ran hung an
+            # RTX 5080 (benchmarking/2026-12-21-overnight/quick-light.md).
+            own = dict(shared)
+            own[0] = {"buffer": uniforms, "offset": k * SLOT,
+                      "size": layout.nbytes}
+            if p.copies:
+                read, write = p.copies
+                own[11] = copies[write]
+                if read is not None:
+                    own[9] = copies[read]
+            return d.create_bind_group(
+                layout=self.layouts[p.entry], entries=[
+                    {"binding": b, "resource": own[b]} for b in USES[p.entry]])
 
         at, per_cost = 0, 1e-3               # s per unit of cost, to begin
         while at < len(passes):
@@ -436,8 +435,7 @@ class QuickLight:
                     cost + passes[at].cost) * per_cost <= BUDGET_S):
                 p = passes[at]
                 cp.set_pipeline(self.pipelines[p.entry])
-                cp.set_bind_group(2, group(p),
-                                  [at * SLOT] if 0 in USES[p.entry] else [])
+                cp.set_bind_group(2, group(p, at))
                 cp.dispatch_workgroups(*p.groups)
                 cost += p.cost
                 at += 1
