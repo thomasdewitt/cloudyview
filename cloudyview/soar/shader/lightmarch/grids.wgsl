@@ -44,10 +44,10 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
 // from the grid's top: column 0 the air's transmittance to space; 1 and 2
 // the molecules' and the haze's first scattering of the beam, per unit of
 // the sun's irradiance and before the phase function; 3 + the node the rest
-// of the air's light, J's, toward the camera. The air is marched as
-// lm_air_segment marches it above the grid, in steps LM_UP_FINE times
-// finer, each read at its middle, and past the profile's top in closed
-// form as there.
+// of the air's light, J's, toward the camera. The air is marched in fine
+// steps (LM_UP_DTAU, LM_UP_DZ), each read at its middle, and past the
+// profile's top in closed form: its light per unit of its extinction as at
+// the top, over the rest of its optical depth.
 @compute @workgroup_size(64)
 fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = textureDimensions(lm_up_out);
@@ -84,8 +84,7 @@ fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
             held = (1.0 - exp(-tau)) / max(k, vec3<f32>(1e-30));
         } else {
             let most = max(max(k.x, k.y), k.z);
-            h = min(lm.air_dtau / max(most, 1e-12),
-                    lm.air_dz / max(mu, 1e-6)) / LM_UP_FINE;
+            h = min(LM_UP_DTAU / max(most, 1e-12), LM_UP_DZ / max(mu, 1e-6));
             tau = lm_air_tau(z, mu, h);
             held = lm_held(tau / h, h);
         }
@@ -105,7 +104,7 @@ fn lm_up_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         z = z + h * mu;
     }
     if (n == LM_AIR_STEPS) {
-        atomicAdd(&lm_capped[3], 1u);
+        atomicAdd(&lm_capped[2], 1u);
     }
     if (node == 0u) {
         textureStore(lm_up_out, vec2<u32>(0u, row), vec4<f32>(through, 1.0));

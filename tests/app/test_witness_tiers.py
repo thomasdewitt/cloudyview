@@ -28,11 +28,11 @@ TIERS = ["minimal", "low", "medium", "high", "max"]
 # Minimal at glimpse's scale (2026-12-20,
 # benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
 DECIDED = {
-    "max": (1.0, 4, 0.5, 0.5, 0, "fit"),
-    "high": (1.0, 1, 1.0, 4.0, 0, "fit"),
-    "medium": (0.6, 1, 1.0, 4.0, 0.3, "fit"),
-    "low": (0.35, 1, 1.0, 4.0, 1.2, "half"),
-    "minimal": (0.125, 1, 1.5, 6.0, 1.8, "small"),
+    "max": (1.0, 4, 0.5, 0.5, 0, 0.05, 500, "fit"),
+    "high": (1.0, 1, 1.0, 4.0, 0, 0.05, 500, "fit"),
+    "medium": (0.6, 1, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
+    "low": (0.35, 1, 1.0, 4.0, 1.2, 0.2, 500, "half"),
+    "minimal": (0.125, 1, 1.5, 6.0, 1.8, 0.2, 1000, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -108,11 +108,11 @@ def js():
 
 
 def test_the_tiers_are_the_decided_ones(js):
-    for tier, (scale, rays, step, on, lod, grid) in DECIDED.items():
+    for tier, (scale, rays, step, on, lod, dtau, dz, grid) in DECIDED.items():
         assert js["witness"][tier] == {
             "renderScale": scale, "rays": rays, "stepVoxels": step,
             "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": lod,
-            "closeAt": 3e-3, "grid": grid,
+            "closeAt": 3e-3, "airDtau": dtau, "airDz": dz, "grid": grid,
             "sea": "guided" if tier == "max" else "table"}, tier
 
 
@@ -122,7 +122,8 @@ def test_every_tier_names_every_setting_of_the_march(js):
     and renderScale, rays and grid, no more and no fewer: a setting missing
     from one tier fails here, not first in a browser."""
     assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
-                                   "lodDegrees", "closeAt", "sea"]
+                                   "lodDegrees", "closeAt", "airDtau",
+                                   "airDz", "sea"]
     want = sorted(js["marchSettings"] + ["renderScale", "rays", "grid"])
     for tier in TIERS:
         assert sorted(js["witness"][tier]) == want, tier
@@ -258,7 +259,7 @@ _FILL_JS = textwrap.dedent("""
     const c = screen(null);
     Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
                        _gridAsked: 2 });
-    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, sea: "table", grid: "fit" };
+    const medium = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
     c.setSettings(medium, { fillGrid: false });
     out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
     c.setSettings(medium);

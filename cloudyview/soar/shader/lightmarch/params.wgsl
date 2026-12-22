@@ -68,11 +68,17 @@
 //     level the scale goes to 1, and above it the profile is taken as it
 //     is.
 // The air dims everything behind it by its optical depth, exactly in every
-// transmittance (the air has no peak to thin). Clear air is crossed in
-// steps of at most lm.air_dtau in optical depth and lm.air_dz in height; it
-// is left behind at the top of the profile, past which its light is taken
-// in closed form, the beam and J as at the top, over the rest of the air's
-// optical depth. Nothing comes from beyond the air.
+// transmittance (the air has no peak to thin). Its light is taken a cell of
+// the ray at a time (LmAirCell): a cell is at most lm.air_dtau in optical
+// depth and lm.air_dz in height, wherever the cloud is and however the march
+// steps through it, and the light, which reads four textures, is read once a
+// cell, at a point drawn along it in proportion to what the point's light
+// counts for at the camera. The cell's mean is its integral at any length; the
+// length is noise against time, and most of the noise is the cloud's shadows,
+// which a cell's one point is either in or out of. The air is left behind at
+// the top of the profile, past which its light is taken in closed form, the
+// beam and J as at the top, over the rest of the air's optical depth. Nothing
+// comes from beyond the air.
 //
 // Above the grid's top the air is the same in every column, and the cloud
 // shades none of it (the ray toward the sun from there leaves the box
@@ -198,9 +204,9 @@ struct LmParams {
     haze_g: f32,
     air_on: u32,
     level_dz: f32,
-    // The profile's levels; the largest step through clear air in optical
-    // depth (in its densest channel) and in height (m). Whether the floor
-    // is the sea (1) or black (0).
+    // The profile's levels; the longest cell of the air for a ray with all of
+    // its light, in optical depth (in its densest channel) and in height (m)
+    // (lm_air_open). Whether the floor is the sea (1) or black (0).
     levels: u32,
     air_dtau: f32,
     air_dz: f32,
@@ -254,8 +260,9 @@ struct LmParams {
 // the forward peak (scattering.PhaseFunction.without_peak), for the ray on
 // from the sea.
 @group(2) @binding(3) var<storage, read> mc_phase: array<vec4<f32>>;
-// The bake's majorant grid: a cell's majorant, or minus its empty reach.
-@group(2) @binding(4) var<storage, read> lm_majorant: array<f32>;
+// How far a ray may hop from each of the bake's cells, by the octant of its
+// direction (bricks.wgsl's head); texel (z, y, x).
+@group(2) @binding(4) var lm_hops: texture_3d<u32>;
 // The sky's radiance over the upper hemisphere, and its sampler; with air,
 // lm_up_fill's table of the air above the grid's top (the head of the
 // file) instead.
@@ -288,7 +295,7 @@ struct LmParams {
 @group(2) @binding(13) var lm_air_grid: texture_3d<f32>;
 @group(2) @binding(14) var lm_air_grid_samp: sampler;
 // Loops that reached their caps, counted (they must stay 0: the host raises):
-// lm_tau_to's, lm_air_segment's, the view ray's in lm_ray, and lm_up_fill's.
+// lm_tau_to's, lm_ray's, and lm_up_fill's.
 // Then, word LM_WRITTEN, the threads of lm_tau that wrote their texels, and
 // word LM_EVEN_WRITTEN, lm_even's that wrote their cell: the host holds each
 // total against the grid's, since a job the driver ends part-way is
@@ -307,13 +314,33 @@ const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with
 // c >= 1 - omega f >= 1/2 is below 1e-55), and the march toward it stops.
 const LM_TAU_CAP: f32 = 256.0;
-// The most steps of a view ray's march, and of one stretch of it through the
-// air (lm_air_segment): far more than a ray to PERIODIC_MAX_RANGE_M needs.
+// The most turns of a ray's march (lm_ray), and steps of lm_up_fill's through
+// the air: far more than a ray to PERIODIC_MAX_RANGE_M needs.
 const LM_VIEW_STEPS: u32 = 1000000u;
 const LM_AIR_STEPS: u32 = 100000u;
+// What a ray's march is at (lm_ray): finding its next step in cloud, taking
+// that step, or on its last stretch of air.
+const LM_SEEK: u32 = 0u;
+const LM_STEP: u32 = 1u;
+const LM_LAST: u32 = 2u;
 // The most points a long step reads the cloud at (lm_ray).
 const LM_LONG_READS: f32 = 2.0;
-// lm_up_fill's steps, this many times finer than the march's through clear
-// air; and the transmittance at which it ends a ray.
-const LM_UP_FINE: f32 = 16.0;
+// How many times its length near the cloud's face a step may grow to as the
+// ray's light is spent (lm_ray): the camera's, and the ray's on from the sea,
+// whose steps begin longer.
+const LM_GROW: f32 = 8.0;
+const LM_GROW_ON: f32 = 2.0;
+// How many times as much a ray under lm.cutoff carries where it goes on, one
+// time in as many (lm_ray).
+const LM_CHANCE: f32 = 4.0;
+// The least share of the light a ray may carry for how long its cells of air
+// are (lm_air_open).
+const LM_AIR_LEAST: f32 = 0.0025;
+// The height (m) over which a stretch of air is no longer taken as thinning by
+// one exponential (lm_air_stretch).
+const LM_AIR_TALL: f32 = 300.0;
+// lm_up_fill's steps, at most this in optical depth and this (m) in height; and
+// the transmittance at which it ends a ray.
+const LM_UP_DTAU: f32 = 0.003125;
+const LM_UP_DZ: f32 = 15.625;
 const LM_UP_SPENT: f32 = 1e-6;

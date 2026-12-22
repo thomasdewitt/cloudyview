@@ -47,15 +47,19 @@ export const CLOSE_AT = 3e-3;
 // the names params() takes them under: the camera ray's step, the march
 // toward the sun before the grid, the ray on from the sea's step (voxels),
 // the angle a far step is at least as long as (degrees; 0: none), the share
-// of its leg's light under which a ray in cloud is closed, and how the sea's
-// reflection is found (seasky.js SEA_MODES).
+// of its leg's light under which a ray in cloud is closed, the longest cells
+// of the air, in optical depth and in height (AIR_DTAU, AIR_DZ), and how the
+// sea's reflection is found (seasky.js SEA_MODES).
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
   ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt",
-   "sea"]);
+   "airDtau", "airDz", "sea"]);
+// The air's light is read once in every cell of the ray, of at most this
+// optical depth and this height (m) for a ray with all of its light
+// (lightmarch.py AIR_DTAU).
 export const AIR_DTAU = 0.05;
-export const AIR_DZ = 250.0;
+export const AIR_DZ = 500.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
 // nearVoxels), in voxels (the smallest side, or the thinnest level): a
@@ -68,8 +72,8 @@ export const SUN_MARCH_MAX_VOXELS = 2000;
 export const CAPPED_NBYTES = 32;
 export const WRITTEN_WORD = 4;
 export const EVEN_WRITTEN_WORD = 5;
-export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
-                       "through the air", "lm_ray's along the view ray",
+export const CAPPED = ["lm_tau_to's march toward the sun",
+                       "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
 // The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 // lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
@@ -665,7 +669,8 @@ export class LightMarcher {
    * with, whose disc averages must be for the light's sun. `tauDivisor` is
    * voxels per texel side of the grid of the optical depth toward the sun;
    * `majorantBuf`, the field's majorants at the light's cells when they are
-   * on the GPU already (a LightBaker's), else they are built here.
+   * on the GPU already (a LightBaker's), else they are built here; only the
+   * making reads them, for how far a ray may hop.
    * onProgress(share) after every slab of that grid, the one long wait
    * here, and longer the lower the sun; what it throws ends the making.
    */
@@ -718,19 +723,21 @@ export class LightMarcher {
     m.tauDivisor = tauDivisor;
     m.hasIce = f.iceView !== null;
     m.meta = meta;
-    m.ownsMajorants = majorantBuf === null;
-    if (m.ownsMajorants) {
-      const bricks = await BrickBuilder.create(d, sources.bricks,
-                                               { periodic: f.periodic });
-      openAllocations(d);
+    const bricks = await BrickBuilder.create(d, sources.bricks,
+                                             { periodic: f.periodic });
+    openAllocations(d);
+    // The majorants are wanted only for how far a ray may hop.
+    const ownsMajorants = majorantBuf === null;
+    if (ownsMajorants) {
       majorantBuf = d.createBuffer({
         label: "witness-majorants", size: geom.cells * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        usage: GPUBufferUsage.STORAGE });
       bricks.build(f.store, geom.cellVoxels, majorantBuf);
-      await closeAllocations(d, "witness's majorant grid", geom.cells * 4 * 3,
-                             majorantBuf);
     }
-    m.majorantBuf = majorantBuf;
+    m.hopsTex = bricks.hops(majorantBuf, geom.cellDims);
+    if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
+    await closeAllocations(d, "witness's grid of the empty cells", geom.cells * 4 * 4,
+                           m.hopsTex);
     const module = d.createShaderModule({
       label: "lightmarch",
       code: specializeShader(sources.march, { periodic: f.periodic, nested: false,
@@ -744,12 +751,13 @@ export class LightMarcher {
     const ro = { buffer: { type: "read-only-storage" } };
     const rw = { buffer: { type: "storage" } };
     const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
     const samp = { sampler: { type: "filtering" } };
     const store = { storageTexture: { access: "write-only", format: "rgba16float",
                                       viewDimension: "3d" } };
     // What lm_ray reads (marchEntries), then what each program writes.
     const ray = [
-      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, ro),
+      entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, hops),
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
       entry(6, samp), entry(10, ro), entry(11, tex3d),
       entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)];
@@ -760,7 +768,7 @@ export class LightMarcher {
     m.evenLayout = d.createBindGroupLayout({ label: "lm_even", entries: [
       entry(0, uni), entry(1, tex3d), entry(8, store), entry(15, rw)] });
     m.tauLayout = d.createBindGroupLayout({ label: "lm_tau", entries: [
-      entry(0, uni), entry(4, ro), entry(9, rw), entry(15, rw)] });
+      entry(0, uni), entry(4, hops), entry(9, rw), entry(15, rw)] });
     m.upLayout = d.createBindGroupLayout({ label: "lm_up_fill", entries: [
       entry(0, uni), entry(11, tex3d), entry(12, samp), entry(15, rw),
       entry(16, { storageTexture: { access: "write-only", format: "rgba16float",
@@ -1112,7 +1120,7 @@ export class LightMarcher {
     const scene = f.sceneGroup();
     const group = d.createBindGroup({ layout: this.tauLayout, entries: [
       { binding: 0, resource: { buffer: this.paramsBuf } },
-      { binding: 4, resource: { buffer: this.majorantBuf } },
+      { binding: 4, resource: this.hopsTex.createView() },
       { binding: 9, resource: { buffer: stage } },
       { binding: 15, resource: { buffer: this.cappedBuf } }] });
     await closeAllocations(d, "the grid of the optical depth toward the sun",
@@ -1211,26 +1219,38 @@ export class LightMarcher {
   /** The grid of the optical depth toward the sun, (cx, cy, cz) in cell
    *  order, float32 (LightMarcher.read_tau). */
   async readTau() {
+    return this._readTexture(this.tauTex, TAU_TEXEL_BYTES, Float32Array,
+                             (raw) => (at) => fromHalf(raw[at]), Uint16Array);
+  }
+
+  /** How far a ray may hop from each cell, (cx, cy, cz) in order: the codes
+   *  of bricks.wgsl's head. */
+  async readHops() {
+    return this._readTexture(this.hopsTex, 4, Uint32Array,
+                             (raw) => (at) => raw[at], Uint32Array);
+  }
+
+  /** A 3D texture (z, y, x) of `bytes` a texel, one channel, as an `Out` in
+   *  field order: `read` gives the value of the texel at an index of the
+   *  copy, seen as a `Raw`. */
+  async _readTexture(tex, bytes, Out, read, Raw) {
     const d = this.device;
-    const [cz, cy, cx] = [this.tauTex.width, this.tauTex.height,
-                          this.tauTex.depthOrArrayLayers];
-    const row = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;
+    const [cz, cy, cx] = [tex.width, tex.height, tex.depthOrArrayLayers];
+    const row = Math.ceil(cz * bytes / 256) * 256;
     const buf = d.createBuffer({ size: row * cy * cx,
                                  usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     const enc = d.createCommandEncoder();
-    enc.copyTextureToBuffer({ texture: this.tauTex },
+    enc.copyTextureToBuffer({ texture: tex },
                             { buffer: buf, bytesPerRow: row, rowsPerImage: cy },
                             [cz, cy, cx]);
     d.queue.submit([enc.finish()]);
-    const raw = new Uint8Array(await this._read(buf));
+    const value = read(new Raw(await this._read(buf)));
     buf.destroy();
-    const out = new Float32Array(cx * cy * cz);
-    const u16 = new Uint16Array(raw.buffer);
+    const out = new Out(cx * cy * cz);
     for (let x = 0; x < cx; x++) {
       for (let y = 0; y < cy; y++) {
         for (let z = 0; z < cz; z++) {
-          const at = ((x * cy + y) * row + z * TAU_TEXEL_BYTES) / 2;
-          out[(x * cy + y) * cz + z] = fromHalf(u16[at]);
+          out[(x * cy + y) * cz + z] = value((x * cy + y) * row / bytes + z);
         }
       }
     }
@@ -1244,7 +1264,7 @@ export class LightMarcher {
       { binding: 1, resource: (beamThinned ? this.evenTex : this.fluxTex).createView() },
       { binding: 2, resource: this.fluxSampler },
       { binding: 3, resource: { buffer: this.phaseBuf } },
-      { binding: 4, resource: { buffer: this.majorantBuf } },
+      { binding: 4, resource: this.hopsTex.createView() },
       { binding: 5, resource: this._skyView() },
       { binding: 6, resource: this.skySampler },
       { binding: 10, resource: { buffer: this.profileBuf } },
@@ -1408,12 +1428,13 @@ export class LightMarcher {
     const vis = GPUShaderStage.FRAGMENT;
     const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
     const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
+    const hops = { texture: { sampleType: "uint", viewDimension: "3d" } };
     const samp = { sampler: { type: "filtering" } };
     const ro = { buffer: { type: "read-only-storage" } };
     this._screenLayoutHeld = this.device.createBindGroupLayout({
       label: "lm_screen", entries: [
         entry(0, { buffer: { type: "uniform" } }), entry(1, tex3d), entry(2, samp),
-        entry(3, ro), entry(4, ro),
+        entry(3, ro), entry(4, hops),
         entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
         entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
         entry(13, tex3d), entry(14, samp),
@@ -1458,6 +1479,6 @@ export class LightMarcher {
                              this.gridTex, this.phaseBuf, this.tauTex, this.evenTex,
                              ...(this.upTex ? [this.upTex] : []),
                              ...(this.seaSky ? [this.seaSky.tex] : []),
-                             ...(this.ownsMajorants ? [this.majorantBuf] : []));
+                             this.hopsTex);
   }
 }

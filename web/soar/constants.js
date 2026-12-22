@@ -659,11 +659,14 @@ export const LIGHT_CACHE_SHARE = 2;
 // is closed (closeAt; lightmarch/ray.wgsl lm_ray: the rest of the ray is taken
 // as going on through cloud like the point it stopped at, so a larger share
 // is fewer steps and a coarser brightness deep in cloud; where cloud is
-// does not move with it), how the sea's reflection is found (sea; seasky.js
-// SEA_MODES: in flight from the table of the light that comes down on the
-// sea, with no ray of its own, and in a still, a video and a held view's
-// last rung by a real facet's ray; WITNESS_HELD), and the grid's rule
-// (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
+// does not move with it), the longest cells of the air, in optical depth and
+// in metres of height (airDtau, airDz; lightmarch/air.wgsl: the air's light is
+// read once in each, and longer ones are noisier and the same in the mean:
+// benchmarking/2026-12-21-overnight/march.md), how the sea's reflection is
+// found (sea; seasky.js SEA_MODES: in flight from the table of the light that
+// comes down on the sea, with no ray of its own, and in a still, a video and a
+// held view's last rung by a real facet's ray; WITNESS_HELD), and the grid's
+// rule (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
 // then decides (witnessGridDivisor).
 // Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
@@ -676,7 +679,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "guided", grid: "fit" },
+    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "guided", grid: "fit" },
   },
   high: {
     name: "high", label: "High",
@@ -687,7 +690,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -698,7 +701,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, sea: "table", grid: "fit" },
+    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -710,7 +713,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, sea: "table", grid: "half" },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -727,7 +730,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];

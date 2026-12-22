@@ -105,8 +105,8 @@ COUNT_PATCHES = [
      "@group(2) @binding(0) var<uniform> lm: LmParams;\n"
      "var<private> lm_n: array<f32, 8>;\nvar<private> lm_leg: u32 = 0u;\n"
      "var<private> lm_d: array<f32, 4>;"),
-    ("            if (run > 0.0) {\n                // Past the empty cells",
-     "            if (run > 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
+    ("            if (run > 0.0 && sigma <= 0.0) {\n                // Past the empty cells",
+     "            if (run > 0.0 && sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 2u] += 1.0;\n"
      "                // Past the empty cells"),
     ("            if (sigma <= 0.0) {\n                if (air) {",
      "            if (sigma <= 0.0) {\n                lm_n[lm_leg * 4u + 1u] += 1.0;\n"

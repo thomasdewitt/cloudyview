@@ -282,10 +282,12 @@ def test_the_lights_agree(both, label):
 
 @pytest.mark.parametrize("label", LABELS)
 def test_the_hosts_hand_the_march_the_same(both, label):
-    """The same grid of the optical depth toward the sun, and for each view
-    the same uniform block and parameters (but the row a dispatch starts
-    at)."""
+    """The same grids of the optical depth toward the sun and of how far a
+    ray may hop, and for each view the same uniform block and parameters (but
+    the row a dispatch starts at)."""
     c, (field, baker, light, _, march, _), b = both[label]
+    np.testing.assert_array_equal(words(b["hops"]),
+                                  march.read_hops().reshape(-1))
     np.testing.assert_array_equal(words(b["tau"], np.float32),
                                   march.read_tau().reshape(-1))
     for v, theirs in zip(c["views"], b["views"]):
@@ -305,6 +307,27 @@ def test_the_hosts_hand_the_march_the_same(both, label):
                                       ours.view(np.uint32))
 
 
+# The march draws, at every stretch of air it gathers, whether the stretch's
+# point takes the place of the one its cell of the air holds (lm_air_gather). A
+# draw within rounding of that choice falls one way under one compiler and the
+# other way under the other, and the cell's light is then read somewhere else:
+# as good a sample, but not the same one. These are the share of a picture's
+# pixels that may differ so, and by how much of its largest value (seen on the
+# RTX 5080, 2026-12-21: 1 of 1600, by 1e-4 of it).
+OTHER_DRAW_SHARE = 2e-3
+OTHER_DRAW_MOST = 1e-2
+
+
+def assert_the_same_but_for_draws(theirs, ours, limit, what):
+    """Every channel within `limit` (an array like `ours`), but in
+    OTHER_DRAW_SHARE of the pixels, and there within OTHER_DRAW_MOST of the
+    picture's largest value."""
+    off = np.abs(theirs - ours)
+    other = np.any(off > limit, axis=-1)
+    assert other.mean() <= OTHER_DRAW_SHARE, (what, other.mean(), off.max())
+    assert off.max() <= OTHER_DRAW_MOST * ours.max(), (what, off.max())
+
+
 @pytest.mark.parametrize("label", LABELS)
 def test_the_pictures_agree(both, label):
     c, (_, _, _, _, _, views), b = both[label]
@@ -314,8 +337,10 @@ def test_the_pictures_agree(both, label):
         same = np.all(radiance == ours.radiance, axis=-1)
         print(f"{label}, {v['camera']}: {same.mean():.1%} of pixels the same "
               f"to the bit")
-        np.testing.assert_allclose(radiance, ours.radiance, rtol=1e-4,
-                                   atol=1e-6 * ours.radiance.max())
+        assert_the_same_but_for_draws(
+            radiance, ours.radiance,
+            1e-4 * ours.radiance + 1e-6 * ours.radiance.max(),
+            (label, v["camera"]))
 
 
 @pytest.mark.parametrize("label", LABELS)
@@ -342,29 +367,27 @@ def test_the_bands_of_a_picture_are_the_picture(both, label):
 def test_a_light_from_a_file_is_drawn_the_same(both, label):
     """Python's light written to a file (lightfile.py) and read in the
     browser (lightfile.js) holds what the browser's own light holds, to the
-    byte, and draws Python's pictures: to the bit in air over a black floor;
-    over the sea to within a millionth of the picture's largest value in
-    each channel. The sea's facets are drawn among those a ray sees
-    (transport.wgsl mc_visible_slopes: tan, atan2, pow, erf), which Tint and
-    naga compile to results that differ in the last place in some pixels
-    (2026-12-17: at most 1.5e-5 at 135, in up to 2.3 % of pixels). What the
-    march is handed is held to the bit by
+    byte, and draws Python's pictures: to within a millionth of the picture's
+    largest value in each channel, but for a draw that falls the other way
+    (OTHER_DRAW_SHARE). Tint and naga compile the march to results that differ
+    in the last place in some pixels (2026-12-17, the sea's facets: at most
+    1.5e-5 at 135, in up to 2.3 % of pixels; since the air is taken in cells
+    of its own, 2026-12-21, over a black floor too: as much, in 1 to 2 %).
+    What the march is handed is held to the bit by
     test_the_hosts_hand_the_march_the_same, so this loses nothing a host
-    could hide behind. Far more than a last place would be the sampling's
-    early exit taken on one host and not the other.
+    could hide behind.
 
     The tiled case is held to a hundred-thousandth instead (its
     `file_limit`). Since dc302ea, which gave the march its step by angle
     and a hop's end on that tiling (lightmarch/field.wgsl lm_hop_end), the hosts
-    differ on the RTX 5080 in the last places of 15 to 20 % of its pixels
-    where 1.7 % did before, by at most 2.9e-6 of the largest value, in 3
-    pixels of 1600 by over 1e-6 (2026-12-19). The view that passes 1e-6 sets
-    no step by angle, so it is how the changed loop is compiled and not the
-    new arithmetic: counting the hop's steps in products with no log or exp,
-    the hop's count taken out of its sum, and the step left alone where the
-    angle is 0 each gave the same 2.9e-6 and the same 3 pixels. Which
-    expression the two compilers round apart was not found. On the Radeon
-    610M, both hosts on that card, the case passes at 1e-6."""
+    differ on the RTX 5080 in the last places of 15 to 30 % of its pixels
+    where 1.7 % did before, by at most 9e-6 of the largest value (2026-12-21).
+    It is how the loop is compiled and not the arithmetic: counting the hop's
+    steps in products with no log or exp, the hop's count taken out of its
+    sum, and the step left alone where the angle is 0 each gave the same
+    pixels (2026-12-19). Which expression the two compilers round apart was
+    not found. On the Radeon 610M, both hosts on that card, the case passed at
+    1e-6 then."""
     c, (_, _, light, _, _, views), b = both[label]
     assert b["fileSame"] == {"flux": True, "j": True, "grid": True,
                              "profile": True}
@@ -372,16 +395,14 @@ def test_a_light_from_a_file_is_drawn_the_same(both, label):
     for v, ours, theirs in zip(c["views"], views, b["fileViews"]):
         h, w = ours.radiance.shape[:2]
         radiance = words(theirs["radiance"], np.float32).reshape(h, w, 3)
-        if v["march"].get("wind_speed") is None:
-            np.testing.assert_array_equal(radiance, ours.radiance)
-        else:
-            most = ours.radiance.reshape(-1, 3).max(axis=0)
-            off = np.abs(radiance - ours.radiance) / most
-            print(f"{label}, {v['camera']}: off by at most {off.max():.1e} of "
-                  f"the largest value, {np.any(off > 1e-6, axis=-1).mean():.2%} "
-                  f"of pixels by over 1e-6")
-            limit = c.get("file_limit", 1e-6)
-            assert np.all(off <= limit), (label, v["camera"], off.max())
+        most = ours.radiance.reshape(-1, 3).max(axis=0)
+        off = np.abs(radiance - ours.radiance) / most
+        print(f"{label}, {v['camera']}: off by at most {off.max():.1e} of "
+              f"the largest value, {np.any(off > 1e-6, axis=-1).mean():.2%} "
+              f"of pixels by over 1e-6")
+        assert_the_same_but_for_draws(radiance, ours.radiance,
+                                      c.get("file_limit", 1e-6) * most,
+                                      (label, v["camera"]))
 
 
 @pytest.mark.parametrize("label", [c["label"] for c in cases() if c.get("views")])

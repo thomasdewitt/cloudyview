@@ -16,6 +16,9 @@ WORKGROUP = 64
 # 65535 a dimension may have.
 ROW = 1 << 21
 REACH_CAP = 32             # bricks.wgsl's BR_REACH_CAP
+# The hop codes past 0, and the side in bricks of the cube each stands for
+# (bricks.wgsl, the head's; br_hop_side).
+HOP_SIDES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
 # The most reads of the field, or of the grid, in one submit. A driver gives
 # a job some 2 s and then resets the device, every context on it lost
 # (amdgpu's default lockup timeout; Windows's TdrDelay), and the whole grid
@@ -71,11 +74,17 @@ class BrickBuilder:
             "br_brick_max": layout((0, uni), (1, rw), (3, rw)),
             "br_reach": layout((0, uni), (2, rw), (3, rw)),
             "br_reach_finish": layout((0, uni), (1, rw), (2, rw)),
+            "br_hop_first": layout((0, uni), (1, rw), (3, rw)),
+            "br_hop_grow": layout((0, uni), (2, rw), (3, rw)),
+            "br_hop_out": layout((0, uni), (2, rw), (4, {"storage_texture": {
+                "access": "write-only", "format": "r32uint",
+                "view_dimension": "3d"}})),
         }
         self.pipelines = {
             name: d.create_compute_pipeline(
                 layout=d.create_pipeline_layout(bind_group_layouts=[
-                    self.field_layout, empty, lay]),
+                    empty if name.startswith("br_hop_") else self.field_layout,
+                    empty, lay]),
                 compute={"module": self.module, "entry_point": name})
             for name, lay in self.layouts.items()}
 
@@ -118,30 +127,9 @@ class BrickBuilder:
         field_group = d.create_bind_group(layout=self.field_layout, entries=[
             {"binding": 1, "resource": store.vol.create_view()},
             {"binding": 11, "resource": store.index.create_view()}])
-
-        def whole(buf):
-            return {"buffer": buf, "offset": 0, "size": buf.size}
-
-        def group(name, resources):
-            return d.create_bind_group(layout=self.layouts[name], entries=[
-                {"binding": b, "resource": whole(buf)}
-                for b, buf in resources.items()])
-
-        def per_brick(name, grp, reads, axis=0):
-            per = submit_bricks(reads, submit_reads)
-            for first in range(0, count, per):
-                layout.write(block, axis=axis, first=first)
-                d.queue.write_buffer(params, 0, block.tobytes())
-                enc = d.create_command_encoder()
-                cp = enc.begin_compute_pass()
-                cp.set_pipeline(self.pipelines[name])
-                cp.set_bind_group(0, field_group)
-                cp.set_bind_group(1, self.empty_group)
-                cp.set_bind_group(2, grp)
-                cp.dispatch_workgroups(
-                    math.ceil(min(per, count - first) / WORKGROUP), 1, 1)
-                cp.end()
-                d.queue.submit([enc.finish()])
+        per_brick = self._passes(params, layout, block, count, submit_reads,
+                                 field_group)
+        group = self._group
         # What a thread reads: a brick's voxels and one beyond each face;
         # the bricks along an axis out to the cap and one more, both ways;
         # its own distance.
@@ -157,3 +145,69 @@ class BrickBuilder:
         for buf in (*dist, params):
             buf.destroy()
         return majorant_buf
+
+    def _group(self, name, resources):
+        """The bind group of pass `name`: buffers whole, and texture views."""
+        return self.device.create_bind_group(
+            layout=self.layouts[name], entries=[
+                {"binding": b, "resource":
+                 {"buffer": r, "offset": 0, "size": r.size}
+                 if isinstance(r, self.wgpu.GPUBuffer) else r}
+                for b, r in resources.items()])
+
+    def _passes(self, params, layout, block, count: int, submit_reads: int,
+                field_group=None):
+        """per_brick(name, group, reads, **words): a pass over the `count`
+        bricks, `reads` values each, in submits of at most `submit_reads`,
+        with `words` of BrParams set."""
+        d = self.device
+
+        def per_brick(name, grp, reads, axis=0, code=0):
+            per = submit_bricks(reads, submit_reads)
+            for first in range(0, count, per):
+                layout.write(block, axis=axis, first=first, code=code)
+                d.queue.write_buffer(params, 0, block.tobytes())
+                enc = d.create_command_encoder()
+                cp = enc.begin_compute_pass()
+                cp.set_pipeline(self.pipelines[name])
+                cp.set_bind_group(0, field_group or self.empty_group)
+                cp.set_bind_group(1, self.empty_group)
+                cp.set_bind_group(2, grp)
+                cp.dispatch_workgroups(
+                    math.ceil(min(per, count - first) / WORKGROUP), 1, 1)
+                cp.end()
+                d.queue.submit([enc.finish()])
+        return per_brick
+
+    def hops(self, majorant_buf, dims, *, submit_reads: int = SUBMIT_READS):
+        """The texture of how far a ray may hop from each brick by the octant
+        it goes in (bricks.wgsl's head), from the majorants of `build` over
+        `dims` bricks: r32uint, (z, y, x). Submitted, not waited for."""
+        wgpu, d = self.wgpu, self.device
+        dims = tuple(int(n) for n in dims)
+        count = int(np.prod(dims))
+        usage = wgpu.BufferUsage.STORAGE
+        held = [d.create_buffer(size=count * 4, usage=usage) for _ in range(2)]
+        tex = d.create_texture(size=dims[::-1], dimension="3d",
+                               format="r32uint",
+                               usage=(wgpu.TextureUsage.STORAGE_BINDING
+                                      | wgpu.TextureUsage.TEXTURE_BINDING
+                                      | wgpu.TextureUsage.COPY_SRC))
+        layout = shader.program_struct("bricks", "BrParams")
+        params = d.create_buffer(size=layout.nbytes,
+                                 usage=(wgpu.BufferUsage.UNIFORM
+                                        | wgpu.BufferUsage.COPY_DST))
+        block = layout.pack(brick_dims=dims, bricks=count)
+        per_brick = self._passes(params, layout, block, count, submit_reads)
+        src, dst = held
+        per_brick("br_hop_first", self._group("br_hop_first", {
+            0: params, 1: majorant_buf, 3: src}), 1)
+        for code in range(2, len(HOP_SIDES) + 1):
+            per_brick("br_hop_grow", self._group("br_hop_grow", {
+                0: params, 2: src, 3: dst}), 27, code=code)
+            src, dst = dst, src
+        per_brick("br_hop_out", self._group("br_hop_out", {
+            0: params, 2: src, 4: tex.create_view()}), 1)
+        for buf in (*held, params):
+            buf.destroy()
+        return tex
