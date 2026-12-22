@@ -40,6 +40,19 @@ const dom = {
   failureBack: el("failure-back"),
 };
 
+/**
+ * The flight in place of the start page, or the start page again.
+ *
+ * The page underneath is inert meanwhile. It is covered, not gone, and the
+ * demo's button still had the focus of the click that started the flight:
+ * Space, which climbs, pressed it again and loaded the demo anew.
+ */
+function showFlight(on) {
+  dom.viewer.hidden = !on;
+  dom.header.style.display = on ? "none" : "";
+  dom.landing.inert = on;
+}
+
 // --- the loading takeover -------------------------------------------------
 
 function showLoading(stage) {
@@ -84,8 +97,7 @@ function showFailure(title, body, advice) {
 // pointed at whatever `viewer` happened to mean by then.
 dom.failureBack.addEventListener("click", async () => {
   hideLoading();
-  dom.viewer.hidden = true;
-  dom.header.style.display = "";
+  showFlight(false);
   await endSession();
 });
 
@@ -134,7 +146,11 @@ async function renderCapability() {
     const card = limits.description || limits.vendor || "your GPU";
     parts.push(`WebGPU is available on <b>${card}</b>. ` +
                fieldSizeSentence(limits));
-    dom.capability.className = limits.clampedToSpecFloor ? "warn" : "good";
+    // A phone or a tablet: it can draw the clouds and has nothing to fly with.
+    const handsOff = !matchMedia("(any-pointer: fine)").matches;
+    if (handsOff) parts.unshift("<b>Flying needs a keyboard and a mouse.</b>");
+    dom.capability.className =
+      limits.clampedToSpecFloor || handsOff ? "warn" : "good";
     dom.capability.innerHTML = parts.join(" ");
   } catch (err) {
     dom.capability.className = "bad";
@@ -251,8 +267,7 @@ function enterViewer(source) {
 
 async function enterViewerOnce(source) {
   await endSession();
-  dom.viewer.hidden = false;
-  dom.header.style.display = "none";
+  showFlight(true);
   showLoading("Starting WebGPU…");
   let device = null;
   // `session` rather than the module-level `viewer`: what watches a device
@@ -337,8 +352,7 @@ async function enterViewerOnce(source) {
       // is no viewer to return to, so this is a quiet walk back to the start
       // page — a deliberate choice, not a failure panel (bug 11).
       hideLoading();
-      dom.viewer.hidden = true;
-      dom.header.style.display = "";
+      showFlight(false);
       return;
     }
     if (err instanceof WebGPUUnavailable) {
@@ -961,10 +975,10 @@ dom.fileInput.addEventListener("change", () => {
   if (file) enterViewer({ kind: "file", file });
 });
 
-// Drop anywhere on the landing page.
+// Drop anywhere on the landing page, or on a flight. Always taken: a drop the
+// page does not take is the browser's, which opens the file in its place.
 for (const type of ["dragenter", "dragover"]) {
   document.addEventListener(type, (e) => {
-    if (!dom.viewer.hidden) return;
     e.preventDefault();
     dom.open.classList.add("dropping");
   });
@@ -976,9 +990,10 @@ for (const type of ["dragleave", "drop"]) {
   });
 }
 document.addEventListener("drop", (e) => {
-  if (!dom.viewer.hidden) return;
   const file = e.dataTransfer?.files?.[0];
-  if (file) enterViewer({ kind: "file", file });
+  if (!file) return;
+  if (dom.viewer.hidden) enterViewer({ kind: "file", file });
+  else viewer?.dropFile(file);
 });
 
 buildModeToggle();

@@ -119,7 +119,10 @@ export class UI {
     // from the keydown route, and a net left up would hide the next
     // regression.
     this.fsButton = el("button", "chip", "⛶ Fullscreen");
-    this.fsButton.addEventListener("click", () => this.app.toggleFullscreen());
+    this.fsButton.addEventListener("click", () => {
+      this.app.toggleFullscreen();
+      this.fsButton.blur();     // or Space, which climbs, would press it again
+    });
     this.toolbar.append(this.fsButton);
 
     this.menu = el("div", "panel");
@@ -144,6 +147,11 @@ export class UI {
     // sibling selector, and a sibling selector only looks forwards.
     root.append(this.hint, this.speed, this.stats, this.toolbar, this.progress,
                 this.menu, this.toast);
+
+    // The hint's lines wrap in a narrow window, and a line said goes above
+    // it (viewer.css, #toast). Its height is zero while it is hidden.
+    new ResizeObserver(() => root.style.setProperty(
+      "--hint-height", `${this.hint.offsetHeight}px`)).observe(this.hint);
   }
 
   // --- transient messages --------------------------------------------------

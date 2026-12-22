@@ -133,8 +133,9 @@
    is the one that moves. */
 #speed:not([hidden]) ~ #stats { bottom: 48px; }
 
+/* On the left: the minimap has the right corner. */
 #toolbar {
-  right: 14px;
+  left: 14px;
   top: 14px;
   display: flex;
   gap: 8px;
@@ -768,7 +769,7 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 
 #toast {
   left: 50%;
-  bottom: 92px;
+  bottom: max(92px, 26px + var(--hint-height, 0px) + 8px);
   transform: translateX(-50%);
   padding: 9px 15px;
   font-size: 12.5px;
@@ -782,18 +783,6 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 /* Under the window's top edge while a panel is up: below, a line said lands
    on a docked panel's controls and on the foot of a tall centred one. */
 #menu:not([hidden]) ~ #toast { top: 24px; bottom: auto; }
-
-/* --- minimap / bird view --- */
-
-#bird {
-  left: 14px;
-  top: 14px;
-  padding: 0;
-  overflow: hidden;
-  line-height: 0;
-}
-#bird[hidden] { display: none; }
-#bird canvas { display: block; }
 
 /* --- ice-detection readout (I), centre bottom --- */
 

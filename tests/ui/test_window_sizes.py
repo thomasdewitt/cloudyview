@@ -57,6 +57,23 @@ def test_a_panel_fits(tab, row):
         assert apart(box(tab, "#toast"), box(tab, "#menu")), "the message lies over the panel"
 
 
+@pytest.mark.parametrize("size", [(360, 740), (700, 500), (1560, 888)])
+def test_what_lies_over_the_flight_lies_apart(flown, size):
+    """The button clear of the minimap, and a message clear of the hint, whose
+    lines wrap in a narrow window."""
+    width, height = size
+    flown.page.set_viewport_size({"width": width, "height": height})
+    if flown.panel:
+        flown.js("soar.resume()")
+    flown.until(f"innerWidth === {width} && soar.canvas.clientWidth === {width}", "the window")
+    flown.js("soar.ui.say('A message of some length, as the app says them, to see where it lies.', 5)")
+    flown.until("document.getElementById('toast').getAnimations().length === 0", "it to rest")
+    assert apart(box(flown, "#toast"), box(flown, "#hint")), "the message lies over the hint"
+    x, y, w, h = flown.js("""(() => { const k = soar.canvas.clientWidth / soar.canvas.width;
+      soar._wake("test"); return soar.minimap._rect.map((v) => v * k); })()""")
+    assert apart(box(flown, "#toolbar"), (x, y, x + w, y + h)), "the button lies over the minimap"
+
+
 def test_the_sun_screen_fits(tab):
     tab.draw_with("witness").open("sun", "witnessSun")
     in_window(tab, "the sun screen")

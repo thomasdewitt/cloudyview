@@ -56,7 +56,9 @@ def test_a_file_that_is_not_netcdf(tab, tmp_path):
     tab.visit("research")
     tab.page.wait_for_selector("#capability.good, #capability.warn")
     tab.page.locator("#file-input").set_input_files(wrong)
-    assert "Could not open this field." in failure(tab)
+    words = failure(tab)
+    assert "Could not open this field." in words
+    assert "notes.nc is not a netCDF file." in words
     back(tab)
 
 

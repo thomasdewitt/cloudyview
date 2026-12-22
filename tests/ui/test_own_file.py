@@ -67,6 +67,42 @@ def test_another_file_from_the_menu(opened):
     assert opened.js("soar.scene !== window.__old")
 
 
+def drop(tab, path):
+    """Drop `path` on the flight, as a file manager would. True where the page
+    takes it: a drop left to the browser opens the file in the page's place."""
+    tab.js("""document.body.append(Object.assign(document.createElement("input"),
+                                              { type: "file", id: "dropped" }))""")
+    tab.page.locator("#dropped").set_input_files(path)
+    return tab.js("""() => {
+      const held = new DataTransfer(), input = document.getElementById("dropped");
+      held.items.add(input.files[0]);
+      input.remove();
+      return ["dragover", "drop"].map((type) => {
+        const e = new DragEvent(type, { dataTransfer: held, bubbles: true, cancelable: true });
+        soar.canvas.dispatchEvent(e);
+        return e.defaultPrevented;
+      });
+    }""") == [True, True]
+
+
+def test_a_file_dropped_on_the_flight(opened):
+    opened.js("window.__old = soar.scene")
+    if opened.panel:
+        opened.js("soar.resume({ capture: false })")
+    assert drop(opened, FILE)
+    answer(opened)
+    assert opened.js("soar.scene !== window.__old")
+
+
+def test_a_file_dropped_where_none_is_opened(tab, demos):
+    """In the basic flight, which has no row for it: said, and it flies on."""
+    tab.fly(demos.small, "basic")
+    tab.js("window.__old = soar.scene")
+    assert drop(tab, FILE)
+    tab.hear("Research mode opens files.")
+    assert tab.js("soar.scene === window.__old && !soar.paused")
+
+
 def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab = opened
     tab.resume()

@@ -60,6 +60,45 @@ def test_m_b_and_the_readout_cycle(tab):
         tab.page.locator("#stats").wait_for(state="hidden")
 
 
+def test_the_browsers_own_shortcuts_are_not_flight_keys(tab):
+    """Ctrl+R reloads and records nothing, Ctrl+Shift+I reads no ice. Sent as
+    events, so that the browser does not act on them as well."""
+    state = """[soar.minimapMode, soar.flyerLabel, soar.zenOn, soar.iceModeOn,
+                soar.recorder.recording, soar.ui.panel, soar.camera.keys.size]"""
+    before = tab.js(state)
+    for held in ("ctrlKey", "metaKey", "altKey"):
+        for key in ("b", "m", "z", "i", "r", "p", "c", "w", "`"):
+            tab.js("""([key, held]) => document.dispatchEvent(new KeyboardEvent(
+              "keydown", { key, [held]: true, bubbles: true, cancelable: true }))""", [key, held])
+            assert tab.js(state) == before, (held, key)
+
+
+def test_space_after_a_click_climbs_and_presses_nothing(new_tab, demos):
+    """The button last clicked keeps the focus, and Space presses the button
+    that has it: a demo's on the start page, Fullscreen in flight."""
+    tab = new_tab()
+    tab.visit("research")
+    tab.page.wait_for_selector("#capability.good, #capability.warn")
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
+    tab.js("window.flight = soar")
+    height = tab.at[2]
+    tab.hold(" ", 0.4)
+    assert tab.at[2] > height
+    tab.page.locator("#toolbar button").click()
+    tab.until("document.fullscreenElement", "fullscreen")
+    tab.hold(" ", 0.4)
+    time.sleep(0.3)
+    assert tab.js("Boolean(document.fullscreenElement) && soar === window.flight"
+                  " && document.getElementById('loading').hidden")
+    tab.escape()
+    for _ in range(3):
+        tab.press("Tab")
+        assert not tab.js("document.getElementById('landing').contains(document.activeElement)")
+    assert tab.errors == []
+    tab.page.context.close()
+
+
 def test_f_is_fullscreen_and_back(tab):
     tab.press("f")
     tab.until("document.fullscreenElement", "fullscreen")

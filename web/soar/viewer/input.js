@@ -185,6 +185,12 @@ export const input = {
     // frame to find that out.
     this._wake("keydown");
 
+    // The browser's own shortcuts are not flight keys: Ctrl+R reloads and
+    // must not start a recording, nor Ctrl+Shift+I read the ice. And while
+    // Cmd is held a Mac does not say that the other key came up again, which
+    // would leave the camera descending after Cmd+C.
+    if ((e.ctrlKey || e.metaKey || e.altKey) && key !== "Escape") return;
+
     // While the walkthrough runs, the flight is the walkthrough's. Every key
     // in the switch below either opens a panel the tutorial is not expecting
     // (P/F12 onto capture, R's track panel once a recording stops) or cycles

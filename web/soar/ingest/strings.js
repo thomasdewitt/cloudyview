@@ -20,6 +20,8 @@ export const T = {
 
   /** The file is netCDF-3 classic. Sniffed from the magic before h5wasm. */
   notNetcdf4: (filename) => `${filename} is netCDF-3 (classic format).`,
+  /** DRAFT. Neither netCDF nor HDF5, by its first bytes. */
+  notNetcdf: (filename) => `${filename} is not a netCDF file.`,
   notNetcdf4Advice:
     "Soar only reads netCDF-4/HDF5.",
 

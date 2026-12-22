@@ -429,6 +429,26 @@ export const load = {
       return;
     }
 
+    return this.openFile(file);
+  },
+
+  /** A file dropped on the flight: opened where the menu would open one. */
+  dropFile(file) {
+    const free = this.scene && !this._capture && !this.tutorial?.active
+      && (this.ui.panel === null || this.ui.panel === "main");
+    if (!free) return;
+    if (!this.ui.allows("open")) {
+      this.ui.say("Research mode opens files.", 4);
+      return;
+    }
+    this.endZen();
+    if (this.captured) document.exitPointerLock();
+    this.ui.close();
+    this.openFile(file);
+  },
+
+  /** Fly `file`, releasing the current field. */
+  async openFile(file) {
     this.paused = true;
     this.setLoadingVisible?.(true);
     try {
@@ -525,8 +545,9 @@ export const load = {
     this.device.destroy();
   },
 
+  /** To the start page. Without its query: ?demo would start the flight again. */
   async leave() {
     await this.dispose();
-    location.reload();
+    location.replace(location.pathname);
   },
 };
