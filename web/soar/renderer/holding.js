@@ -72,6 +72,11 @@ export const holding = {
       stepFactor: preset.stepFactor,
       lightStepFactor: preset.lightStepFactor,
       witness, costRatio: 1.0,
+      // The rung above marches every cloud the flight marches one in stride
+      // squared of (cloudStride). At the tiers that skip any, the clouds are
+      // then about half of a flight frame.
+      cloudsNext: this.scene.city && this.reproject.on && preset.cityCloudStride > 1
+        ? (1 + preset.cityCloudStride ** 2) / 2 : 1,
     }];
     const steps = [
       // Stepping stones only count while they are on the way. Dragging the
@@ -109,7 +114,7 @@ export const holding = {
         // slow machine then could not afford. Crude, and deliberately so: it
         // is a gate, not a model, and it only has to be right to within the
         // factor of safety in HOLD_MAX_FRAME_MS.
-        costRatio: (step.scale / below.scale) ** 2
+        costRatio: (below.cloudsNext ?? 1) * (step.scale / below.scale) ** 2
           * below.stepFactor / sampling.stepFactor,
       });
     }

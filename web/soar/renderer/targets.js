@@ -5,7 +5,7 @@
 
 import { guardAllocation, retireAfterSubmittedWork } from "../gpu.js";
 import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
+import { SAMPLE_FORMAT, ACCUM_FORMAT, CLOUD_LAYER_FORMAT } from "./formats.js";
 
 export const targets = {
   /**
@@ -44,6 +44,7 @@ export const targets = {
         for (const old of this._targetPool.values()) {
           old.sample.destroy(); old.accumA.destroy(); old.accumB.destroy();
           old.live?.destroy(); old.guide?.destroy();
+          old.clouds?.texture.destroy();
           for (const tex of old.surface?.textures ?? []) tex.destroy();
         }
         this._targetPool.clear();
@@ -97,6 +98,36 @@ export const targets = {
       size: [targets.w, targets.h], format: GUIDE_FORMAT,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
+  },
+
+  /**
+   * Give a target set the cloud layer of a frame that marches a ray every
+   * `stride` pixels (city/cloudlayer.wgsl), and the group the picture is
+   * drawn with: the traced surface, its veil and the layer. The set's surface
+   * targets must be there (_ensureSurfaceTarget).
+   */
+  _ensureCloudLayer(targets, stride) {
+    if (targets.clouds?.stride === stride) return;
+    if (targets.clouds) {
+      retireAfterSubmittedWork(this.device, targets.clouds.texture);
+    }
+    const size = [Math.ceil(targets.w / stride), Math.ceil(targets.h / stride)];
+    const texture = this.device.createTexture({
+      label: `soar-clouds-${size[0]}x${size[1]}`, size,
+      format: CLOUD_LAYER_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const view = texture.createView();
+    const { views } = targets.surface;
+    targets.clouds = {
+      stride, texture, view,
+      group: this.device.createBindGroup({
+        label: "soar-over-clouds", layout: this.overCloudsLayout,
+        entries: [{ binding: 0, resource: views.surface },
+                  { binding: 2, resource: views.veil },
+                  { binding: 7, resource: view }],
+      }),
+    };
   },
 
   /**

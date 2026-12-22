@@ -57,6 +57,7 @@ _JS = textwrap.dedent("""
     function ladderFor(tier, holdScale) {
       const r = Object.create(Renderer.prototype);
       r.qualityTier = tier;
+      r.scene = { city: null };
       r._flightRenderScale = K.QUALITY_PRESETS[tier].renderScale;
       r._holdRenderScale = holdScale ?? K.QUALITY_PRESETS[tier].holdRenderScale;
       r._buildHoldLadder();

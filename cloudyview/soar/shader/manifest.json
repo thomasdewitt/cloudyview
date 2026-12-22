@@ -64,6 +64,7 @@
         "city/components/dispatch.wgsl",
         "city/blocks.wgsl",
         "city/hits.wgsl",
+        "city/cloudlayer.wgsl",
         "city/passes.wgsl"
       ],
       "absent": ["city/absent.wgsl"],

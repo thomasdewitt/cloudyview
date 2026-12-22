@@ -6,7 +6,7 @@
 import * as K from "../constants.js";
 import { specializeShader, shaderVariantKey } from "../shader.js";
 import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT } from "./formats.js";
+import { CLOUD_LAYER_FORMAT, SAMPLE_FORMAT } from "./formats.js";
 
 /** Whether a _pipeline answer is still a compile in flight. */
 export function isPending(pipelineOrPromise) {
@@ -62,6 +62,19 @@ export const pipelines = {
     return this._pipeline(
       "fs_main", spec.motionGuide ? [targetFormat, GUIDE_FORMAT] : targetFormat,
       spec);
+  },
+
+  /** The two pipelines of a frame with a cloud layer (cloudStride): the one
+   *  that marches the layer, and the one that draws the picture from it. */
+  _cloudLayerPipelines(targetFormat, lighting) {
+    const spec = this._shaderSpec({ lighting });
+    return [
+      this._pipeline("fs_clouds", CLOUD_LAYER_FORMAT, spec),
+      this._pipeline(
+        "fs_over_clouds",
+        spec.motionGuide ? [targetFormat, GUIDE_FORMAT] : targetFormat, spec,
+        { layout: this.overCloudsPipelineLayout }),
+    ];
   },
 
   /**
@@ -180,6 +193,13 @@ export const pipelines = {
           // logged) by _rayPipeline itself, so the prefetch just lets go.
           const p = this._rayPipeline(SAMPLE_FORMAT, lighting);
           if (isPending(p)) p.catch(() => {});
+          if (this.scene.city && this.reproject.on
+              && K.QUALITY_PRESETS[tier].cityCloudStride > 0) {
+            for (const cp of this._cloudLayerPipelines(SAMPLE_FORMAT,
+                                                       lighting)) {
+              if (isPending(cp)) cp.catch(() => {});
+            }
+          }
           for (const sp of this._surfacePipelines()) {
             if (isPending(sp)) sp.catch(() => {});
           }

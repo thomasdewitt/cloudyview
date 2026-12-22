@@ -84,7 +84,7 @@ export class Renderer {
     this.periodic = true;
     this.qualityTier = K.DEFAULT_QUALITY_TIER;
     this._flightRenderScale = this._tierFlightScale(this.qualityTier);
-    this._holdRenderScale = K.QUALITY_PRESETS[this.qualityTier].holdRenderScale;
+    this._holdRenderScale = this._tierHoldScale(this.qualityTier);
     this._cameraMoving = false;
     this._holdLadder = null;
     this._holdRung = 0;
@@ -220,6 +220,17 @@ export class Renderer {
       this.surfaceGraph = new PassGraph(
         device, "city", surfaceGraphs.city, this.rayLayout,
         this.blockTable.layout);
+      // The picture over a layer of clouds marched for some of its pixels
+      // (city/cloudlayer.wgsl) reads the surface, the veil and the layer.
+      const texture = (binding, sampleType) => ({
+        binding, visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType, viewDimension: "2d" } });
+      this.overCloudsLayout = device.createBindGroupLayout({
+        label: "soar-over-clouds",
+        entries: [texture(0, "unfilterable-float"), texture(2, "uint"),
+                  texture(7, "uint")] });
+      this.overCloudsPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.rayLayout, this.overCloudsLayout] });
       // The live steam reads the picture so far and the table.
       this.steamPipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.rayLayout, this.surfaceLayout,
@@ -582,6 +593,11 @@ export class Renderer {
     // render size it chose are still the renderer's after those awaits.
     let lighting;
     let rayPipeline;
+    // Over the night city at the tiers that march a ray for some pixels
+    // only: the clouds' pipeline, and rayPipeline then draws the picture
+    // from what it leaves (cloudStride).
+    let cloudPipeline = null;
+    let cloudStride;
     let surfacePipelines;
     let lensPipeline = null;
     let steamPipeline = null;
@@ -593,12 +609,15 @@ export class Renderer {
     for (;;) {
       lighting = this.lighting;
       witness = this.witnessActive ? this.witness : null;
-      const p = witness ? this._witnessPipeline(witness)
-        : this._rayPipeline(SAMPLE_FORMAT, lighting);
+      cloudStride = witness ? 0 : this.cloudStride;
+      const [cp, p] = cloudStride > 0
+        ? this._cloudLayerPipelines(SAMPLE_FORMAT, lighting)
+        : [null, witness ? this._witnessPipeline(witness)
+          : this._rayPipeline(SAMPLE_FORMAT, lighting)];
       const sps = witness ? [] : this._surfacePipelines();
       const lp = lens ? this._lensPipeline(lighting) : null;
       const stp = steamLive ? this._steamPipeline(lighting) : null;
-      const pending = [p, ...sps, lp, stp].filter((q) => q && isPending(q));
+      const pending = [cp, p, ...sps, lp, stp].filter((q) => q && isPending(q));
       if (pending.length > 0) {
         if (!waitForPipeline) {
           // Recorded; thrown when next requested.
@@ -614,12 +633,14 @@ export class Renderer {
       // A scene with a traced surface needs the set's surface target(s),
       // made on first need.
       await this._ensureSurfaceTarget(targets);
+      if (cloudStride > 0) this._ensureCloudLayer(targets, cloudStride);
       if (steamLive) await this._ensureLiveTarget(targets);
       const lightingNow = this.lighting;
       const sizeNow = renderTargetSize(outputSize, this.renderScale);
       const witnessNow = this.witnessActive ? this.witness : null;
       if (lightingNow.lightCache === lighting.lightCache
           && witnessNow === witness
+          && (witness ? 0 : this.cloudStride) === cloudStride
           && shaderVariantKey(this._shaderSpec({ lighting })) === variant
           && sizeNow[0] === renderSize[0] && sizeNow[1] === renderSize[1]) {
         // witness's march is cut into bands by what it costs (bands.js),
@@ -640,6 +661,7 @@ export class Renderer {
           continue;
         }
         rayPipeline = p;
+        cloudPipeline = cp;
         surfacePipelines = sps;
         lensPipeline = lp;
         steamPipeline = stp;
@@ -686,6 +708,7 @@ export class Renderer {
         iceMode: this.iceModeActive,
         liveSteam: steamLive,
         filterFootprint,
+        cloudStride,
       });
     // A change of lighting method under a parked camera restarts the
     // average instead of blending into it. Any scene-key change with a
@@ -776,7 +799,7 @@ export class Renderer {
       }
     } else {
       this._encodeMarch(encoder, targets, this.rayBindGroup, rayPipeline,
-                        surfacePipelines, this.reproject.on);
+                        surfacePipelines, this.reproject.on, cloudPipeline);
     }
 
     // The in-place average, wherever it is what the picture is or is
@@ -853,16 +876,29 @@ export class Renderer {
    * `targets.surface`, which the march then reads at group 1. `surfaces` is
    * their pipelines (_surfacePipelines), none over the sea. They use the
    * same uniforms, so they trace exactly the rays the march composites.
+   * With `cloudPipeline` the clouds are marched into `targets.clouds` first,
+   * and `rayPipeline` draws the picture from them (_cloudLayerPipelines).
    * Every march in the renderer goes through here or through the meter,
    * which mirrors it on its own targets.
    */
   _encodeMarch(encoder, targets, rayBindGroup, rayPipeline, surfaces,
-               guide = false) {
+               guide = false, cloudPipeline = null) {
     let marchGroup = this.surfaceDummyGroup;
     if (surfaces.length > 0) {
       this.surfaceGraph.encode(encoder, rayBindGroup, this.blockTable.group,
                                surfaces, targets.surface);
       marchGroup = targets.surface.group;
+    }
+    if (cloudPipeline) {
+      const c = encoder.beginRenderPass({ colorAttachments: [{
+        view: targets.clouds.view, loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+      c.setPipeline(cloudPipeline);
+      c.setBindGroup(0, rayBindGroup);
+      c.setBindGroup(1, marchGroup);
+      c.draw(3);
+      c.end();
+      marchGroup = targets.clouds.group;
     }
     const colorAttachments = [{
       view: targets.sample.createView(), loadOp: "clear", storeOp: "store",

@@ -122,6 +122,9 @@ export function packUniforms(state, view) {
     exposure = K.DEFAULT_EXPOSURE,
     spectralLightingStrength = K.SPECTRAL_LIGHTING_STRENGTH,
     lightTransferSplitStrength = K.LIGHT_TRANSFER_SPLIT_STRENGTH,
+    // The city's cloud layer: a marched ray every this many pixels, or 0 for
+    // a march that draws the picture itself (city/cloudlayer.wgsl).
+    cloudStride = 0,
     // One number for the whole aerosol story; no per-term override exists.
     haze = K.DEFAULT_HAZE,
     toneMapWhitePoint = K.DEFAULT_TONE_MAP_WHITE_POINT,
@@ -338,7 +341,7 @@ export function packUniforms(state, view) {
       `filterFootprint must be in (0, 1]; got ${filterFootprint}.`);
   }
   row(20, periodic ? 1.0 : 0.0, lightCache ? 1.0 : 0.0, filterFootprint, 0.0);
-  row(21, fieldShape[0], fieldShape[1], fieldShape[2], 0.0);
+  row(21, fieldShape[0], fieldShape[1], fieldShape[2], cloudStride);
   return u;
 }
 
