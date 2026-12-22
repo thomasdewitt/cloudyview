@@ -1,7 +1,7 @@
 """
 The city's facade shell hands off to the flat facade without a step.
 
-The shell (fs_surface_refine) resolves a wall's relief while the pixel
+The shell (fs_city_relief) resolves a wall's relief while the pixel
 footprint is small and blends into the flat facade (city_facade_flat) as it
 grows. If the two disagree in the mean where they meet, a wall brightens or
 darkens as the camera backs away from it. This holds the camera still and
@@ -29,7 +29,7 @@ The walk-up and the curtain wall
 are found by building type in the city itself (TYPED_VIEWS), so a change of
 massing moves them with it; the canyon is a fixed camera. The test refuses
 to pass vacuously: at the narrowest width, where the shell's reach is
-shortest, the plain pass must still have marked a real share of the frame
+shortest, the walls' pass must still have marked a real share of the frame
 for it.
 
 A second test checks the hand-off itself, pixel for pixel, where the blend
@@ -50,17 +50,15 @@ import math
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import SOAR_DATA_FILE, build_soar_level, soar_gpu_adapter
+from tests.city.probe import SHADER, CityProbe, read_texture, require_city
 
-SHADER = ShaderModule("city")
-# The plain pass's mark for the shell; replaced to render the flat facade
+# The walls' pass's mark for the shell; replaced to render the flat facade
 # everywhere.
-MARK = """    let near = city_shell_on_wall(chit, t_lim)
-               || city_shell_envelope(city_o, dir, t_lim);"""
+MARK = """    let near = city_shell_on_wall(h, t_lim)
+               || city_shell_envelope(city_o, cr.dir, t_lim);"""
 
 # Tile-frame cameras on the TWP-ICE harness city: (x, y, z, azimuth,
 # elevation, fov). World = tile + TILE_OFFSET for this field.
@@ -118,44 +116,18 @@ MAX_HANDOFF_ABS = {"walkup_oblique": 0.0015, "canyon_150m": 0.00060,
 
 @pytest.fixture(scope="module")
 def city():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import SceneState
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
-
+    require_city()
     source = SHADER.read_text()
     assert source.count(MARK) == 1, (
-        "the plain pass's shell mark moved; update MARK")
-    level = build_soar_level()
-    renderers = {}
-    for name, src in (("shell", source),
-                      ("flat", source.replace(MARK, "    let near = false;"))):
-        r = SoarRenderer(periodic=True, surface="city", shader_source=src)
-        r.upload_volume(level.sigma)
-        renderers[name] = r
-    meta = renderers["shell"].surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    views = _find_views(level, state)
-    return renderers, state, views
+        "the walls' pass's shell mark moved; update MARK")
+    shell = CityProbe(source)
+    flat = CityProbe(source.replace(MARK, "    let near = false;"))
+    return ({"shell": shell.renderer, "flat": flat.renderer}, shell.state,
+            _find_views(shell), shell)
 
 
-# The plain pass as a probe: it writes each hit's building (its tier-0 box,
-# window style, land use and whether it is built) in place of the colour.
-# Two targets' worth, so two variants.
-PROBE_ANCHOR = "    let t_lim = min(select(1e30, chit.t, chit.hit),"
+# What each pixel hits: the building's tier-0 box, its window style, land use
+# and whether it is built, and the distance.
 PROBES = (
     """    if (chit.hit) {
         let pc = city_cell(chit.cell);
@@ -173,38 +145,21 @@ PROBES = (
 """)
 
 
-def _probe_renderers(level):
-    from cloudyview.soar.renderer import SoarRenderer
-    source = SHADER.read_text()
-    assert source.count(PROBE_ANCHOR) == 1, (
-        "the plain pass's probe anchor moved; update PROBE_ANCHOR")
-    out = []
-    for probe in PROBES:
-        r = SoarRenderer(periodic=True, surface="city",
-                         shader_source=source.replace(
-                             PROBE_ANCHOR, probe + PROBE_ANCHOR))
-        r.upload_volume(level.sigma)
-        out.append(r)
-    return out
-
-
-def _probe(renderers, state, cam, w, h):
-    """Per pixel: (b1min.x, b1min.y, b1max.x, b1max.y, height, code, t)."""
+def _still(cam, w, h):
     from cloudyview.soar.uniforms import ViewState
     x, y, z, az, el, fov = cam
-    planes = []
-    for r in renderers:
-        view = ViewState(
-            camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
-            azimuth=az, elevation=el, fov=fov, output_size=(w, h),
-            render_size=(w, h), jitter=False, subpixel=False,
-            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-            view_step_lod_degrees=0.0)
-        r.render(state, view, frames=1)
-        planes.append(_plain(r, w, h).view(np.float32))
-    a, b = planes
-    return np.stack([a[..., 0], a[..., 1], a[..., 2], b[..., 0], b[..., 1],
-                     b[..., 2], a[..., 3]], axis=-1)
+    return ViewState(
+        camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
+        azimuth=az, elevation=el, fov=fov, output_size=(w, h),
+        render_size=(w, h), jitter=False, subpixel=False,
+        sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
+        view_step_lod_degrees=0.0)
+
+
+def _probe(shell, cam, w, h):
+    """Per pixel: (b1min.x, b1min.y, b1max.x, b1max.y, height, code, t)."""
+    a = shell.run(_still(cam, w, h), *PROBES)
+    return a[..., [0, 1, 2, 4, 5, 6, 3]]
 
 
 def _typed_camera(box, height, rng, off, zs, fov):
@@ -232,11 +187,10 @@ def _inside_any(cam, boxes):
     return False
 
 
-def _find_views(level, state):
+def _find_views(shell):
     """Pin the typed views to buildings of their type (TYPED_VIEWS)."""
-    probes = _probe_renderers(level)
-    top = _probe(probes, state, (SEARCH_CENTRE[0], SEARCH_CENTRE[1],
-                                 SEARCH_ALT, 0.0, -89.9, SEARCH_FOV),
+    top = _probe(shell, (SEARCH_CENTRE[0], SEARCH_CENTRE[1],
+                         SEARCH_ALT, 0.0, -89.9, SEARCH_FOV),
                  SEARCH_PX, SEARCH_PX)
     hit = top[..., 6] > 0.0
     boxes = {}
@@ -266,7 +220,7 @@ def _find_views(level, state):
                 cam = _typed_camera(key, hgt, rng, a, zs, fov)
                 if _inside_any(cam, boxes):
                     continue
-                seen = _probe(probes, state, cam, 320, 180)
+                seen = _probe(shell, cam, 320, 180)
                 mine = ((np.abs(seen[..., 0] - key[0]) < 0.1)
                         & (np.abs(seen[..., 1] - key[1]) < 0.1)
                         & (seen[..., 6] > 0.0))
@@ -294,53 +248,21 @@ def _view(cam, width):
         view_step_lod_degrees=0.0)
 
 
-def _plain(r, width, height):
-    """The plain pass's target as raw words: red carries the shell's mark
-    (its sign bit, CITY_SHELL_MARK in the shader), alpha the distance
-    (negated where the street stage's ground flag is set)."""
-    import wgpu
-    tex = r._targets["plain"]
-    row = math.ceil(width * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * height,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": height}, (width, height, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.uint32)
-    buf.unmap()
-    return a.reshape(height, row // 4)[:, :width * 4].reshape(height, width, 4)
+def _walls(r, width, height):
+    """What the walls' pass found, buildings as plain boxes: the distance,
+    and whether it marked the pixel for the shell (CITY_HIT_NEAR_RELIEF)."""
+    a = read_texture(r, r._targets["graph"]["walls"], (width, height),
+                     np.uint32)
+    return a[..., 0].copy().view(np.float32), (a[..., 2] & 0x10000) != 0
 
 
 def _surface_t(r, width, height):
-    """The final surface's distance: the city's last surface stage, the
-    street stage (fs_surface_street), which passes the refinement's t on
-    unless street furniture stands in front of it."""
-    import wgpu
-    tex = r._targets["surface"]
-    row = math.ceil(width * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * height,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": height}, (width, height, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-    buf.unmap()
-    return a.reshape(height, row // 4)[:, 3:width * 4:4]
+    """The picture's distance, with the relief and everything else on it."""
+    return read_texture(r, r._targets["surface"], (width, height))[..., 3]
 
 
 def _marked_fraction(r, width, height):
-    red = _plain(r, width, height)[..., 0]
-    return float(((red & 0x80000000) != 0).mean())
+    return float(_walls(r, width, height)[1].mean())
 
 
 def _shown(r, state, cam, width):
@@ -359,11 +281,10 @@ def _regions(r, state, cam, width):
 
 
 
-
 @pytest.mark.gpu
 @pytest.mark.parametrize("view_name", VIEW_NAMES)
 def test_shell_hand_off_is_continuous(view_name, city):
-    renderers, state, views = city
+    renderers, state, views, _ = city
     cam = views[view_name]
     diff = []
     for width in WIDTHS:
@@ -390,18 +311,17 @@ def test_shell_equals_flat_where_it_hands_off(view_name, city):
     The width sweep sees mismatches spread over the band; this sees one
     that sits on the edge of the reach, a line rather than a band (a flat
     twin read at the wrong point on the wall did exactly that). Only pixels
-    where the shell kept the plain pass's surface count: a nearer piece of
+    where the shell kept the walls' surface count: a nearer piece of
     relief standing in front of a far wall is meant to differ.
     """
-    renderers, state, views = city
+    renderers, state, views, _ = city
     cam = views[view_name]
     diffs = []
     for width in WIDTHS:
         shell = _shown(renderers["shell"], state, cam, width)
         w, h = _view(cam, width).render_size
-        t_plain = np.abs(_plain(renderers["shell"], w, h)[..., 3]
-                         .view(np.float32))
-        t_final = np.abs(_surface_t(renderers["shell"], w, h))
+        t_plain = _walls(renderers["shell"], w, h)[0]
+        t_final = _surface_t(renderers["shell"], w, h)
         flat = _shown(renderers["flat"], state, cam, width)
         fp = 2.0 * math.tan(math.radians(cam[5]) / 2.0) / w * t_plain
         band = ((fp >= HANDOFF_FP[0]) & (fp < HANDOFF_FP[1])
@@ -431,7 +351,7 @@ def test_shell_equals_flat_where_it_hands_off(view_name, city):
 # what the flat facade shows there, and its frames and mullions stay
 # visible against the glass.
 #
-# The probe: per pixel where the plain pass hit a building's facade (kind
+# The probe: per pixel where the ray hit a building's facade (kind
 # 1: never the ground or a roof), that building (its tier-0 box's min x and
 # y), the wall-plane height and the distance; elsewhere t < 0. Whether the
 # building's ground floor is commercial comes from a top-down pass, which
@@ -479,28 +399,8 @@ STORE_GLASS = 0.6
 MIN_STORE_LIT = 0.4
 
 
-def _store_probe(level):
-    from cloudyview.soar.renderer import SoarRenderer
-    source = SHADER.read_text()
-    assert source.count(PROBE_ANCHOR) == 1, (
-        "the plain pass's probe anchor moved; update PROBE_ANCHOR")
-    r = SoarRenderer(periodic=True, surface="city",
-                     shader_source=source.replace(
-                         PROBE_ANCHOR, STORE_PROBE + PROBE_ANCHOR))
-    r.upload_volume(level.sigma)
-    return r
-
-
-def _store_plane(r, state, cam, w, h):
-    from cloudyview.soar.uniforms import ViewState
-    x, y, z, az, el, fov = cam
-    r.render(state, ViewState(
-        camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
-        azimuth=az, elevation=el, fov=fov, output_size=(w, h),
-        render_size=(w, h), jitter=False, subpixel=False,
-        sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-        view_step_lod_degrees=0.0), frames=1)
-    return _plain(r, w, h).view(np.float32)
+def _store_plane(shell, cam, w, h):
+    return shell.run(_still(cam, w, h), STORE_PROBE)
 
 
 def _store_camera(box, off):
@@ -529,17 +429,15 @@ def _store_band(plane, box):
     return e
 
 
-def _find_storefront(level, state):
+def _find_storefront(shell):
     """The commercial building whose band fills most of its view."""
-    probes = _probe_renderers(level)
-    store = _store_probe(level)
     top_cam = (SEARCH_CENTRE[0], SEARCH_CENTRE[1], SEARCH_ALT, 0.0, -89.9,
                SEARCH_FOV)
-    top = _probe(probes, state, top_cam, SEARCH_PX, SEARCH_PX)
+    top = _probe(shell, top_cam, SEARCH_PX, SEARCH_PX)
     # Looking straight down, a hit on a roof or the ground hands back the
     # storefront glow of the cell under it (t < 0); a facade seen edge-on
     # hands back a height instead, so it is not read.
-    plane = _store_plane(store, state, top_cam, SEARCH_PX, SEARCH_PX)
+    plane = _store_plane(shell, top_cam, SEARCH_PX, SEARCH_PX)
     glow = np.where(plane[..., 3] < 0.0, plane[..., 2], 0.0)
     hit = top[..., 6] > 0.0
     boxes, lit = {}, set()
@@ -559,28 +457,26 @@ def _find_storefront(level, state):
             if _inside_any(cam, boxes):
                 continue
             share = float(_store_band(
-                _store_plane(store, state, cam, 320, 180), key).mean())
+                _store_plane(shell, cam, 320, 180), key).mean())
             if share > best_share:
                 best, best_share = (key, cam), share
     if best is None:
         raise AssertionError(
             f"no storefront ({len(found)} candidates) fills its view; "
             "revisit STORE_* or SEARCH_*")
-    return best, store
+    return best
 
 
-def _store_measure(renderers, state):
+def _store_measure(shell_city, renderers, state):
     """(shell band mean / flat band mean - 1, p10 / p90 of the shell's
     band, its share shown brighter than STORE_GLASS, pixels, building,
     camera)."""
-    level = build_soar_level()
-    (box, cam), store = _find_storefront(level, state)
+    box, cam = _find_storefront(shell_city)
     w, h = STORE_SIZE
-    band = _store_band(_store_plane(store, state, cam, w, h), box)
+    band = _store_band(_store_plane(shell_city, cam, w, h), box)
     shell = _shown(renderers["shell"], state, cam, w).mean(axis=-1)
-    t_plain = np.abs(_plain(renderers["shell"], w, h)[..., 3]
-                     .view(np.float32))
-    t_final = np.abs(_surface_t(renderers["shell"], w, h))
+    t_plain = _walls(renderers["shell"], w, h)[0]
+    t_final = _surface_t(renderers["shell"], w, h)
     flat = _shown(renderers["flat"], state, cam, w).mean(axis=-1)
     wall = band & (t_final > t_plain - STORE_IN_FRONT)
     err = float(shell[wall].mean() / flat[wall].mean() - 1.0)
@@ -593,8 +489,9 @@ def _store_measure(renderers, state):
 def test_shops_agree_and_keep_their_frames(city):
     """Up close, the shell's shop windows average to what the flat facade
     shows there, and their frames stay darker than their glass."""
-    renderers, state, _ = city
-    err, contrast, lit, n, box, cam = _store_measure(renderers, state)
+    renderers, state, _, shell = city
+    err, contrast, lit, n, box, cam = _store_measure(
+        shell, renderers, state)
     assert n >= STORE_MIN_PIXELS, f"only {n} pixels of shop band in view"
     where = f"building {box}, camera {cam}"
     assert abs(err) <= MAX_STORE_MEAN_ERR, (

@@ -34,6 +34,7 @@ UNIFORM_ROWS = 22
 UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 352
 # Where two slots sit in the block, as (row, column), for the passes that
 # write them into a packed block themselves.
+SLOT_TILE_CELL = (15, 0)
 SLOT_LENS_DT = (16, 3)
 SLOT_BAKE_SLICE = (20, 3)
 

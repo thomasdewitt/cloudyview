@@ -1,26 +1,13 @@
-// The fragment passes other than the cloud march (fs_main, march.wgsl): the
-// surface passes, which trace the opaque surface under the clouds and its
-// veil; the lens-water state; the live view's steam; and the bake of the sun
-// optical depth cache.
+// The fragment passes other than the cloud march (fs_main, march.wgsl) and
+// the city's (city/passes.wgsl): the veil's format; the lens-water state;
+// the live view's steam; and the bake of the sun optical depth cache.
 
 // --- the surface passes ---------------------------------------------------
 //
-// The city is an opaque surface traced in closed form (a DDA over its block
-// grid), and tracing it takes a large fragment program. Compiled into
-// fs_main it would slow every march pixel, whether or not the pixel's ray
-// reaches the city (see volume.wgsl). So the surface is traced in passes of
-// its own, one fragment per render pixel, before the fs_main pass of a
-// frame, into the target fs_main reads at group 1. The march keeps only the
-// composite: the t >= t_surface test, the dt clamp and the fallback after
-// its loop.
-//
-// A surface too large for one pass is traced in stages. fs_surface draws
-// what every pixel needs. fs_surface_refine and fs_surface_street each read
-// the stage before at group 1 binding 1 and re-trace only the pixels that
-// need more, so most pixels leave a later stage at once. Each surface
-// decides which pixels those are: the city marks the pixels its facade
-// shell can touch in the sign bit of red (CITY_SHELL_MARK). Which surfaces
-// have the later stages is the hosts' list.
+// The city is an opaque surface traced in closed form, by small passes of
+// its own before the march (city/passes.wgsl), into the target fs_main reads
+// at group 1. The march keeps only the composite: the t >= t_surface test,
+// the dt clamp and the fallback after its loop.
 //
 // What belongs to the surface and lies in front of it as part of its look
 // (the city's fog) is folded into its rgb. A semi-transparent layer that
@@ -30,19 +17,13 @@
 
 // --- the veil -------------------------------------------------------------
 
-// What a surface stage writes to the veil target (@location(1)) and what the
-// march reads back at group 1 binding 2: premultiplied radiance and opacity
-// as half floats, and the composite depth as a full f32 (it runs to tens of
-// kilometres). The target is a uint format, so the bits are stored as
+// What the veil's pass writes and the march reads back at group 1 binding 2:
+// premultiplied radiance and opacity as half floats, and the composite depth
+// as a full f32 (it runs to tens of kilometres). The target is a uint format, so the bits are stored as
 // packed. Opacity (1 - transmittance) is stored and not transmittance: a
 // half float rounds any transmittance above ~0.99976 to exactly 1, which
 // would cut a faint plume's fringe off at a hard edge, while 1 - T keeps
 // its full relative precision near zero.
-struct SurfaceOut {
-    @location(0) surf: vec4<f32>,
-    @location(1) veil: vec4<u32>,
-}
-
 fn veil_pack(rgb: vec3<f32>, trans: f32, t: f32) -> vec4<u32> {
     return vec4<u32>(pack2x16float(rgb.xy),
                      pack2x16float(vec2<f32>(rgb.z, 1.0 - trans)),
@@ -71,55 +52,6 @@ fn veil_unpack(v: vec4<u32>) -> Veil {
     let rg = unpack2x16float(v.x);
     let bt = unpack2x16float(v.y);
     return Veil(vec3<f32>(rg, bt.x), 1.0 - bt.y, bitcast<f32>(v.z));
-}
-
-// The first surface stage. Only a CITY module is run through it. Any other
-// returns a miss, and the host does not draw the pass.
-@fragment
-fn fs_surface(@builtin(position) frag_pos: vec4<f32>) -> SurfaceOut {
-    var out: SurfaceOut;
-    out.surf = surface_first_stage(frag_pos);
-    out.veil = veil_none();
-    return out;
-}
-
-// The first stage's surface at a pixel (its centre, frag_pos.xy).
-fn surface_first_stage(frag_pos: vec4<f32>) -> vec4<f32> {
-    let cr = camera_ray(frag_pos);
-    var surf = vec4<f32>(0.0, 0.0, 0.0, 1e30);
-    if (CITY) {
-        surf = surface_pass_city(cr.dir, cr.pixel_angle);
-    }
-    return surf;
-}
-
-// The second stage, for a surface that has one. See each surface's refine
-// function for which pixels it re-traces.
-@fragment
-fn fs_surface_refine(@builtin(position) frag_pos: vec4<f32>)
-        -> @location(0) vec4<f32> {
-    let plain = textureLoad(surface_plain, vec2<i32>(frag_pos.xy), 0);
-    let cr = camera_ray(frag_pos);
-    if (CITY) {
-        return surface_refine_city(cr, plain);
-    }
-    return plain;
-}
-
-// The third stage, for a surface that has one: the city's street
-// (surface_street_city). It reads the second stage's surface at group 1
-// binding 1 and writes the final surface and the veil.
-@fragment
-fn fs_surface_street(@builtin(position) frag_pos: vec4<f32>) -> SurfaceOut {
-    let prev = textureLoad(surface_plain, vec2<i32>(frag_pos.xy), 0);
-    let cr = camera_ray(frag_pos);
-    if (CITY) {
-        return surface_street_city(cr, prev);
-    }
-    var out: SurfaceOut;
-    out.surf = prev;
-    out.veil = veil_none();
-    return out;
 }
 
 // --- lens water: the state ---------------------------------------------------
@@ -165,8 +97,7 @@ const LENS_DRY_FLOOR: f32 = 0.002;  // below this, and drying: exactly dry
 @fragment
 fn fs_lens_state(@builtin(position) frag_pos: vec4<f32>)
         -> @location(0) vec4<f32> {
-    // The previous state, at the binding the later surface stages read
-    // their input from.
+    // The previous state.
     let prev = textureLoad(surface_plain, vec2<i32>(0, 0), 0);
     let dt = max(u.lens_dt, 0.0);
     // A NaN extinction reads as none. A comparison with NaN is false, so the

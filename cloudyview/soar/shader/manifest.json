@@ -18,11 +18,13 @@
     "lightmarch": [
       "transport.wgsl",
       "lightmarch/params.wgsl",
+      "lightmarch/draws.wgsl",
       "lightmarch/field.wgsl",
       "lightmarch/sun.wgsl",
       "lightmarch/grids.wgsl",
       "lightmarch/air.wgsl",
       "lightmarch/ray.wgsl",
+      "lightmarch/seasky.wgsl",
       "lightmarch/sea.wgsl",
       "lightmarch/screen.wgsl"
     ],
@@ -31,10 +33,7 @@
     "bricks": ["bricks.wgsl"]
   },
   "surfaces": {
-    "ocean": {
-      "files": ["ocean.wgsl"],
-      "absent": ["ocean_absent.wgsl"]
-    },
+    "ocean": {"files": ["ocean.wgsl"], "absent": ["ocean_absent.wgsl"]},
     "city": {
       "files": [
         "city/layout.wgsl",
@@ -56,9 +55,101 @@
         "city/components/industry.wgsl",
         "city/components/streetfurniture.wgsl",
         "city/components/dispatch.wgsl",
+        "city/blocks.wgsl",
+        "city/hits.wgsl",
         "city/passes.wgsl"
       ],
-      "absent": ["city/absent.wgsl"]
+      "absent": ["city/absent.wgsl"],
+      "targets": {
+        "walls": {"format": "rgba32uint", "clear": [1900671690, 0, 65535, 0]},
+        "hits": {"format": "rgba32uint", "clear": [1900671690, 0, 65535, 0]},
+        "distance": {"format": "depth32float", "clear": 1},
+        "classes": {"format": "depth32float", "clear": 0},
+        "mirror_hits": {"format": "rgba32uint", "clear": [1900671690, 0, 65535, 0], "over": "walls"},
+        "mirror_rays": {"format": "rgba32uint", "clear": [0, 0, 0, 0]},
+        "mirror_classes": {"format": "depth32float", "clear": 0, "over": "distance"},
+        "reflected": {"format": "rgba16float", "clear": [0, 0, 0, 0]},
+        "surface": {"format": "rgba32float", "clear": [0, 0, 0, 1e+30]},
+        "veil": {"format": "rgba32uint", "clear": [0, 0, 1900671690, 0], "over": "mirror_rays"}
+      },
+      "passes": [
+        {"name": "walls", "reads": {}, "writes": ["walls"], "draws": [{"entry": "fs_city_walls"}]},
+        {
+          "name": "things",
+          "reads": {"3": "walls"},
+          "writes": ["hits"],
+          "depth": "distance",
+          "draws": [
+            {"entry": "fs_city_carry", "test": "always"},
+            {"entry": "fs_city_relief", "test": "always"},
+            {"entry": "fs_city_skyway", "test": "nearer"},
+            {"entry": "fs_city_rooftopworks", "test": "nearer"},
+            {"entry": "fs_city_skybridges", "test": "nearer"},
+            {"entry": "fs_city_streetlife", "test": "nearer"},
+            {"entry": "fs_city_manholesteam", "test": "nearer"},
+            {"entry": "fs_city_industry", "test": "nearer"},
+            {"entry": "fs_city_furniture", "test": "nearer"}
+          ]
+        },
+        {
+          "name": "sort",
+          "reads": {"3": "hits"},
+          "writes": [],
+          "depth": "classes",
+          "draws": [{"entry": "fs_city_sort", "test": "always"}]
+        },
+        {
+          "name": "mirror",
+          "reads": {"3": "hits"},
+          "writes": ["mirror_hits", "mirror_rays"],
+          "depth": "classes",
+          "draws": [{"entry": "fs_city_mirror", "class": 1}]
+        },
+        {
+          "name": "mirror sort",
+          "reads": {"3": "mirror_hits"},
+          "writes": [],
+          "depth": "mirror_classes",
+          "draws": [{"entry": "fs_city_sort", "test": "always"}]
+        },
+        {
+          "name": "reflected",
+          "reads": {"3": "hits", "4": "mirror_hits", "5": "mirror_rays"},
+          "writes": ["reflected"],
+          "depth": "mirror_classes",
+          "draws": [
+            {"entry": "fs_city_mirror_adds", "class": 12},
+            {"entry": "fs_city_mirror_ground", "class": 1},
+            {"entry": "fs_city_mirror_facade", "class": 2},
+            {"entry": "fs_city_mirror_roof", "class": 3}
+          ]
+        },
+        {
+          "name": "shade",
+          "reads": {"3": "hits", "6": "reflected"},
+          "writes": ["surface"],
+          "depth": "classes",
+          "draws": [
+            {"entry": "fs_city_shade_ground", "class": 1},
+            {"entry": "fs_city_shade_facade", "class": 2},
+            {"entry": "fs_city_shade_roof", "class": 3},
+            {"entry": "fs_city_shade_relief", "class": 4},
+            {"entry": "fs_city_shade_skyway", "class": 5},
+            {"entry": "fs_city_shade_rooftopworks", "class": 6},
+            {"entry": "fs_city_shade_skybridges", "class": 7},
+            {"entry": "fs_city_shade_streetlife", "class": 8},
+            {"entry": "fs_city_shade_manholesteam", "class": 9},
+            {"entry": "fs_city_shade_industry", "class": 10},
+            {"entry": "fs_city_shade_furniture", "class": 11}
+          ]
+        },
+        {
+          "name": "veil",
+          "reads": {"3": "hits"},
+          "writes": ["veil"],
+          "draws": [{"entry": "fs_city_veil"}]
+        }
+      ]
     }
   }
 }

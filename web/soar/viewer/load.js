@@ -116,7 +116,8 @@ export const load = {
       renderer = new Renderer(this.device, this.shaders, scene,
                               { canvasFormat: this.canvasFormat,
                                 lensSource: this.lensSource,
-                                mathSource: this.mathSource });
+                                mathSource: this.mathSource,
+                                surfaceGraphs: this.surfaceGraphs });
       // ?reproject=0|1 overrides REPROJECT_DEFAULT, for comparing the two
       // ways of building a moving picture. Before init(), which compiles
       // the march the answer selects.

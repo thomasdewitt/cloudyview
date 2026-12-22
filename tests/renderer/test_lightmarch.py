@@ -286,11 +286,13 @@ def test_a_long_step_reads_a_thin_cloud_at_several_points(device, monkeypatch):
     40 m of cloud in a step of some 100 m with lod_degrees 1.8, at each
     number of reads a long step may take (LM_LONG_READS). The depth the
     rays count is the sheet's at each, within 1 %: a step is taken when any
-    of its reads is in cloud, and no hop passes a read. One frame's depth
-    is spread over the rays by 0.56 of the sheet's with one read (a ray
-    met the sheet with its one point or missed it), 0.18 with two and 0.10
-    with four; the shader as it stands is held to under 0.3, which one
-    read does not meet."""
+    of its reads is in cloud, and no hop passes a read. At one ray a pixel a
+    frame's depth is spread by 1.12 of the sheet's with one read (a ray met
+    the sheet with its one point or missed it), 0.36 with two and 0.20 with
+    four; the shader as it stands is held to under 0.5, which one read does
+    not meet. And a pixel's rays put their steps evenly between them
+    (draws.wgsl): with two reads four rays' spread is a tenth of one's, 0.04,
+    where four independent ones had half of it."""
     sigma = np.zeros((400, 32, 32), np.float32)
     sigma[300:304] = 0.01
     size = (128, 128)
@@ -299,23 +301,25 @@ def test_a_long_step_reads_a_thin_cloud_at_several_points(device, monkeypatch):
     exact = 0.01 * 40.0 / ray_directions(v, np.stack([xs, ys], axis=-1))[..., 0]
     seeds = 16
 
-    def mean_and_spread(reads):
+    def mean_and_spread(reads, sub=1):
         if reads is not None:
             with_long_reads(monkeypatch, reads)
         m, _ = marcher(device, sigma, (10.0, 40.0, 40.0), False, 30.0, 60.0)
-        frames = [m.render(v, seed=s, lod_degrees=1.8).depth.astype(np.float64)
+        frames = [m.render(v, seed=s, lod_degrees=1.8,
+                           sub=sub).depth.astype(np.float64)
                   for s in range(seeds)]
         return (np.mean(frames) / exact.mean(),
                 np.mean([f.std() for f in frames]) / exact.mean())
 
     mean, spread = mean_and_spread(None)
     assert abs(mean - 1.0) < 0.01
-    assert spread < 0.3
+    assert spread < 0.5
+    assert mean_and_spread(None, sub=2)[1] < 0.2 * spread
     spreads = {}
     for reads in (1, 2, 4):
         mean, spreads[reads] = mean_and_spread(reads)
         assert abs(mean - 1.0) < 0.01, reads
-    assert spreads[1] > 0.45
+    assert spreads[1] > 0.9
     assert spreads[2] < 0.5 * spreads[1]
     assert spreads[4] < 0.75 * spreads[2]
 
@@ -378,7 +382,9 @@ def test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does(
     optical depth it has with lod_degrees 0, within the scatter of the
     seeds' own means (4 standard errors of the difference, and the test
     refuses a case whose standard error is over 0.4 %: it would prove
-    nothing). The cloud is a sheet, a column, a layer or a lattice of
+    nothing) and 1e-4 of itself (a step's length follows the light left, so
+    where the steps fall depends a little on the draw: 3e-5 of the depth in
+    these cases at 0.3 degrees). The cloud is a sheet, a column, a layer or a lattice of
     columns; the field open or tiled, on even or uneven levels, stored
     whole or as bricks; the camera inside the box or outside it. No air,
     and cloud too thin for a ray to be given up, so every ray counts all it
@@ -392,7 +398,7 @@ def test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does(
     se = math.sqrt((means.var(ddof=1) + at_0.var(ddof=1)) / seeds)
     assert at_0.mean() > 1e-3, "the view misses the cloud"
     assert se < 0.004 * at_0.mean(), "too noisy a case to hold anything"
-    assert abs(means.mean() - at_0.mean()) < 4.0 * se, (
+    assert abs(means.mean() - at_0.mean()) < 4.0 * se + 1e-4 * at_0.mean(), (
         means.mean() / at_0.mean(), se / at_0.mean())
 
 
@@ -648,16 +654,16 @@ def test_the_sea_in_air_has_no_dark_pixels_in_a_frame(device, monkeypatch,
                                                       draws, dark):
     """One frame at one ray a pixel, in air over an empty tiled field,
     looking 3 degrees down toward the sun's side over a sea in a light
-    wind: the way on from the sea is one of LM_SEA_DRAWS facets drawn
-    (lm_meet_sea), and no pixel of the sea is under a fifth of its own mean
+    wind: the way on from the sea is one of LM_SEA_LOOKS facets drawn
+    (seasky.wgsl), and no pixel of the sea is under a fifth of its own mean
     over 32 frames, which is how a pixel looks whose one facet gave no way
     on and lost its reflected sky. Measured over 8 frames (Radeon,
-    2026-12-20): 0 in each of them with the four draws, 19 to 31 of 1792
-    with one draw, which the second case holds the scene to so that the
+    2026-12-20, when four were drawn): 0 in each of them, and 19 to 31 of
+    1792 with one draw, which the second case holds the scene to so that the
     first cannot pass for want of dots."""
     from cloudyview.soar import shader
     if draws is not None:
-        line = "const LM_SEA_DRAWS: u32 = "
+        line = "const LM_SEA_LOOKS: u32 = "
         whole = shader.assemble_program
 
         def assembled(program):

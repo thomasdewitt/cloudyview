@@ -1,7 +1,8 @@
 // The vertex stage and the camera ray that every fragment pass shares.
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+// @invariant because some draws test their depth for equality (passgraph.py).
+fn vs_main(@builtin(vertex_index) vi: u32) -> @invariant @builtin(position) vec4<f32> {
     // One triangle that covers the screen: (-1, -1), (-1, 3), (3, -1).
     let x = f32(i32(vi) / 2) * 4.0 - 1.0;
     let y = f32(i32(vi) & 1) * 4.0 - 1.0;

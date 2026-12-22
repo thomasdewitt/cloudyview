@@ -47,16 +47,27 @@ fn city_roof_albedo(cc: CityCell, h: CityHit, fp: f32) -> f32 {
 // fp is the footprint the city's LOD runs on; fp_filter the true pixel's
 // (or a reflection lobe's), which a surface's texture is filtered over;
 // direct false for a surface seen in a reflection.
+// `which` is the hit's class (hits.wgsl), a constant at every call, so that
+// a shading draw compiles its own class's code and no other.
 fn city_shade(h: CityHit, dir: vec3<f32>, fp: f32, fp_filter: f32,
-              direct: bool) -> vec3<f32> {
-    let moon = u.sun_dir;
+              direct: bool, which: u32) -> vec3<f32> {
     let cc = city_cell(h.cell);
+    if (which == CITY_CLASS_GROUND) {   // see THE STREET SURFACE
+        return city_ground_radiance(h.pos, h.cell, cc, dir, fp);
+    }
+    if (which > CITY_CLASS_RELIEF) {   // a component's: its shader's look
+        return cc_component_shade(h, cc, dir, fp, which);
+    }
     let local_glow = city_glow_sample(h.pos.xy, 3.0);
     let fill = CITY_SKYGLOW * (0.5 + 1.5 * local_glow);
-
-    if (h.kind >= 100) {   // a component's hit; its shader owns the look
-        return cc_component_shade(h, cc, dir, fp);
+    if (which == CITY_CLASS_RELIEF) {
+        return city_shell_shade(h, cc, dir, fp, fill, local_glow);
     }
+    if (which == CITY_CLASS_FACADE) {   // flat: past the shell's reach
+        let f = city_face_at_mass(cc, h.pos, h.normal);
+        return city_facade_flat(cc, f, h, dir, fp, fp_filter, direct, fill);
+    }
+    let moon = u.sun_dir;
     if (h.kind == 4) {   // beacon
         return CITY_BEACON_COLOR;
     }
@@ -95,13 +106,8 @@ fn city_shade(h: CityHit, dir: vec3<f32>, fp: f32, fp_filter: f32,
         let base = alb * (fill + CITY_MOONLIGHT * max(moon.z, 0.0));
         return base + cc_roof_detail(cc, h, fp, fp_filter, dir, direct, base);
     }
-    if (h.kind == 1) {   // facade, flat: past the shell's reach
-        let f = city_face_at_mass(cc, h.pos, h.normal);
-        return city_facade_flat(cc, f, h, dir, fp, fp_filter, direct, fill);
-    }
-
-    // Ground: the street surface (see THE STREET SURFACE above).
-    return city_ground_radiance(h.pos, h.cell, cc, dir, fp);
+    // A kind no class claims is a bug, and this is its colour.
+    return vec3<f32>(1.0, 0.0, 1.0);
 }
 
 // Night ground-fog: extinction toward the hit plus in-scattered city glow.

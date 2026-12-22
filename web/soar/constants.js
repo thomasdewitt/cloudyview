@@ -472,14 +472,19 @@ export const REPROJECT_SHARP_HISTORY = true;
 // lives this many frames.
 export const REPROJECT_GLIDE_FRAMES = 2.0;
 // When a view parks, or its sampling changes rung, what the history already
-// holds is carried in at no more than this many samples' weight, so that the
-// parked samples take the picture over within a few frames.
-export const REPROJECT_PARK_CARRY = 2.0;
+// holds is carried in at no more than this many samples' weight: about what
+// half a second of flight at 30 frames a second is worth, so a flight's
+// picture counts for what it is and a long-held rung's does not outweigh the
+// next one's. At 2 the first parked sample was a third of the picture, and
+// the sea's grain came in with it the moment the camera stopped
+// (benchmarking/2026-12-21-overnight/sea-and-tiers.md).
+export const REPROJECT_PARK_CARRY = 16.0;
 // A held view is the in-place average of its own samples, as a capture is.
 // Its first samples are a noisy picture, so for this many of them the view
 // is shown as a mix with the history it stopped on (or climbed a hold rung
-// from), the average's share growing by one part in this many a sample.
-export const REPROJECT_BRIDGE_FRAMES = 8;
+// from), the average's share growing by one part in this many a sample. At 8
+// the hand-over was done while the average was still the noisier of the two.
+export const REPROJECT_BRIDGE_FRAMES = 16;
 // With a history to average over, a moving frame takes the whole of the
 // sub-pixel and march-phase jitter (DEFAULT_MOTION_JITTER_SCALE holds it
 // back for the unreprojected blend, which shows each frame's noise).
@@ -508,7 +513,7 @@ export const LIGHT_CACHE_DIVISOR = 2;
 // of seconds without ever risking a watchdog-length pass.
 export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
 // The cache made again under witness, on the way back to glimpse, goes on
-// between witness's frames (renderer.js shareLightBake), for this many times
+// between witness's frames (lightcache.js shareLightBake), for this many times
 // as long as a frame takes. Measured at 1, 2 and 4 (2026-12-20,
 // benchmarking/2026-12-17-browser-lighting) on Utah on an integrated Radeon
 // 610M, witness at 50 ms a frame and the work itself 15 s: the change takes
@@ -651,10 +656,12 @@ export const LIGHT_CACHE_SHARE = 2;
 // does not move with it), the longest cells of the air, in optical depth and
 // in metres of height (airDtau, airDz; lightmarch/air.wgsl: the air's light is
 // read once in each, and longer ones are noisier and the same in the mean:
-// benchmarking/2026-12-21-overnight/march.md), and the grid's rule
-// (WITNESS_GRID_RULES): what
-// the tier asks of it, which the field's size then decides
-// (witnessGridDivisor).
+// benchmarking/2026-12-21-overnight/march.md), how the sea's reflection is
+// found (sea; seasky.js SEA_MODES: in flight from the table of the light that
+// comes down on the sea, with no ray of its own, and in a still, a video and a
+// held view's last rung by a real facet's ray; WITNESS_HELD), and the grid's
+// rule (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
+// then decides (witnessGridDivisor).
 // Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
   max: {
@@ -666,7 +673,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, grid: "fit" },
+    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "guided", grid: "fit" },
   },
   high: {
     name: "high", label: "High",
@@ -677,7 +684,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, grid: "fit" },
+    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -688,7 +695,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, grid: "fit" },
+    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -700,7 +707,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, grid: "half" },
+    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -717,10 +724,14 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
+// What a held view's last rung and a video march like, whatever tier flew
+// there: High, with the sea's reflection by real facets.
+export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
+                                            sea: "guided" });
 
 // Which renderer a scene opens with where it can: "glimpse", or "witness"
 // where the scene has a lighting (meta.json's "lights") and no land.
@@ -801,17 +812,6 @@ export function applyEvenLadder() {
   }
   return ladder;
 }
-// The surface stages each traced surface runs before the march, in order:
-// shader fragment entries, each after the first reading the one before, the
-// last writing the surface the march reads. The city: its boxes, the facade
-// shell (fs_surface_refine), the street (fs_surface_street).
-// soar/surfaces.py SURFACE_STAGES is the Python twin (pinned by
-// tests/app/test_surface_stages.py); renderer.js derives the rest from it.
-export const SURFACE_STAGES = {
-  city: ["fs_surface", "fs_surface_refine", "fs_surface_street"],
-};
-// The stages that also write the veil, a second attachment.
-export const VEIL_STAGES = ["fs_surface", "fs_surface_street"];
 // Cheapest first. This is the order the startup probe walks, and the order
 // matters for more than tidiness — see AUTO_TIER_COST_RATIO_TO_NEXT.
 // Max is deliberately absent: the probe walks this list, so a tier that is
@@ -1117,12 +1117,17 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
 export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
+// The most times shorter the sea's table can make a frame than a ray on from
+// every pixel of the sea: that ray was a third to nine tenths of a frame's
+// time over the demos' views.
+export const WITNESS_SEA_SAVES = 10.0;
 
 /**
  * The most a witness frame `above` can cost over one `below`, each
  * { scale, witness }: its render scale and its march's settings. By the work:
- * the pixels, the steps of whichever ray's shorten more, and what `below`'s
- * distance step saves that `above`'s does not. A longer distance step above
+ * the pixels, the steps of whichever ray's shorten more, what `below`'s
+ * distance step saves that `above`'s does not, and the ray on from the sea
+ * where only `above` traces one. A longer distance step above
  * is not counted in its favour, since the saving is a most, not a least.
  * Rays are not counted: each is a submit of its own.
  */
@@ -1138,7 +1143,8 @@ export function witnessCostAtMost(below, above) {
   const b = below.witness, a = above.witness;
   return (above.scale / below.scale) ** 2
     * Math.max(b.stepVoxels / a.stepVoxels, b.onStepVoxels / a.onStepVoxels)
-    * Math.max(1.0, saves(below) / saves(above));
+    * Math.max(1.0, saves(below) / saves(above))
+    * (b.sea === "table" && a.sea !== "table" ? WITNESS_SEA_SAVES : 1.0);
 }
 
 /** The same between two tiers as flown. */

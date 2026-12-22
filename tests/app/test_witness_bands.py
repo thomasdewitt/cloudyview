@@ -1,4 +1,5 @@
-"""A witness sample's march in bands (web/soar/bands.js, renderer.js).
+"""A witness sample's march in bands (web/soar/bands.js,
+renderer/witnessbands.js).
 
 A driver ends a job that has run two seconds, so a sample's march goes to
 the card as bands, each a submit of its own. What no card is needed to

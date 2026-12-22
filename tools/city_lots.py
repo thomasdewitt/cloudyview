@@ -8,7 +8,7 @@ agreed by every member cell, and two peaks cannot claim the same block),
 and a street is only worth drawing if it connects to the rest of the
 network. Neither can be answered from one texel in a shader. The answers
 are packed into the tile's two spare channels at mip 0 and read with
-textureLoad by the renderer (city_cell in shader/city/layout.wgsl) and by the flight
+textureLoad by the renderer (city_build in shader/city/layout.wgsl) and by the flight
 collision mirror (web/soar/citylots.js) alike, so the city stays a pure
 function of the tile frame.
 
@@ -84,8 +84,8 @@ DISTRICT_URBAN_RANK = 0.40
 # grid line, i.e. 180 m superblocks.
 INDUSTRIAL_STREET_PERIOD = 2
 
-# Tower lots: the unjittered height (city_cell's law without its per-building
-# jitter) at which a peak claims a k x k lot for its podium (city_cell keeps
+# Tower lots: the unjittered height (city_build's law without its per-building
+# jitter) at which a peak claims a k x k lot for its podium (city_build keeps
 # the shaft itself slim; see CITY_TOWER_KNEE_H).
 TOWER_LOT_H = ((2, 330.0), (3, 900.0), (4, 2000.0))
 # A block whose own tower would reach this fraction of the claimant's (and
@@ -119,7 +119,7 @@ def glow_weight(street_word: np.ndarray) -> np.ndarray:
 
 
 def potential_height(density: np.ndarray, rank: np.ndarray) -> np.ndarray:
-    """city_cell's height law with the per-building jitter (mean 1) left out."""
+    """city_build's height law with the per-building jitter (mean 1) left out."""
     t = np.clip((rank - EMPTY_RANK) / (SPRAWL_RANK_FULL - EMPTY_RANK), 0, 1)
     sprawl = SPRAWL_MIN_FRAC + (1 - SPRAWL_MIN_FRAC) * t * t * (3 - 2 * t)
     h = (H_BASE + H_SCALE * np.maximum(density, 0.0) ** H_EXP) * sprawl

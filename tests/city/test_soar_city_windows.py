@@ -4,8 +4,8 @@ The flat facade's window averages are exact where they can be checked.
 The city's flat facade averages the windows under a pixel's footprint as
 they are SHOWN (city_windows_seen) and hands back the radiance that shows as
 that average, in the colour of their light (city_windows_resolve). Three
-properties of that rule are checked here, each by a probe variant of the
-plain pass that evaluates it once per pixel:
+properties of that rule are checked here, each by a probe that evaluates it
+once per pixel:
 
 1. One element round-trips. Whatever else the rule does for a footprint
    holding many windows, a footprint holding one element must come back as
@@ -40,18 +40,13 @@ Needs a real GPU; skips cleanly without one.
 Run with: uv run --extra dev python -m pytest tests/city/test_soar_city_windows.py -v
 """
 
-import math
-
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import SOAR_DATA_FILE, build_soar_level, soar_gpu_adapter
+from tests.city.probe import CityProbe, require_city, sweep_view
 
-SHADER = ShaderModule("city")
-ANCHOR = "    let city_o = city_camera_origin();\n    let chit = city_trace("
 # The frame's two coordinates, each spanning [0, 1] at fov 90 over 16:9.
 COORDS = """        let a = clamp(0.5 + 0.7 * dir.x, 0.0, 1.0);
         let b = clamp(0.5 + 1.4 * dir.z, 0.0, 0.999);
@@ -174,81 +169,18 @@ W, H = 256, 144
 
 
 @pytest.fixture(scope="module")
-def probes():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import SceneState
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
-
-    source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, (
-        "surface_pass_city's opening moved; update ANCHOR")
-    level = build_soar_level()
-    built = {}
-
-    def get(name):
-        if name not in built:
-            r = SoarRenderer(periodic=True, surface="city",
-                             shader_source=source.replace(
-                                 ANCHOR, PROBES[name] + ANCHOR))
-            r.upload_volume(level.sigma)
-            built[name] = r
-        return built[name]
-
-    meta = get("shares").surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    return get, state
+def city():
+    require_city()
+    return CityProbe()
 
 
-def _plain(r):
-    import wgpu
-    tex = r._targets["plain"]
-    row = math.ceil(W * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * H,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": H}, (W, H, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-    buf.unmap()
-    return a.reshape(H, row // 4)[:, :W * 4].reshape(H, W, 4)
-
-
-def _run(probes, name, exposure=4.0, gamma=None, white=None):
-    from cloudyview.soar.uniforms import ViewState
-    get, state = probes
+def _run(city, name, exposure=4.0, gamma=None, white=None):
     look = {}
     if gamma is not None:
         look["tone_map_gamma"] = gamma
     if white is not None:
         look["tone_map_white_point"] = white
-    view = ViewState(
-        camera_position=[80000.0, 55000.0, 300.0], azimuth=0.0,
-        elevation=0.0, fov=90.0, output_size=(W, H), render_size=(W, H),
-        jitter=False, subpixel=False, exposure=exposure,
-        sun_azimuth=310.0, sun_elevation=22.0, view_step_lod_degrees=0.0,
-        **look)
-    r = get(name)
-    r.render(state, view, frames=1)
-    out = _plain(r)
+    out = city.run(sweep_view((W, H), exposure=exposure, **look), PROBES[name])
     assert np.isfinite(out).all(), f"{name} produced non-finite values"
     return out
 
@@ -261,8 +193,8 @@ def _look_id(look):
 @pytest.mark.gpu
 @pytest.mark.parametrize("fog", list(FOGS))
 @pytest.mark.parametrize("look", LOOKS, ids=_look_id)
-def test_one_element_round_trips(look, fog, probes):
-    out = _run(probes, f"round_trip_{fog}", *look)
+def test_one_element_round_trips(look, fog, city):
+    out = _run(city, f"round_trip_{fog}", *look)
     keep = np.ones(out.shape[:2], bool)
     if fog != "clear":
         keep = (out[..., 2] // 2.0) < 7
@@ -282,8 +214,8 @@ def test_one_element_round_trips(look, fog, probes):
 @pytest.mark.gpu
 @pytest.mark.parametrize("fog", list(FOGS))
 @pytest.mark.parametrize("look", LOOKS, ids=_look_id)
-def test_mixture_shows_as_its_average(look, fog, probes):
-    out = _run(probes, f"mixture_{fog}", *look)
+def test_mixture_shows_as_its_average(look, fog, city):
+    out = _run(city, f"mixture_{fog}", *look)
     where = f"{_look_id(look)}, {fog}"
     y_err, chroma_err = float(out[..., 0].max()), float(out[..., 1].max())
     assert y_err <= SHOWN_TOL, (
@@ -295,8 +227,8 @@ def test_mixture_shows_as_its_average(look, fog, probes):
 
 
 @pytest.mark.gpu
-def test_palette_shares_are_the_draws(probes):
-    out = _run(probes, "shares")
+def test_palette_shares_are_the_draws(city):
+    out = _run(city, "shares")
     sum_err, colour_err = float(out[..., 0].max()), float(out[..., 1].max())
     assert sum_err <= SHARE_SUM_TOL, (
         f"the room bands' shares sum {sum_err:.4f} away from 1")
