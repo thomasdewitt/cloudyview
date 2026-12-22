@@ -246,8 +246,9 @@ times above, 40 s a view and back to the first:
 Live in Chrome on the 5080 (`settle_live.mjs`, W held for 12 to 25 s): DYCOMS and
 stratified go from Minimal to High in 6 to 7.5 s and stay, DYCOMS at 3840 x 2160
 too. Congestus at
-2560 x 1440 stayed at Medium there, by the old ratio; by the new one the replay
-goes to High.
+2560 x 1440 stayed at Medium by the old ratios (6 to 9 ms a frame); by the new ones
+it starts at High and stays (15 ms). There the page had chosen the beat for its
+clock, on the others the queue.
 
 **What a held view may try.** It takes its next rung only where the most that can
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the
