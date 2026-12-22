@@ -22,18 +22,14 @@
 
 "use strict";
 
-// A float stores as a NONZERO fp16 exactly when it exceeds half the smallest
-// positive subnormal: round-to-nearest-even sends 2**-25 itself to zero.
-// Extinction is non-negative, so this one comparison is the whole test.
-//
 // Emptiness is judged on the value AS STORED, never on the f64 sigma behind
-// it. Both hosts upload r16float, so a sigma below this floor is zero as far
+// it. Both hosts upload r16float, so a sigma that rounds to zero there (2**-25
+// or less, cloudyview/glimpse.py's _FP16_NONZERO_FLOOR) is zero as far
 // as any renderer is ever going to know — and defining the crop that way is
 // what lets a host that holds fp16 bytes (the browser, which has already
 // quantized by the time it can look) and a host that holds f64 (Python, which
 // would rather not allocate a second copy of the field to find out) agree
 // without either one converting.
-export const FP16_NONZERO_FLOOR = Math.pow(2, -25);
 
 /**
  * Mark the occupied planes of one fp16 slab.

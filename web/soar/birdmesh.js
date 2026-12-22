@@ -54,7 +54,6 @@ export const SEMI_SPAN = 0.200;
 
 const BILL_TIP = [0.0, 0.062, -0.002];
 const SHOULDER = [0.011, 0.016, 0.004];
-const WRIST = [0.077, 0.008, 0.012];
 const WING_TIP = [0.200, -0.062, -0.004];
 const TAIL_BASE = [0.0, -0.048, 0.0];
 
