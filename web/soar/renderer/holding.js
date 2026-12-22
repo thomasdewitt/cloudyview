@@ -28,6 +28,12 @@ export const holding = {
       lightStepFactor: preset.lightStepFactor,
       witness: preset.witness,
       costRatio: 1.0,
+      // The rung above marches every cloud the flight marches one in stride
+      // squared of (cloudStride). At the tiers that skip any, the clouds are
+      // then about half of a flight frame.
+      cloudsNext: !this.witnessActive && this.scene.city && this.reproject.on
+          && preset.cityCloudStride > 1
+        ? (1 + preset.cityCloudStride ** 2) / 2 : 1,
     }];
     const steps = [
       // Stepping stones only count while they are on the way. Dragging the
@@ -100,7 +106,7 @@ export const holding = {
         // Under witness the most its march can cost, as the auto tier has it.
         costRatio: this.witnessActive
           ? K.witnessCostAtMost(below, { scale: step.scale, witness })
-          : (step.scale / below.scale) ** 2
+          : (below.cloudsNext ?? 1) * (step.scale / below.scale) ** 2
             * (preset.lightCache
                ? below.stepFactor / sampling.stepFactor
                : (2 / 3) * (below.stepFactor / sampling.stepFactor)

@@ -49,10 +49,11 @@ export const autotier = {
   },
 
   /** What a tier costs over the one below it, for the renderer drawing:
-   *  glimpse's or witness's (constants.js). */
+   *  glimpse's by day, its over the night city, or witness's (constants.js). */
   _costRatios() {
-    return this.renderer.witnessActive ? K.WITNESS_COST_RATIO_TO_NEXT
-                                       : K.AUTO_TIER_COST_RATIO_TO_NEXT;
+    if (this.renderer.witnessActive) return K.WITNESS_COST_RATIO_TO_NEXT;
+    return this.scene.city ? K.CITY_COST_RATIO_TO_NEXT
+                           : K.AUTO_TIER_COST_RATIO_TO_NEXT;
   },
 
   /**

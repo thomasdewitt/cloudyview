@@ -431,10 +431,9 @@ export const DEFAULT_MOTION_RESET_TRANSLATION_FRACTION = 0.05;
 // fraction of the output's, and cityHistoryScale, the same over the night
 // city. It is never below the march's own scale. The city's is the whole
 // output at every tier but Minimal: its picture is fine, hard-edged and
-// nearly still, which is what a history resolves best, and its frame costs
-// so much more than the resolve pass that the pass's size is not what a tier
-// saves on. Minimal's is half: there the pass is a visible share of a frame
-// that has little to spare.
+// nearly still, which is what a history resolves best. Minimal's is three
+// quarters: there the pass is a visible share of a frame that has little to
+// spare.
 //
 // Minimal's day history is three times its march, where Low's is twice. At
 // twice (0.25) a moving view is softer than the view it settles into when
@@ -587,22 +586,18 @@ export const LIGHT_CACHE_SHARE = 2;
 // look defaults, with the top hold rung's sampling (High's step factors),
 // never the flight stepping below. See Renderer.beginOffline.
 //
-// `cityRenderScale` is the flight render scale over the night city, where
-// the reprojected history is on (without it the city flies at renderScale).
-// The city's frame is its three surface passes, whose cost goes with the
-// pixels marched, and its history is the whole output at every tier, so it
-// can march far fewer pixels than the day scene for the same picture.
-// Measured (tools/flight_quality --demo cyberpunk, RMS error in flight
-// against the converged picture, cruise / strafe / pan, and ms a frame on an
-// RTX 5080 at 1920x1080):
-//   High    as before (1.0, no history)  9.1 / 10.5 / 13.8   19.6 ms
-//           0.7 with the history         8.8 /  8.1 /  7.4   11.5 ms
-//   Medium  as before (0.7)             10.7 / 12.0 / 14.7   10.9 ms
-//           0.5 with the history         9.8 /  9.2 /  8.4    6.6 ms
-// and at 2560x1440:
-//   Low     as before (0.3)             16.7 / 17.6 / 19.4    5.0 ms
-//           0.2 with the history        15.1 / 14.8 / 13.0    3.4 ms
-// A parked view still climbs to the tier's hold scale.
+// `cityRenderScale` and `cityHoldRenderScale` are the render scales over the
+// night city, flown and held, where the reprojected history is on (without it
+// the city takes the day's). The city itself is a small share of what a cloud
+// costs, all edges and lights, and looks its resolution, so the low tiers
+// draw it at far more pixels than a cloud by day.
+//
+// `cityCloudStride` is what lets them: the clouds over the city are marched
+// for one pixel in every stride squared, and laid under the city's edges
+// (shader/city/cloudlayer.wgsl; 0: a ray for every pixel). It is a flying
+// view's alone. A held view from its second rung on, and every capture,
+// marches them all. What each tier costs and how near its converged picture
+// it flies is in benchmarking/2026-12-21-overnight/city.md.
 //
 // `aheadMarch` is whether the tier runs the forward pre-march (the optical
 // depth still ahead on each sightline; clouds.wgsl premarch_tau_ahead). It
@@ -669,6 +664,7 @@ export const QUALITY_PRESETS = {
     haze: -0.0380,       // 70 km
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.30, motionAlphaFloor: 0.30,
+    cityHoldRenderScale: 1.0, cityCloudStride: 0,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
     witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "guided", grid: "fit" },
   },
@@ -680,6 +676,7 @@ export const QUALITY_PRESETS = {
     haze: -0.0380,       // 70 km
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
+    cityHoldRenderScale: 1.0, cityCloudStride: 0,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
     witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, sea: "table", grid: "fit" },
   },
@@ -691,18 +688,20 @@ export const QUALITY_PRESETS = {
     haze: 0.4027,        // 25.2 km
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
+    cityHoldRenderScale: 1.0, cityCloudStride: 2,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
     witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
-    renderScale: 0.30, cityRenderScale: 0.2, historyScale: 0.6, cityHistoryScale: 1.0, stepFactor: 3.0, lightStepFactor: 8.0,
+    renderScale: 0.30, cityRenderScale: 0.4, historyScale: 0.6, cityHistoryScale: 1.0, stepFactor: 3.0, lightStepFactor: 8.0,
     sppPerFrame: 1, lightCache: true, aheadMarch: false, fineGradient: true,
     holdRungs: [{ scale: 0.50, sampling: "low" }],
     holdRenderScale: 0.5, parkedFrames: 16,
     haze: 0.6590,        // 15 km
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
+    cityHoldRenderScale: 0.7, cityCloudStride: 3,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
     witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, sea: "table", grid: "half" },
   },
@@ -713,13 +712,14 @@ export const QUALITY_PRESETS = {
   // in the startup toast, on exactly the machines a jokier name would insult.
   minimal: {
     name: "minimal", label: "Minimal",
-    renderScale: 0.125, cityRenderScale: 0.125, historyScale: 0.375, cityHistoryScale: 0.5, stepFactor: 4.0, lightStepFactor: 12.0,
+    renderScale: 0.125, cityRenderScale: 0.25, historyScale: 0.375, cityHistoryScale: 0.75, stepFactor: 4.0, lightStepFactor: 12.0,
     sppPerFrame: 1, lightCache: true, aheadMarch: false, fineGradient: false,
     holdRungs: [{ scale: 0.25, sampling: "minimal" }],
     holdRenderScale: 0.25, parkedFrames: 8,
     haze: 1.0905,        // 8 km
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
+    cityHoldRenderScale: 0.5, cityCloudStride: 3,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
     witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, sea: "table", grid: "small" },
   },
@@ -1072,6 +1072,15 @@ export const AUTO_TIER_COST_RATIO_TO_NEXT = {
   minimal: 4.0,
   low: 4.6,
   medium: 3.0,
+};
+// The night city's, whose tiers are scaled apart from the day's
+// (cityRenderScale): the most each step up cost over six views on an
+// integrated Radeon 610M at 1920 x 1080, by GPU timestamps
+// (benchmarking/2026-12-21-overnight/city.md).
+export const CITY_COST_RATIO_TO_NEXT = {
+  minimal: 3.2,
+  low: 2.8,
+  medium: 5.3,
 };
 // witness's, for the tiers as they are since 2026-12-20 (distance steps of
 // 1.8, 1.2 and 0.3 degrees in Minimal, Low and Medium): the whole frame in

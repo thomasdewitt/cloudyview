@@ -34,6 +34,10 @@ export const SURFACE_FORMAT = "rgba32float";
 // depth, packed as uints so no float path touches the bits.
 export const VEIL_FORMAT = "rgba32uint";
 
+/** The night city's cloud layer (city/cloudlayer.wgsl): half floats packed as
+ *  uints, and a distance. */
+export const CLOUD_LAYER_FORMAT = "rgba32uint";
+
 /** The light cache's texture format: red is the optical depth to the sun,
  *  green the optical depth of the cloud overhead. */
 export const LIGHT_CACHE_FORMAT = "rg16float";

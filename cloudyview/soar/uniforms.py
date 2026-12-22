@@ -322,6 +322,10 @@ class ViewState:
     # were tuned at, tiers.QUALITY_PRESETS' city_roof_density the tiers'). Packed over
     # the city only.
     city_roof_density: float = 1.0
+    # Over the city: march the clouds for one pixel in every `cloud_stride`
+    # squared and draw the picture from that layer (city/cloudlayer.wgsl), as
+    # the app's lower tiers fly. 0, a still's: the march draws every pixel.
+    cloud_stride: int = 0
 
 
 def pack_uniforms(state: SceneState, view: ViewState, *,
@@ -492,6 +496,7 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
         raise ValueError("`field` is the field's size in voxels (nx, ny, "
                          f"nz); got {field}")
     u[21, :3] = field
+    u[21, 3] = view.cloud_stride
     return u
 
 
