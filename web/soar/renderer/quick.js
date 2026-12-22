@@ -95,7 +95,7 @@ export const quick = {
   /** Whether the frames share the card with the making of what they are drawn
    *  with. */
   get cardShared() {
-    return Boolean(this.screen?.gridFilling || this._retiling);
+    return Boolean(this.screen?.filling || this._retiling);
   },
 
   /** Whether the light drawn with is `view`'s, in the field as it tiles, with

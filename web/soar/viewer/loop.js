@@ -320,7 +320,11 @@ export const loop = {
     //            next tier — but it can falsify the current one, and the
     //            probe's cadence rule (climb while the beat holds, step
     //            back when it breaks) needs nothing more.
-    if (probing && this._probe.clock === null) {
+    // A stopwatch is timed on a card that is the page's own: a queue with a
+    // fill's slabs in it is not an empty one, and answers as late as a slow
+    // clock does (`sharing` below).
+    const sharing = () => this.renderer.cardShared || Boolean(this._preparingGlimpse);
+    if (probing && this._probe.clock === null && !sharing()) {
       await this._chooseProbeClock();
       if (!this._loopAlive(generation)) return;
     }
@@ -328,7 +332,7 @@ export const loop = {
     // Tracks the probe WITHIN this frame: it goes false the moment a queue
     // wait fails, so the rest of the frame stops pretending to time
     // anything. See _awaitQueueIdle, which also demotes the clock.
-    let measuring = probing;
+    let measuring = Boolean(this._probe?.clock);
     let submittedAt = 0;
     try {
       if (queueClock && measuring) {
@@ -388,12 +392,12 @@ export const loop = {
     // has already torn down.
     if (!this._loopAlive(generation)) return;
     // A frame drawn while the march's grid of the depth toward the sun is
-    // being filled (a tier that asks for another divisor), glimpse's light is
+    // being filled (a tier that asks for another divisor), or the table of
+    // what the sea reflects (after a load), while glimpse's light is
     // following the view, or what glimpse draws with is made under witness,
     // shares the card with that work: no tier's cost, so neither the probe
     // nor the governor hears of it. The probe's warm-up starts again after.
-    const sharing = this.renderer.cardShared || Boolean(this._preparingGlimpse);
-    if (sharing) {
+    if (sharing()) {
       if (this._probe) {
         this._probe.frame = 0;
         this._probe.samples = [];

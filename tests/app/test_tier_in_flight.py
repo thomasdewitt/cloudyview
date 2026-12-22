@@ -228,6 +228,46 @@ _JS = """
       away: await looped([{ ms: HEAVY, seconds: 4 }, { ms: 3600e3 }, { ms: HEAVY, seconds: 0.5 }]),
     };
 
+    // A load whose sea is still being filled: the page's loop with a probe
+    // that has yet to choose its clock. A wait on the queue takes a slab of
+    // the fill while there is one, and no time after.
+    const loaded = async (fillSeconds, pickedMeanwhile = false) => {
+      let asked = null;
+      globalThis.requestAnimationFrame = (f) => { asked = f; return 1; };
+      globalThis.cancelAnimationFrame = () => { asked = null; };
+      const from = now, filling = () => now - from < fillSeconds * 1000;
+      let chosenAt = null;
+      const v = { ...loop, ...viewer("witness"),
+        stop: false, _raf: null, _loopGeneration: 0, _lastSignature: null,
+        _confirmTimer: null, _confirmed: true, frameIndex: 0, sceneTime: 0, recorder: {},
+        _probeClockVerdict: null, _capturing: false, _preparingGlimpse: null,
+        camera: { position: [0, 0, 0], constrain() {}, signature: () => "held", move() {} },
+        canvas: { clientWidth: 8, clientHeight: 8 },
+        context: { getCurrentTexture: () => ({ createView() {} }) },
+        device: { queue: { onSubmittedWorkDone: async () => {
+          now += filling() ? 11 : 0.1;
+          if (pickedMeanwhile) v._probe = null;
+        } } },
+        failed: null, _failRendering(err) { v.failed = String(err); },
+        _aeTick() {}, _iceTick() {} };
+      v.ui.drawStats = () => {};
+      Object.defineProperty(v.renderer, "cardShared", { get: filling });
+      Object.assign(v.renderer, { setCameraMoving() {}, holdTick() {}, presentLast() {},
+                                  drawFrame: async () => true });
+      v._armProbe("minimal");
+      v._startLoop();
+      for (let i = 0; i < 2000 && v._probe; i++) {
+        now += BEAT;
+        await asked();
+        if (chosenAt === null && v._probeClockVerdict) chosenAt = (now - from) / 1000;
+      }
+      await asked();
+      return { clock: v._probeClockVerdict?.clock, chosenAt, settled: v._probe === null,
+               failed: v.failed };
+    };
+    out.loaded = { alone: await loaded(0), filling: await loaded(5),
+                   picked: await loaded(0, true) };
+
     // A minute at Minimal on the beat, its frame `card` ms on the card by a
     // clock that reads the queue or one that does not; every tier holds.
     const climbs = (card, clock = "queue", kind = "witness") => {
@@ -292,6 +332,21 @@ def test_the_governor_tries_only_what_the_cards_own_time_allows(js):
     not, the trial decides, as before."""
     assert js["worth"] == {"room": "low", "none": "minimal",
                            "untimed": "high", "noClock": "high"}
+
+
+def test_the_probe_times_its_clock_on_a_card_that_is_its_own(js):
+    """The sea's table fills for seconds after a load on an integrated card,
+    in jobs of 11 ms. A wait on the queue among them reads as a slow clock,
+    and the probe then went by the beat alone, on the cards that most need
+    the card's own time."""
+    assert js["loaded"]["alone"]["clock"] == "queue"
+    got = js["loaded"]["filling"]
+    assert got["clock"] == "queue" and got["settled"]
+    assert 5 <= got["chosenAt"] < 5.1
+    # A tier picked by hand while the clock was being timed ends the probe,
+    # and the page goes on.
+    assert js["loaded"]["picked"]["settled"]
+    assert js["loaded"]["picked"]["failed"] is None
 
 
 @pytest.mark.parametrize("slow", ["low", "medium", "high"])
