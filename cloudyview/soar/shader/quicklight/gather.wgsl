@@ -42,10 +42,12 @@ fn ql_sectors() -> u32 {
 
 // ql_views' row for height z: the flux down through a level surface, the
 // flux up, and then each sector's flux (its radiance times its solid angle),
-// all of ql_open, the light beyond the cloud. The first two carry with them
-// the share of the light on the sea that is the beam's, and how much of the
-// clear sky's beam that is. Last, what the air at that height scatters out of
-// the beam, less what it absorbs, per metre.
+// all of ql_open, the light beyond the cloud. Last, what the air at that
+// height scatters out of the beam, less what it absorbs, per metre, and ql_sunlit
+// there: these two are means over the period, and what they are at one place
+// goes by its own ql_sunlit. The first two rows carry with them, at the lowest
+// level, the share of the light on the sea that is the beam's, and the mean of
+// ql_floor_light.
 fn ql_view_row(z: f32) -> u32 {
     let level = u32(clamp(z / ql.level_dz, 0.0, f32(ql.levels - 1u)));
     return level * (3u + ql_sectors());
@@ -105,9 +107,20 @@ fn ql_views_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     let about = ql_mean_at(0u, ql_sectors());
     let beam = about.a * clear * u.sun_dir.z;
     let near = dot(about.rgb, vec3<f32>(1.0 / 3.0)) * u.sun_dir.z;
+    var floor_light = 0.0;
+    if (level == 0u) {
+        let cells = ql.dims.x * ql.dims.y;
+        for (var i = 0u; i < cells; i = i + 1u) {
+            floor_light = floor_light
+                + dot(ql_phi[i * ql.dims.z].rgb, vec3<f32>(1.0 / 3.0)) / f32(cells);
+        }
+    }
     ql_views[row] = vec4<f32>(down, (beam + near) / max(beam + sea, 1e-20));
-    ql_views[row + 1u] = vec4<f32>(up, (beam + near) / max(clear * u.sun_dir.z, 1e-20));
-    ql_views[row + 2u + ql_sectors()] = vec4<f32>(max(net, vec3<f32>(0.0)), 0.0);
+    ql_views[row + 1u] = vec4<f32>(up, floor_light);
+    let here = ql_mean_at(level, ql_sectors());
+    let sunlit = here.a + dot(here.rgb, vec3<f32>(1.0 / 3.0))
+                        / dot(ql_beam(z), vec3<f32>(1.0 / 3.0));
+    ql_views[row + 2u + ql_sectors()] = vec4<f32>(max(net, vec3<f32>(0.0)), sunlit);
 }
 
 // ql_emission's finest copy, from the diffusion's answer.
@@ -196,37 +209,91 @@ fn ql_flux_from(p: vec3<f32>, s: u32) -> vec3<f32> {
     let clear = ql_views[ql_view_row(p.z) + 2u + s].rgb;
     var flux = clear + seen.rgb * QL_FOUR_PI / f32(ql_sectors());
     if (d.z < 0.0) {
-        let sea = ql_from_sea(ql_sunlit(p + d * ((u.surface_z - p.z) / d.z)));
+        let sea = ql_from_sea(p + d * ((u.surface_z - p.z) / d.z));
         flux = flux + seen.a * (sea - 1.0) * clear;
     }
     return max(flux, vec3<f32>(0.0));
 }
 
-// How much more light comes up from where the sea gets `sunlit` of the clear
-// sky's sunlight than from the sea on average.
-fn ql_from_sea(sunlit: f32) -> f32 {
+// How much more light comes up from the sea at p than from the sea on average:
+// the beam's share of it by the beam that reaches p, the rest by the light
+// diffusion has at the box's floor there.
+fn ql_from_sea(p: vec3<f32>) -> f32 {
     let share = ql_views[0].a;
-    return 1.0 + share * (sunlit / max(ql_views[1].a, 1e-6) - 1.0);
+    let sunlit = ql_sunlit(p) / max(ql_views[2u + ql_sectors()].a, 1e-6);
+    return mix(ql_floor_light(p), sunlit, share);
+}
+
+// The volume's column at c, one past its edge at most: across the seam where
+// the field is tiled, else the edge's own. (% is not defined of a negative
+// number under Vulkan, and wgpu hands it on.)
+fn ql_column_at(c: vec2<i32>, side: vec2<i32>) -> vec2<i32> {
+    if (PERIODIC_DOMAIN) {
+        return (c + side) % side;
+    }
+    return clamp(c, vec2<i32>(0), side - 1);
+}
+
+// The diffusion's light in the volume's lowest cells at p, over its mean there.
+// 1 before the first answer, and beside an open field.
+fn ql_floor_light(p: vec3<f32>) -> f32 {
+    let mean = ql_views[1].a;
+    let side = vec2<i32>(ql.dims.xy);
+    let at = (wrap_to_domain(p).xy - u.bmin.xy) / ql.cell.xy - 0.5;
+    if (mean <= 0.0 || (!PERIODIC_DOMAIN
+        && (any(at < vec2<f32>(-0.5)) || any(at > vec2<f32>(side) - 0.5)))) {
+        return 1.0;
+    }
+    let low = vec2<i32>(floor(at));
+    let part = at - floor(at);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let corner = vec2<i32>(i & 1, i >> 1u);
+        let c = ql_column_at(low + corner, side);
+        let w = mix(1.0 - part, part, vec2<f32>(corner));
+        sum = sum + w.x * w.y * dot(ql_phi[ql_flat(vec3<u32>(vec2<u32>(c), 0u), ql.dims)].rgb,
+                                    vec3<f32>(1.0 / 3.0));
+    }
+    return sum / mean;
 }
 
 // How much of the clear sky's sunlight reaches p, below the cloud or beside
 // it: what is still about the beam, D*. The light from the sea and the low
 // air is the sunlight's that reaches them.
 fn ql_sunlit(p: vec3<f32>) -> f32 {
-    return exp(-ql.liquid_scaled * ql_tau_beyond(p));
+    return exp(-ql_depth_beyond(p).y);
 }
 
-// The cloud's optical depth toward the sun from any point.
-fn ql_tau_beyond(p: vec3<f32>) -> f32 {
+// ql_cloud's depth straight up and share toward the sun (its zw) at p, between
+// the cells' middles.
+fn ql_depths_at(p: vec3<f32>) -> vec2<f32> {
+    let side = vec3<i32>(ql.dims);
+    let at = (wrap_to_domain(p) - u.bmin) / ql.cell - 0.5;
+    let low = vec3<i32>(floor(at));
+    let part = at - floor(at);
+    var sum = vec2<f32>(0.0);
+    for (var i = 0; i < 8; i = i + 1) {
+        let corner = vec3<i32>(i & 1, (i >> 1u) & 1, i >> 2u);
+        let c = vec3<i32>(ql_column_at(low.xy + corner.xy, side.xy),
+                          clamp(low.z + corner.z, 0, side.z - 1));
+        let w = mix(1.0 - part, part, vec3<f32>(corner));
+        sum = sum + w.x * w.y * w.z * ql_cloud[ql_flat(vec3<u32>(c), ql.dims)].zw;
+    }
+    return sum;
+}
+
+// The cloud's depth toward the sun from any point: tau, and tau'.
+fn ql_depth_beyond(p: vec3<f32>) -> vec2<f32> {
     var span = ray_box(p, safe_inv_dir(u.sun_dir));
     if (PERIODIC_DOMAIN) {
         // @domain: a tiled field has the sun above the horizon (the host's)
         span = (vec2<f32>(u.bmin.z, u.bmax.z) - p.z) / u.sun_dir.z;
     }
     if (span.y <= max(span.x, 0.0)) {
-        return 0.0;
+        return vec2<f32>(0.0);
     }
-    return sample_light_cache(p + u.sun_dir * max(span.x, 0.0)).r;
+    let inside = p + u.sun_dir * max(span.x, 0.0);
+    return sample_light_cache(inside).r * vec2<f32>(1.0, ql_depths_at(inside).y);
 }
 
 // Numbers spread evenly over [0, 1)^3, the n-th.
@@ -310,20 +377,16 @@ fn ql_cell_point(c: vec3<u32>, part: vec3<f32>) -> vec3<f32> {
 // just scattered out of D* as going every way at once, and beside a surface
 // it was not: against exact slabs (g = 0.865, quick-light.md) its flux is off
 // by about (2 m - 1) D* from a depth of 0.12 in sigma' on, m the cosine to the
-// cloud's surface as in ql_graze. Only the part below zero, m < 1/2, is taken:
+// cloud's surface as in ql_stays. Only the part below zero, m < 1/2, is taken:
 // adding the rest made every field measured worse, a cloud's top being no
 // slab's.
 fn ql_near_beam(p: vec3<f32>) -> f32 {
-    let tau = ql_tau_beyond(p);
-    let slant = ql_scaled_share(p) * tau;
-    let g = clamp((p - u.bmin) / (u.bmax - u.bmin), vec3<f32>(0.0), vec3<f32>(0.99999));
-    var depth = 0.0;
-    if (p.z < u.bmax.z) {
-        depth = min(ql_cloud[ql_flat(vec3<u32>(g * vec3<f32>(ql.dims)), ql.dims)].z, slant);
-    }
+    let beyond = ql_depth_beyond(p);
+    let slant = beyond.y;
+    let depth = select(0.0, min(ql_depths_at(p).x, slant), p.z < u.bmax.z);
     let m = depth / max(slant, 1e-9);
     return exp(-slant) * (1.0 + min(2.0 * m - 1.0, 0.0) * (1.0 - exp(-depth / 0.12)))
-         - exp(-tau);
+         - exp(-beyond.x);
 }
 
 // A point of the air's grid's cell, outside cloud where the cell has any.
@@ -379,7 +442,7 @@ fn ql_profile(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum = sum + ql_look(p, -ql_sector_direction(s), ql_sectors());
         } else {
             sum = sum + vec4<f32>(ql_near_beam(p) * ql_beam(p.z),
-                                  exp(-ql_tau_beyond(p)));
+                                  exp(-ql_depth_beyond(p).x));
         }
     }
     ql_mean[gid.x] = sum / f32(ql.profile_points);

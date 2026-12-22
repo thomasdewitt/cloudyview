@@ -35,9 +35,9 @@ VOLUME_CELLS = 1 << 20
 # Points a side averaged in one of its cells.
 TAPS = 3
 # The extinction diffusion is given in clear air, in units of one over the
-# box's height, along x and y and along z. Fitted by eye and by the rms error
-# of the cells' flux on three fields at two suns.
-CLEAR_SIGMA = (4.0, 4.0, 0.3)
+# box's height, along x and y and along z. Fitted by the rms error of the
+# cells' flux on four fields at two suns.
+CLEAR_SIGMA = (8.0, 8.0, 0.15)
 # Rounds of the air's column and the cloud in turn, each lit by the other; the
 # orders of scattering the first column sums, half as many after; multigrid's
 # V cycles in the first round, one after; and the relaxations of its coarsest
@@ -70,14 +70,14 @@ USES = {
     "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17), "ql_clear": (0, 18),
     "ql_scatter": (0, 1, 2, 3, 17, 18),
     "ql_transport": (0, 1, 2, 16, 17, 18),
-    "ql_views_fill": (0, 1, 2, 8, 16, 18),
-    "ql_fill": (0, 4), "ql_graze": (0, 4), "ql_setup": (0, 4, 5, 6, 8),
+    "ql_views_fill": (0, 1, 2, 7, 8, 16, 18),
+    "ql_fill": (0, 4), "ql_depth": (0, 4), "ql_setup": (0, 4, 5, 6, 7, 8),
     "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
     "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
     "ql_emit": (0, 4, 7, 11), "ql_shrink": (9, 11),
     "ql_profile": (0, 4, 8, 9, 10, 18),
-    "ql_gather": (0, 4, 8, 9, 10, 13, 20),
-    "ql_flux": (0, 4, 10, 12, 13, 19), "ql_grid": (0, 4, 8, 9, 10, 14)}
+    "ql_gather": (0, 4, 7, 8, 9, 10, 13, 20),
+    "ql_flux": (0, 4, 10, 12, 13, 19), "ql_grid": (0, 4, 7, 8, 9, 10, 14)}
 
 
 def params_layout():
@@ -216,7 +216,7 @@ def _passes(dims, cell_dims, grid_dims) -> list:
     todo += [_Pass("ql_fill", (1, box[1], box[2]),
                    2.4 * TAPS ** 3 * cells[0] / box[0], {"first": 4 * i})
              for i in range(box[0])]
-    todo.append(_Pass("ql_graze", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
+    todo.append(_Pass("ql_depth", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
     for r in range(ROUNDS):
         todo += column(ORDERS if r == 0 else ORDERS // 2)
         todo.append(_Pass("ql_setup", box, 25.0 * cells[0]))

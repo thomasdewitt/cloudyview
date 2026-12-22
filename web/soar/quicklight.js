@@ -35,7 +35,7 @@ export const SIDES = [1, 3].flatMap((m) => [3, 4, 5, 6, 7, 8].map((k) => m * 2 *
 export const Z_MOST = 128;
 export const VOLUME_CELLS = 2 ** 20;
 export const TAPS = 3;
-export const CLEAR_SIGMA = [4.0, 4.0, 0.3];
+export const CLEAR_SIGMA = [8.0, 8.0, 0.15];
 export const ROUNDS = 2;
 export const ORDERS = 6;
 export const CYCLES = 2;
@@ -58,14 +58,14 @@ const VOLUME_FORMAT = "rgba16float";
 export const USES = {
   ql_kernel_fill: [0, 3], ql_first_fill: [0, 17], ql_clear: [0, 18],
   ql_scatter: [0, 1, 2, 3, 17, 18], ql_transport: [0, 1, 2, 16, 17, 18],
-  ql_views_fill: [0, 1, 2, 8, 16, 18],
-  ql_fill: [0, 4], ql_graze: [0, 4], ql_setup: [0, 4, 5, 6, 8],
+  ql_views_fill: [0, 1, 2, 7, 8, 16, 18],
+  ql_fill: [0, 4], ql_depth: [0, 4], ql_setup: [0, 4, 5, 6, 7, 8],
   ql_coarsen: [0, 5], ql_relax: [0, 5, 6, 7],
   ql_restrict: [0, 5, 6, 7], ql_prolong: [0, 7],
   ql_emit: [0, 4, 7, 11], ql_shrink: [9, 11],
   ql_profile: [0, 4, 8, 9, 10, 18],
-  ql_gather: [0, 4, 8, 9, 10, 13, 20], ql_flux: [0, 4, 10, 12, 13, 19],
-  ql_grid: [0, 4, 8, 9, 10, 14],
+  ql_gather: [0, 4, 7, 8, 9, 10, 13, 20], ql_flux: [0, 4, 10, 12, 13, 19],
+  ql_grid: [0, 4, 7, 8, 9, 10, 14],
 };
 
 const product = (a) => a.reduce((n, v) => n * v, 1);
@@ -189,7 +189,7 @@ export function passes(dims, cellDims, gridDims) {
     todo.push(pass("ql_fill", [1, box[1], box[2]], 2.4 * TAPS ** 3 * cells[0] / box[0],
                    { first: 4 * i }));
   }
-  todo.push(pass("ql_graze", groups(dims.slice(0, 2), [8, 8]), 5.0 * cells[0]));
+  todo.push(pass("ql_depth", groups(dims.slice(0, 2), [8, 8]), 5.0 * cells[0]));
   for (let r = 0; r < ROUNDS; r++) {
     todo.push(...column(r === 0 ? ORDERS : Math.floor(ORDERS / 2)));
     todo.push(pass("ql_setup", box, 25.0 * cells[0]));

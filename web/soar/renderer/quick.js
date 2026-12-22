@@ -98,6 +98,13 @@ export const quick = {
     return Boolean(this.screen?.gridFilling || this._retiling);
   },
 
+  /** Whether the light drawn with is `view`'s, in the field as it tiles, with
+   *  nothing of it still in the making. */
+  litFor(view) {
+    if (this._retiling) return false;
+    return this.screen ? this.screen.litFor(view) : !this.lightBakePending;
+  },
+
   /** Settled once the light drawn with is `view`'s, in the field as it tiles:
    *  a still or a video waits for it before it is metered or drawn. */
   async lightReady(view) {

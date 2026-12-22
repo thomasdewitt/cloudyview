@@ -152,7 +152,7 @@ const HELPERS = (base) => `(async () => {
       const s = window.soar;
       return s?.scene && s.renderer && !s._probe
         && (s.renderer._pendingPipelines?.size ?? 0) === 0
-        && !s.renderer.lightBakePending;
+        && s.renderer.litFor(s._viewKwargs());
     },
   };
   // Downloads stop at the Blob.
@@ -316,10 +316,10 @@ async function runScene(name, server, dataBase) {
     const before = s.sunElevation;
     s.setSun({ elevation: 35, azimuth: 200 });
     t.expect(s.sunElevation === 35 && s.sunAzimuth === 200, "sun at 35/200");
-    t.expect(s.renderer.lightBakePending, "a new light bake to be pending");
-    await t.until(() => !s.renderer.lightBakePending, 120000, "the light bake");
+    t.expect(!s.renderer.litFor(s._viewKwargs()), "a new light to be pending");
+    await t.until(() => s.renderer.litFor(s._viewKwargs()), 120000, "the light of that sun");
     await t.until(() => s.renderer.converged, 120000, "the view to converge again");
-    return "elevation " + before + " -> 35, bake finished, converged";`);
+    return "elevation " + before + " -> 35, its light made, converged";`);
 
   await step(name, "a control set by hand, and a tier over it", `
     if (!s.ui.allows("quality")) t.skip("mode '" + s.ui.mode + "' has no quality controls");
