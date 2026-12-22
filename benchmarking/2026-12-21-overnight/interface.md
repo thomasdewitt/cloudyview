@@ -70,6 +70,14 @@ Input and layout:
   first line. The menu moves up for the prompt, and the row is scrolled into view.
 - The Fullscreen button lay over the minimap; it is at the top left. The quality panel was cut off in a small window.
 
+## Checked
+
+On c9335f8 (monte-carlo-core 7f54985 merged in): `tests/app`, `library`, `lint` and `tooling` pass; `tests/ui` without
+`test_every_demo` 130 of 130; `tests/renderer` passes but for the eight golden images, which await the new look, 225 of
+its tests a few commits earlier (b7887fb and after). `test_every_demo` was run on b7887fb, before the last four small
+commits: DEMOS_RESULT. `tools/browser_smoke.mjs` (day and city) and `tools/tint_check.mjs` pass. In Firefox 162 by
+script: mouse, keys, fullscreen, Witness, Behold, a still, a video, an own file.
+
 ## Left
 
 - **Glimpse's sea turns white as the field of view narrows** (opening view of Utah coarse, 30°); Witness's does not.
