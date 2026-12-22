@@ -68,9 +68,11 @@ VOLUME_FORMAT = "rgba16float"
 # The bindings of group 2 each entry point uses.
 USES = {
     "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17), "ql_clear": (0, 18),
+    "ql_sea_fill": (0, 21),
     "ql_scatter": (0, 1, 2, 3, 17, 18),
-    "ql_transport": (0, 1, 2, 16, 17, 18),
-    "ql_views_fill": (0, 1, 2, 7, 8, 16, 18),
+    "ql_transport": (0, 1, 2, 16, 17, 18, 21),
+    "ql_views_fill": (0, 1, 2, 8, 16, 17, 18),
+    "ql_sea_views": (0, 1, 7, 8, 18, 21),
     "ql_fill": (0, 4), "ql_depth": (0, 4), "ql_setup": (0, 4, 5, 6, 7, 8),
     "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
     "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
@@ -183,7 +185,8 @@ def _passes(dims, cell_dims, grid_dims) -> list:
             _Pass("ql_scatter", (-(-bins // 64), LEVELS), 2.5),
             _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 0}),
             _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 1}))
-            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0)]
+            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0),
+                 _Pass("ql_sea_views", (1,), 5.0)]
 
     def relax(level, times):
         across = _groups(levels[level][:2], (16, 8))
@@ -212,6 +215,7 @@ def _passes(dims, cell_dims, grid_dims) -> list:
 
     todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 15.0),
             _Pass("ql_first_fill", (-(-bins // 64),), 0.1),
+            _Pass("ql_sea_fill", (256, -(-(bins // 2) * (bins // 2 + 1) // 16384)), 10.0),
             _Pass("ql_clear", (-(-means // 64),), 0.1)]
     todo += [_Pass("ql_fill", (1, box[1], box[2]),
                    2.4 * TAPS ** 3 * cells[0] / box[0], {"first": 4 * i})
@@ -335,9 +339,10 @@ class QuickLight:
         every = sum(math.prod(n) for n in multigrid_levels(dims))
         bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
         rows = {1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every,
-                6: every, 7: every, 8: LEVELS * (3 + sectors),
+                6: every, 7: every, 8: (LEVELS + 1) * (3 + sectors),
                 16: LEVELS * bins,
-                18: grid_dims[2] * (sectors + 1)}            # vec4s
+                18: grid_dims[2] * (sectors + 1),
+                21: bins // 2 * (bins // 2 + 1)}             # vec4s
         usage = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
                  | wgpu.BufferUsage.COPY_DST)
         shared = {b: d.create_buffer(size=16 * n, usage=usage)

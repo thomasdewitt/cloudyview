@@ -70,3 +70,48 @@ low air taken by the sun that reaches them, the flux in the cells against the re
 | Utah, coarse, B | - | 0.904, 0.193 |
 
 The "before" of the two RCE rows already has the sea's part.
+
+## The leak behind the storm's wall
+
+TWP-ICE's opening picture stayed far too bright (case A: sky 1.45 of the reference, sea 1.83,
+shaded cloud 1.65) while the cells were right in the mean. A map of the low air showed why: a
+patch 20 km wide, shut in behind the core under a thick lower deck, had twice the light;
+everywhere else the ratio was near 1. A cell of the volume is 375 m tall and in such a deck 5
+scaled depths deep, and a ray read its light at the cell's middle, where it is several times that
+at the face the ray comes in by. Now the light runs evenly with depth from step to step (`ql_look`,
+the usual linear source), and the volume holds light in its clear cells too, which is the light
+at the face. On the sunlit side the same thing had made clouds too dim. With it, three smaller
+things were put right:
+
+- The sea's light into the levels was taken at the middles of the directions' bins. The image of
+  a 12 degree sun in the sea is narrower than a bin: a quarter of it was sent up, and twice the
+  sky's. It is now averaged over the bins (`ql_sea_fill`), and the flux up at the lowest level is
+  within a few percent.
+- The air on a sight line gives by the sun that reaches it, as far as what it scatters is the
+  sun's own light. Scaling all of its light that way made high suns better and low suns too dark;
+  scaling the rest by the diffusion's own light at the place did the same.
+- The share of the sea's light that is the sun's own is taken by direction.
+
+Cells' flux over the reference's, mean and rms of the log:
+
+| field | A before | A after | B before | B after |
+|---|--:|--:|--:|--:|
+| TWP-ICE | 1.007, 0.168 | 0.991, 0.145 | 0.912, 0.329 | 0.930, 0.295 |
+| RCE | 1.032, 0.114 | 1.033, 0.118 | 0.983, 0.136 | 0.997, 0.121 |
+| DYCOMS | 0.936, 0.091 | 0.921, 0.097 | 1.029, 0.140 | 1.026, 0.128 |
+| Utah, coarse | 0.958, 0.121 | 0.943, 0.120 | 0.904, 0.193 | 0.977, 0.169 |
+| marine congestus, coarse | 0.994, 0.152 | 0.979, 0.135 | 0.932, 0.184 | 0.972, 0.171 |
+
+What is left is the rain shaft under TWP-ICE's anvil with the sun at 12 degrees and little haze
+(case D): the cells there have about half the reference's light, and none of its warmth. They
+hold a fifteenth of what the lit side does, and the reference's own noise there is 40 % a cell.
+
+## A fault this found in the bake
+
+A photon's flight through a cell near cloud goes into the air's profile and grid at the level the
+cell's middle is in (`lb_flush` in `lightbake.wgsl`). Where cells are taller than the 250 m
+levels, a level with no cell's middle in it gets nothing from the cloudy cells and its neighbour
+gets twice its share. In TWP-ICE's light, 18 of 80 levels hold from four fifths down to a sixth of the light of
+the levels beside them, and the profile's others up to 1.5 times too much. In a picture it is
+stripes in the haze between clouds at those heights. Not put right here: the bake is not this
+piece's.

@@ -208,7 +208,8 @@ fn ql_from_below(p: vec3<f32>) -> f32 {
         let a = 2.399963 * f32(i);
         // @domain: a sum of a count and a half
         let q = p.xy + r * sqrt((f32(i) + 0.5) / 8.0) * vec2<f32>(cos(a), sin(a));
-        sum = sum + 0.125 * ql_from_sea(vec3<f32>(q, u.surface_z));
+        sum = sum + 0.125 * ql_from_sea(vec3<f32>(q, u.surface_z),
+                                        ql_views[ql_sea_row() + ql_sectors()].x);
     }
     return sum;
 }
