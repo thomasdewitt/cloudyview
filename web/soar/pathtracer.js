@@ -28,9 +28,10 @@
 "use strict";
 
 import { BatchSize } from "./batches.js";
-import { BrickBuilder, BRICKS_FILE, assembleBricks, brickDims } from "./bricks.js";
+import { BrickBuilder, brickDims } from "./bricks.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { loadShaders, specializeShader } from "./shader.js";
+import { loadPrograms, specializeShader } from "./shader.js";
+import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
 import { brickHeights, checkBox, heightTable, heightTableDummy,
          heightTableTexture, thinnest, uneven } from "./levels.js";
@@ -38,7 +39,6 @@ import { UNIFORM_NBYTES } from "./constants.js";
 
 // pathtracer.py's constants, pinned to them by test.
 export const LANE_NBYTES = 128;
-export const PARAMS_NBYTES = 208;
 export const PIXEL_WORDS = 17;
 export const RADIANCE_UNITS = 2 ** 28;
 export const SQUARE_UNITS = 2 ** 30;
@@ -169,13 +169,20 @@ export function brickGeometry(shape, bmin, bmax, brick, zLevels = null) {
            guideStep: GUIDE_STEP_VOXELS * leastVoxel };
 }
 
+/** Where PathParams' members sit (structs.js Layout), from the tracer's
+ *  module. */
+export function paramsLayout(source) {
+  return structLayout(source, "PathParams");
+}
+
 /**
- * The shader's PathParams for one render, but for the per-round tickets and
+ * The shader's PathParams, laid out by `layout` (paramsLayout), for one
+ * render, but for the per-round tickets and
  * sample_base: { params: Float32Array, scale }. The twin of
  * pathtracer.path_params, argument for argument (camelCase); `air` is
  * pathtracer.air_numbers' object, keys as there.
  */
-export function pathParams({
+export function pathParams(layout, {
   shape, bmin, bmax, brick, renderSize, fov, liquidCoalbedo, iceCoalbedo,
   peakShare, sea, windSpeed, air, sunIrradiance, escapeRadiance,
   sunHalfAngleDeg, shadowRoulette, weightRoulette, aim, sunRoulette, seed,
@@ -200,80 +207,53 @@ export function pathParams({
   const [w, h] = renderSize;
   const liquid = Array.from(liquidCoalbedo);
   const ice = iceCoalbedo ? Array.from(iceCoalbedo) : liquid;
-  const params = new Float32Array(PARAMS_NBYTES / 4);
-  const ints = new Uint32Array(params.buffer);
-  ints.set(brickDims(shape, brick), 0);
-  ints[3] = steps;
-  params.set(brickSize, 4);
-  params.set(sun.map((v) => v / scale), 8);
-  params[11] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
-  params.set(liquid.map((c) => 1.0 - c), 12);
-  params[15] = shadowRoulette;
-  params.set(ice.map((c) => 1.0 - c), 16);
-  ints[19] = seed;
-  ints[20] = w;
-  ints[21] = h;
-  params[22] = nudge;
-  params[23] = weightRoulette;
-  params[25] = seaRangeM ?? DEFAULT_SEA_RANGE_M;
-  params[26] = aim;
-  params[27] = peakShare;
-  params[28] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) * peakShare;
-  ints[29] = walk;
-  params[30] = sunRoulette;
-  params[31] = guideStep;
+  const v = {};
+  v.brick_dims = brickDims(shape, brick);
+  v.steps = steps;
+  v.brick_size = brickSize;
+  v.sun_irradiance = sun.map((x) => x / scale);
+  v.sun_one_minus_cos = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  v.liquid_albedo = liquid.map((c) => 1.0 - c);
+  v.shadow_roulette = shadowRoulette;
+  v.ice_albedo = ice.map((c) => 1.0 - c);
+  v.seed = seed;
+  v.image_size = [w, h];
+  v.nudge = nudge;
+  v.weight_roulette = weightRoulette;
+  v.sea_range = seaRangeM ?? DEFAULT_SEA_RANGE_M;
+  v.aim = aim;
+  v.peak_share = peakShare;
+  v.shadow_scale = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) * peakShare;
+  v.walk = walk;
+  v.sun_roulette = sunRoulette;
+  v.guide_step = guideStep;
   if (sea) {
     const [lo, hi] = WIND_RANGE_M_S;
     if (!(windSpeed >= lo && windSpeed <= hi)) {
       throw new Error(`the sea needs a wind speed from ${lo.toFixed(2)} to ` +
                       `${hi} m/s (WIND_RANGE_M_S); got ${windSpeed}`);
     }
-    params[34] = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
+    v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
   }
-  params[35] = 2.0 * Math.tan(0.5 * radians(fov)) / w;
-  params.set(air.rayleigh, 36);
-  params[39] = air.rayleigh_height;
-  params.set(air.haze_albedo, 40);
-  params[43] = air.haze_most;
-  params.set(escape.map((v) => v / scale), 44);
-  params[47] = air.haze_height;
-  params[48] = air.haze_g;
-  params[49] = air.haze_field ? 1.0 : 0.0;
-  params[50] = airUnshadowed ? 1.0 : 0.0;
-  ints[51] = brick;
-  return { params, scale };
-}
-
-/**
- * The texts of Monte Carlo programs, under `shaderBase` (soar's shader/
- * folder, deployed or not): for each file of `programs` the ocean's module,
- * transport.wgsl, then that file, as shader.assemble_transport joins them;
- * and the majorant grid's program, as `bricks`.
- */
-export async function loadTransportSources(shaderBase, programs) {
-  const shaders = await loadShaders(shaderBase);
-  const manifest = await (await fetch(new URL("manifest.json", shaderBase),
-                                      { cache: "no-cache" })).json();
-  const root = manifest.root ?? "";
-  const get = async (name) => {
-    const r = await fetch(new URL(root + name, shaderBase));
-    if (!r.ok) throw new Error(`could not load shader/${name}: HTTP ${r.status}`);
-    return r.text();
-  };
-  const [transport, bricks, ...texts] = await Promise.all(
-    ["transport.wgsl", BRICKS_FILE, ...programs].map(get));
-  const out = { bricks: assembleBricks(shaders.modules.ocean, bricks) };
-  programs.forEach((name, k) => {
-    out[name] = [shaders.modules.ocean, transport, texts[k]].join("\n");
-  });
-  return out;
+  v.pixel_angle = 2.0 * Math.tan(0.5 * radians(fov)) / w;
+  v.rayleigh = air.rayleigh;
+  v.rayleigh_height = air.rayleigh_height;
+  v.haze_albedo = air.haze_albedo;
+  v.haze = air.haze_most;
+  v.escape = escape.map((x) => x / scale);
+  v.haze_height = air.haze_height;
+  v.haze_g = air.haze_g;
+  v.haze_field = air.haze_field ? 1.0 : 0.0;
+  v.air_unshadowed = airUnshadowed ? 1.0 : 0.0;
+  v.brick_voxels = brick;
+  return { params: layout.pack(v), scale };
 }
 
 /** The texts the tracer's two programs are joined from, under `shaderBase`
  *  (soar's shader/ folder, deployed or not). */
 export async function loadTracerSources(shaderBase) {
-  const s = await loadTransportSources(shaderBase, ["pathtrace.wgsl"]);
-  return { tracer: s["pathtrace.wgsl"], bricks: s.bricks };
+  const s = await loadPrograms(shaderBase, ["pathtrace", "bricks"]);
+  return { tracer: s.pathtrace, bricks: s.bricks };
 }
 
 export class PathTracer {
@@ -294,6 +274,7 @@ export class PathTracer {
     t.unevenLevels = Boolean(unevenLevels);
     t.fieldBricks = fieldBricks;
     const d = device;
+    t.paramsLayout = paramsLayout(sources.tracer);
     t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic });
     const module = d.createShaderModule({
       label: "pathtrace",
@@ -360,7 +341,7 @@ export class PathTracer {
       label: "pathtrace-uniforms", size: UNIFORM_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     t.paramsBuf = d.createBuffer({
-      label: "pathtrace-params", size: PARAMS_NBYTES,
+      label: "pathtrace-params", size: t.paramsLayout.nbytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const linear = { magFilter: "linear", minFilter: "linear" };
     // Texture axes: u is the field's z, v its y, w its x (renderer.js).
@@ -526,7 +507,7 @@ export class PathTracer {
     const least = d.createBuffer({ label: "pathtrace-guide", size: bricks * 4,
                                    usage: GPUBufferUsage.STORAGE |
                                           GPUBufferUsage.COPY_SRC });
-    const params = { buffer: this.paramsBuf, size: PARAMS_NBYTES };
+    const params = { buffer: this.paramsBuf };
     const guideGroup = d.createBindGroup({ layout: this.guideLayout, entries: [
       { binding: 0, resource: params }, { binding: 9, resource: { buffer: out } }] });
     const leastGroup = d.createBindGroup({ layout: this.leastLayout, entries: [
@@ -619,7 +600,7 @@ export class PathTracer {
                       `${MAX_ROUND_TICKETS} tickets`);
     }
     const sea = Boolean(state.oceanEnabled);
-    const { params, scale } = pathParams({
+    const { params, scale } = pathParams(this.paramsLayout, {
       shape: f.shape, bmin: state.bmin, bmax: state.bmax, brick: f.brick,
       renderSize: [w, h], fov: view.camera.fov,
       liquidCoalbedo: meta.liquid_coalbedo,
@@ -629,7 +610,6 @@ export class PathTracer {
       sunRoulette, seed, steps, walk, seaRangeM, airUnshadowed,
       zLevels: this.unevenLevels ? f.zLevels : null,
     });
-    const ints = new Uint32Array(params.buffer);
     const lanes = Math.min(Math.max(Math.ceil(lanesWanted / WORKGROUP), 1),
                            65535) * WORKGROUP;
     const uniforms = packUniforms({ ...state, fieldShape: f.store.shape },
@@ -677,7 +657,7 @@ export class PathTracer {
     const phaseBuf = this._phaseBuffer(hasIce);
     const pathGroups = laneBufs.map((buf) => d.createBindGroup({
       label: "pathtrace-path", layout: this.pathLayout, entries: [
-        { binding: 0, resource: { buffer: this.paramsBuf, size: PARAMS_NBYTES } },
+        { binding: 0, resource: { buffer: this.paramsBuf } },
         { binding: 1, resource: { buffer: f.majorants } },
         { binding: 2, resource: { buffer: buf } },
         { binding: 3, resource: { buffer: film } },
@@ -696,7 +676,7 @@ export class PathTracer {
     // A checkpoint carries on only the trace it came from: everything the
     // shader is handed must be the same but the round's tickets, its first
     // sample and the rounds a dispatch takes.
-    const key = checkpointKey(uniforms, params);
+    const key = checkpointKey(uniforms, params, this.paramsLayout);
     let base = 0;
     if (resume) {
       // A film laid out otherwise would be read wrong; a checkpoint from
@@ -758,10 +738,9 @@ export class PathTracer {
     while (base < spp && !signal?.aborted) {
       const thisRound = Math.min(spp - base, perRound);
       const tickets = pixels * thisRound;
-      ints[7] = tickets;
-      ints[24] = base;
       batch.beginRound();
-      ints[3] = batch.steps;
+      this.paramsLayout.write(params, { tickets, sample_base: base,
+                                        steps: batch.steps });
       d.queue.writeBuffer(this.paramsBuf, 0, params);
       if (!first) {
         // Every lane is at rest (PT_DONE) and the counter past its end:
@@ -807,8 +786,8 @@ export class PathTracer {
         if (signal?.aborted) break;
         batch.took(took, resting === 0);
         if (resting === 0) stepped = begun = batch.lanes;
-        if (batch.steps !== ints[3]) {
-          ints[3] = batch.steps;
+        if (batch.steps !== this.paramsLayout.read(params, "steps")) {
+          this.paramsLayout.write(params, { steps: batch.steps });
           d.queue.writeBuffer(this.paramsBuf, 0, params);
         }
         // The tail: pack the lanes in flight into the other buffer and step
@@ -874,13 +853,11 @@ export class PathTracer {
 
 /** What a checkpoint must match to be carried on: the uniform block, and
  *  the parameters but for the round's tickets, its first sample and the
- *  rounds a dispatch takes (words 7, 24 and 3), which change no sample. */
-export function checkpointKey(uniforms, params) {
-  const p = new Uint32Array(params.buffer.slice(params.byteOffset,
-                                                params.byteOffset + params.byteLength));
-  p[3] = 0;
-  p[7] = 0;
-  p[24] = 0;
+ *  steps a dispatch takes, which change no sample. */
+export function checkpointKey(uniforms, params, layout) {
+  const still = params.slice();
+  layout.write(still, { steps: 0, tickets: 0, sample_base: 0 });
+  const p = new Uint32Array(still.buffer);
   const u = new Uint32Array(uniforms.buffer, uniforms.byteOffset,
                             uniforms.byteLength / 4);
   return `${Array.from(u).join(",")};${Array.from(p).join(",")}`;

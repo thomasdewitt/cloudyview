@@ -311,7 +311,7 @@ def test_fresnel_matches_its_formula():
     # sea reads the wave tile); the test's own bindings clear of group 0's.
     code = shader.specialize(
         shader.assemble("ocean") + "\n"
-        + (shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + """
+        + (shader.SHADER_DIR / "transport.wgsl").read_text() + """
 @group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
 @group(0) @binding(21) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(64)
@@ -398,7 +398,7 @@ def test_the_seas_facets_are_drawn_by_their_reflectance(theta_deg, alpha2):
     count = 1 << 20
     code = shader.specialize(
         shader.assemble("ocean") + "\n"
-        + (shader.SHADER_DIR / shader.TRANSPORT_FILE).read_text() + f"""
+        + (shader.SHADER_DIR / "transport.wgsl").read_text() + f"""
 @group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
 @group(0) @binding(21) var<storage, read_write> out: array<vec4<f32>>;
 @compute @workgroup_size(64)
@@ -464,7 +464,7 @@ def test_the_squares_carry_across_their_three_words():
     import wgpu
     from fractions import Fraction
     from cloudyview.soar import shader
-    source = (shader.SHADER_DIR / shader.PATHTRACE_FILE).read_text()
+    source = (shader.SHADER_DIR / "pathtrace.wgsl").read_text()
     code = "".join(wgsl_piece(source, n) for n in (
         "PT_SQUARE_UNITS", "PT_SQUARE_MOST", "pt_add_square")) + """
 @group(0) @binding(0) var<storage, read_write> pt_film: array<atomic<u32>>;

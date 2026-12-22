@@ -50,8 +50,8 @@ import levers                                                     # noqa: E402
 from still import tone_map                                        # noqa: E402
 from cloudyview import phase                                      # noqa: E402
 from cloudyview.soar import shader                                # noqa: E402
-from cloudyview.soar.pathtracer import (PARAMS_NBYTES,            # noqa: E402
-                                        PathTracer,
+from cloudyview.soar.pathtracer import (PathTracer,               # noqa: E402
+                                        params_layout,
                                         phase_table_from_angles)
 from cloudyview.soar.uniforms import UNIFORM_NBYTES               # noqa: E402
 
@@ -102,7 +102,7 @@ class Marcher:
     def __init__(self, pt):
         self.pt, d, wgpu = pt, pt.device, pt.wgpu
         self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_pathtrace()
+            shader.assemble_program("pathtrace")
             + (HERE / "march_fit.wgsl").read_text(),
             periodic=False, nested=False))
         vis = wgpu.ShaderStage.COMPUTE
@@ -186,7 +186,7 @@ class Marcher:
         pt = self.pt
         group = d.create_bind_group(layout=self.layout, entries=[
             {"binding": 0, "resource": {"buffer": pt._params_buf, "offset": 0,
-                                        "size": PARAMS_NBYTES}},
+                                        "size": params_layout().nbytes}},
             {"binding": 4, "resource": {"buffer": pt._phase_buf[1],
                                         "offset": 0,
                                         "size": pt._phase_buf[1].size}},

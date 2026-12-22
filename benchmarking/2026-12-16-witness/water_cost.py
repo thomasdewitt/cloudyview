@@ -89,7 +89,7 @@ def main():
         fov=60.0, output_size=size, render_size=size,
         sun_azimuth=sun["azimuth"], sun_elevation=sun["elevation"])
         for el in (10.0, 30.0, 85.0)}
-    original = shader.assemble_transport
+    original = shader.assemble_program
     for name, edits in VARIANTS.items():
         def patched(program, _edits=edits):
             text = original(program)
@@ -97,9 +97,9 @@ def main():
                 assert text.count(a) == 1, (name, a[:50])
                 text = text.replace(a, b)
             return text
-        shader.assemble_transport = patched
+        shader.assemble_program = patched
         m = LightMarcher(baker, light, liquid=liquid, ice=ice)
-        shader.assemble_transport = original
+        shader.assemble_program = original
         row = []
         for vname, v in views.items():
             m.render(v, sub=1, near_voxels=0.0, wind_speed=WIND)

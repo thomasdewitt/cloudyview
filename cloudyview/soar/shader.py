@@ -3,13 +3,17 @@
 manifest.json lists the files every module shares and, for each surface the
 world can stand on, the files that draw it and the `absent` stand-ins that
 take their place in a module compiled for another surface. A module therefore
-holds the code of exactly one surface. web/soar/shader.js is the browser's
-twin, and tests pin the two to the same text.
+holds the code of exactly one surface. It lists too the files of each Monte
+Carlo program (the light bake, witness's march, the path tracer, the
+majorant grid), which follow the ocean's module. web/soar/shader.js is the
+browser's twin, and tests pin the two to the same text.
 """
 
 import json
 from functools import lru_cache
 from pathlib import Path
+
+from .structs import Layout, struct_layout
 
 SHADER_DIR = Path(__file__).resolve().parent / "shader"
 
@@ -44,24 +48,31 @@ def assemble(surface: str) -> str:
                      for f in shader_files(surface))
 
 
-PATHTRACE_FILE = "pathtrace.wgsl"
-TRANSPORT_FILE = "transport.wgsl"
+def program_files(program: str) -> list:
+    """The files of a Monte Carlo program (manifest.json's `programs`), in the
+    order they are joined, after the ocean's module."""
+    programs = manifest()["programs"]
+    if program not in programs:
+        raise ValueError(f"unknown program {program!r}; the shader has "
+                         f"{sorted(programs)}.")
+    return list(programs[program])
 
 
 @lru_cache(maxsize=None)
-def assemble_transport(program: str) -> str:
+def assemble_program(program: str) -> str:
     """A Monte Carlo program's module, without the switch header: the
     ocean's module (whose uniform block, field reads and box test it uses),
-    transport.wgsl (what the Monte Carlo programs share), then `program`, a
-    file under shader/. Neither of the last two is in the march's module."""
-    return "\n".join((assemble("ocean"),
-                      (SHADER_DIR / TRANSPORT_FILE).read_text(),
-                      (SHADER_DIR / program).read_text()))
+    then the program's own files."""
+    return "\n".join([assemble("ocean")]
+                     + [(SHADER_DIR / f).read_text()
+                        for f in program_files(program)])
 
 
-def assemble_pathtrace() -> str:
-    """The path tracer's module (assemble_transport of pathtrace.wgsl)."""
-    return assemble_transport(PATHTRACE_FILE)
+@lru_cache(maxsize=None)
+def program_struct(program: str, name: str) -> Layout:
+    """The layout of struct `name` as `program` declares it: what a host
+    packs its parameters with (structs.py)."""
+    return struct_layout(assemble_program(program), name)
 
 
 def switches(*, periodic: bool, nested: bool, field_bricks: bool,

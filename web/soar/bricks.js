@@ -6,9 +6,8 @@
 
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
+import { structLayout } from "./structs.js";
 
-export const BRICKS_FILE = "bricks.wgsl";
-const PARAMS_NBYTES = 48;
 const WORKGROUP = 64;
 // The most bricks one dispatch covers: 32768 workgroups of 64, under the
 // 65535 a dimension may have.
@@ -32,19 +31,14 @@ export function brickDims(shape, brickVoxels) {
   return shape.map((n) => Math.ceil(n / brickVoxels));
 }
 
-/** The program's module, without the switch header: the ocean's module
- *  (whose `vol` is the field), then bricks.wgsl, as bricks.assemble(). */
-export function assembleBricks(oceanModule, bricksText) {
-  return [oceanModule, bricksText].join("\n");
-}
-
 export class BrickBuilder {
   /** bricks.wgsl's pipelines on `device`, for a tiled field or not.
-   *  `source` is assembleBricks' text. */
+   *  `source` is the "bricks" program's text (shader.js loadPrograms). */
   static async create(device, source, { periodic }) {
     const b = new BrickBuilder();
     b.device = device;
     b.periodic = Boolean(periodic);
+    b.paramsLayout = structLayout(source, "BrParams");
     const module = device.createShaderModule({
       label: "bricks",
       code: specializeShader(source, { periodic: b.periodic, nested: false,
@@ -122,11 +116,11 @@ export class BrickBuilder {
     // One block, written again before each submit (its axis and its first
     // brick): the queue keeps a write and a submit in order.
     const params = d.createBuffer({
-      size: PARAMS_NBYTES,
+      size: this.paramsLayout.nbytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const words = new Uint32Array(
-      [dims[0], dims[1], dims[2], count,
-       c, 0, store.bricks ? 1 : 0, 0, nx, ny, nz, 0]);
+    const block = this.paramsLayout.pack({
+      brick_dims: dims, bricks: count, brick_voxels: c,
+      field_bricks: store.bricks ? 1 : 0, field_dims: shape });
     const fieldGroup = d.createBindGroup({
       layout: this.fieldLayout,
       entries: [{ binding: 1, resource: store.view },
@@ -139,9 +133,8 @@ export class BrickBuilder {
     const perBrick = (name, grp, reads, axis = 0) => {
       const per = submitBricks(reads, submitReads);
       for (let first = 0; first < count; first += per) {
-        words[5] = axis;
-        words[7] = first;
-        d.queue.writeBuffer(params, 0, words);
+        this.paramsLayout.write(block, { axis, first });
+        d.queue.writeBuffer(params, 0, block);
         const enc = d.createCommandEncoder({ label: "bricks" });
         const cp = enc.beginComputePass();
         cp.setPipeline(this.pipelines[name]);

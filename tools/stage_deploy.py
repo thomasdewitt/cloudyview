@@ -768,7 +768,11 @@ def verify(app_out: Path, all_files: list[str],
         if is_opaque(relpath) or Path(relpath).suffix not in TEXT_SUFFIXES:
             continue
         text = (app_out / relpath).read_text(encoding="utf-8")
+        lexed = lex(relpath, text)
         for m in re.finditer(r"\.mjs\b", text):
+            # A comment may name one of the tools (tools/*.mjs).
+            if lexed.classify(m.start()) == "comment":
+                continue
             problems.append(f"{relpath}: still references a .mjs path at "
                             f"offset {m.start()}")
 

@@ -134,9 +134,8 @@ def rounded(source: str, edits) -> str:
     return source + ROUND_MU
 
 
-EDITS = {"pathtrace.wgsl": TRACER, "lightbake.wgsl": BAKE,
-         "lightmarch.wgsl": MARCH}
-assembled = shader.assemble_transport
+EDITS = {"pathtrace": TRACER, "lightbake": BAKE, "lightmarch": MARCH}
+assembled = shader.assemble_program
 
 
 def use_air(kind: str) -> None:
@@ -145,7 +144,7 @@ def use_air(kind: str) -> None:
     def assemble(program):
         source = assembled(program)
         return source if kind == "flat" else rounded(source, EDITS[program])
-    shader.assemble_transport = assemble
+    shader.assemble_program = assemble
 
 
 def round_mass(z0, elevation, height):

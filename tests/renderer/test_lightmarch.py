@@ -1,5 +1,5 @@
 """witness's march (cloudyview/soar/lightmarch.py and
-shader/lightmarch.wgsl), on scenes with exact answers.
+shader/lightmarch/), on scenes with exact answers.
 
 An empty box shows the sky table and nothing else; the sun's disc, summed
 over the pixels it covers, gives back the sun's irradiance; the first
@@ -268,16 +268,16 @@ def with_long_reads(monkeypatch, reads):
     marchers made from here on in this test."""
     from cloudyview.soar import shader
     line = "const LM_LONG_READS: f32 = "
-    whole = shader.assemble_transport
+    whole = shader.assemble_program
 
     def assembled(program):
         source = whole(program)
-        if program != "lightmarch.wgsl":
+        if program != "lightmarch":
             return source
         at = source.index(line)
         end = source.index(";", at)
         return source[:at] + f"{line}{float(reads)}" + source[end:]
-    monkeypatch.setattr(shader, "assemble_transport", assembled)
+    monkeypatch.setattr(shader, "assemble_program", assembled)
 
 
 @gpu
@@ -658,16 +658,16 @@ def test_the_sea_in_air_has_no_dark_pixels_in_a_frame(device, monkeypatch,
     from cloudyview.soar import shader
     if draws is not None:
         line = "const LM_SEA_DRAWS: u32 = "
-        whole = shader.assemble_transport
+        whole = shader.assemble_program
 
         def assembled(program):
             source = whole(program)
-            if program != "lightmarch.wgsl":
+            if program != "lightmarch":
                 return source
             at = source.index(line)
             end = source.index(";", at)
             return source[:at] + f"{line}{draws}u" + source[end:]
-        monkeypatch.setattr(shader, "assemble_transport", assembled)
+        monkeypatch.setattr(shader, "assemble_program", assembled)
     sun_az, sun_el, size, wind = 40.0, 30.0, (64, 48), 5.0
     sigma = np.zeros((16, 16, 8), np.float32)
     field = lbk.FieldOnDevice(sigma, bmin=(0.0, 0.0, 500.0),

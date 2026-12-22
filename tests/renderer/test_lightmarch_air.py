@@ -1,4 +1,4 @@
-"""witness's march in air (shader/lightmarch.wgsl, the head's "The air").
+"""witness's march in air (shader/lightmarch/, the head's "The air").
 
 The table of the light the air scatters (lightmarch.air_scattered) is checked
 against what it must be: the flux over 4 pi for a phase function that
@@ -330,24 +330,31 @@ def test_the_ray_on_and_the_waters_body_have_their_words():
     and the share of its leg's light at which a ray in cloud is closed."""
     sea = {"wind_speed": 5.0, "fov": 60.0, "down": [0.25, 0.5, 0.75]}
     p = _march_words(sea=sea)
-    assert p.size * 4 == lmh.PARAMS_NBYTES == 304
-    assert p[72] == 0.0 and np.all(p[74:] == 0.0)
-    assert p[73] == np.float32(lmh.CLOSE_AT)
+    layout = lmh.params_layout()
+    read = layout.read
+
+    def but(block, name):
+        """The block with one member zeroed."""
+        block = block.copy()
+        layout.write(block, **{name: 0.0})
+        return block
+    assert read(p, "lod_tan") == 0.0
+    assert read(p, "close_at") == np.float32(lmh.CLOSE_AT)
     far = _march_words(sea=sea, lod_degrees=1.8)
-    assert far[72] == np.float32(math.tan(math.radians(1.8)))
-    np.testing.assert_array_equal(far[:72], p[:72])
-    np.testing.assert_array_equal(far[73:], p[73:])
+    assert read(far, "lod_tan") == np.float32(math.tan(math.radians(1.8)))
+    np.testing.assert_array_equal(but(far, "lod_tan"), p)
     sooner = _march_words(sea=sea, close_at=0.03)
-    assert sooner[73] == np.float32(0.03)
-    np.testing.assert_array_equal(sooner[:73], p[:73])
+    assert read(sooner, "close_at") == np.float32(0.03)
+    np.testing.assert_array_equal(but(sooner, "close_at"), but(p, "close_at"))
     for share in (0.0, 1.0, -0.1):
         with pytest.raises(ValueError, match="close_at is a share"):
             _march_words(close_at=share)
-    np.testing.assert_array_equal(p[68:71], np.float32([0.25, 0.5, 0.75]))
-    assert p[71] == np.float32(0.7 * 23.3) == p[11]
-    assert _march_words(sea=sea, on_step_voxels=2.8)[71] \
+    np.testing.assert_array_equal(read(p, "sea_down"),
+                                  np.float32([0.25, 0.5, 0.75]))
+    assert read(p, "on_step") == np.float32(0.7 * 23.3) == read(p, "step")
+    assert read(_march_words(sea=sea, on_step_voxels=2.8), "on_step") \
         == np.float32(2.8 * 23.3)
-    assert np.all(_march_words()[68:71] == 0.0)
+    assert np.all(read(_march_words(), "sea_down") == 0.0)
     with pytest.raises(ValueError, match="comes with air"):
         _march_words(sea=dict(sea, down=None))
     with pytest.raises(ValueError, match="comes with air"):

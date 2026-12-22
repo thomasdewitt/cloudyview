@@ -62,9 +62,7 @@ include = ["cloudyview*"]
 cloudyview = [
     "phase_tables.npz",
     "soar/shader/manifest.json",
-    "soar/shader/*.wgsl",
-    "soar/shader/city/*.wgsl",
-    "soar/shader/city/components/*.wgsl",
+    "soar/shader/**/*.wgsl",
     "soar/ocean/*",
     # The night city's tile.
     "soar/city/meta.json",

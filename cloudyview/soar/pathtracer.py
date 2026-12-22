@@ -26,10 +26,9 @@ from .renderer import write_r16_volume
 from .surfaces import ocean_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
-# Bytes of the shader's Lane and PathParams structs, and the film's words
+# Bytes of the shader's Lane struct, and the film's words
 # per pixel (PT_PIXEL_WORDS) with the units of its fixed-point sums.
 LANE_NBYTES = 128
-PARAMS_NBYTES = 208
 PIXEL_WORDS = 17
 RADIANCE_UNITS = 2.0 ** 28
 SQUARE_UNITS = 2.0 ** 30
@@ -309,6 +308,11 @@ def brick_geometry(shape, bmin, bmax, brick: int, z_levels=None):
     return brick_size, 1e-3 * least_brick, GUIDE_STEP_VOXELS * least_voxel
 
 
+def params_layout():
+    """Where PathParams' members sit (structs.Layout)."""
+    return shader.program_struct("pathtrace", "PathParams")
+
+
 def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
                 liquid_coalbedo, ice_coalbedo, peak_share: float, sea: bool,
                 wind_speed, air: dict, sun_irradiance, escape_radiance,
@@ -318,7 +322,7 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
                 air_unshadowed: bool, z_levels=None):
     """The shader's PathParams for one render, but for the per-round
     tickets and sample_base, and the scale the radiances were divided by:
-    (float32 array of PARAMS_NBYTES / 4, scale). PathTracer.render says
+    (the block, scale). PathTracer.render says
     what each argument is; `air` is air_numbers'. `ice_coalbedo` None is a
     field without ice, whose ice slot holds the droplets'. `z_levels` is
     brick_geometry's.
@@ -348,53 +352,52 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     liquid = np.asarray(liquid_coalbedo, np.float64)
     ice = liquid if ice_coalbedo is None else np.asarray(ice_coalbedo,
                                                          np.float64)
-    params = np.zeros(PARAMS_NBYTES // 4, np.float32)
-    ints = params.view(np.uint32)
-    ints[0:3] = brick_dims(shape, brick)
-    ints[3] = steps
-    params[4:7] = brick_size
-    params[8:11] = sun / scale
+    v = {}
+    v["brick_dims"] = brick_dims(shape, brick)
+    v["steps"] = steps
+    v["brick_size"] = brick_size
+    v["sun_irradiance"] = sun / scale
     # 1 - cos(theta) as 2 sin^2(theta / 2): exact in double, and the form
     # the shader wants (PathParams.sun_one_minus_cos).
-    params[11] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
-    params[12:15] = 1.0 - liquid
-    params[15] = shadow_roulette
-    params[16:19] = 1.0 - ice
-    ints[19] = seed
-    ints[20:22] = (w, h)
-    params[22] = nudge
-    params[23] = weight_roulette
-    params[25] = DEFAULT_SEA_RANGE_M if sea_range_m is None else sea_range_m
-    params[26] = aim
-    params[27] = peak_share
+    v["sun_one_minus_cos"] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    v["liquid_albedo"] = 1.0 - liquid
+    v["shadow_roulette"] = shadow_roulette
+    v["ice_albedo"] = 1.0 - ice
+    v["seed"] = seed
+    v["image_size"] = (w, h)
+    v["nudge"] = nudge
+    v["weight_roulette"] = weight_roulette
+    v["sea_range"] = DEFAULT_SEA_RANGE_M if sea_range_m is None else sea_range_m
+    v["aim"] = aim
+    v["peak_share"] = peak_share
     # A shadow ray's optical depth is scaled by 1 - albedo * share. The
     # albedos differ from 1 and from each other by a few parts in a million,
     # so one albedo stands for all: the droplets' mean.
-    params[28] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) \
+    v["shadow_scale"] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) \
         * peak_share
-    ints[29] = walk
-    params[30] = sun_roulette
-    params[31] = guide_step
+    v["walk"] = walk
+    v["sun_roulette"] = sun_roulette
+    v["guide_step"] = guide_step
     if sea:
         lo, hi = WIND_RANGE_M_S
         if wind_speed is None or not lo <= wind_speed <= hi:
             raise ValueError(
                 f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
                 f"(WIND_RANGE_M_S); got {wind_speed}")
-        params[34] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
+        v["sea_alpha2"] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
     # A pixel's angle at the picture's middle.
-    params[35] = 2.0 * math.tan(0.5 * math.radians(fov)) / w
-    params[36:39] = air["rayleigh"]
-    params[39] = air["rayleigh_height"]
-    params[40:43] = air["haze_albedo"]
-    params[43] = air["haze_most"]
-    params[44:47] = escape / scale
-    params[47] = air["haze_height"]
-    params[48] = air["haze_g"]
-    params[49] = 1.0 if air["haze_field"] else 0.0
-    params[50] = 1.0 if air_unshadowed else 0.0
-    ints[51] = brick
-    return params, scale
+    v["pixel_angle"] = 2.0 * math.tan(0.5 * math.radians(fov)) / w
+    v["rayleigh"] = air["rayleigh"]
+    v["rayleigh_height"] = air["rayleigh_height"]
+    v["haze_albedo"] = air["haze_albedo"]
+    v["haze"] = air["haze_most"]
+    v["escape"] = escape / scale
+    v["haze_height"] = air["haze_height"]
+    v["haze_g"] = air["haze_g"]
+    v["haze_field"] = 1.0 if air["haze_field"] else 0.0
+    v["air_unshadowed"] = 1.0 if air_unshadowed else 0.0
+    v["brick_voxels"] = brick
+    return params_layout().pack(**v), scale
 
 
 def resolve_film(film: np.ndarray, scale: float) -> dict:
@@ -552,7 +555,7 @@ class PathTracer:
             size=UNIFORM_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self._params_buf = d.create_buffer(
-            size=PARAMS_NBYTES,
+            size=params_layout().nbytes,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         linear = {"mag_filter": "linear", "min_filter": "linear"}
         # The field's sampler in a tiled domain (binding 6): the texture's
@@ -602,7 +605,7 @@ class PathTracer:
         if bricks not in self._compiled:
             d = self.device
             module = d.create_shader_module(code=shader.specialize(
-                shader.assemble_pathtrace(), periodic=self.periodic,
+                shader.assemble_program("pathtrace"), periodic=self.periodic,
                 nested=False, uneven_levels=self.uneven_levels,
                 field_bricks=bricks))
             self._compiled[bricks] = {
@@ -797,14 +800,10 @@ class PathTracer:
         z = self._set_levels(state)
         brick_size, _, guide_step = brick_geometry(
             self._shape, state.bmin, state.bmax, self._brick, z)
-        params = np.zeros(PARAMS_NBYTES // 4, np.float32)
-        ints = params.view(np.uint32)
-        ints[0:3] = self._brick_dims
-        params[4:7] = brick_size
-        params[31] = guide_step
-        ints[51] = self._brick
-        ints[32] = 1
-        params[33] = 0.0 if reach_m is None else reach_m
+        params = params_layout().pack(
+            brick_dims=self._brick_dims, brick_size=brick_size,
+            brick_voxels=self._brick, guide_step=guide_step, guide_centres=1,
+            guide_reach=0.0 if reach_m is None else reach_m)
         d.queue.write_buffer(self._params_buf, 0, params.tobytes())
         bx, by, bz = self._brick_dims
         count = bx * by * bz
@@ -812,7 +811,7 @@ class PathTracer:
             wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC))
         group = d.create_bind_group(layout=self._guide_layout, entries=[
             {"binding": 0, "resource": {"buffer": self._params_buf,
-                                        "offset": 0, "size": PARAMS_NBYTES}},
+                                        "offset": 0, "size": self._params_buf.size}},
             {"binding": 9, "resource": {"buffer": out, "offset": 0,
                                         "size": out.size}},
         ])
@@ -855,7 +854,6 @@ class PathTracer:
         def whole(buf):
             return {"buffer": buf, "offset": 0, "size": buf.size}
         params = whole(self._params_buf)
-        params["size"] = PARAMS_NBYTES
         guide_group = d.create_bind_group(layout=self._guide_layout, entries=[
             {"binding": 0, "resource": params},
             {"binding": 9, "resource": whole(out)}])
@@ -1018,11 +1016,11 @@ class PathTracer:
             aim=aim, sun_roulette=sun_roulette, seed=seed, steps=steps,
             walk=walk, sea_range_m=sea_range_m,
             air_unshadowed=air_unshadowed, z_levels=z_levels)
-        ints = params.view(np.uint32)
+        layout = params_layout()
         sea = bool(state.ocean_enabled)
         haze_tex = self._dummy_3d
         haze_share = air.haze_share()
-        if params[49] > 0.5:
+        if layout.read(params, "haze_field") > 0.5:
             hx, hy, hz = haze_share.shape
             haze_tex = self._texture(
                 (hz, hy, hx), "3d", "r16float",
@@ -1064,7 +1062,7 @@ class PathTracer:
             d.queue.write_buffer(self._params_buf, 0, params.tobytes())
             sun_tau = self._sun_tau(state, view, scene_group)
         path_groups = [d.create_bind_group(layout=self._path_layout, entries=[
-            {"binding": 0, "resource": whole(self._params_buf, PARAMS_NBYTES)},
+            {"binding": 0, "resource": whole(self._params_buf, self._params_buf.size)},
             {"binding": 1, "resource": whole(self._majorant_buf,
                                              self._majorant_buf.size)},
             {"binding": 2, "resource": whole(buf, buf.size)},
@@ -1096,10 +1094,9 @@ class PathTracer:
         while base < spp and not stopped:
             round_spp = min(spp - base, MAX_ROUND_TICKETS // pixels)
             tickets = pixels * round_spp
-            ints[7] = tickets
-            ints[24] = base
             batch.begin_round()
-            ints[3] = batch.steps
+            layout.write(params, tickets=tickets, sample_base=base,
+                         steps=batch.steps)
             d.queue.write_buffer(self._params_buf, 0, params.tobytes())
             if base:
                 # Every lane is at rest (PT_DONE) and the counter is past
@@ -1147,8 +1144,8 @@ class PathTracer:
                 batch.took(took, all_flying=resting == 0)
                 if resting == 0:
                     begun = stepped = batch.lanes
-                if batch.steps != ints[3]:
-                    ints[3] = batch.steps
+                if batch.steps != layout.read(params, "steps"):
+                    layout.write(params, steps=batch.steps)
                     d.queue.write_buffer(self._params_buf, 0,
                                          params.tobytes())
                 # The tail: pack the lanes in flight into the other buffer

@@ -2,7 +2,7 @@
 // texture: the path tracer's bricks (pathtrace.wgsl) and the light bake's
 // cells (lightbake.wgsl) are the same grid.
 //
-// bricks.assemble() joins this file after the ocean's module, whose `vol`
+// shader.assemble_program("bricks") joins this file after the ocean's module, whose `vol`
 // (group 0, binding 1) is the field; group 2 is this file's. bricks.py and web/soar/bricks.js are its hosts, and pathtracer.py's
 // brick_majorant and empty_reach say the same in numpy, which is how the tests
 // hold it.

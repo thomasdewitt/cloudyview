@@ -169,12 +169,12 @@ fn tc_goes_on(ln: ptr<function, Lane>) {{
     ])
 
 
-PATHTRACE = shader.assemble_pathtrace()         # as the package has it
+PATHTRACE = shader.assemble_program("pathtrace")         # as the package has it
 
 
 def make_tracer(gap_m: float, **kw) -> pathtracer.PathTracer:
     source = tracer_source(PATHTRACE, gap_m)
-    pathtracer.shader.assemble_pathtrace = lambda: source
+    pathtracer.shader.assemble_program = lambda program: source
     pathtracer.LANE_NBYTES = LANE + 16
     pathtracer.PIXEL_WORDS = FILM + CLASSES * WORDS
     return pathtracer.PathTracer(**kw)

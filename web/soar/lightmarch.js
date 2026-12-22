@@ -1,5 +1,5 @@
 // witness's march in the browser: the twin of cloudyview/soar/lightmarch.py.
-// The shader is the same file (shader/lightmarch.wgsl, whose head says what
+// The shader is the same file (shader/lightmarch/, whose params.wgsl says what
 // each point gives off); this host hands it the same flux, tables and
 // parameters as the Python host does for the same light and view.
 // tests/app/test_witness_js.py holds the parameters and tables to Python's,
@@ -24,6 +24,7 @@
 
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { specializeShader } from "./shader.js";
+import { structLayout } from "./structs.js";
 import { fromHalf, toHalves } from "./half.js";
 import { thinnest, uneven } from "./levels.js";
 import { BrickBuilder } from "./bricks.js";
@@ -32,14 +33,13 @@ import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3,
          requireFloor, sunDirection } from "./lightbake.js";
 
 // lightmarch.py's constants, pinned to them by test.
-export const PARAMS_NBYTES = 304;
 export const STEP_VOXELS = 0.5;
 export const TAU_DIVISOR = 2;
 export const NEAR_VOXELS = 16.0;
 export const SUB = 2;
 export const CUTOFF = 3e-3;
 // A ray in cloud is closed when what it carries is under this share of what
-// its leg began with (lm.close_at; lightmarch.wgsl, lm_ray).
+// its leg began with (lm.close_at; lightmarch/ray.wgsl, lm_ray).
 export const CLOSE_AT = 3e-3;
 // The march's settings a tier of soar chooses (constants.js
 // QUALITY_PRESETS[tier].witness, beside its renderScale, rays and grid), by
@@ -60,7 +60,7 @@ export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // thousand voxels it runs for seconds and can lose the device
 // (lightmarch.py SUN_MARCH_MAX_VOXELS, sunPathVoxels).
 export const SUN_MARCH_MAX_VOXELS = 2000;
-// lm_capped (lightmarch.wgsl): CAPPED's counts, then word WRITTEN_WORD, the
+// lm_capped (lightmarch/): CAPPED's counts, then word WRITTEN_WORD, the
 // threads of lm_tau that wrote, and word EVEN_WRITTEN_WORD, lm_even's.
 export const CAPPED_NBYTES = 32;
 export const WRITTEN_WORD = 4;
@@ -68,7 +68,7 @@ export const EVEN_WRITTEN_WORD = 5;
 export const CAPPED = ["lm_tau_to's march toward the sun", "lm_air_segment's " +
                        "through the air", "lm_ray's along the view ray",
                        "lm_up_fill's through the air above the grid"];
-// The rows of the table of the air above the air's grid (lightmarch.wgsl's
+// The rows of the table of the air above the air's grid (lightmarch/grids.wgsl's
 // lm_up_fill): vertical cosines (i / (UP_ROWS - 1))^2, close by the horizon.
 export const UP_ROWS = 256;
 export const BIN_POINTS = 8;
@@ -76,7 +76,7 @@ export const J_MU_NODES = MU_BINS + 1;
 export const J_PHI_NODES = PHI_BINS + 1;
 // The grid of the optical depth toward the sun: the texture the march binds
 // as light_tau, which lm_tau fills a slab at a time through a buffer of
-// packed halves (lightmarch.wgsl lm_tau_out), and the most that buffer may
+// packed halves (lightmarch/params.wgsl lm_tau_out), and the most that buffer may
 // hold (bytes).
 export const TAU_FORMAT = "r16float";
 const TAU_TEXEL_BYTES = 2;
@@ -353,11 +353,17 @@ export function encodeScreen(encoder, colorAttachments, pipeline, groups, band =
   pass.end();
 }
 
+/** Where LmParams' members sit (structs.js Layout), from the march's module. */
+export function paramsLayout(source) {
+  return structLayout(source, "LmParams");
+}
+
 /**
- * LmParams (the head of shader/lightmarch.wgsl), the twin of lightmarch.py's
- * march_params, argument for argument (camelCase): every one a plain number
- * or array. ints[2] and ints[67], the first row (or plane) and the first
- * column of a dispatch, are left for the host to set before each one.
+ * LmParams (shader/lightmarch/params.wgsl), laid out by `layout`
+ * (paramsLayout): the twin of lightmarch.py's march_params, argument for
+ * argument (camelCase), every one a plain number or array. row_base and
+ * col_base, the first row (or plane) and the first column of a dispatch, are
+ * left for the host to set before each one.
  * `peakShare` is the phase package's (Python takes scattering.PEAK_SHARE).
  * `onStepVoxels` the ray on from the sea's step (null: stepVoxels's);
  * `lodDegrees` the angle a step is at least as long as, seen from the
@@ -371,84 +377,82 @@ export function encodeScreen(encoder, colorAttachments, pipeline, groups, band =
  * With air, `skyOn` says that lm_sky holds the table of the air above the
  * grid's top (lm_up_fill); the browser has no other sky.
  */
-export function marchParams({
+export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
 }) {
-  const p = new Float32Array(PARAMS_NBYTES / 4);
-  const ints = new Uint32Array(p.buffer);
-  ints.set(size, 0);
-  ints[3] = sub;
-  ints.set(cellDims, 4);
-  ints[7] = seed;
-  p.set(cellSize, 8);
-  p[11] = stepVoxels * stepVoxel;
-  p[71] = (onStepVoxels === null ? stepVoxels : onStepVoxels) * stepVoxel;
-  p[72] = Math.tan(radians(lodDegrees));
+  const v = {};
+  v.image_size = size;
+  v.sub = sub;
+  v.cell_dims = cellDims;
+  v.seed = seed;
+  v.cell_size = cellSize;
+  v.step = stepVoxels * stepVoxel;
+  v.on_step = (onStepVoxels === null ? stepVoxels : onStepVoxels) * stepVoxel;
+  v.lod_tan = Math.tan(radians(lodDegrees));
   if (!(closeAt > 0 && closeAt < 1)) {
     throw new Error(`closeAt is a share between 0 and 1; got ${closeAt}`);
   }
-  p[73] = closeAt;
-  p.set(sunIrradiance, 12);
-  p[15] = dot3(sunIrradiance, LUM);
-  p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 16);
-  ints[19] = hasIce ? 1 : 0;
+  v.close_at = closeAt;
+  v.sun_irradiance = sunIrradiance;
+  v.flux_scale = dot3(sunIrradiance, LUM);
+  v.liquid_albedo = Array.from(liquidCoalbedo, (c) => 1.0 - c);
+  v.has_ice = hasIce ? 1 : 0;
   if (iceCoalbedo !== null) {
-    p.set(Array.from(iceCoalbedo, (c) => 1.0 - c), 20);
-    p.set(iceAsymmetry, 28);
+    v.ice_albedo = Array.from(iceCoalbedo, (c) => 1.0 - c);
+    v.ice_g = iceAsymmetry;
   }
-  ints[23] = through;
-  p.set(liquidAsymmetry, 24);
-  ints[27] = sunDisc ? 1 : 0;
-  ints[31] = skyOn ? 1 : 0;
-  p[32] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
-  p[33] = CUTOFF;
-  p[34] = evenGain;
-  p[35] = firstGain;
-  ints[36] = directTau ? 1 : 0;
-  ints[37] = beamThinned ? 1 : 0;
-  p[38] = peakShare;
-  ints[39] = Math.floor(cellVoxels / tauDivisor);
-  ints[66] = cellVoxels;
-  p[40] = nearVoxels * stepVoxel;
-  ints[41] = tauSteps;
+  v.through = through;
+  v.liquid_g = liquidAsymmetry;
+  v.sun_disc = sunDisc ? 1 : 0;
+  v.sky_on = skyOn ? 1 : 0;
+  v.sun_one_minus_cos = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  v.cutoff = CUTOFF;
+  v.even_gain = evenGain;
+  v.first_gain = firstGain;
+  v.direct_tau = directTau ? 1 : 0;
+  v.beam_thinned = beamThinned ? 1 : 0;
+  v.peak_share = peakShare;
+  v.tau_per_cell = Math.floor(cellVoxels / tauDivisor);
+  v.cell_voxels = cellVoxels;
+  v.near_m = nearVoxels * stepVoxel;
+  v.tau_steps = tauSteps;
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
-    p[42] = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
-    p[43] = 2.0 * Math.tan(0.5 * radians(sea.fov)) / size[0];
-    ints[59] = 1;
+    v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
+    v.pixel_angle = 2.0 * Math.tan(0.5 * radians(sea.fov)) / size[0];
+    v.sea_on = 1;
     if (sea.down === undefined) throw new Error("the sea's light into the water: give sea.down");
     if ((sea.down === null) !== (air === null)) {
       throw new Error("the sea's light into the water comes with air, and only then");
     }
-    if (sea.down !== null) p.set(sea.down, 68);
+    if (sea.down !== null) v.sea_down = sea.down;
   }
   if (air !== null) {
     const desc = air.desc;
-    p.set(desc.rayleigh, 44);
-    p[47] = desc.rayleigh_height;
-    p.set(desc.haze_albedo, 48);
-    p[51] = desc.haze;
-    p[52] = desc.haze_height;
-    p[53] = desc.haze_g;
-    ints[54] = 1;
-    p[55] = air.levelDz;
-    ints[56] = air.levels;
-    p[57] = air.airDtau;
-    p[58] = air.airDz;
-    p[64] = air.gridTop;
+    v.rayleigh = desc.rayleigh;
+    v.rayleigh_height = desc.rayleigh_height;
+    v.haze_albedo = desc.haze_albedo;
+    v.haze = desc.haze;
+    v.haze_height = desc.haze_height;
+    v.haze_g = desc.haze_g;
+    v.air_on = 1;
+    v.level_dz = air.levelDz;
+    v.levels = air.levels;
+    v.air_dtau = air.airDtau;
+    v.air_dz = air.airDz;
+    v.grid_top = air.gridTop;
     const grid = air.grid;
     if (grid !== null) {
-      p.set(grid.lo, 60);
-      p[62] = grid.cell[0] * grid.dims[0];
-      p[63] = grid.cell[1] * grid.dims[1];
-      ints[65] = 1;
+      v.grid_lo = grid.lo;
+      v.grid_extent = [grid.cell[0] * grid.dims[0], grid.cell[1] * grid.dims[1]];
+      v.grid_on = 1;
     }
   }
-  return p;
+  return layout.pack(v);
 }
 
 /** A light's floor as its file's header says it (lightfile.py floor_of):
@@ -525,7 +529,7 @@ export function seaDownWeights(muBins) {
  * float64), lightmarch.sea_down's twin: the bake's profile by direction at
  * its lowest level (`radiance`, as airScattered takes it) times
  * seaDownWeights, summed over the bins, each of solid angle
- * 4 pi / (MU_BINS x PHI_BINS) (lightmarch.wgsl's LmParams.sea_down). The
+ * 4 pi / (MU_BINS x PHI_BINS) (lightmarch/params.wgsl's LmParams.sea_down). The
  * profile holds no unscattered beam: the sun's is lm_meet_sea's own.
  */
 export function seaDown(radiance) {
@@ -678,6 +682,7 @@ export class LightMarcher {
     m.light = light;
     m.device = d;
     m.sources = sources;
+    m.paramsLayout = paramsLayout(sources.march);
     requireField(light, f);
     m.floorWind = floorWind(light.floor);
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
@@ -768,7 +773,7 @@ export class LightMarcher {
     // anything reads it.
     openAllocations(d);
     m.paramsBuf = d.createBuffer({
-      label: "lightmarch-params", size: PARAMS_NBYTES,
+      label: "lightmarch-params", size: m.paramsLayout.nbytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     m.cappedBuf = d.createBuffer({
       label: "lightmarch-capped", size: CAPPED_NBYTES,
@@ -906,7 +911,7 @@ export class LightMarcher {
                      dims: light.airGridDims };
       }
     }
-    return marchParams({
+    return marchParams(this.paramsLayout, {
       size, sub, seed, cellDims: b.cellDims, cellSize: b.cellSize,
       cellVoxels: b.cellVoxels, tauDivisor,
       stepVoxel: f.stepVoxel, stepVoxels, nearVoxels,
@@ -943,7 +948,6 @@ export class LightMarcher {
       usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
     f.writeUniforms(this.light.sunAzimuth, this.light.sunElevation);
     const p = this.params([1, 1], { sub: 1, tauDivisor });
-    const ints = new Uint32Array(p.buffer);
     d.queue.writeBuffer(this.cappedBuf, 4 * EVEN_WRITTEN_WORD, new Uint32Array(1));
     const scene = f.sceneGroup(tauTex.createView());
     const group = d.createBindGroup({ layout: this.evenLayout, entries: [
@@ -962,7 +966,7 @@ export class LightMarcher {
     let roundStart = t0;
     while (x0 < cx) {
       const n = Math.min(planes, cx - x0);
-      ints[2] = x0;
+      this.paramsLayout.write(p, { row_base: x0 });
       d.queue.writeBuffer(this.paramsBuf, 0, p);
       const enc = d.createCommandEncoder({ label: "lm_even" });
       const cp = enc.beginComputePass();
@@ -1069,7 +1073,6 @@ export class LightMarcher {
     await closeAllocations(d, "the grid of the optical depth toward the sun",
                            cx * cy * cz * TAU_TEXEL_BYTES, [tex, stage]);
     const p = this.params([1, 1], { sub: 1, tauDivisor });
-    const ints = new Uint32Array(p.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(WRITTEN_WORD + 1));
     let planes = 1;
     let x0 = 0;
@@ -1078,7 +1081,7 @@ export class LightMarcher {
     let roundStart = t0;
     while (x0 < cx) {
       const n = Math.min(planes, slab, cx - x0);
-      ints[2] = x0;
+      this.paramsLayout.write(p, { row_base: x0 });
       d.queue.writeBuffer(this.paramsBuf, 0, p);
       const enc = d.createCommandEncoder({ label: "lm_tau" });
       const cp = enc.beginComputePass();
@@ -1238,7 +1241,6 @@ export class LightMarcher {
     const group = this.pixelGroup(out, marchOpts);
     const params = this.params([w, h], { ...marchOpts,
                                          fov: sea ? view.camera.fov : null });
-    const ints = new Uint32Array(params.buffer);
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(4));
     const t0 = performance.now();
     // Tiles of rows x cols, multiples of 8 (the workgroup) sized to the
@@ -1252,8 +1254,7 @@ export class LightMarcher {
       let x0 = 0;
       while (x0 < w) {
         const c = Math.min(cols, w - x0);
-        ints[2] = y0;
-        ints[67] = x0;
+        this.paramsLayout.write(params, { row_base: y0, col_base: x0 });
         d.queue.writeBuffer(this.paramsBuf, 0, params);
         const t1 = performance.now();
         const enc = d.createCommandEncoder({ label: "lm_pixel" });
@@ -1291,15 +1292,14 @@ export class LightMarcher {
       radiance[3 * i + 2] = pix[4 * i + 2];
       depth[i] = pix[4 * i + 3];
     }
-    params.fill(0, 2, 3);
-    params.fill(0, 67, 68);
+    this.paramsLayout.write(params, { row_base: 0, col_base: 0 });
     return { radiance, depth, seconds, params, uniforms, width: w, height: h };
   }
 
   // -- the march on screen ---------------------------------------------------
 
   /**
-   * The march on screen (lightmarch.wgsl lm_screen): one ray a pixel, where
+   * The march on screen (lightmarch/screen.wgsl lm_screen): one ray a pixel, where
    * glimpse's camera_ray puts it, drawn by a render pipeline into `formats`
    * (the sample's, then with `guide` the motion guide's), tone mapped as
    * glimpse's sample is unless `toneMap` is false (the exposure meter's

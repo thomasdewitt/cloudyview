@@ -11,8 +11,6 @@ import numpy as np
 
 from . import shader
 
-PROGRAM = "bricks.wgsl"
-PARAMS_NBYTES = 48
 WORKGROUP = 64
 # The most bricks one dispatch covers: 32768 workgroups of 64, under the
 # 65535 a dimension may have.
@@ -26,14 +24,6 @@ REACH_CAP = 32             # bricks.wgsl's BR_REACH_CAP
 # is a tenth of a second there
 # (benchmarking/2026-12-18-witness-perf/results.md).
 SUBMIT_READS = 1 << 29
-
-
-def assemble() -> str:
-    """The program's module, without the switch header: the ocean's module
-    (whose `vol` is the field), then bricks.wgsl. web/soar/bricks.js joins
-    the same two."""
-    return "\n".join((shader.assemble("ocean"),
-                      (shader.SHADER_DIR / PROGRAM).read_text()))
 
 
 def submit_bricks(reads_per_brick: int, submit_reads: int = SUBMIT_READS) -> int:
@@ -58,7 +48,8 @@ class BrickBuilder:
         self.periodic = bool(periodic)
         d = device
         self.module = d.create_shader_module(code=shader.specialize(
-            assemble(), periodic=self.periodic, nested=False,
+            shader.assemble_program("bricks"), periodic=self.periodic,
+            nested=False,
             # For either form of field: BrParams says which, build by build.
             field_bricks=False))
         vis = wgpu.ShaderStage.COMPUTE
@@ -115,17 +106,15 @@ class BrickBuilder:
         elif majorant_buf.size < count * 4:
             raise ValueError("the majorant buffer is smaller than the grid")
         dist = [d.create_buffer(size=count * 4, usage=usage) for _ in range(2)]
+        layout = shader.program_struct("bricks", "BrParams")
         # One block, written again before each submit (its axis and its
         # first brick): the queue keeps a write and a submit in order.
-        params = d.create_buffer(size=PARAMS_NBYTES,
+        params = d.create_buffer(size=layout.nbytes,
                                  usage=(wgpu.BufferUsage.UNIFORM
                                         | wgpu.BufferUsage.COPY_DST))
-        words = np.zeros(PARAMS_NBYTES // 4, np.uint32)
-        words[0:3] = dims
-        words[3] = count
-        words[4] = c
-        words[6] = 1 if store.bricks else 0
-        words[8:11] = shape
+        block = layout.pack(brick_dims=dims, bricks=count, brick_voxels=c,
+                            field_bricks=1 if store.bricks else 0,
+                            field_dims=shape)
         field_group = d.create_bind_group(layout=self.field_layout, entries=[
             {"binding": 1, "resource": store.vol.create_view()},
             {"binding": 11, "resource": store.index.create_view()}])
@@ -141,8 +130,8 @@ class BrickBuilder:
         def per_brick(name, grp, reads, axis=0):
             per = submit_bricks(reads, submit_reads)
             for first in range(0, count, per):
-                words[5], words[7] = axis, first
-                d.queue.write_buffer(params, 0, words.tobytes())
+                layout.write(block, axis=axis, first=first)
+                d.queue.write_buffer(params, 0, block.tobytes())
                 enc = d.create_command_encoder()
                 cp = enc.begin_compute_pass()
                 cp.set_pipeline(self.pipelines[name])

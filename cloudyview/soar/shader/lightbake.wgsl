@@ -2,7 +2,7 @@
 // field, by a forward Monte Carlo walk of photons from the sun and the sky.
 //
 // witness lights a point by the flux found here, scattered evenly over 4 pi,
-// and adds the first scattering of the sun's beam exactly (lightmarch.wgsl).
+// and adds the first scattering of the sun's beam exactly (lightmarch/).
 // So the flux kept here is the light that has scattered at least once: a
 // sun photon is tallied from its first real collision on, and its stretch
 // before that, the unscattered beam, is not, because the march computes the
@@ -196,7 +196,7 @@ struct LbParams {
     cells: u32,
     shadow_area: f32,
     // Voxels per cell side. A spare. 1 when the floor is the sea (with air
-    // only), and its slopes' variance (as lightmarch.wgsl's lm.sea_alpha2).
+    // only), and its slopes' variance (as shader/lightmarch/'s lm.sea_alpha2).
     cell_voxels: u32,
     spare_axis: u32,
     sea_on: u32,

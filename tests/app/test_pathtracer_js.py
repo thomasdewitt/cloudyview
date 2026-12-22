@@ -21,6 +21,7 @@ import pytest
 
 from cloudyview import atmosphere, radiance, scattering
 from cloudyview.soar import pathtracer as pt
+from cloudyview.soar import shader
 
 from tests.conftest import REPO
 
@@ -54,7 +55,7 @@ def test_the_constants_are_pythons():
     got = run_node("""
         console.log(JSON.stringify(Object.fromEntries(
           INPUT.map((k) => [k, PT[k]]))));
-    """, ["LANE_NBYTES", "PARAMS_NBYTES", "PIXEL_WORDS", "RADIANCE_UNITS",
+    """, ["LANE_NBYTES", "PIXEL_WORDS", "RADIANCE_UNITS",
           "SQUARE_UNITS", "STATUS_WORDS", "VIOLATION_WORDS", "STATUS_NBYTES",
           "VIOLATION_FIELDS", "WORKGROUP", "DEFAULT_LANES",
           "DEFAULT_SEA_RANGE_M", "MAX_ROUND_TICKETS", "GUIDE_ROW",
@@ -139,12 +140,13 @@ def test_the_parameter_block_is_pythons():
                for label, extra in CASES}
     got = run_node("""
         const out = {};
-        for (const [label, args] of Object.entries(INPUT)) {
-          const { params, scale } = PT.pathParams(args);
+        const layout = PT.paramsLayout(INPUT.source);
+        for (const [label, args] of Object.entries(INPUT.cases)) {
+          const { params, scale } = PT.pathParams(layout, args);
           out[label] = [Buffer.from(params.buffer).toString("base64"), scale];
         }
         console.log(JSON.stringify(out));
-    """, payload)
+    """, {"cases": payload, "source": shader.assemble_program("pathtrace")})
     for label, extra in CASES:
         want, scale = pt.path_params(**case_arguments(extra))
         theirs = np.frombuffer(base64.b64decode(got[label][0]), np.uint32)
@@ -160,9 +162,10 @@ def test_the_wind_is_required_with_the_sea_in_both():
     args = {CAMEL.get(k, k): (list(v) if isinstance(v, tuple) else v)
             for k, v in case_arguments({"sea": True}).items()}
     got = run_node("""
-        try { PT.pathParams(INPUT); console.log(JSON.stringify("no error")); }
+        try { PT.pathParams(PT.paramsLayout(INPUT.source), INPUT.args);
+              console.log(JSON.stringify("no error")); }
         catch (e) { console.log(JSON.stringify(String(e.message))); }
-    """, args)
+    """, {"args": args, "source": shader.assemble_program("pathtrace")})
     assert "wind speed" in got
     with pytest.raises(ValueError, match="wind speed"):
         pt.path_params(**case_arguments({"sea": True}))

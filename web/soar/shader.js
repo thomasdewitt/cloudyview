@@ -3,8 +3,10 @@
 // shader/manifest.json lists the files every module shares and, for each
 // surface the world can stand on, the files that draw it and the `absent`
 // stand-ins that take their place in a module compiled for another surface.
-// A module therefore holds the code of exactly one surface. The Python host
-// builds the same text (cloudyview/soar/shader.py); a test pins the two.
+// A module therefore holds the code of exactly one surface. It lists too the
+// files of each Monte Carlo program (the light bake, witness's march, the path
+// tracer, the majorant grid), which follow the ocean's module. The Python host
+// builds the same texts (cloudyview/soar/shader.py); a test pins the two.
 
 "use strict";
 
@@ -14,6 +16,17 @@ const MATH_FILE = "math.wgsl";
 /** And the one the flyers' shaders include (flyer.js flyerShader): the read
  *  of a field stored as bricks. */
 const FIELD_BRICKS_FILE = "fieldbricks.wgsl";
+
+/** The files of Monte Carlo program `program` (the manifest's `programs`),
+ *  in the order they are joined after the ocean's module. */
+export function programFiles(manifest, program) {
+  const files = manifest.programs[program];
+  if (!files) {
+    throw new Error(`unknown program "${program}"; the shader has ` +
+                    `${Object.keys(manifest.programs).join(", ")}.`);
+  }
+  return files;
+}
 
 /** The files of `surface`'s module, in the order they are joined. */
 export function shaderFiles(manifest, surface) {
@@ -30,14 +43,58 @@ export function shaderFiles(manifest, surface) {
   return files;
 }
 
-/** `surface`'s module, without the switch header, from `texts[file]`. */
-export function assembleShader(manifest, texts, surface) {
-  return shaderFiles(manifest, surface).map((f) => {
+function joined(texts, files) {
+  return files.map((f) => {
     if (typeof texts[f] !== "string") {
       throw new Error(`shader file ${f} was not loaded.`);
     }
     return texts[f];
   }).join("\n");
+}
+
+/** `surface`'s module, without the switch header, from `texts[file]`. */
+export function assembleShader(manifest, texts, surface) {
+  return joined(texts, shaderFiles(manifest, surface));
+}
+
+/** A Monte Carlo program's module, without the switch header, from
+ *  `texts[file]`: the ocean's module (whose uniform block, field reads and
+ *  box test it uses), then the program's own files. */
+export function assembleProgram(manifest, texts, program) {
+  return joined(texts, [...shaderFiles(manifest, "ocean"),
+                        ...programFiles(manifest, program)]);
+}
+
+/** The manifest under `baseUrl`, and a function that fetches the files of a
+ *  list, each once: { manifest, fetchFiles(names) -> { name: text } }. */
+async function openShaders(baseUrl) {
+  const get = async (name, init) => {
+    const response = await fetch(new URL(name, baseUrl), init);
+    if (!response.ok) {
+      throw new Error(`could not load shader/${name}: HTTP ${response.status}`);
+    }
+    return response.text();
+  };
+  const manifest = JSON.parse(await get("manifest.json", { cache: "no-cache" }));
+  const root = manifest.root ?? "";
+  return { manifest,
+           fetchFiles: async (names) => {
+             const once = [...new Set(names)];
+             const texts = await Promise.all(once.map((n) => get(root + n)));
+             return Object.fromEntries(once.map((n, i) => [n, texts[i]]));
+           } };
+}
+
+/** The modules of Monte Carlo `programs`, without the switch header, from
+ *  the files under `baseUrl` (soar's shader/ folder, deployed or not):
+ *  { program: text }. */
+export async function loadPrograms(baseUrl, programs) {
+  const { manifest, fetchFiles } = await openShaders(baseUrl);
+  const texts = await fetchFiles([
+    ...shaderFiles(manifest, "ocean"),
+    ...programs.flatMap((p) => programFiles(manifest, p))]);
+  return Object.fromEntries(
+    programs.map((p) => [p, assembleProgram(manifest, texts, p)]));
 }
 
 /**
@@ -54,25 +111,16 @@ export function assembleShader(manifest, texts, surface) {
  * deploys cannot be joined into one module.
  */
 export async function loadShaders(baseUrl) {
-  const get = async (name, init) => {
-    const response = await fetch(new URL(name, baseUrl), init);
-    if (!response.ok) {
-      throw new Error(`could not load shader/${name}: HTTP ${response.status}`);
-    }
-    return response.text();
-  };
-  const manifest = JSON.parse(await get("manifest.json", { cache: "no-cache" }));
-  const root = manifest.root ?? "";
+  const { manifest, fetchFiles } = await openShaders(baseUrl);
   const surfaces = Object.keys(manifest.surfaces);
-  const names = [...new Set(surfaces.flatMap((s) => shaderFiles(manifest, s))),
+  const names = [...surfaces.flatMap((s) => shaderFiles(manifest, s)),
                  manifest.lens];
   for (const file of [MATH_FILE, FIELD_BRICKS_FILE]) {
     if (!names.includes(file)) {
       throw new Error(`the shader manifest does not list ${file}.`);
     }
   }
-  const bodies = await Promise.all(names.map((n) => get(root + n)));
-  const texts = Object.fromEntries(names.map((n, i) => [n, bodies[i]]));
+  const texts = await fetchFiles(names);
   return {
     modules: Object.fromEntries(
       surfaces.map((s) => [s, assembleShader(manifest, texts, s)])),

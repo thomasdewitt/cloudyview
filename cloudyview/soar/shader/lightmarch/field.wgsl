@@ -1,0 +1,171 @@
+// witness's march: reading the field and the cells' light, and how long a
+// step is. (lightmarch/params.wgsl's head says what the march is.)
+
+fn lm_sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    if (d.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let dims = vec2<f32>(textureDimensions(lm_sky, 0));
+    let elevation = asin(clamp(d.z, 0.0, 1.0));
+    let row = elevation / (0.5 * MC_PI) * (dims.y - 1.0);
+    let uv = vec2<f32>(atan2(d.x, d.y) / MC_TWO_PI, (row + 0.5) / dims.y);
+    return textureSampleLevel(lm_sky, lm_sky_samp, uv, 0.0).rgb;
+}
+
+// The stretch of a ray inside the field's box, as pathtrace.wgsl's pt_span
+// takes it: tiled, the slab between the field's floor and top, out to
+// PERIODIC_MAX_RANGE_M past where the ray enters it. A ray just off level
+// enters it thousands of km out, where a float32 t can be too coarse for a
+// step to move it; lm_ray stops there.
+fn lm_span(origin: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    let inv = safe_inv_dir(dir);
+    if (PERIODIC_DOMAIN) {
+        let a = (u.bmin.z - origin.z) * inv.z;
+        let b = (u.bmax.z - origin.z) * inv.z;
+        let near = min(a, b);
+        return vec2<f32>(near, min(max(a, b),
+                                   max(near, 0.0) + PERIODIC_MAX_RANGE_M));
+    }
+    return ray_box(origin, inv);
+}
+
+// The bake's flux at p (in the sun's units), trilinear between cell centres.
+fn lm_flux_at(p: vec3<f32>) -> vec3<f32> {
+    let q = wrap_to_domain(p);
+    var g = (q - u.bmin) / lm_cells_extent();
+    if (UNEVEN_LEVELS) {
+        g.z = (level_coord_z(q.z).x + 0.5)
+            / f32(lm.cell_dims.z * lm.cell_voxels);
+    }
+    let uvw = vec3<f32>(g.z, g.y, g.x);
+    return textureSampleLevel(lm_flux, lm_flux_samp, uvw, 0.0).rgb
+         * lm.flux_scale;
+}
+
+// The extent the flux grid's cells cover (the last cell may overhang the
+// box).
+fn lm_cells_extent() -> vec3<f32> {
+    return vec3<f32>(lm.cell_dims) * lm.cell_size;
+}
+
+// How far along d from p (inside the box, wrapped when tiled) the ray stays
+// in empty cells: past the cube of cells within the reach of p's cell, or 0
+// when p's cell has cloud.
+fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    let q = wrap_to_domain(p);
+    let dims = vec3<i32>(lm.cell_dims);
+    var at = vec3<i32>(floor((q - u.bmin) / lm.cell_size));
+    if (UNEVEN_LEVELS) {
+        at.z = level_cell_z(q.z, lm.cell_voxels);
+    }
+    let c = clamp(at, vec3<i32>(0), dims - vec3<i32>(1));
+    let m = lm_majorant[(u32(c.x) * lm.cell_dims.y + u32(c.y))
+                        * lm.cell_dims.z + u32(c.z)];
+    if (m > 0.0) {
+        return 0.0;
+    }
+    let k = i32(-m);
+    var lo = u.bmin + vec3<f32>(c - vec3<i32>(k)) * lm.cell_size;
+    var hi = u.bmin + vec3<f32>(c + vec3<i32>(k + 1)) * lm.cell_size;
+    if (UNEVEN_LEVELS) {
+        lo.z = level_cell_face_z(c.z - k, lm.cell_voxels);
+        hi.z = level_cell_face_z(c.z + k + 1, lm.cell_voxels);
+    }
+    lo.z = max(lo.z, u.bmin.z);
+    hi.z = min(hi.z, u.bmax.z);
+    if (!PERIODIC_DOMAIN) {
+        lo = max(lo, u.bmin);
+        hi = min(hi, u.bmax);
+    }
+    let ahead = select(lo, hi, d > vec3<f32>(0.0));
+    var to_face = max((ahead - q) * safe_inv_dir(d), vec3<f32>(0.0));
+    to_face = select(to_face, vec3<f32>(MC_FAR), abs(d) <= vec3<f32>(1e-9));
+    return min(min(to_face.x, to_face.y), to_face.z);
+}
+
+// The march's step at p, seen from near by: lm.step for a camera ray,
+// lm.on_step for the ray on from the sea; on uneven levels a multiple of
+// the horizontal voxel, shortened where the levels are closer together than
+// that, continuously in height (volume.wgsl level_steps, whose ratio to the
+// uniform block's step it takes). The march's step is this and no shorter
+// than lm.lod_tan times how far its start is from the camera along the
+// light's way to it: a far step is long. Every step still reads the field
+// where it stands, so a far cloud is where the field has it, sampled more
+// sparsely along the ray: noisier from ray to ray, and a stretch of cloud
+// shorter than a step is met by its share of the rays, not by all of them.
+fn lm_step_near(p: vec3<f32>, camera: bool) -> f32 {
+    var step = select(lm.on_step, lm.step, camera);
+    if (UNEVEN_LEVELS) {
+        step = step * level_steps_at(p).x / u.dt_view;
+    }
+    return step;
+}
+
+// Where a hop over empty cells ends, with lm.lod_tan: the start of the
+// first step whose sample is past them, counted along the steps a march
+// without the hop takes from `a` (at `far` from the camera, its step
+// without lm.lod_tan `near`): each max(near, lm.lod_tan times its start's
+// distance), sampled `jitter` of the way along; `run` is the empty cells'
+// length from the sample of the step at `a`. So where the steps fall along
+// a ray does not depend on the jitter, which is what leaves the optical
+// depth a ray counts unbiased: a hop of whole steps of the length at its
+// start would put the steps beyond it elsewhere for one jitter than for
+// another, and count a thin cloud after a long clear stretch some percent
+// too deep (benchmarking/2026-12-18-witness-perf). `near` is held over the
+// hop, as the hop without lm.lod_tan holds its step.
+fn lm_hop_end(a: f32, far: f32, near: f32, jitter: f32, run: f32) -> f32 {
+    let tan_lod = lm.lod_tan;
+    // The end of the empty cells, as a distance from the camera.
+    let past = far + jitter * max(near, far * tan_lod) + run;
+    var f = far;
+    var least = 1.0;
+    if (f * tan_lod < near) {
+        // Steps of `near` up to the distance where the angle's is longer.
+        let n = max(1.0, ceil(run / near));
+        let m = max(1.0, ceil((near / tan_lod - f) / near));
+        if (n <= m) {
+            return a + n * near;
+        }
+        f = f + m * near;
+        least = 0.0;
+    }
+    // From here each step starts 1 + tan_lod times as far out as the last,
+    // and its sample is 1 + jitter tan_lod times its start. Short of a
+    // whole number by rounding, the hop ends a step early and the march
+    // hops once more.
+    // @domain: tan_lod > 0 (the march calls this only with lm.lod_tan > 0)
+    let grow = log(1.0 + tan_lod);
+    // @domain: past > 0 (run > 0) and f >= near / tan_lod > 0
+    let ahead = log(past / (f * (1.0 + jitter * tan_lod)));
+    let steps = max(least, ceil(ahead / grow - 1e-3));
+    return a + (f * exp(steps * grow) - far);
+}
+
+// (1 - exp(-k dt)) / k, per channel, without cancellation for small k dt.
+fn lm_held(k: vec3<f32>, dt: f32) -> vec3<f32> {
+    let x = k * dt;
+    let series = dt * (1.0 - 0.5 * x + x * x / 6.0);
+    return select((1.0 - exp(-x)) / max(k, vec3<f32>(1e-30)), series,
+                  x < vec3<f32>(1e-3));
+}
+
+// c = 1 - omega f per channel, for a point whose ice share is `ice`.
+fn lm_thin(ice: f32) -> vec3<f32> {
+    return 1.0 - mix(lm.liquid_albedo, lm.ice_albedo, ice) * lm.peak_share;
+}
+
+// How far back along a step that ended with `left`, under extinction `k`,
+// the largest channel was still `share`: each channel was there
+// log(share / left) / k before the step's end, and the largest is the last
+// to fall. 0 where a channel is still at `share` or over; MC_FAR where the
+// ray never carried anything (`share` 0), or has nothing left in any
+// channel: the caller's step is shorter.
+fn lm_past(left: vec3<f32>, k: vec3<f32>, share: f32) -> f32 {
+    let most = max(max(left.x, left.y), left.z);
+    if (share <= 0.0 || most <= 0.0) {
+        return MC_FAR;
+    }
+    // @domain: share > 0 (returned above) over a channel held at 1e-37 or more
+    let back = log(vec3<f32>(share) / max(left, vec3<f32>(1e-37))) / k;
+    return max(min(min(back.x, back.y), back.z), 0.0);
+}

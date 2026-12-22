@@ -443,12 +443,14 @@ def test_periodic_requires_sun_above_horizon():
 def test_both_hosts_build_the_same_shader_module():
     """The module text a host compiles — manifest.json's files joined behind
     the switch header — is the same string from soar/shader.py and from
-    web/soar/shader.js, for every surface and every switch."""
+    web/soar/shader.js, for every surface and every switch, and so is each
+    Monte Carlo program's."""
     from cloudyview.soar import shader
     script = textwrap.dedent("""
         import fs from "node:fs";
         import path from "node:path";
-        import { assembleShader, shaderFiles, specializeShader }
+        import { assembleProgram, assembleShader, programFiles, shaderFiles,
+                 specializeShader }
           from "%s";
         const dir = "%s";
         const manifest = JSON.parse(
@@ -464,12 +466,24 @@ def test_both_hosts_build_the_same_shader_module():
             periodic: on, nested: !on, toneMap: on,
             lightCache: !on, fieldBricks: on }));
         }
-        console.log(JSON.stringify(out));
+        const programs = {};
+        for (const program of Object.keys(manifest.programs)) {
+          const texts = {};
+          for (const f of [...shaderFiles(manifest, "ocean"),
+                           ...programFiles(manifest, program)]) {
+            texts[f] = fs.readFileSync(path.join(dir, f), "utf8");
+          }
+          programs[program] = assembleProgram(manifest, texts, program);
+        }
+        console.log(JSON.stringify([out, programs]));
     """) % ((REPO / "web" / "soar" / "shader.js").as_uri(), shader.SHADER_DIR)
-    js = json.loads(subprocess.run(
+    js, programs = json.loads(subprocess.run(
         ["node", "--input-type=module", "-e", script],
         capture_output=True, text=True, check=True).stdout)
     assert set(js) == set(shader.surfaces())
+    assert set(programs) == set(shader.manifest()["programs"])
+    for program, text in programs.items():
+        assert text == shader.assemble_program(program), program
     for surface in shader.surfaces():
         source = shader.assemble(surface)
         for k, on in enumerate((False, True)):

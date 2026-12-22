@@ -1,5 +1,5 @@
 // witness on screen: the sample of renderer.js's frame made by witness's
-// march (lightmarch.wgsl lm_screen) from a lighting, in place of glimpse's
+// march (lightmarch/screen.wgsl lm_screen) from a lighting, in place of glimpse's
 // march. It writes what glimpse's march writes, the tone-mapped sample and
 // the motion guide, so the accumulation, the reprojected history, auto
 // exposure and everything drawn over the frame go on as they do for glimpse.

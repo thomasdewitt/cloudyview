@@ -29,20 +29,19 @@
 import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
-import { specializeShader } from "./shader.js";
+import { loadPrograms, specializeShader } from "./shader.js";
+import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
          heightTableTexture, uneven } from "./levels.js";
 import { DEFAULT_OCEAN_REFLECTANCE, UNIFORM_NBYTES } from "./constants.js";
 import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
-         WIND_RANGE_M_S, phaseBufferOf,
-         loadTransportSources } from "./pathtracer.js";
+         WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { airNumbers } from "./behold.js";
 
 // lightbake.py's constants, pinned to them by test.
 export const CELL_VOXELS = 4;
 export const LANE_NBYTES = 128;
-export const PARAMS_NBYTES = 240;
 export const STATUS_NBYTES = 48;
 export const WORKGROUP = 64;
 export const ROW = 1 << 21;
@@ -315,13 +314,19 @@ export function levelWords(levels) {
   return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL);
 }
 
+/** Where LbParams' members sit (structs.js Layout), from the bake's module. */
+export function paramsLayout(source) {
+  return structLayout(source, "LbParams");
+}
+
 /**
- * The shader's LbParams for a bake in air, but for the words each round
- * sets (roundParams). Every argument is a plain number or array, as
+ * The shader's LbParams, laid out by `layout` (paramsLayout), for a bake in
+ * air, but for the members each round sets (roundParams). Every argument of
+ * the rest is a plain number or array, as
  * LightBaker.bake computes them. `windSpeed` (m/s) makes the floor the sea,
  * as the march's params take it; null leaves it black.
  */
-export function bakeParams({
+export function bakeParams(layout, {
   cellDims, cellSize, cells, cellVoxels, sunIrradiance, liquidCoalbedo,
   iceCoalbedo, hasIce, seed, weightRoulette, sunHalfAngleDeg, skyArea,
   sunArea, air, margin, period, domainLo, levelDz, levels, gridCell,
@@ -329,57 +334,50 @@ export function bakeParams({
 }) {
   const e = Array.from(sunIrradiance);
   const eRef = dot3(e, LUM);
-  const p = new Float32Array(PARAMS_NBYTES / 4);
-  const ints = new Uint32Array(p.buffer);
-  ints.set(cellDims, 0);
-  ints[3] = STEPS;
-  p.set(cellSize, 4);
-  ints[26] = cells;
-  ints[28] = cellVoxels;
-  p.set(e.map((v) => v / eRef), 8);
-  p.set(Array.from(liquidCoalbedo, (c) => 1.0 - c), 12);
-  ints[15] = seed;
-  if (iceCoalbedo) p.set(Array.from(iceCoalbedo, (c) => 1.0 - c), 16);
-  ints[20] = hasIce ? 1 : 0;
-  ints[21] = 0;
-  p[22] = weightRoulette;
-  p[24] = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
-  p[25] = 1.0 / (eRef * skyArea);
-  p[27] = sunArea;
-  p.set(air.rayleigh, 32);
-  p[35] = air.rayleigh_height;
-  p.set(air.haze_albedo, 36);
-  p[39] = air.haze;
-  p[40] = air.haze_height;
-  p[41] = air.haze_g;
-  ints[42] = 1;
-  p[43] = margin;
-  p.set(period, 44);
-  p.set(domainLo, 46);
-  p[48] = levelDz;
-  ints[49] = levels;
-  p.set(gridCell, 52);
-  ints[55] = levelWords(levels);
-  ints.set(gridDims, 56);
+  const v = {};
+  v.cell_dims = cellDims;
+  v.steps = STEPS;
+  v.cell_size = cellSize;
+  v.cells = cells;
+  v.cell_voxels = cellVoxels;
+  v.sun_weight = e.map((x) => x / eRef);
+  v.liquid_albedo = Array.from(liquidCoalbedo, (c) => 1.0 - c);
+  v.seed = seed;
+  if (iceCoalbedo) v.ice_albedo = Array.from(iceCoalbedo, (c) => 1.0 - c);
+  v.has_ice = hasIce ? 1 : 0;
+  v.band0_only = 0;
+  v.weight_roulette = weightRoulette;
+  v.sun_one_minus_cos = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
+  v.sky_scale = 1.0 / (eRef * skyArea);
+  v.shadow_area = sunArea;
+  v.rayleigh = air.rayleigh;
+  v.rayleigh_height = air.rayleigh_height;
+  v.haze_albedo = air.haze_albedo;
+  v.haze = air.haze;
+  v.haze_height = air.haze_height;
+  v.haze_g = air.haze_g;
+  v.air_on = 1;
+  v.margin = margin;
+  v.period = period;
+  v.domain_lo = domainLo;
+  v.level_dz = levelDz;
+  v.levels = levels;
+  v.grid_cell = gridCell;
+  v.grid_base = levelWords(levels);
+  v.grid_dims = gridDims;
   if (windSpeed !== null) {
-    ints[30] = 1;
-    p[31] = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
+    v.sea_on = 1;
+    v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * windSpeed;
   }
-  return p;
+  return layout.pack(v);
 }
 
-/** The words a round sets (lightbake.py's round loop), into `p`. The units
+/** The members a round sets (lightbake.py's round_params), into `p`. The units
  *  are the host's to rescale between rounds. */
-export function roundParams(p, { source = 0, perRound, first, unit, levelUnit,
-                                 gridUnit, steps = STEPS }) {
-  const ints = new Uint32Array(p.buffer, p.byteOffset, p.length);
-  ints[3] = steps;
-  ints[7] = perRound;
-  ints[11] = first;
-  ints[19] = source;
-  p[23] = unit;
-  p[50] = levelUnit;
-  p[54] = gridUnit;
+export function roundParams(layout, p, { source = 0, perRound, first, unit,
+                                         levelUnit, gridUnit, steps = STEPS }) {
+  layout.write(p, { steps, tickets: perRound, photon_base: first, source, unit,
+                    level_unit: levelUnit, grid_unit: gridUnit });
   return p;
 }
 
@@ -565,7 +563,7 @@ export function gridFlux(gridSum, gridSq, { rounds, clear, gridCell, levelDz,
 const LAYOUTS = new WeakMap();
 
 /** Group 0 as uniforms.wgsl declares it, seen from compute and from the
- *  fragment stage (the march on screen, lightmarch.wgsl lm_screen), and the
+ *  fragment stage (the march on screen, lightmarch/screen.wgsl lm_screen), and the
  *  empty group 1: one of each per device, for the bake's and the march's
  *  pipelines alike. */
 export function witnessLayouts(device) {
@@ -740,10 +738,8 @@ export class FieldOnDevice {
 /** The texts the bake's and the march's programs are joined from, under
  *  `shaderBase` (soar's shader/ folder). */
 export async function loadWitnessSources(shaderBase) {
-  const s = await loadTransportSources(shaderBase,
-                                       ["lightbake.wgsl", "lightmarch.wgsl"]);
-  return { bake: s["lightbake.wgsl"], march: s["lightmarch.wgsl"],
-           bricks: s.bricks };
+  const s = await loadPrograms(shaderBase, ["lightbake", "lightmarch", "bricks"]);
+  return { bake: s.lightbake, march: s.lightmarch, bricks: s.bricks };
 }
 
 /** Raise unless `bytes` fit in one storage binding on `device`. */
@@ -815,6 +811,7 @@ export class LightBaker {
       label, entries: entries.map(([binding, kind]) =>
         ({ binding, visibility: vis, ...kind })),
     });
+    b.paramsLayout = paramsLayout(sources.bake);
     b.layouts = {
       lb_step: layout("lb_step", [
         [0, uni], [1, rw], [2, rw], [3, rw], [4, rw], [5, rw], [6, rw], [7, ro],
@@ -835,7 +832,7 @@ export class LightBaker {
       });
     }));
     b.paramsBuf = d.createBuffer({
-      label: "lightbake-params", size: PARAMS_NBYTES,
+      label: "lightbake-params", size: b.paramsLayout.nbytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     b.skySampler = d.createSampler({
       addressModeU: "repeat", addressModeV: "clamp-to-edge",
@@ -998,7 +995,7 @@ export class LightBaker {
     const volumes = this.cellVolumes();
     const cellVolume = f.uneven ? volumes.reduce((a, v) => Math.max(a, v), 0)
                                 : this.cellSize[0] * this.cellSize[1] * this.cellSize[2];
-    const p = bakeParams({
+    const p = bakeParams(this.paramsLayout, {
       cellDims: this.cellDims, cellSize: this.cellSize, cells: this.cells,
       cellVoxels: this.cellVoxels, sunIrradiance: e,
       liquidCoalbedo: meta.liquid_coalbedo,
@@ -1098,8 +1095,8 @@ export class LightBaker {
         batch.beginRound();
         let steps = batch.steps;
         const writeParams = () => {
-          roundParams(p, { perRound, first: r * perRound, unit, levelUnit,
-                           gridUnit, steps });
+          roundParams(this.paramsLayout, p, {
+            perRound, first: r * perRound, unit, levelUnit, gridUnit, steps });
           d.queue.writeBuffer(this.paramsBuf, 0, p);
         };
         writeParams();

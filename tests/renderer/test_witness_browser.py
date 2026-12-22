@@ -351,7 +351,7 @@ def test_a_light_from_a_file_is_drawn_the_same(both, label):
 
     The tiled case is held to a hundred-thousandth instead (its
     `file_limit`). Since dc302ea, which gave the march its step by angle
-    and a hop's end on that tiling (lightmarch.wgsl lm_hop_end), the hosts
+    and a hop's end on that tiling (lightmarch/field.wgsl lm_hop_end), the hosts
     differ on the RTX 5080 in the last places of 15 to 20 % of its pixels
     where 1.7 % did before, by at most 2.9e-6 of the largest value, in 3
     pixels of 1600 by over 1e-6 (2026-12-19). The view that passes 1e-6 sets

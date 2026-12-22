@@ -162,7 +162,7 @@ COUNT_NAMES = {
 }
 
 
-# name: [(old, new), ...] on shader.assemble_transport("lightmarch.wgsl").
+# name: [(old, new), ...] on shader.assemble_program("lightmarch").
 VARIANTS = {
     # The cells' light: no read of lm_flux (the even term, and the air's
     # ratio in a cell with cloud).
@@ -247,20 +247,20 @@ def keywords(text: str) -> dict:
 
 
 def patch_shader(names):
-    """Make LightMarcher compile lightmarch.wgsl with VARIANTS[name] applied,
+    """Make LightMarcher compile the march with VARIANTS[name] applied,
     for each name."""
     from cloudyview.soar import shader
-    plain = shader.assemble_transport
+    plain = shader.assemble_program
 
     def patched(program):
         source = plain(program)
-        if program != "lightmarch.wgsl":
+        if program != "lightmarch":
             return source
         for name in names:
             for old, new in VARIANTS[name]:
                 source = replace_once(source, old, new)
         return source
-    shader.assemble_transport = patched
+    shader.assemble_program = patched
 
 
 def shaders_from(directory):
@@ -268,7 +268,7 @@ def shaders_from(directory):
     if directory is None:
         return
     from cloudyview.soar import shader
-    if not (directory / "lightmarch.wgsl").exists():
+    if not (directory / "lightmarch").exists():
         raise SystemExit(f"no shaders in {directory}")
     shader.SHADER_DIR = directory.resolve()
     print(f"# shaders: {shader.SHADER_DIR}", flush=True)

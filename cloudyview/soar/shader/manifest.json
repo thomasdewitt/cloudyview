@@ -14,6 +14,22 @@
     "march.wgsl"
   ],
   "lens": "lens.wgsl",
+  "programs": {
+    "lightmarch": [
+      "transport.wgsl",
+      "lightmarch/params.wgsl",
+      "lightmarch/field.wgsl",
+      "lightmarch/sun.wgsl",
+      "lightmarch/grids.wgsl",
+      "lightmarch/air.wgsl",
+      "lightmarch/ray.wgsl",
+      "lightmarch/sea.wgsl",
+      "lightmarch/screen.wgsl"
+    ],
+    "lightbake": ["transport.wgsl", "lightbake.wgsl"],
+    "pathtrace": ["transport.wgsl", "pathtrace.wgsl"],
+    "bricks": ["bricks.wgsl"]
+  },
   "surfaces": {
     "ocean": {
       "files": ["ocean.wgsl"],

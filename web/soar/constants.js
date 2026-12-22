@@ -633,7 +633,7 @@ export const LIGHT_CACHE_SHARE = 2;
 // Medium was up to 28 times Low on that card); and 0, the same step at
 // every distance, in High and Max, which a still, a video and a held
 // view's last rung are sampled like.
-// Such a step reads the cloud at two points (lightmarch.wgsl
+// Such a step reads the cloud at two points (shader/lightmarch/
 // LM_LONG_READS), and where cloud is does not move with it, but far cloud
 // is a little fainter in the mean and noisier: on congestus over five views
 // the cover falls by at most 0.003 of the picture at 1.8 degrees and 0.0012
@@ -645,7 +645,7 @@ export const LIGHT_CACHE_SHARE = 2;
 // "Medium takes a small distance step"). A
 // still and a video are marched without it, and a held view drops it on
 // its last rung), the share of its leg's light under which a ray in cloud
-// is closed (closeAt; lightmarch.wgsl lm_ray: the rest of the ray is taken
+// is closed (closeAt; lightmarch/ray.wgsl lm_ray: the rest of the ray is taken
 // as going on through cloud like the point it stopped at, so a larger share
 // is fewer steps and a coarser brightness deep in cloud; where cloud is
 // does not move with it), and the grid's rule (WITNESS_GRID_RULES): what

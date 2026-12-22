@@ -55,7 +55,6 @@ from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 # The tally's cell, in voxels a side (the majorant grid's brick).
 CELL_VOXELS = 4
 LANE_NBYTES = 128
-PARAMS_NBYTES = 240
 STATUS_NBYTES = 48
 WORKGROUP = 64
 # Threads of a per-cell pass per row of its dispatch (LB_ROW).
@@ -150,18 +149,18 @@ def profile_words(levels: int) -> int:
     return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL)
 
 
+def params_layout():
+    """Where LbParams' members sit (structs.Layout)."""
+    return shader.program_struct("lightbake", "LbParams")
+
+
 def field_params(cell_dims, cell_size, cells: int,
                  cell_voxels: int) -> np.ndarray:
-    """LbParams with only the field's rows filled: the cells' grid (cells
+    """LbParams with only the field's members filled: the cells' grid (cells
     along each axis, their size in metres, how many, and voxels a side)."""
-    p = np.zeros(PARAMS_NBYTES // 4, np.float32)
-    ints = p.view(np.uint32)
-    ints[0:3] = cell_dims
-    ints[3] = STEPS
-    p[4:7] = cell_size
-    ints[26] = cells
-    ints[28] = cell_voxels
-    return p
+    return params_layout().pack(cell_dims=cell_dims, steps=STEPS,
+                                cell_size=cell_size, cells=cells,
+                                cell_voxels=cell_voxels)
 
 
 def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
@@ -170,8 +169,8 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
                 sun_half_angle_deg: float, sky_area: float, sun_area: float,
                 air: Optional[dict] = None,
                 wind_speed: Optional[float] = None) -> np.ndarray:
-    """LbParams, as the head of shader/lightbake.wgsl lays it out, but for
-    the words each round sets (round_params).
+    """LbParams (shader/lightbake.wgsl), but for the members each round sets
+    (round_params).
 
     `sun_irradiance` is the sun's three channels; the block carries them
     over their luminance. `ice_coalbedo` is None without an ice phase
@@ -186,61 +185,58 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
     e = np.asarray(sun_irradiance, np.float64)
     e_ref = float(e @ LUM)
     p = field_params(cell_dims, cell_size, cells, cell_voxels)
-    ints = p.view(np.uint32)
-    p[8:11] = e / e_ref
-    p[12:15] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
-    ints[15] = seed
-    p[16:19] = (1.0 - np.asarray(ice_coalbedo, np.float64)
-                if ice_coalbedo is not None else 0.0)
-    ints[20] = 1 if has_ice else 0
-    ints[21] = 1 if band0_only else 0
-    p[22] = weight_roulette
-    p[24] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
-    p[25] = 1.0 / (e_ref * sky_area)
-    p[27] = sun_area
+    v = {}
+    v["sun_weight"] = e / e_ref
+    v["liquid_albedo"] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
+    v["seed"] = seed
+    if ice_coalbedo is not None:
+        v["ice_albedo"] = 1.0 - np.asarray(ice_coalbedo, np.float64)
+    v["has_ice"] = 1 if has_ice else 0
+    v["band0_only"] = 1 if band0_only else 0
+    v["weight_roulette"] = weight_roulette
+    v["sun_one_minus_cos"] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
+    v["sky_scale"] = 1.0 / (e_ref * sky_area)
+    v["shadow_area"] = sun_area
     if air is not None:
         desc = air["desc"]
-        p[32:35] = desc["rayleigh"]
-        p[35] = desc["rayleigh_height"]
-        p[36:39] = desc["haze_albedo"]
-        p[39] = desc["haze"]
-        p[40] = desc["haze_height"]
-        p[41] = desc["haze_g"]
-        ints[42] = 1
-        p[43] = air["margin"]
-        p[44:46] = air["period"]
-        p[46:48] = air["domain_lo"]
-        p[48] = air["level_dz"]
-        ints[49] = int(air["levels"])
-        p[52:54] = air["grid_cell"]
-        ints[55] = profile_words(int(air["levels"]))
-        ints[56:59] = air["grid_dims"]
+        v["rayleigh"] = desc["rayleigh"]
+        v["rayleigh_height"] = desc["rayleigh_height"]
+        v["haze_albedo"] = desc["haze_albedo"]
+        v["haze"] = desc["haze"]
+        v["haze_height"] = desc["haze_height"]
+        v["haze_g"] = desc["haze_g"]
+        v["air_on"] = 1
+        v["margin"] = air["margin"]
+        v["period"] = air["period"]
+        v["domain_lo"] = air["domain_lo"]
+        v["level_dz"] = air["level_dz"]
+        v["levels"] = int(air["levels"])
+        v["grid_cell"] = air["grid_cell"]
+        v["grid_base"] = profile_words(int(air["levels"]))
+        v["grid_dims"] = air["grid_dims"]
     if wind_speed is not None:
         if air is None:
             raise ValueError("the sea is under the air: without air the walk "
                              "never reaches the floor")
-        ints[30] = 1
-        p[31] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
+        v["sea_on"] = 1
+        v["sea_alpha2"] = COX_MUNK[0] + COX_MUNK[1] * wind_speed
+    params_layout().write(p, **v)
     return p
 
 
 def round_params(p: np.ndarray, *, source: str, per_round: int, first: int,
                  unit: float, level_unit: float, grid_unit: float,
                  steps: int = STEPS) -> np.ndarray:
-    """A copy of bake_params's block with a round's words: its source ("sun"
+    """A copy of bake_params's block with a round's members: its source ("sun"
     or "sky"), its photons and the index of its first, the fixed-point units
     of the cells' tally, the profile's and the grid's (bake() rescales these
     between rounds from what it reads back), and the events a lane takes in a
     dispatch, which bake() changes within a round too."""
     p = p.copy()
-    ints = p.view(np.uint32)
-    ints[3] = steps
-    ints[7] = per_round
-    ints[11] = first
-    ints[19] = SOURCES.index(source)
-    p[23] = unit
-    p[50] = level_unit
-    p[54] = grid_unit
+    params_layout().write(p, steps=steps, tickets=per_round,
+                          photon_base=first, source=SOURCES.index(source),
+                          unit=unit, level_unit=level_unit,
+                          grid_unit=grid_unit)
     return p
 
 
@@ -366,7 +362,7 @@ class FieldOnDevice:
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))
         # What the march's steps are counted in: the smallest voxel side, on
-        # uneven levels the horizontal one (lightmarch.wgsl lm_step_near
+        # uneven levels the horizontal one (lightmarch/field.wgsl lm_step_near
         # shortens the steps where the levels are closer than that).
         self.step_voxel = min(self.voxel[:2] if self.uneven else self.voxel)
 
@@ -743,7 +739,7 @@ class LightBaker:
                              f"device's largest storage binding per channel")
         self.cell_size = tuple(v * c for v in f.voxel)
         self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_transport("lightbake.wgsl"),
+            shader.assemble_program("lightbake"),
             periodic=f.periodic, nested=False, uneven_levels=f.uneven,
             field_bricks=f.store.bricks))
 
@@ -782,7 +778,7 @@ class LightBaker:
             for name, lay in self.layouts.items()}
 
         self.params_buf = d.create_buffer(
-            size=PARAMS_NBYTES,
+            size=params_layout().nbytes,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.sky_sampler = d.create_sampler(
             address_mode_u="repeat", address_mode_v="clamp-to-edge",

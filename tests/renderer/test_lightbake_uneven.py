@@ -1,5 +1,5 @@
 """witness's bake and march on uneven levels (levels.py; UNEVEN_LEVELS in
-lightbake.wgsl and lightmarch.wgsl): each level read at its own height,
+lightbake.wgsl and shader/lightmarch/): each level read at its own height,
 the cells groups of four levels, each as tall as its levels.
 
 Exact answers first, on a tiled slab whose cloud is unevenly spread over

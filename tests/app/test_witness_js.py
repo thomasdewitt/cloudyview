@@ -28,6 +28,7 @@ from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightmarch as lm
 from cloudyview.soar import pathtracer as pt
+from cloudyview.soar import shader
 
 from tests.conftest import REPO
 
@@ -76,7 +77,7 @@ def unb64(text, dtype):
 
 
 def test_the_constants_are_pythons():
-    bake = ["CELL_VOXELS", "LANE_NBYTES", "PARAMS_NBYTES", "STATUS_NBYTES",
+    bake = ["CELL_VOXELS", "LANE_NBYTES", "STATUS_NBYTES",
             "WORKGROUP", "ROW", "DEFAULT_LANES", "STEPS", "MAX_ROUND_PHOTONS",
             "PACK_SHARE", "PACK_FLOOR", "UNIT_HEADROOM", "UNIT_TARGET",
             "UNIT_CEILING", "LEVEL_DZ", "LEVELS", "LEVEL_COPIES",
@@ -84,7 +85,7 @@ def test_the_constants_are_pythons():
             "LEVEL_TAIL",
             "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
             "GRID_CLEAR_MIN"]
-    march = ["PARAMS_NBYTES", "STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
+    march = ["STEP_VOXELS", "TAU_DIVISOR", "NEAR_VOXELS",
              "SUB", "CUTOFF", "CLOSE_AT", "AIR_DTAU", "AIR_DZ", "PERIODIC_MAX_RANGE_M",
              "SUN_MARCH_MAX_VOXELS", "CAPPED", "BIN_POINTS", "J_MU_NODES", "J_PHI_NODES", "UP_ROWS"]
     got = run_node("""
@@ -234,13 +235,15 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
                 "lo": [-1234.5, -987.25], "cell": [312.5, 287.5],
                 "dims": [23, 19, 31]}}}
     got = run_node("""
-        const tried = (args) => { try { LM.marchParams(args); return "drawn"; }
+        const { source, ...args } = INPUT;
+        const layout = LM.paramsLayout(source);
+        const tried = (args) => { try { LM.marchParams(layout, args); return "drawn"; }
                                   catch (e) { return `refused: ${e.message}`; } };
-        const wrong = INPUT.sea && { ...INPUT,
-          sea: { ...INPUT.sea, down: INPUT.air ? null : [1, 2, 3] } };
-        console.log(JSON.stringify({ p: out(LM.marchParams(INPUT)),
+        const wrong = args.sea && { ...args,
+          sea: { ...args.sea, down: args.air ? null : [1, 2, 3] } };
+        console.log(JSON.stringify({ p: out(LM.marchParams(layout, args)),
                                      wrong: wrong ? tried(wrong) : null }));
-    """, js)
+    """, {**js, "source": shader.assemble_program("lightmarch")})
     np.testing.assert_array_equal(unb64(got["p"], np.uint32),
                                   want.view(np.uint32))
     if sea:
@@ -273,9 +276,10 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
                                  steps=7)
               for k in lb.SOURCES}
     got = run_node("""
-        const p = LB.bakeParams(INPUT.bake);
+        const layout = LB.paramsLayout(INPUT.source);
+        const p = LB.bakeParams(layout, INPUT.bake);
         const rounds = INPUT.sources.map((source) => out(LB.roundParams(
-          p.slice(), { source, ...INPUT.round })));
+          layout, p.slice(), { source, ...INPUT.round })));
         console.log(JSON.stringify({ rounds }));
     """, {"bake": {
         "cellDims": [17, 13, 9], "cellSize": [61.7, 59.3, 47.1],
@@ -291,7 +295,8 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         "windSpeed": wind_speed},
         "sources": list(range(len(lb.SOURCES))),
         "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
-                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8, "steps": 7}})
+                  "levelUnit": 1.25e-7, "gridUnit": 6.0e-8, "steps": 7},
+        "source": shader.assemble_program("lightbake")})
     for k, words in zip(lb.SOURCES, got["rounds"]):
         np.testing.assert_array_equal(unb64(words, np.uint32),
                                       rounds[k].view(np.uint32), err_msg=k)
