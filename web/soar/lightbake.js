@@ -42,21 +42,21 @@ import { airNumbers } from "./behold.js";
 // lightbake.py's constants, pinned to them by test.
 export const CELL_VOXELS = 4;
 export const LANE_NBYTES = 128;
-export const STATUS_NBYTES = 48;
+export const STATUS_NBYTES = 44;
 export const WORKGROUP = 64;
 export const ROW = 1 << 21;
-export const DEFAULT_LANES = 1 << 20;
-export const STEPS = 32;
+export const DEFAULT_LANES = 1 << 18;
+export const STEPS = 8;
 export const MAX_ROUND_PHOTONS = 2 ** 31;
 export const PACK_SHARE = 0.5;
 export const PACK_FLOOR = 4096;
 export const UNIT_HEADROOM = 16.0;
 export const UNIT_TARGET = 2.0 ** 28;
 export const UNIT_CEILING = 2.0 ** 30;
+export const COUNTER_HALF = 2.0 ** 31;
 export const LEVEL_DZ = 250.0;
 export const LEVELS = 160;
 export const LEVEL_COPIES = 8;
-export const PROFILE_PIECES = 65536;
 // lightbake.py CUT_SHARE_MAX: the largest share of the sun's photons that
 // may be cut off at lightbake.wgsl's LB_MAX_EVENTS; more voids the bake.
 export const CUT_SHARE_MAX = 1e-6;
@@ -76,7 +76,7 @@ export const DEFAULT_ROUNDS = 8;
 // The status words (lightbake.wgsl LbStatus).
 const S_DONE = 1, S_FINISHED = 2, S_OVERFLOW = 3, S_VIOLATIONS = 4,
       S_PACKED = 5, S_EVENTS_LOW = 6, S_EVENTS_HIGH = 7, S_CUT = 8,
-      S_LARGEST = 9, S_CAPPED = 10, S_FOLDED = 11;
+      S_LARGEST = 9, S_FOLDED = 10;
 
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
@@ -382,8 +382,15 @@ export function roundParams(layout, p, { source = 0, perRound, first, unit,
 }
 
 /** A unit rescaled after a round whose largest counter was `top`, by the
- *  rule lightbake.py keeps each of its units under. */
+ *  rule lightbake.py keeps each of its units under. Throws where that is past
+ *  half a counter's range: another may have wrapped (shader/lightbake.wgsl:
+ *  Integer tallies). */
 function rescaled(unit, top, alsoLow) {
+  if (top >= COUNTER_HALF) {
+    throw new Error(`a tally counter came to ${top} in a round of the photon ` +
+                    "density, past half its range, so another may have wrapped; " +
+                    "the result is void");
+  }
   if (top > UNIT_CEILING || (alsoLow && top > 0 && top < UNIT_TARGET / 64)) {
     return unit * (UNIT_TARGET / top);
   }
@@ -1031,7 +1038,10 @@ export class LightBaker {
     const status = make("lightbake-status", STATUS_NBYTES);
     const statusRead = make("lightbake-status-read", STATUS_NBYTES,
                             GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    const tally = [0, 1, 2].map((k) => make(`lightbake-tally-${k}`, this.cells * 4));
+    // A cell's three counters lie side by side in one of the three
+    // (shader/lightbake.wgsl).
+    const tally = [0, 1, 2].map((k) => make(`lightbake-tally-${k}`,
+                                            Math.ceil(this.cells / 3) * 12));
     const sums = [0, 1, 2, 3].map((k) => make(`lightbake-sum-${k}`, this.cells * 4));
     const levelBuf = make("lightbake-level", levelBytes);
     const levelRead = make("lightbake-level-read", levelBytes,
@@ -1174,18 +1184,12 @@ export class LightBaker {
                           `${r} of the photon density (unit ${unit.toPrecision(4)}); ` +
                           "the result is void");
         }
-        if (words[S_CAPPED]) {
-          throw new Error(`${words[S_CAPPED]} stretches of air in round ${r} of ` +
-                          `the photon density needed more than ${PROFILE_PIECES} ` +
-                          "pieces for their tally (lightbake.wgsl lb_profile); " +
-                          "the result is void");
-        }
         stats.events += words[S_EVENTS_LOW] + words[S_EVENTS_HIGH] * 2 ** 32;
         stats.violations += words[S_VIOLATIONS];
         stats.cut += words[S_CUT];
         if (stats.cut > CUT_SHARE_MAX * photons) {
           throw new Error(`${stats.cut} of the sun's ${photons} photons were ` +
-                          "still in flight after the most events one may take " +
+                          "still in flight after the most steps one may take " +
                           `(lightbake.wgsl LB_MAX_EVENTS), by round ${r}; ` +
                           "the result is void");
         }

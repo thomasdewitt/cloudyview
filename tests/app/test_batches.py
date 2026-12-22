@@ -144,7 +144,7 @@ def test_lanes_grown_dearer_take_fewer_steps(out):
 def test_a_weak_card_stays_at_the_lanes_it_can_carry(out):
     for rate, rounds in out["cards"].items():
         most = max(b["lanes"] for r in rounds for b in r)
-        carries = float(rate) * out["BUDGET_S"] / 32
+        carries = float(rate) * out["BUDGET_S"] / out["STEPS"]
         if carries < out["DEFAULT_LANES"] / 2:
             assert most < 2 * max(carries, out["FIRST_LANES"]), rate
         elif carries > 2 * out["DEFAULT_LANES"]:
