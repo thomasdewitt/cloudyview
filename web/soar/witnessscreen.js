@@ -434,7 +434,7 @@ export class WitnessScreen {
       this.seaRevision += 1;
       this._bindGrid();
     }).catch((err) => {
-      if (err === NOT_WANTED) return;
+      if (err === NOT_WANTED || this._destroyed) return;
       console.error("soar: filling the table of what the sea reflects: " +
                     `${err?.message || err}`);
     }).finally(() => { if (this._seaRun === run) this._seaRun = null; });
@@ -479,7 +479,8 @@ export class WitnessScreen {
               if (this._destroyed || this._gridWanted !== divisor) throw NOT_WANTED;
             } });
           } catch (err) {
-            if (err === NOT_WANTED) continue;
+            // A screen let go takes its buffers from under the fill.
+            if (err === NOT_WANTED || this._destroyed) continue;
             this._gridFailed = divisor;
             throw err;
           }

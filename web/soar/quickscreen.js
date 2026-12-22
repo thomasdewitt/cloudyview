@@ -231,7 +231,8 @@ export class QuickScreen extends WitnessScreen {
       go();
     } catch (err) {
       next?.destroy({ field: false, tau: !sameTau });
-      if (err === NOT_WANTED) return;
+      // A screen let go takes its buffers from under the work.
+      if (err === NOT_WANTED || this._destroyed) return;
       throw err;
     }
     const sea = this._seaRun;
