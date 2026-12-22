@@ -263,7 +263,8 @@ to 13 % quicker, whichever it was.
 **The hang on the 5080** (LIGHT's find, `quick-light.md`): code that asks the grid's
 size and samples it at a place worked out from the answer. The hosts hand the size
 over instead. At 296b3ed the march and its fills went 150 s on congestus (278 fills,
-3336 frames of 960 x 540) and 150 s on twpice (572 and 6864) with no Xid.
+3336 frames of 960 x 540) and 150 s on twpice (572 and 6864) with no Xid; with the
+low suns' layout, sun at 5 degrees, 55 s on each (94 and 1128, 158 and 1896), none.
 
 Tried and left: depths passed on from one line's march to another's, or a line read
 off its neighbours (a shadow moves); keeping places under low suns (up to 160 times
@@ -342,8 +343,7 @@ march and quick light against Python's, the latter with a sun of 12 degrees too
 reads (59); `tint_check.mjs` 641 modules, none failed. `test_lightmarch.py` on the
 Radeon too, before that merge. New tests hold each texel to its own depth marched on
 the CPU, points between levels by an open field's walls, and a line through thin
-cloud in every voxel. Not run: the goldens, and the long run again with the low
-suns' layout.
+cloud in every voxel. Not run: the goldens, `tests/ui`, and the merge on the Radeon.
 
 ## Scripts
 
