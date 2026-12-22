@@ -1169,26 +1169,38 @@ export class LightMarcher {
   /** The grid of the optical depth toward the sun, (cx, cy, cz) in cell
    *  order, float32 (LightMarcher.read_tau). */
   async readTau() {
+    return this._readTexture(this.tauTex, TAU_TEXEL_BYTES, Float32Array,
+                             (raw) => (at) => fromHalf(raw[at]), Uint16Array);
+  }
+
+  /** How far a ray may hop from each cell, (cx, cy, cz) in order: the codes
+   *  of bricks.wgsl's head. */
+  async readHops() {
+    return this._readTexture(this.hopsTex, 4, Uint32Array,
+                             (raw) => (at) => raw[at], Uint32Array);
+  }
+
+  /** A 3D texture (z, y, x) of `bytes` a texel, one channel, as an `Out` in
+   *  field order: `read` gives the value of the texel at an index of the
+   *  copy, seen as a `Raw`. */
+  async _readTexture(tex, bytes, Out, read, Raw) {
     const d = this.device;
-    const [cz, cy, cx] = [this.tauTex.width, this.tauTex.height,
-                          this.tauTex.depthOrArrayLayers];
-    const row = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;
+    const [cz, cy, cx] = [tex.width, tex.height, tex.depthOrArrayLayers];
+    const row = Math.ceil(cz * bytes / 256) * 256;
     const buf = d.createBuffer({ size: row * cy * cx,
                                  usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
     const enc = d.createCommandEncoder();
-    enc.copyTextureToBuffer({ texture: this.tauTex },
+    enc.copyTextureToBuffer({ texture: tex },
                             { buffer: buf, bytesPerRow: row, rowsPerImage: cy },
                             [cz, cy, cx]);
     d.queue.submit([enc.finish()]);
-    const raw = new Uint8Array(await this._read(buf));
+    const value = read(new Raw(await this._read(buf)));
     buf.destroy();
-    const out = new Float32Array(cx * cy * cz);
-    const u16 = new Uint16Array(raw.buffer);
+    const out = new Out(cx * cy * cz);
     for (let x = 0; x < cx; x++) {
       for (let y = 0; y < cy; y++) {
         for (let z = 0; z < cz; z++) {
-          const at = ((x * cy + y) * row + z * TAU_TEXEL_BYTES) / 2;
-          out[(x * cy + y) * cz + z] = fromHalf(u16[at]);
+          out[(x * cy + y) * cz + z] = value((x * cy + y) * row / bytes + z);
         }
       }
     }

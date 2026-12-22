@@ -264,7 +264,7 @@ fn lm_air_stretch(origin: vec3<f32>, dir: vec3<f32>, ta: f32, tb: f32,
         place = clamp(-log(max(1.0 - place * (1.0 - exp(-fall)), 1e-30))
                       / fall, 0.0, 1.0);
     }
-    lm_air_gather((*carry).scaled * (1.0 - through), ta + place * h, cell);
+    lm_air_gather((*carry).scaled * lm_spent(tau), ta + place * h, cell);
     (*carry).scaled = (*carry).scaled * through;
     (*carry).thinned = (*carry).thinned * through;
     (*carry).exact = (*carry).exact * through;

@@ -158,12 +158,17 @@ fn lm_hop_end(a: f32, far: f32, near: f32, jitter: f32, run: f32) -> f32 {
     return a + (f * exp(steps * grow) - far);
 }
 
-// (1 - exp(-k dt)) / k, per channel, without cancellation for small k dt.
+// 1 - exp(-x) per channel, without cancellation for small x.
+fn lm_spent(x: vec3<f32>) -> vec3<f32> {
+    return select(1.0 - exp(-x), x * (1.0 - x * (0.5 - x / 6.0)),
+                  x < vec3<f32>(1e-2));
+}
+
+// (1 - exp(-k dt)) / k, per channel, the same way.
 fn lm_held(k: vec3<f32>, dt: f32) -> vec3<f32> {
     let x = k * dt;
-    let series = dt * (1.0 - 0.5 * x + x * x / 6.0);
-    return select((1.0 - exp(-x)) / max(k, vec3<f32>(1e-30)), series,
-                  x < vec3<f32>(1e-3));
+    return select((1.0 - exp(-x)) / max(k, vec3<f32>(1e-30)),
+                  dt * (1.0 - x * (0.5 - x / 6.0)), x < vec3<f32>(1e-2));
 }
 
 // c = 1 - omega f per channel, for a point whose ice share is `ice`.

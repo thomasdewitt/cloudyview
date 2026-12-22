@@ -759,24 +759,33 @@ class LightMarcher:
     def read_tau(self) -> np.ndarray:
         """The grid of the optical depth toward the sun, (cx, cy, cz)
         float32."""
+        return self._read_texture(self.tau_tex, np.float16).astype(np.float32)
+
+    def read_hops(self) -> np.ndarray:
+        """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
+        codes of bricks.wgsl's head."""
+        return self._read_texture(self.hops_tex, np.uint32)
+
+    def _read_texture(self, tex, dtype) -> np.ndarray:
+        """A 3D texture (z, y, x) of one `dtype` a texel, in field order."""
         d = self.device
-        cz, cy, cx = self.tau_tex.size
-        row = -(-cz * 2 // 256) * 256
+        cz, cy, cx = tex.size
+        nbytes = np.dtype(dtype).itemsize
+        row = -(-cz * nbytes // 256) * 256
         buf = d.create_buffer(size=row * cy * cx,
                               usage=(self.wgpu.BufferUsage.COPY_DST
                                      | self.wgpu.BufferUsage.COPY_SRC))
         enc = d.create_command_encoder()
         enc.copy_texture_to_buffer(
-            {"texture": self.tau_tex, "mip_level": 0, "origin": (0, 0, 0)},
+            {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
             {"buffer": buf, "offset": 0, "bytes_per_row": row,
              "rows_per_image": cy},
             (cz, cy, cx))
         d.queue.submit([enc.finish()])
         raw = np.frombuffer(d.queue.read_buffer(buf), np.uint8)
         buf.destroy()
-        texels = raw.reshape(cx, cy, row)[:, :, :cz * 2].copy().view(
-            np.float16).reshape(cx, cy, cz)
-        return texels.astype(np.float32)
+        return raw.reshape(cx, cy, row)[:, :, :cz * nbytes].copy().view(
+            dtype).reshape(cx, cy, cz)
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
                 sun_disc=True, direct_tau=False, even_gain=1.0,
