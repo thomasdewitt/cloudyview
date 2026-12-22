@@ -72,7 +72,7 @@ fn ql_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (sigma <= 0.0) {
             continue;
         }
-        let tau = sample_light_cache(p).r;
+        let tau = ql_tau_grid(p);
         sum = sum + sigma * ql_scaled_share(p) * vec2<f32>(1.0, exp(-share * tau));
     }
     ql_cloud[ql_flat(c, ql.dims)] = vec4<f32>(sum / f32(n * n * n), 0.0, share);

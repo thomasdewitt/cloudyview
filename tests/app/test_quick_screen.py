@@ -43,7 +43,11 @@ function screen(tauDivisor = 2) {{
     marcher: marcher(tauDivisor), log, _lit: view(0), _asked: view(0), _failed: null,
     _gridWanted: tauDivisor, _gridFailed: null, _gridRun: null, _seaRun: null,
     _outline: (asked) => asked, _bindGrid() {{}}, _fillSea() {{}},
-    async _light(m, light) {{ if (light.sunAzimuth === 666) throw new Error("no light"); }} }});
+    _draft: false,
+    async _light(m, light, {{ draft }}) {{
+      if (light.sunAzimuth === 666) throw new Error("no light");
+      if (draft) log.push(`${{log.pop()}}, a draft`);
+    }} }});
   return s;
 }}
 '''
@@ -63,8 +67,8 @@ def test_a_dragged_sun_has_every_light_finished_and_then_the_newest():
         ''', None)
     assert got["first"] == 10
     assert got["during"] == 10                  # drawn in the light in hand
-    assert got["log"] == ["10/1 from 4", "10/1 from 2",     # left for the newer
-                          "40/1 from 4", "40/1 from 2"]
+    assert got["log"] == ["10/1 from 4, a draft", "10/1 from 2",  # left for the newer
+                          "40/1 from 4, a draft", "40/1 from 2"]
     assert (got["lit"], got["divisor"], got["still"]) == (40, 2, False)
 
 
@@ -76,6 +80,20 @@ def test_another_haze_keeps_the_grid():
         console.log(JSON.stringify({ log: s.log, lit: s._lit.haze }));
         ''', None)
     assert got == {"log": ["0/0.5 from 2 kept"], "lit": 0.5}
+
+
+def test_a_tier_of_the_coarsest_grid_has_its_drafts_made_better_too():
+    got = run_node(SCREEN + '''
+        const s = screen(DRAFT);
+        s.under(view(10)); await tick();
+        const draft = s.litFor(view(10));
+        s.under(view(10, 0.5)); await tick();       // the draft's finish left for it
+        for (let i = 0; i < 4; i++) await tick();
+        console.log(JSON.stringify({ draft, log: s.log, lit: s.litFor(view(10, 0.5)) }));
+        ''', None)
+    assert got["draft"] is False and got["lit"] is True
+    assert got["log"] == ["10/1 from 4, a draft", "10/1 from 4 kept",
+                          "10/0.5 from 4 kept, a draft", "10/0.5 from 4 kept"]
 
 
 def test_a_still_waits_for_its_own_light_and_no_draft():
@@ -107,7 +125,7 @@ def test_a_light_that_fails_is_said_once_and_the_old_one_stays():
     assert got["said"][0] == "no light" and got["said"].count("no light") == 1
     assert "could not be made" in got["still"]
     assert got["lit"] == 0 and got["then"] == 5
-    assert got["log"] == ["666/1 from 4", "5/1 from 4", "5/1 from 2"]
+    assert got["log"] == ["666/1 from 4", "5/1 from 4, a draft", "5/1 from 2"]
 
 
 def test_which_march_draws():

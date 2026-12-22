@@ -552,6 +552,163 @@ def test_a_long_clear_path_toward_a_low_sun(device):
                                rtol=2e-3)
 
 
+def depth_toward(sigma, bmin, bmax, periodic, z_levels, points, toward,
+                 steps=1500):
+    """The optical depth of `sigma` from `points` (n, 3) along the unit
+    vector `toward`, by midpoints on the CPU: the field linear between voxel
+    centres, wrapped in x and y where it tiles, nothing outside its box."""
+    shape = np.array(sigma.shape)
+    ext = bmax - bmin
+    far = (bmax[2] - points[:, 2]) / toward[2]
+    near = np.zeros(len(points))
+    if not periodic:
+        with np.errstate(divide="ignore"):
+            a = (bmin - points) / toward
+            b = (bmax - points) / toward
+        near = np.maximum(np.minimum(a, b).max(axis=1), 0.0)
+        far = np.minimum(far, np.maximum(a, b).min(axis=1))
+    length = np.maximum(far - near, 0.0)
+    total = np.zeros(len(points))
+    for i in range(steps):
+        p = points + (near + (i + 0.5) / steps * length)[:, None] * toward
+        g = (p - bmin) / ext * shape - 0.5
+        if z_levels is not None:
+            g[:, 2] = np.interp(p[:, 2], z_levels, np.arange(shape[2]))
+        low = np.floor(g).astype(int)
+        part = g - low
+        value = np.zeros(len(points))
+        for corner in np.ndindex(2, 2, 2):
+            at = low + corner
+            for k in range(3):
+                at[:, k] = (at[:, k] % shape[k] if periodic and k < 2
+                            else np.clip(at[:, k], 0, shape[k] - 1))
+            weight = np.prod(np.where(corner, part, 1.0 - part), axis=1)
+            value += weight * sigma[at[:, 0], at[:, 1], at[:, 2]]
+        total += value
+    return total * length / steps
+
+
+@gpu
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("uneven", [False, True])
+@pytest.mark.parametrize("bricks", [False, True])
+def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
+                                                  bricks):
+    """Where the grid toward the sun is of lines (sun_lines), each of its
+    texels holds the optical depth from its own place (sample_sun_lines') to
+    the sun, as marched there on the CPU: in tiled and open fields, whose
+    lines leave the box at a side, on uneven levels, and from bricks."""
+    rng = np.random.default_rng(11)
+    sigma = np.zeros((40, 32, 24), np.float32)
+    sigma[6:19, 4:15, 3:12] = rng.uniform(0.0, 0.02, (13, 11, 9))
+    sigma[24:39, 14:31, 9:20] = rng.uniform(0.0, 0.01, (15, 17, 11))
+    z = None
+    if uneven:
+        z = 20.0 + np.cumsum(np.linspace(30.0, 70.0, 24))
+    az, el = 65.0, 40.0
+    m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), periodic, az, el,
+                   bmin=(-300.0, 100.0, 0.0), z_levels=z, bricks=bricks,
+                   photons=1 << 12)
+    assert m.tau_lines is not None
+    f = m.field
+    bmin, bmax = (np.asarray(b, np.float64) for b in (f.bmin, f.bmax))
+    tau = m.read_tau()
+    past = m.tau_lines.past
+    assert past == (0 if periodic else 3)
+    assert tau.shape == (20 + 2 * past, 16 + 2 * past, 12)
+    ring = np.array(tau.shape[:2])
+    texel = (bmax - bmin)[:2] / (ring - 2 * past)
+    level = (np.arange(12) + 0.5) / 12
+    height = (bmin[2] + level * (bmax[2] - bmin[2]) if z is None else
+              np.interp(level * 24 - 0.5, np.arange(24), z))
+    x, y, k = (v.ravel() for v in np.indices(tau.shape))
+    # The place in texels past the box's low corner, in the ring about it.
+    c = (np.stack([x, y], axis=1) + 0.5 - past
+         + np.asarray(m.tau_lines.shear) * (height[k] - bmin[2])[:, None])
+    c = (c + past) % ring - past
+    points = np.column_stack([bmin[:2] + c * texel, height[k]])
+    toward = lmh.sun_direction(az, el)
+    want = depth_toward(sigma.astype(np.float64), bmin, bmax, periodic, z,
+                        points, toward)
+    got = tau.ravel()
+    assert (want > 0.5).sum() > 500 and (want == 0.0).sum() > 100
+    np.testing.assert_allclose(got, want, rtol=0.02, atol=0.02)
+
+
+def grid_and_march_at(m, points):
+    """The optical depth toward the sun at `points` (n, 3) as the march reads
+    it from its grid, and as marched there in steps of a quarter voxel."""
+    import wgpu
+    from cloudyview.soar import shader
+    f, d, n = m.field, m.device, len(points)
+    code = shader.assemble_program("lightmarch") + """
+@compute @workgroup_size(64)
+fn at_points(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= arrayLength(&lm_out)) { return; }
+    let p = lm_out[gid.x].xyz;
+    lm_out[gid.x] = vec4<f32>(lm_tau_grid(p), lm_tau_to(p, u.sun_dir, MC_FAR),
+                              0.0, 0.0);
+}
+"""
+    module = d.create_shader_module(code=shader.specialize(
+        code, periodic=f.periodic, nested=False, tone_map=False,
+        uneven_levels=f.uneven, field_bricks=f.store.bricks))
+    pipeline = d.create_compute_pipeline(
+        layout=d.create_pipeline_layout(bind_group_layouts=[
+            f.scene_layout, f.empty_layout, m.layout]),
+        compute={"module": module, "entry_point": "at_points"})
+    out = d.create_buffer_with_data(
+        data=np.column_stack([points, np.zeros(n)]).astype(np.float32).tobytes(),
+        usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
+    f.write_uniforms(m.light.sun_azimuth, m.light.sun_elevation)
+    d.queue.write_buffer(m.params_buf, 0, m._params(
+        (1, 1), sub=1, step_voxels=0.25, seed=0).tobytes())
+    enc = d.create_command_encoder()
+    cp = enc.begin_compute_pass()
+    cp.set_pipeline(pipeline)
+    cp.set_bind_group(0, f.scene_group(light_tau=m.tau_tex))
+    cp.set_bind_group(1, f.empty_group)
+    cp.set_bind_group(2, m.march_group(out))
+    cp.dispatch_workgroups(-(-n // 64))
+    cp.end()
+    d.queue.submit([enc.finish()])
+    got = np.frombuffer(d.queue.read_buffer(out), np.float32).reshape(n, 4)
+    return got[:, 0].astype(np.float64), got[:, 1].astype(np.float64)
+
+
+@gpu
+@pytest.mark.parametrize("uneven", [False, True])
+@pytest.mark.parametrize("sun_el", [45.0, 25.0])
+def test_lines_by_the_walls_of_an_open_field(device, monkeypatch, sun_el,
+                                             uneven):
+    """Between two of the grid's levels a point by a side of the box reads
+    its own line at both, though the line has left the box by one of them:
+    the light there is no worse than from a grid of places, in a field with
+    cloud cut by both walls. A ring with one texel past each side had the
+    line of the opposite wall there, and put its cloud in the way."""
+    rng = np.random.default_rng(3)
+    blocks = rng.uniform(0.0, 1.0, (10, 10, 24)).repeat(4, 0).repeat(4, 1)
+    sigma = np.where(blocks > 0.6, 0.012, 0.0).astype(np.float32)
+    z = 25.0 + np.cumsum(np.linspace(35.0, 65.0, 24)) if uneven else None
+    x, y, up = (v.ravel() for v in np.meshgrid(
+        (np.arange(100) + 0.5) * 20.0, (np.arange(16) + 0.5) * 125.0,
+        np.arange(103.0, 1100.0, 25.0), indexing="ij"))
+    points = np.column_stack([x, y, up])
+    zones = {"far wall": x < 200.0, "middle": (x > 500.0) & (x < 1500.0),
+             "the sun's wall": x > 1900.0}
+    errors = {}
+    for kind, limit in (("places", -1.0), ("lines", lmh.LINES_SHEAR)):
+        monkeypatch.setattr(lmh, "LINES_SHEAR", limit)
+        m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), False, 90.0, sun_el,
+                       z_levels=z, photons=1 << 12)
+        assert (m.tau_lines is None) == (kind == "places")
+        read, marched = grid_and_march_at(m, points)
+        off = np.abs(np.exp(-read) - np.exp(-marched))
+        errors[kind] = {name: off[at].mean() for name, at in zones.items()}
+    for name in zones:
+        assert errors["lines"][name] < 1.05 * errors["places"][name], errors
+
+
 @gpu
 @pytest.mark.parametrize("wind, look_down", [(5.0, 20.0), (12.0, 3.0)])
 def test_the_sea_is_the_tracers(device, wind, look_down):

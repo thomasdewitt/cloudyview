@@ -392,7 +392,7 @@ fn ql_depth_beyond(p: vec3<f32>) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let inside = p + u.sun_dir * max(span.x, 0.0);
-    return sample_light_cache(inside).r * vec2<f32>(1.0, ql_depths_at(inside).y);
+    return ql_tau_grid(inside) * vec2<f32>(1.0, ql_depths_at(inside).y);
 }
 
 // Numbers spread evenly over [0, 1)^3, the n-th.
@@ -443,8 +443,9 @@ fn ql_flux(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(ql_flux_out, texel, vec4<f32>(0.0));
         return;
     }
-    let blocks = vec3<f32>(textureDimensions(ql_around, 0))
-               * vec3<f32>(f32(QL_BLOCK), f32(QL_BLOCK), 1.0);
+    // The blocks' cells, which go past the last ones where a side is odd.
+    let blocks = vec3<f32>(vec3<u32>((ql.cell_dims.xy + QL_BLOCK - 1u) / QL_BLOCK * QL_BLOCK,
+                                     ql.cell_dims.z));
     // The cell's own block is made, so a is over a half.
     let around = textureSampleLevel(ql_around, ql_emission_samp,
                                     (vec3<f32>(c) + 0.5) / blocks, 0.0);

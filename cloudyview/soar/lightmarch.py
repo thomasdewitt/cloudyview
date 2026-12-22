@@ -19,7 +19,7 @@ import math
 import time
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Optional
+from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -56,6 +56,15 @@ CLOSE_AT = 3e-3
 # and the same in the mean.
 AIR_DTAU = 0.05
 AIR_DZ = 500.0
+# The most texels in x or y that a line to the sun may cross between two levels
+# of the grid of the optical depth toward it for that grid to be of such lines
+# (sun_lines).
+LINES_SHEAR = 4.0
+# The widest a 3D texture may be in every browser, which such a grid's texels
+# past the sides of an open field must stay within. (Its rows, padded to 256
+# bytes, then stay within Direct3D 12's 2 GiB too, for every field whose grid
+# may be of full resolution: constants.js, witnessGridDivisor.)
+TEXTURE_SIDE = 2048
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
@@ -243,6 +252,17 @@ def params_layout():
     return shader.program_struct("lightmarch", "LmParams")
 
 
+class SunLines(NamedTuple):
+    """How a grid of lines to the sun lies (sample_sun_lines): the texels a
+    line goes in x and y toward the sun per metre of height, the grid's texels
+    in x and y, those of them past each side of a field that is not tiled, and
+    its levels."""
+    shear: Tuple[float, float]
+    ring: Tuple[int, int]
+    past: int
+    levels: int
+
+
 def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  cell_voxels: int, tau_divisor: int, step_voxel: float,
                  step_voxels: float, near_voxels: float, tau_steps: int,
@@ -255,7 +275,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  on_step_voxels: Optional[float] = None,
                  lod_degrees: float = 0.0,
                  close_at: float = CLOSE_AT,
-                 sea_sky: Optional[dict] = None) -> np.ndarray:
+                 sea_sky: Optional[dict] = None,
+                 tau_lines: Optional[SunLines] = None) -> np.ndarray:
     """LmParams (shader/lightmarch/params.wgsl), from plain numbers alone,
     so that another host can be held to it word for word. row_base and
     col_base, the first row (or plane) and the first column of a dispatch,
@@ -280,7 +301,7 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     nz). With air, `sky_on` says that lm_sky holds the table of the air
     above the grid's top (lm_up_fill) instead of a sky. `sea_sky` is None,
     or what lm_meet_sea takes from the sea's sky and how the table lies
-    (seasky.params).
+    (seasky.params). `tau_lines` is sun_lines's.
     """
     v = {}
     v["image_size"] = size
@@ -319,6 +340,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     v["cell_voxels"] = cell_voxels
     v["near_m"] = near_voxels * step_voxel
     v["tau_steps"] = tau_steps
+    if tau_lines is not None:
+        v.update({f"tau_{k}": x for k, x in tau_lines._asdict().items()})
     if sea is not None:
         # The sea, as the path tracer takes it (pathtracer.path_params).
         v["sea_alpha2"] = COX_MUNK[0] + COX_MUNK[1] * sea["wind_speed"]
@@ -350,6 +373,34 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
             v["grid_extent"] = cell * np.asarray(grid["dims"][:2])
             v["grid_on"] = 1
     return params_layout().pack(**v)
+
+
+def sun_lines(field, tau_divisor: int, sun_azimuth: float,
+              sun_elevation: float) -> Optional[SunLines]:
+    """How the grid of the optical depth toward the sun lies where it is of
+    lines to the sun (lm_tau_lines). None where it is to be of places
+    (lm_tau): under a sun so low that a line crosses more than LINES_SHEAR
+    texels between two of the grid's levels, across which the grid is read
+    as if even; or where the texels it needs past an open field's sides
+    would not fit a texture."""
+    toward = sun_direction(sun_azimuth, sun_elevation)
+    if toward[2] <= 0:
+        return None
+    ext = np.subtract(field.bmax, field.bmin).astype(np.float64)
+    texels = [-(-n // tau_divisor) for n in field.shape]
+    shear = tuple(float(toward[k] / toward[2] * texels[k] / ext[k])
+                  for k in range(2))
+    apart = ext[2] / texels[2]
+    if field.uneven:
+        apart = tau_divisor * float(np.max(np.diff(field.z_levels)))
+    crossed = max(abs(s) for s in shear) * apart
+    if crossed > LINES_SHEAR:
+        return None
+    past = 0 if field.periodic else 1 + math.ceil(crossed)
+    ring = tuple(n + 2 * past for n in texels[:2])
+    if past and max(ring) > TEXTURE_SIDE:
+        return None
+    return SunLines(shear, ring, past, texels[2])
 
 
 @dataclass
@@ -484,6 +535,8 @@ class LightMarcher:
                              f"voxels) must tile the cells "
                              f"({baker.cell_voxels})")
         self.tau_divisor = int(tau_divisor)
+        self.tau_lines = sun_lines(
+            f, self.tau_divisor, light.sun_azimuth, light.sun_elevation)
         self.tau_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis,
@@ -494,7 +547,8 @@ class LightMarcher:
         self.tau_pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 f.scene_layout, f.empty_layout, self.tau_layout]),
-            compute={"module": self.module, "entry_point": "lm_tau"})
+            compute={"module": self.module, "entry_point": (
+                "lm_tau" if self.tau_lines is None else "lm_tau_lines")})
         self.sky_on = sky is not None
         self.grid_top = 0.0
         if light.air is not None:
@@ -666,23 +720,31 @@ class LightMarcher:
         return tex, seconds
 
     def _sun_tau(self):
-        """The grid of the optical depth toward the sun's centre (lm_tau),
-        a texel every tau_divisor voxels, as the r16float texture the march
-        binds as light_tau. lm_tau writes a slab of field-x planes at a time
-        into a buffer in half precision, each copied on into the texture.
-        Returns (texture, seconds)."""
+        """The grid of the optical depth toward the sun's centre, a texel
+        every tau_divisor voxels, as the r16float texture the march binds as
+        light_tau: by lines to the sun (lm_tau_lines) where sun_lines has
+        them, else by places (lm_tau). A slab of field-x planes at a time is
+        written into a buffer in half precision, and copied on into the
+        texture. Returns (texture, seconds)."""
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
         if f.periodic and light.sun_elevation <= 0:
             raise ValueError("a tiled field needs the sun above the horizon")
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
+        lines = self.tau_lines
+        if lines is not None:
+            cx, cy = lines.ring
         tex = d.create_texture(
             size=(cz, cy, cx), dimension="3d", format="r16float",
             usage=(wgpu.TextureUsage.TEXTURE_BINDING
                    | wgpu.TextureUsage.COPY_DST
                    | wgpu.TextureUsage.COPY_SRC))
         pitch = -(-cz * 2 // 256) * 256              # bytes a row, as lm_tau
-        slab = max(1, min(cx, TAU_SLAB_BYTES // (pitch * cy)))
+        # lm_tau_lines takes 8 planes a workgroup.
+        across = 1 if lines is None else 8
+        slab = max(1, min(-(-cx // across),
+                          TAU_SLAB_BYTES // (pitch * cy * across))
+                   ) * across
         stage = d.create_buffer(size=slab * pitch * cy,
                                 usage=(wgpu.BufferUsage.STORAGE
                                        | wgpu.BufferUsage.COPY_SRC))
@@ -699,9 +761,9 @@ class LightMarcher:
         p = self._params((1, 1), sub=1, step_voxels=STEP_VOXELS, seed=0)
         d.queue.write_buffer(self.capped_buf, 0, bytes(4 * (WRITTEN_WORD + 1)))
         t0 = time.perf_counter()
-        planes, x0 = 1, 0
+        planes, x0 = across, 0
         while x0 < cx:
-            n = min(planes, slab, cx - x0)
+            n = min(max(planes // across, 1) * across, slab, cx - x0)
             params_layout().write(p, row_base=x0)
             d.queue.write_buffer(self.params_buf, 0, p.tobytes())
             t1 = time.perf_counter()
@@ -711,7 +773,10 @@ class LightMarcher:
             cp.set_bind_group(0, scene)
             cp.set_bind_group(1, f.empty_group)
             cp.set_bind_group(2, group)
-            cp.dispatch_workgroups(math.ceil(cz / 16), math.ceil(cy / 8), n)
+            if lines is not None:
+                cp.dispatch_workgroups(math.ceil(cy / 8), math.ceil(n / 8), 1)
+            else:
+                cp.dispatch_workgroups(math.ceil(cz / 16), math.ceil(cy / 8), n)
             cp.end()
             enc.copy_buffer_to_texture(
                 {"buffer": stage, "offset": 0, "bytes_per_row": pitch,
@@ -792,8 +857,8 @@ class LightMarcher:
         return int(math.ceil(path / step) + 3 * math.ceil(path / cell) + 64)
 
     def read_tau(self) -> np.ndarray:
-        """The grid of the optical depth toward the sun, (cx, cy, cz)
-        float32."""
+        """The grid of the optical depth toward the sun as it is stored,
+        (cx, cy, cz) float32: its columns places, or lines (sun_lines)."""
         return self.field.read_texture(self.tau_tex, np.float16, 1)[
             ..., 0].astype(np.float32)
 
@@ -829,6 +894,7 @@ class LightMarcher:
             cell_voxels=self.baker.cell_voxels, tau_divisor=self.tau_divisor,
             step_voxel=f.step_voxel, step_voxels=step_voxels,
             near_voxels=near_voxels, tau_steps=self._tau_steps(step_voxels),
+            tau_lines=self.tau_lines,
             sun_irradiance=light.sun_irradiance,
             sun_half_angle_deg=light.sun_half_angle_deg,
             sky_on=self.sky_on or (light.air is not None and up),

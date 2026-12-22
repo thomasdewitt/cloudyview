@@ -252,29 +252,96 @@ fn sample_level(t: texture_3d<f32>, zt: texture_2d<f32>, q: vec3<f32>,
 // quadrature jitter, so it carries no solar-disc penumbra; trilinear
 // filtering is its only softening.
 //
-// Coordinates are sample_level's over the same outer box (texel i at data
-// coordinate i; see fs_bake_light), with the same lateral wrap in a periodic
-// domain, but there is no edge taper: tau is not extinction, and ramping it
-// to zero at the domain edge would let sunlight into the boundary column.
-// Clamp-to-edge is right on the vertical: above the top slice tau is ~0,
-// and below the bottom slice the nearest baked value is the best available.
+// The read is at the point's fraction of the box, whose first and last texels
+// are half a texel inside its faces (see fs_bake_light), with sample_level's
+// lateral wrap in a periodic domain. There is no edge taper: tau is not extinction, and ramping it to zero at the domain edge
+// would let sunlight into the boundary column. Clamp-to-edge is right on the
+// vertical: above the top slice tau is ~0, and below the bottom slice the
+// nearest baked value is the best available.
+//
+// Do not ask light_tau its size here. This function used to multiply the
+// fraction by textureDimensions(light_tau) and divide by it again, and an
+// RTX 5080 (driver 620.73.04) then hung within seconds in some of the programs
+// that read it (benchmarking/2026-12-21-overnight/quick-light.md, "What hung
+// the card").
 fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     let q = wrap_to_domain(p);
-    let tex_dims = vec3<f32>(textureDimensions(light_tau, 0));
-    let dims = vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x);
-    var data_g = ((q - u.bmin) / (u.bmax - u.bmin)) * dims - 0.5;
+    var at = (q - u.bmin) / (u.bmax - u.bmin);
     if (UNEVEN_LEVELS) {
-        data_g.z = level_frac_z(q.z) * dims.z - 0.5;
+        at.z = level_frac_z(q.z);
     }
-    let tex_coord = vec3<f32>(
-        data_g.z + 0.5,
-        data_g.y + 0.5,
-        data_g.x + 0.5
-    ) / tex_dims;
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(light_tau, vol_wrap_samp, tex_coord, 0.0).rg;
+        return textureSampleLevel(light_tau, vol_wrap_samp, at.zyx, 0.0).rg;
     }
-    return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
+    return textureSampleLevel(light_tau, vol_samp, at.zyx, 0.0).rg;
+}
+
+// How a grid of lines to the sun lies (sample_sun_lines): the texels a line
+// goes in x and y toward the sun per metre of height, the grid's texels in x and
+// y, those of them past each side of a field that is not tiled, and its levels.
+// The host hands the size over: to ask light_tau for it (textureDimensions) and
+// sample it by the answer hangs an RTX 5080.
+struct SunLines {
+    shear: vec2<f32>,
+    ring: vec2<f32>,
+    past: f32,
+    levels: f32,
+};
+
+// The optical depth toward the sun at p from a grid of lines to it
+// (lightmarch/grids.wgsl, lm_tau_lines), bound as light_tau: a column of its
+// texels along z is not over one place but on one straight line to the sun, so
+// a texel lies `shear` texels in x and y further against the sun's side per
+// metre of height than sample_light_cache's would. The filter's four lines at
+// a level are the ones round p, and its two levels are up and down the line
+// p itself is on: a shadow is read along its own edge. Tiled, the lines
+// repeat with the field. Otherwise the columns are a ring longer than the box
+// is wide by `past` texels on each side, in which the line that has left the
+// box on one side makes room for one that enters on the other: as many as a
+// line crosses between two levels and one for the filter, so that a point by a
+// wall finds both levels of its own line, the one past the wall too.
+fn sample_sun_lines(p: vec3<f32>, grid: SunLines) -> f32 {
+    let q = wrap_to_domain(p);
+    let wide = grid.ring - 2.0 * grid.past;
+    // From the low corner, in texels; and the same along the lines.
+    let side = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * wide;
+    let at = (side + grid.past - grid.shear * (q.z - u.bmin.z)) / grid.ring;
+    var z = sun_line_level(q.z);
+    if (!PERIODIC_DOMAIN) {
+        // Where p's line comes in or goes out by a side of the box between
+        // its two levels, it gathers its depth between the levels only as far
+        // as the side: what is past it is clear.
+        if (any(min(side, wide - side) < vec2<f32>(grid.past - 1.0))) {
+            let span = ray_box(q, safe_inv_dir(u.sun_dir)) * u.sun_dir.z;
+            let own = z * grid.levels - 0.5;
+            let below = floor(own);
+            let enters = max(sun_line_level(q.z + min(span.x, 0.0)) * grid.levels - 0.5,
+                             below);
+            let leaves = min(sun_line_level(q.z + max(span.y, 0.0)) * grid.levels - 0.5,
+                             below + 1.0);
+            let part = clamp((own - enters) / max(leaves - enters, 1e-4), 0.0, 1.0);
+            z = (below + part + 0.5) / grid.levels;
+        }
+    }
+    return textureSampleLevel(light_tau, vol_wrap_samp,
+                              vec3<f32>(z, at.y, at.x), 0.0).r;
+}
+
+// The share of the grid's levels that lies below height z in the box.
+fn sun_line_level(z: f32) -> f32 {
+    if (UNEVEN_LEVELS) {
+        return level_frac_z(z);
+    }
+    return (z - u.bmin.z) / (u.bmax.z - u.bmin.z);
+}
+
+// The optical depth toward the sun at p from the grid of it (light_tau) as the
+// host had it filled: by lines to the sun, or with no levels of those by places.
+fn sample_sun_grid(p: vec3<f32>, grid: SunLines) -> f32 {
+    if (grid.levels > 0.0) {
+        return sample_sun_lines(p, grid);
+    }
+    return sample_light_cache(p).r;
 }
 
 // Extinction (m^-1) from the outer level stored as bricks (FIELD_BRICKS;

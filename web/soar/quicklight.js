@@ -9,7 +9,7 @@
 //   const ask = quick.outline({ sunAzimuth, ... });     // the light, empty
 //   const march = await LightMarcher.create(field, ask, sources, phase,
 //     { majorantBuf: quick.majorantBuf, lit: false });
-//   await march.take(await quick.fill(ask, march.tauTex));
+//   await march.take(await quick.fill(ask, march));
 //
 // A light is the march's (lightmarch.js's head), but that its flux and the
 // air's grid are textures on the card (fluxTex, gridTex) and never leave it.
@@ -23,7 +23,8 @@ import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
          describePhase, dot3, fieldForm, roundHalfEven,
          witnessLayouts } from "./lightbake.js";
-import { airScattered, floorOf, floorWind, seaDown, sharedJobS } from "./lightmarch.js";
+import { airScattered, floorOf, floorWind, seaDown, sharedJobS,
+         sunLinesParams } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
 import { formKey, once } from "./programcache.js";
 import { specializeShader } from "./shader.js";
@@ -40,8 +41,7 @@ export const ROUNDS = 2;
 export const ORDERS = 6;
 export const CYCLES = 2;
 export const COARSEST_RELAXATIONS = 8;
-export const BANDS = 6;
-export const AZIMUTHS = 8;
+export const DIRECTIONS = [6, 8];
 export const REACH = 0.4;
 export const PROFILE_POINTS = 128;
 export const COPIES = 4;
@@ -106,7 +106,9 @@ export function multigridLevels(dims) {
  * QlParams for the outline `light`, but for the members each pass sets:
  * quicklight.py's quick_params, word for word. `meta` is the phase package's.
  */
-export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce }) {
+export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tauLines,
+                                            directions: [bands, azimuths] = DIRECTIONS }) {
+  if (tauLines === undefined) throw new Error("quickParams: give the marcher's tauLines");
   const extent = bmax.map((v, k) => v - bmin[k]);
   // numpy's mean of three.
   const scaled = (coalbedo, g) =>
@@ -127,20 +129,20 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce }) {
     sea_alpha2: wind === null ? 0.0 : COX_MUNK[0] + COX_MUNK[1] * wind,
     grid_lo: light.airGridLo, grid_cell: light.airGridCell,
     grid_dims: light.airGridDims, profile_points: PROFILE_POINTS,
-    bands: BANDS, azimuths: AZIMUTHS, reach: REACH,
+    bands, azimuths, reach: REACH, ...sunLinesParams(tauLines),
   });
 }
 
-/** Every pass of a light, in order (quicklight.py's _passes): { entry,
+/** Every pass of a light that looks in `sectors` directions, in order
+ *  (quicklight.py's _passes): { entry,
  *  groups, cost, params, copies }. */
-export function passes(dims, cellDims, gridDims) {
+export function passes(dims, cellDims, gridDims, sectors) {
   const groups = (cells, size) => cells.map((n, k) => Math.ceil(n / size[k]));
   const pass = (entry, workgroups, cost, params = {}, copies = null) => {
     const [x, y = 1, z = 1] = workgroups;
     return { entry, groups: [x, y, z], cost, params, copies };
   };
   const bins = MU_BINS * PHI_BINS;
-  const sectors = BANDS * AZIMUTHS;
   const levels = multigridLevels(dims);
   const cells = levels.map((d) => product(d) / 1e6);         // millions
   const box = groups(dims, [4, 4, 4]);
@@ -339,14 +341,17 @@ export class QuickLight {
   }
 
   /**
-   * The outline `light` with its light in it. `tauTex` is the grid of the
-   * optical depth toward its sun (LightMarcher.tauTex). In
+   * The outline `light` with its light in it. `march` is the outline's
+   * LightMarcher, whose grid of the optical depth toward the sun (tauTex,
+   * which lies as tauLines says) this reads. In
    * jobs of BUDGET_S on the card, or with `sharing` of what leaves the card to
    * the frames drawn meanwhile (sharedJobS). onJob(share) after every job on
    * the card and between the steps on the page; what it throws ends the
-   * making, and its memory is given back.
+   * making, and its memory is given back. `directions` are DIRECTIONS or
+   * fewer, for a light to be drawn with until a better one is made.
    */
-  async fill(light, tauTex, { sharing = false, onJob = null } = {}) {
+  async fill(light, { tauTex, tauLines }, { sharing = false, onJob = null,
+                                            directions = DIRECTIONS } = {}) {
     const t0 = performance.now();
     const f = this.field;
     const d = this.device;
@@ -354,11 +359,12 @@ export class QuickLight {
     const { cellDims } = light;
     const gridDims = light.airGridDims;
     const params = quickParams(this.layout, light, {
-      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce });
+      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce, tauLines,
+      directions });
     const cells = product(dims);
     const every = multigridLevels(dims).reduce((n, l) => n + product(l), 0);
     const bins = MU_BINS * PHI_BINS;
-    const sectors = BANDS * AZIMUTHS;
+    const sectors = product(directions);
     const rows = {                                                 // vec4s
       1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every, 6: every, 7: every,
       8: (LEVELS + 1) * (3 + sectors), 16: LEVELS * bins, 18: gridDims[2] * (sectors + 1),
@@ -396,7 +402,7 @@ export class QuickLight {
       d.queue.writeBuffer(this.uniformBuf, 0,
                           f.uniforms(light.sunAzimuth, light.sunElevation));
       const scene = f.sceneGroup(tauTex.createView(), this.uniformBuf);
-      const jobs = await this._run(passes(dims, cellDims, gridDims), params, shared,
+      const jobs = await this._run(passes(dims, cellDims, gridDims, sectors), params, shared,
                                    copies, scene, { sharing, onJob });
       const words = new Float32Array(await this._read(buffers[1]));
       const made = await airOf(light, words, params, this.layout, onJob);
@@ -426,11 +432,7 @@ export class QuickLight {
       label: "quicklight-params", size: blocks.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(uniforms, 0, blocks);
-    // Every pass has a bind group of its own, its parameters at a fixed offset.
-    // With one group a kind of pass and the offset set as each was run
-    // (hasDynamicOffset), a job now and then never came back from an RTX 5080
-    // in Chrome, and the device was lost
-    // (benchmarking/2026-12-21-overnight/quick-light.md).
+    // Every pass has a bind group of its own, for its own parameters.
     const group = (p, k) => {
       const own = { ...shared, 0: { buffer: uniforms, offset: k * SLOT,
                                     size: this.layout.nbytes } };
