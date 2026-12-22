@@ -22,12 +22,13 @@ async function compile(d, form, source) {
   const p = { screenLayout: screenLayoutOf(d),
               _screens: { device: d, form, source, held: new Map() } };
   const layouts = witnessLayouts(d);
-  const module = d.createShaderModule({
+  const moduleOf = (directTau) => d.createShaderModule({
     label: "lightmarch",
     code: specializeShader(source, {
       periodic: form.periodic, nested: false, lightCache: false,
-      unevenLevels: form.uneven, fieldBricks: form.bricks }),
+      unevenLevels: form.uneven, fieldBricks: form.bricks, directTau }),
   });
+  const module = moduleOf(false);
   const vis = GPUShaderStage.COMPUTE;
   const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
   const uni = { buffer: { type: "uniform" } };
@@ -56,16 +57,18 @@ async function compile(d, form, source) {
     entry(0, uni), entry(11, tex3d), entry(12, samp), entry(15, rw),
     entry(16, { storageTexture: { access: "write-only", format: "rgba16float",
                                   viewDimension: "2d" } })] });
-  const pipeline = (entryPoint, lay) => d.createComputePipelineAsync({
+  const pipeline = (entryPoint, lay, from = module) => d.createComputePipelineAsync({
     label: entryPoint,
     layout: d.createPipelineLayout({
       bindGroupLayouts: [layouts.scene, layouts.empty, lay] }),
-    compute: { module, entryPoint },
+    compute: { module: from, entryPoint },
   });
   // Only an offscreen picture (LightMarcher.render) is marched by it, so it is
-  // compiled for the first one.
-  p.pixelPipeline = () => once(d, `lm_pixel|${formKey(form)}`,
-                               () => pipeline("lm_pixel", p.layout));
+  // compiled for the first one; and for the first that marches to the sun from
+  // every point (`directTau`, DIRECT_TAU), another.
+  p.pixelPipeline = (directTau = false) => once(
+    d, `lm_pixel|${formKey(form)}${directTau ? "|directTau" : ""}`,
+    () => pipeline("lm_pixel", p.layout, directTau ? moduleOf(true) : module));
   [p.evenPipeline, p.tauPipeline, p.linesPipeline, p.upPipeline,
    p.seaSkyPipeline] = await Promise.all([
     pipeline("lm_even", p.evenLayout), pipeline("lm_tau", p.tauLayout),

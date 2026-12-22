@@ -79,7 +79,7 @@ def switches(*, periodic: bool, nested: bool, field_bricks: bool,
              tone_map: bool = True,
              light_cache: bool = False, motion_guide: bool = False,
              ahead_march: bool = True, fine_gradient: bool = True,
-             uneven_levels: bool = False) -> str:
+             uneven_levels: bool = False, direct_tau: bool = False) -> str:
     """The compile-time switch header uniforms.wgsl describes.
 
     `field_bricks` has no default: it says what binding 1 holds, so it comes
@@ -89,7 +89,8 @@ def switches(*, periodic: bool, nested: bool, field_bricks: bool,
               "MOTION_GUIDE": motion_guide, "AHEAD_MARCH": ahead_march,
               "FINE_GRADIENT": fine_gradient,
               "UNEVEN_LEVELS": uneven_levels,
-              "FIELD_BRICKS": field_bricks}
+              "FIELD_BRICKS": field_bricks,
+              "DIRECT_TAU": direct_tau}
     return "".join(f"const {name}: bool = {'true' if on else 'false'};\n"
                    for name, on in values.items())
 

@@ -260,6 +260,17 @@ shadow moved.
 twpice and DYCOMS. On congestus the grid filled second in the process gave frames 6
 to 13 % quicker, whichever it was.
 
+**A branch that cost more than it looked** (FRAME's find). 296b3ed tested the
+parameter `direct_tau`, the march to the sun from every point that only pictures to
+compare with ask for, at each read of the grid. In Chrome on the 5080 at 1920 x 1080
+that made Medium and High 13 to 23 % slower than before the lines, and taking the
+test out gave 12 to 17 % back (DYCOMS and stratified, two views; FRAME's timings).
+The frames above, timed at Low on the Radeon with the test in both arms, could not
+show it. It is a switch now, `DIRECT_TAU`, in a program of its own that `render`
+compiles when first asked. Against ddb68c7, twelve pictures (DYCOMS and twpice, two
+views, on and off, 240 x 136) and two browser stills are the same to the bit on the
+5080. The gain with the switch is FRAME's to time.
+
 **The hang on the 5080** (LIGHT's find, `quick-light.md`): code that asks the grid's
 size and samples it at a place worked out from the answer. The hosts hand the size
 over instead. At 296b3ed the march and its fills went 150 s on congestus (278 fills,
@@ -286,6 +297,10 @@ the time, and further off in air and on the floor); a limit of 4 texels (above).
   stood out of the scatter: DYCOMS at Low 38 ms with them, 35 without.
 
 ## Tried and left
+
+(Many of these ratios were timed on the Radeon before 22:41, while another session's
+browser drew on it now and then: the forms took turns in one process, so take them
+as rough. The tables above were all timed after that.)
 
 Leans (moves the mean):
 

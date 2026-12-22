@@ -116,13 +116,15 @@ off the card, in Chrome, a fresh one with no programs cached for every load, 128
 
 The aim was no later than before, and it is missed by 1.4 to 2 s. What was won came from the grid by lines
 and the draft from 16 directions. In marine congestus the 1.6 s after the scene stands are the draft's
-light, 1.0 s, the first small table of what the sea reflects, 0.15 s, and the rest the bricks' end, the grid and
+light, 1.0 s, the first small table of what the sea reflects, 0.15 s, and the rest the grid toward the sun and
 the first frame. The old glimpse drew at once and filled its shadow cache behind the frames. The light from all directions, and
 the sea's full table, are made behind them now and take the Radeon some ten seconds more, in jobs under
 0.3 s.
 
 **In flight there** it is as fast as the old one within a factor of two either way: ms a frame, 20 frames behind each
-other with the camera turning and one wait at the end, 1280 x 720, a demo's opening view.
+other with the camera turning and one wait at the end, 1280 x 720, a demo's opening view. One page load a number, and
+on this card the same view has read up to 1.7 times apart from one load to the next (the sea's and the
+tiers' timings the same night), so no single row says which of the two is faster.
 
 | field | Minimal before | now | Low before | now |
 |---|--:|--:|--:|--:|
@@ -133,6 +135,11 @@ other with the camera turning and one wait at the end, 1280 x 720, a demo's open
 Minimal draws at 1/8 of the size; Low now at 0.25 and before at 0.3, so a pixel of Low costs more than the table
 says, up to twice what it did. While the light or the sea's table is still being made
 behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
+
+Auto quality on that card, in six cold loads of the night's merged tree: Minimal for marine congestus,
+Low for DYCOMS and Utah, two of two each, and first pictures as in the table (2.98 and 3.13, 2.46 and 2.48, 2.12 and
+2.21 s). Before that merge it had taken High in two loads: it timed the wait for an empty queue while the light was still
+being made behind the frames, took the queue for no clock, and went by the beat of the frames.
 
 ## Fewer photons do not win
 

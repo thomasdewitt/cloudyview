@@ -51,12 +51,13 @@ export const qualityPanel = {
     // tier's choice waits to fill until the camera is still.
     if (r.screen) {
       const g = r.screen.grid;
-      const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(2)} GiB`;
+      const size = (bytes) => (bytes < 0.1 * 2 ** 30
+        ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : `${(bytes / 2 ** 30).toFixed(2)} GiB`);
       m.append(el("div", "row note", g.wanted !== null
         ? `Depth toward the sun: ${K.witnessGridName(g.divisor)}, being filled at ` +
           `${K.witnessGridName(g.wanted)}…`
-        : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${gib(g.bytes)}` +
-          (g.divisor > 1 ? ` (full resolution: ${gib(g.fullBytes)})` : "") +
+        : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${size(g.bytes)}` +
+          (g.divisor > 1 ? ` (full resolution: ${size(g.fullBytes)})` : "") +
           (g.waiting !== null
             ? `; ${K.witnessGridName(g.waiting)} once the camera is still` : "") + "."));
     }

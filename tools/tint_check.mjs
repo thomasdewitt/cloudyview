@@ -153,6 +153,10 @@ const setup = `(async () => {
                   code: () => S.specializeShader(witness.march,
                                                  { ...spec, toneMap, motionGuide }) });
     }
+    // Its pictures that march to the sun from every point (lm_pixel).
+    jobs.push({ label: "lightmarch" + tag + " directTau",
+                code: () => S.specializeShader(witness.march,
+                                               { ...spec, directTau: true }) });
   }
   const run = async (i) => {
     const { label, code } = jobs[i];

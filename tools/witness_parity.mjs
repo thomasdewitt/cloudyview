@@ -292,7 +292,8 @@ async (input) => {
       r.tau = toB64(await march.readTau());
       r.hops = toB64(await march.readHops());
       r.views = await draw(march, c.views);
-      r.bands = await inBands(march, c.views);
+      // The screen has no march to the sun from every point.
+      r.bands = await inBands(march, c.views.filter((v) => !v.march?.directTau));
       r.shortFill = await fillWithASlabLeftOut(march);
       r.shortEven = await evenWithItsJobLeftOut(march);
       r.evenCancel = await cancelDuringTheEvenPass(march);

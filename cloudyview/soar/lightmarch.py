@@ -269,7 +269,7 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  sun_irradiance, sun_half_angle_deg: float, sky_on: bool,
                  liquid_coalbedo, liquid_asymmetry, ice_coalbedo,
                  ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
-                 direct_tau: bool, beam_thinned: bool, even_gain: float,
+                 beam_thinned: bool, even_gain: float,
                  first_gain: float, sea: Optional[dict] = None,
                  air: Optional[dict] = None,
                  on_step_voxels: Optional[float] = None,
@@ -333,7 +333,6 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     v["cutoff"] = CUTOFF
     v["even_gain"] = even_gain
     v["first_gain"] = first_gain
-    v["direct_tau"] = 1 if direct_tau else 0
     v["beam_thinned"] = 1 if beam_thinned else 0
     v["peak_share"] = scattering.PEAK_SHARE
     v["tau_per_cell"] = cell_voxels // tau_divisor
@@ -455,10 +454,7 @@ class LightMarcher:
             raise ValueError("the field has an ice fraction: give the ice's "
                              "phase function")
         self.liquid, self.ice = liquid, ice
-        self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("lightmarch"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
-            field_bricks=f.store.bricks))
+        self.module = self._module()
         self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
             baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
         vis = wgpu.ShaderStage.COMPUTE
@@ -488,10 +484,8 @@ class LightMarcher:
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
         ]
         self.layout = d.create_bind_group_layout(entries=self.layout_entries)
-        self.pipeline = d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                f.scene_layout, f.empty_layout, self.layout]),
-            compute={"module": self.module, "entry_point": "lm_pixel"})
+        self.pipeline = self._pixel_pipeline(self.module)
+        self._direct_pipeline = None    # render's, for its first direct_tau
         self.even_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 1, "visibility": vis,
@@ -870,13 +864,29 @@ class LightMarcher:
         return self.field.read_texture(self.tau_tex, np.float16, 1)[
             ..., 0].astype(np.float32)
 
+    def _module(self, direct_tau: bool = False):
+        """The march's shader for this field; with `direct_tau`, one that
+        marches to the sun from every point (DIRECT_TAU)."""
+        f = self.field
+        return self.device.create_shader_module(code=shader.specialize(
+            shader.assemble_program("lightmarch"),
+            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
+            field_bricks=f.store.bricks, direct_tau=direct_tau))
+
+    def _pixel_pipeline(self, module):
+        f, d = self.field, self.device
+        return d.create_compute_pipeline(
+            layout=d.create_pipeline_layout(bind_group_layouts=[
+                f.scene_layout, f.empty_layout, self.layout]),
+            compute={"module": module, "entry_point": "lm_pixel"})
+
     def read_hops(self) -> np.ndarray:
         """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
         codes of bricks.wgsl's head."""
         return self.field.read_texture(self.hops_tex, np.uint32, 1)[..., 0]
 
     def _params(self, size, *, sub, step_voxels, seed, through=0,
-                sun_disc=True, direct_tau=False, even_gain=1.0,
+                sun_disc=True, even_gain=1.0,
                 first_gain=1.0, beam_thinned=True,
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
@@ -911,7 +921,7 @@ class LightMarcher:
             ice_coalbedo=ice.coalbedo if ice is not None else None,
             ice_asymmetry=ice.asymmetry if ice is not None else None,
             has_ice=f.ice_tex is not None, through=through,
-            sun_disc=sun_disc, direct_tau=direct_tau,
+            sun_disc=sun_disc,
             beam_thinned=beam_thinned, even_gain=even_gain,
             first_gain=first_gain,
             sea=(None if wind_speed is None
@@ -982,7 +992,8 @@ class LightMarcher:
         choice costs: `through` is what the first scattering is seen
         through ("thinned", "scaled" or "exact"); `beam_thinned` False
         scatters the exact beam and reads the flux as baked; `direct_tau`
-        marches toward the sun from each point all the way, and
+        marches toward the sun from each point all the way (a program of
+        its own, compiled for the first such picture), and
         `near_voxels` is how far it marches before reading the grid
         otherwise (0: the grid alone); either raises past
         SUN_MARCH_MAX_VOXELS (sun_path_voxels);
@@ -1049,13 +1060,19 @@ class LightMarcher:
         params = self._params(
             (w, h), sub=sub, step_voxels=step_voxels, seed=seed,
             through=modes.index(through), sun_disc=sun_disc,
-            direct_tau=direct_tau, even_gain=even_gain,
+            even_gain=even_gain,
             first_gain=first_gain, beam_thinned=beam_thinned,
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
             on_step_voxels=on_step_voxels, lod_degrees=lod_degrees,
             close_at=close_at, sea_sky=table)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
+        pipeline = self.pipeline
+        if direct_tau:
+            if self._direct_pipeline is None:
+                self._direct_pipeline = self._pixel_pipeline(
+                    self._module(direct_tau=True))
+            pipeline = self._direct_pipeline
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
         # SUBMIT_BUDGET_S: whole rows while 8 of them fit it, else columns
@@ -1073,7 +1090,7 @@ class LightMarcher:
                 t1 = time.perf_counter()
                 enc = d.create_command_encoder()
                 cp = enc.begin_compute_pass()
-                cp.set_pipeline(self.pipeline)
+                cp.set_pipeline(pipeline)
                 cp.set_bind_group(0, scene)
                 cp.set_bind_group(1, f.empty_group)
                 cp.set_bind_group(2, group)

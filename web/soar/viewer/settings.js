@@ -208,8 +208,9 @@ export const settings = {
   enableAutoTier() {
     if (this._autoTier && !this.qualityCustom) return;
     this._autoTier = true;
-    this._resetQualityOverrides();
-    this._applyTierDefaults(this.qualityTier ?? K.DEFAULT_QUALITY_TIER);
+    const tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER;
+    this._resetQualityOverrides(tier);
+    this._applyTierDefaults(tier);
     this._beginAutoTier();
     this._wake("auto tier");
   },
@@ -227,7 +228,7 @@ export const settings = {
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
     this.qualityTier = tier;
-    this._resetQualityOverrides();
+    this._resetQualityOverrides(tier);
     this.renderer.setQualityTier(tier);
     this._applyTierDefaults(tier);
     this._wake("quality tier");
@@ -239,7 +240,7 @@ export const settings = {
    * _applyTierDefaults after the byHand marks are cleared here, the global
    * ones directly — and the Custom chip goes away.
    */
-  _resetQualityOverrides() {
+  _resetQualityOverrides(tier) {
     this._byHand.clear();
     const r = this.renderer;
     r.parkedSppOverride = null;
@@ -249,8 +250,12 @@ export const settings = {
     this.setHazeHeightDependent(K.DEFAULT_HAZE_HEIGHT_DEPENDENT);
     // Directly, not through setExposure — that setter reads a drag on the
     // slider and turns auto-exposure off, which the tier default about to be
-    // applied may immediately turn back on.
-    this.exposure = K.DEFAULT_EXPOSURE;
+    // applied may immediately turn back on. One the meter found is no
+    // setting, and it goes on from there: back at the default, the picture
+    // would be too bright until it had metered again.
+    if (!this.autoExposure || !K.QUALITY_PRESETS[tier].autoExposure) {
+      this.exposure = K.DEFAULT_EXPOSURE;
+    }
     this.qualityCustom = false;
   },
 

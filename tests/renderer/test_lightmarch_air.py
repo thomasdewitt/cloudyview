@@ -314,7 +314,7 @@ def _march_words(**over):
         sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
         liquid_asymmetry=[0.86, 0.857, 0.853], ice_coalbedo=None,
         ice_asymmetry=None, has_ice=False, through=0, sun_disc=True,
-        direct_tau=False, beam_thinned=True, even_gain=1.0, first_gain=1.0,
+        beam_thinned=True, even_gain=1.0, first_gain=1.0,
         air={"desc": lbk.air_description(atmosphere.Air(
                  haze_dry=4e-5, relative_humidity=0.85)),
              "level_dz": 125.0, "levels": 97, "air_dtau": 0.05,
