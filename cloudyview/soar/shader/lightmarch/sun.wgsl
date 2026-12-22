@@ -70,6 +70,11 @@ fn lm_tau_to(p: vec3<f32>, d: vec3<f32>, limit: f32) -> f32 {
     return tau;
 }
 
+// The grid of the optical depth toward the sun at p.
+fn lm_tau_grid(p: vec3<f32>) -> f32 {
+    return sample_sun_grid(p, lm.tau_lines, lm.tau_shear);
+}
+
 // The optical depth toward the sun from p as the march reads it: marched
 // for the first lm.near_m, then the grid's value where that leaves off. The
 // grid interpolates across every shadow edge on the way, a cloud's own
@@ -81,13 +86,13 @@ fn lm_tau_sun(p: vec3<f32>) -> f32 {
     if (lm.near_m <= 0.0) {
         // Nothing marched first (every tier that flies): the grid alone,
         // without working out where the ray toward the sun leaves the box.
-        return sample_light_cache(p).r;
+        return lm_tau_grid(p);
     }
     let near = lm_tau_to(p, u.sun_dir, lm.near_m);
     if (lm.near_m >= lm_span(p, u.sun_dir).y) {
         return near;
     }
-    return near + sample_light_cache(p + u.sun_dir * lm.near_m).r;
+    return near + lm_tau_grid(p + u.sun_dir * lm.near_m);
 }
 
 // The cloud's part of the beam at a point of clear air (the head of the
@@ -112,7 +117,7 @@ fn lm_cloud_beam(p: vec3<f32>, in_box: bool) -> vec3<f32> {
 fn lm_tau_from_outside(p: vec3<f32>) -> f32 {
     let span = lm_span(p, u.sun_dir);
     if (span.y > max(span.x, 0.0)) {
-        return sample_light_cache(p + u.sun_dir * max(span.x, 0.0)).r;
+        return lm_tau_grid(p + u.sun_dir * max(span.x, 0.0));
     }
     return 0.0;
 }

@@ -70,6 +70,10 @@ export const MARCH_SETTINGS = Object.freeze(
 // (lightmarch.py AIR_DTAU).
 export const AIR_DTAU = 0.05;
 export const AIR_DZ = 500.0;
+// The most texels in x or y that a line to the sun may cross between two levels
+// of the grid of the optical depth toward it for that grid to be of such lines
+// (tauShear).
+export const LINES_SHEAR = 3.0;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
 // nearVoxels), in voxels (the smallest side, or the thinnest level): a
@@ -307,6 +311,32 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
   return path / voxel;
 }
 
+/**
+ * How many texels in x and y a line to the sun goes per metre of height in
+ * the grid of the optical depth toward it, for a grid of such lines
+ * (lm_tau_lines); null where the grid is to be of places (lm_tau): under a sun
+ * so low that a line crosses more than LINES_SHEAR texels between two of the
+ * grid's levels, across which the grid is read as if even (lightmarch.py's
+ * tau_shear).
+ */
+export function tauShear({ shape, bmin, bmax, zLevels = null, tauDivisor,
+                           sunAzimuth, sunElevation }) {
+  const toward = sunDirection(sunAzimuth, sunElevation);
+  if (toward[2] <= 0) return null;
+  const ext = bmax.map((v, k) => v - bmin[k]);
+  const texels = shape.map((n) => Math.ceil(n / tauDivisor));
+  const shear = [0, 1].map((k) => toward[k] / toward[2] * texels[k] / ext[k]);
+  let apart = ext[2] / texels[2];
+  if (zLevels) {
+    let widest = 0;
+    for (let i = 1; i < zLevels.length; i++) {
+      widest = Math.max(widest, zLevels[i] - zLevels[i - 1]);
+    }
+    apart = tauDivisor * widest;
+  }
+  return Math.max(...shear.map(Math.abs)) * apart > LINES_SHEAR ? null : shear;
+}
+
 /** Raise where a march toward the sun from each point would go past
  *  SUN_MARCH_MAX_VOXELS: all the way (directTau), or nearVoxels where the
  *  field's longest path toward the sun is longer. */
@@ -394,7 +424,7 @@ export function paramsLayout(source) {
  * With air, `skyOn` says that lm_sky holds the table of the air above the
  * grid's top (lm_up_fill); the browser has no other sky. `seaSky` null, or
  * what lm_meet_sea takes from the sea's sky and how the table lies
- * (seasky.js seaSkyParams).
+ * (seasky.js seaSkyParams). `tauShear` is tauShear's.
  */
 export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
@@ -402,7 +432,7 @@ export function marchParams(layout, {
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-  seaSky = null,
+  seaSky = null, tauShear: shear = null,
 }) {
   const v = {};
   v.image_size = size;
@@ -441,6 +471,10 @@ export function marchParams(layout, {
   v.cell_voxels = cellVoxels;
   v.near_m = nearVoxels * stepVoxel;
   v.tau_steps = tauSteps;
+  if (shear !== null) {
+    v.tau_lines = 1;
+    v.tau_shear = shear;
+  }
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
     v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
@@ -672,7 +706,7 @@ export function requireField(light, field) {
 const OF_THE_FIELD = [
   "field", "device", "sources", "paramsLayout", "geom", "hasIce", "meta", "phase",
   "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
-  "upLayout", "pipeline", "evenPipeline", "tauPipeline", "upPipeline",
+  "upLayout", "pipeline", "evenPipeline", "tauPipeline", "linesPipeline", "upPipeline",
   "seaSkyPipeline", "phaseBuf", "fluxSampler", "skySampler", "airSampler",
   "gridSampler", "_screen", "_screenLayoutHeld"];
 
@@ -807,10 +841,11 @@ export class LightMarcher {
         bindGroupLayouts: [f.layouts.scene, f.layouts.empty, lay] }),
       compute: { module, entryPoint },
     });
-    [m.pipeline, m.evenPipeline, m.tauPipeline, m.upPipeline,
+    [m.pipeline, m.evenPipeline, m.tauPipeline, m.linesPipeline, m.upPipeline,
      m.seaSkyPipeline] = await Promise.all([
       pipeline("lm_pixel", m.layout), pipeline("lm_even", m.evenLayout),
-      pipeline("lm_tau", m.tauLayout), pipeline("lm_up_fill", m.upLayout),
+      pipeline("lm_tau", m.tauLayout), pipeline("lm_tau_lines", m.tauLayout),
+      pipeline("lm_up_fill", m.upLayout),
       pipeline("lm_sea_sky_fill", m.seaSkyLayout)]);
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
@@ -1034,8 +1069,17 @@ export class LightMarcher {
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
       directTau, beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
-      closeAt, seaSky,
+      closeAt, seaSky, tauShear: this._shear(tauDivisor),
     });
+  }
+
+  /** How the grid of the optical depth toward the sun lies (tauShear). */
+  get tauShear() { return this._shear(this.tauDivisor); }
+
+  _shear(tauDivisor) {
+    const { shape, bmin, bmax, zLevels } = this.field;
+    const { sunAzimuth, sunElevation } = this.light;
+    return tauShear({ shape, bmin, bmax, zLevels, tauDivisor, sunAzimuth, sunElevation });
   }
 
   /**
@@ -1165,9 +1209,10 @@ export class LightMarcher {
     return true;
   }
 
-  /** The grid of the optical depth toward the sun's centre (lm_tau), a
-   *  texel every tauDivisor voxels, as the r16float texture the march binds
-   *  as light_tau. lm_tau writes a slab of field-x planes at a time into a
+  /** The grid of the optical depth toward the sun's centre, a texel every
+   *  tauDivisor voxels, as the r16float texture the march binds as light_tau:
+   *  by lines to the sun (lm_tau_lines) where tauShear has them, else by
+   *  places (lm_tau). A slab of field-x planes at a time is written into a
    *  buffer in half precision, each copied on into the texture (core WebGPU
    *  cannot store r16float from a compute shader); the slabs are sized to
    *  `slabS` of their own time on the card, and to `planS` for the whole
@@ -1177,14 +1222,22 @@ export class LightMarcher {
                 { slabS = BUDGET_S, planS = null, onProgress = null } = {}) {
     const f = this.field;
     const d = this.device;
-    const [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
+    let [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
+    const lines = this._shear(tauDivisor) !== null;
+    if (lines && !f.periodic) {
+      cx += 2;                                    // sample_sun_lines' ring
+      cy += 2;
+    }
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST |
              GPUTextureUsage.COPY_SRC });
     const pitch = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;   // as lm_tau
-    const slab = Math.max(1, Math.min(cx, Math.floor(TAU_SLAB_BYTES / (pitch * cy))));
+    // lm_tau_lines takes 8 planes a workgroup.
+    const across = lines ? 8 : 1;
+    const slab = across * Math.max(1, Math.min(
+      Math.ceil(cx / across), Math.floor(TAU_SLAB_BYTES / (pitch * cy * across))));
     const stage = d.createBuffer({
       label: "witness-tau-slab", size: slab * pitch * cy,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -1198,22 +1251,23 @@ export class LightMarcher {
                            cx * cy * cz * TAU_TEXEL_BYTES, [tex, stage]);
     const p = this.params([1, 1], { sub: 1, tauDivisor });
     d.queue.writeBuffer(this.cappedBuf, 0, new Uint32Array(WRITTEN_WORD + 1));
-    let planes = 1;
+    let planes = across;
     let x0 = 0;
     let slabs = 0;
     const t0 = performance.now();
     let roundStart = t0;
     while (x0 < cx) {
-      const n = Math.min(planes, slab, cx - x0);
+      const n = Math.min(Math.max(Math.floor(planes / across), 1) * across, slab, cx - x0);
       this.paramsLayout.write(p, { row_base: x0 });
       d.queue.writeBuffer(this.paramsBuf, 0, p);
       const enc = d.createCommandEncoder({ label: "lm_tau" });
       const cp = enc.beginComputePass();
-      cp.setPipeline(this.tauPipeline);
+      cp.setPipeline(lines ? this.linesPipeline : this.tauPipeline);
       cp.setBindGroup(0, scene);
       cp.setBindGroup(1, f.layouts.emptyGroup);
       cp.setBindGroup(2, group);
-      cp.dispatchWorkgroups(Math.ceil(cz / 16), Math.ceil(cy / 8), n);
+      if (lines) cp.dispatchWorkgroups(Math.ceil(cy / 8), Math.ceil(n / 8), 1);
+      else cp.dispatchWorkgroups(Math.ceil(cz / 16), Math.ceil(cy / 8), n);
       cp.end();
       enc.copyBufferToTexture({ buffer: stage, bytesPerRow: pitch, rowsPerImage: cy },
                               { texture: tex, origin: [0, 0, x0] }, [cz, cy, n]);
@@ -1287,8 +1341,8 @@ export class LightMarcher {
     }
   }
 
-  /** The grid of the optical depth toward the sun, (cx, cy, cz) in cell
-   *  order, float32 (LightMarcher.read_tau). */
+  /** The grid of the optical depth toward the sun as it is stored, (cx, cy, cz)
+   *  in order, float32: its columns places, or lines (LightMarcher.read_tau). */
   async readTau() {
     return this._readTexture(this.tauTex, TAU_TEXEL_BYTES, Float32Array,
                              (raw) => (at) => fromHalf(raw[at]), Uint16Array);

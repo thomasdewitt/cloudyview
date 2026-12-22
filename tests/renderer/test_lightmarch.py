@@ -552,6 +552,88 @@ def test_a_long_clear_path_toward_a_low_sun(device):
                                rtol=2e-3)
 
 
+def depth_toward(sigma, bmin, bmax, periodic, z_levels, points, toward,
+                 steps=6000):
+    """The optical depth of `sigma` from `points` (n, 3) along the unit
+    vector `toward`, by midpoints on the CPU: the field linear between voxel
+    centres, wrapped in x and y where it tiles, nothing outside its box."""
+    shape = np.array(sigma.shape)
+    ext = bmax - bmin
+    far = (bmax[2] - points[:, 2]) / toward[2]
+    near = np.zeros(len(points))
+    if not periodic:
+        with np.errstate(divide="ignore"):
+            a = (bmin - points) / toward
+            b = (bmax - points) / toward
+        near = np.maximum(np.minimum(a, b).max(axis=1), 0.0)
+        far = np.minimum(far, np.maximum(a, b).min(axis=1))
+    length = np.maximum(far - near, 0.0)
+    total = np.zeros(len(points))
+    for i in range(steps):
+        p = points + (near + (i + 0.5) / steps * length)[:, None] * toward
+        g = (p - bmin) / ext * shape - 0.5
+        if z_levels is not None:
+            g[:, 2] = np.interp(p[:, 2], z_levels, np.arange(shape[2]))
+        low = np.floor(g).astype(int)
+        part = g - low
+        value = np.zeros(len(points))
+        for corner in np.ndindex(2, 2, 2):
+            at = low + corner
+            for k in range(3):
+                at[:, k] = (at[:, k] % shape[k] if periodic and k < 2
+                            else np.clip(at[:, k], 0, shape[k] - 1))
+            weight = np.prod(np.where(corner, part, 1.0 - part), axis=1)
+            value += weight * sigma[at[:, 0], at[:, 1], at[:, 2]]
+        total += value
+    return total * length / steps
+
+
+@gpu
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("uneven", [False, True])
+@pytest.mark.parametrize("bricks", [False, True])
+def test_each_texel_of_a_line_holds_its_own_depth(device, periodic, uneven,
+                                                  bricks):
+    """Where the grid toward the sun is of lines (tau_shear), each of its
+    texels holds the optical depth from its own place (sample_sun_lines') to
+    the sun, as marched there on the CPU: in tiled and open fields, whose
+    lines leave the box at a side, on uneven levels, and from bricks."""
+    rng = np.random.default_rng(11)
+    sigma = np.zeros((40, 32, 24), np.float32)
+    sigma[6:19, 4:15, 3:12] = rng.uniform(0.0, 0.02, (13, 11, 9))
+    sigma[24:39, 14:31, 9:20] = rng.uniform(0.0, 0.01, (15, 17, 11))
+    z = None
+    if uneven:
+        z = 20.0 + np.cumsum(np.linspace(30.0, 70.0, 24))
+    az, el = 65.0, 40.0
+    m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), periodic, az, el,
+                   bmin=(-300.0, 100.0, 0.0), z_levels=z, bricks=bricks,
+                   photons=1 << 12)
+    assert m.tau_shear is not None
+    f = m.field
+    bmin, bmax = (np.asarray(b, np.float64) for b in (f.bmin, f.bmax))
+    tau = m.read_tau()
+    past = 0 if periodic else 1
+    assert tau.shape == (20 + 2 * past, 16 + 2 * past, 12)
+    ring = np.array(tau.shape[:2])
+    texel = (bmax - bmin)[:2] / (ring - 2 * past)
+    level = (np.arange(12) + 0.5) / 12
+    height = (bmin[2] + level * (bmax[2] - bmin[2]) if z is None else
+              np.interp(level * 24 - 0.5, np.arange(24), z))
+    x, y, k = (v.ravel() for v in np.indices(tau.shape))
+    # The place in texels past the box's low corner, in the ring about it.
+    c = (np.stack([x, y], axis=1) + 0.5 - past
+         + np.asarray(m.tau_shear) * (height[k] - bmin[2])[:, None])
+    c = (c + past) % ring - past
+    points = np.column_stack([bmin[:2] + c * texel, height[k]])
+    toward = lmh.sun_direction(az, el)
+    want = depth_toward(sigma.astype(np.float64), bmin, bmax, periodic, z,
+                        points, toward)
+    got = tau.ravel()
+    assert (want > 0.5).sum() > 500 and (want == 0.0).sum() > 100
+    np.testing.assert_allclose(got, want, rtol=0.02, atol=0.02)
+
+
 @gpu
 @pytest.mark.parametrize("wind, look_down", [(5.0, 20.0), (12.0, 3.0)])
 def test_the_sea_is_the_tracers(device, wind, look_down):

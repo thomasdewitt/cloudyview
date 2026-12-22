@@ -9,7 +9,7 @@
 //   const ask = quick.outline({ sunAzimuth, ... });     // the light, empty
 //   const march = await LightMarcher.create(field, ask, sources, phase,
 //     { majorantBuf: quick.majorantBuf, lit: false });
-//   await march.take(await quick.fill(ask, march.tauTex));
+//   await march.take(await quick.fill(ask, march));
 //
 // A light is the march's (lightmarch.js's head), but that its flux and the
 // air's grid are textures on the card (fluxTex, gridTex) and never leave it.
@@ -96,7 +96,8 @@ export function multigridLevels(dims) {
  * QlParams for the outline `light`, but for the members each pass sets:
  * quicklight.py's quick_params, word for word. `meta` is the phase package's.
  */
-export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce }) {
+export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tauShear }) {
+  if (tauShear === undefined) throw new Error("quickParams: give the grid's tauShear");
   const extent = bmax.map((v, k) => v - bmin[k]);
   // numpy's mean of three.
   const scaled = (coalbedo, g) =>
@@ -118,6 +119,7 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce }) {
     grid_lo: light.airGridLo, grid_cell: light.airGridCell,
     grid_dims: light.airGridDims, profile_points: PROFILE_POINTS,
     bands: BANDS, azimuths: AZIMUTHS, reach: REACH,
+    tau_lines: tauShear === null ? 0 : 1, tau_shear: tauShear ?? [0, 0],
   });
 }
 
@@ -332,12 +334,13 @@ export class QuickLight {
   }
 
   /**
-   * The outline `light` with its light in it. `tauTex` is the grid of the
-   * optical depth toward its sun (LightMarcher.tauTex). onJob(share) after
+   * The outline `light` with its light in it. `march` is the outline's
+   * LightMarcher, whose grid of the optical depth toward the sun (tauTex,
+   * which lies as tauShear says) this reads. onJob(share) after
    * every job on the card and between the steps on the page; what it throws
    * ends the making, and its memory is given back.
    */
-  async fill(light, tauTex, { budgetS = BUDGET_S, onJob = null } = {}) {
+  async fill(light, { tauTex, tauShear }, { budgetS = BUDGET_S, onJob = null } = {}) {
     const t0 = performance.now();
     const f = this.field;
     const d = this.device;
@@ -345,7 +348,8 @@ export class QuickLight {
     const { cellDims } = light;
     const gridDims = light.airGridDims;
     const params = quickParams(this.layout, light, {
-      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce });
+      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce,
+      tauShear });
     const cells = product(dims);
     const every = multigridLevels(dims).reduce((n, l) => n + product(l), 0);
     const bins = MU_BINS * PHI_BINS;

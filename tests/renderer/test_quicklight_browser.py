@@ -79,14 +79,15 @@ def python_lights(c):
             sun_irradiance=SUN_IRRADIANCE, wind_speed=WIND,
             air=Air(haze_dry=haze, relative_humidity=HUMIDITY),
             margin=margin(c, elevation), **phases)
+        march = lm.LightMarcher(baker, light, lit=False, **phases)
         params = ql.quick_params(
             light, dims=ql.volume_dims(field.shape,
                                        np.subtract(field.bmax, field.bmin)),
             bmin=field.bmin, bmax=field.bmax, has_ice=c["ice"] is not None,
+            tau_shear=march.tau_shear,
             **{f"{k}_{what}": getattr(v, what, None)
                for k, v in phases.items() for what in ("coalbedo", "asymmetry")})
-        march = lm.LightMarcher(baker, light, lit=False, **phases)
-        light = quick.fill(light, march.tau_tex, **phases)
+        light = quick.fill(light, march, **phases)
         march.take(light)
         picture = march.render(view_of(c, azimuth, elevation),
                                wind_speed=WIND, seed=1)

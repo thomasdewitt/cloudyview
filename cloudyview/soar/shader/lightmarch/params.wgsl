@@ -247,6 +247,12 @@ struct LmParams {
     sea_sky_azimuths: u32,
     sea_sky_rays: u32,
     sea_sky_height: f32,
+    // Whether the grid of the optical depth toward the sun is of lines to the
+    // sun (lm_tau_lines) and not of places (lm_tau), and then how many texels
+    // a line goes in x and y toward the sun per metre of height.
+    tau_shear: vec2<f32>,
+    tau_lines: u32,
+    lm_pad: u32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -278,7 +284,8 @@ struct LmParams {
 // word in half precision, each row of nz padded to 256 bytes, a slab of
 // field-x planes from lm.row_base: the host copies each slab into the
 // r16float texture it then binds as light_tau (core WebGPU cannot store
-// r16float from a compute shader).
+// r16float from a compute shader). lm_tau_lines writes the same grid by lines
+// to the sun, as volume.wgsl's sample_sun_lines reads it.
 @group(2) @binding(9) var<storage, read_write> lm_tau_out: array<u32>;
 // The bake's profile of the air: per level (lm.level_dz from the floor), the
 // flux averaged over the period, in the sun's units.

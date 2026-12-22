@@ -9,7 +9,7 @@ twin, and tests/app/test_quicklight_parity.py holds the two together.
     quick = QuickLight(baker)                   # the pipelines, for one field
     ask = quick.outline(sun_azimuth=..., ...)   # the light, with nothing in it
     march = LightMarcher(baker, ask, ...)       # makes the depth toward the sun
-    march.take(quick.fill(ask, march.tau_tex, ...))
+    march.take(quick.fill(ask, march, ...))
 """
 
 from __future__ import annotations
@@ -112,10 +112,10 @@ def multigrid_levels(dims) -> list:
 
 def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                  liquid_asymmetry, ice_coalbedo, ice_asymmetry,
-                 has_ice: bool) -> np.ndarray:
+                 has_ice: bool, tau_shear) -> np.ndarray:
     """QlParams for the outline `light`, but for the members each pass sets
     (first, level, colour), from plain numbers alone, so that the browser can
-    be held to it word for word."""
+    be held to it word for word. `tau_shear` is LightMarcher.tau_shear."""
     extent = np.subtract(bmax, bmin)
     e = np.asarray(light.sun_irradiance, np.float64)
 
@@ -140,7 +140,9 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                     else COX_MUNK[0] + COX_MUNK[1] * light.wind_speed),
         grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
         grid_dims=light.air_grid.shape[:3], profile_points=PROFILE_POINTS,
-        bands=BANDS, azimuths=AZIMUTHS, reach=REACH)
+        bands=BANDS, azimuths=AZIMUTHS, reach=REACH,
+        tau_lines=0 if tau_shear is None else 1,
+        tau_shear=(0.0, 0.0) if tau_shear is None else tau_shear)
 
 
 @dataclasses.dataclass
@@ -302,10 +304,11 @@ class QuickLight:
             air_grid_lo=tuple(float(v) - margin for v in f.bmin[:2]),
             wind_speed=wind_speed, made_by="quick")
 
-    def fill(self, light: BakedLight, tau_tex, *,
+    def fill(self, light: BakedLight, march, *,
              liquid: "scattering.PhaseFunction", ice) -> BakedLight:
-        """The outline `light` with its light in it. `tau_tex` is the grid of
-        the optical depth toward its sun (LightMarcher.tau_tex)."""
+        """The outline `light` with its light in it. `march` is the outline's
+        LightMarcher, whose grid of the optical depth toward the sun this
+        reads."""
         t0 = time.perf_counter()
         f, d, wgpu = self.field, self.device, self.wgpu
         dims = volume_dims(f.shape, np.subtract(f.bmax, f.bmin))
@@ -315,7 +318,7 @@ class QuickLight:
             liquid_coalbedo=liquid.coalbedo, liquid_asymmetry=liquid.asymmetry,
             ice_coalbedo=None if ice is None else ice.coalbedo,
             ice_asymmetry=None if ice is None else ice.asymmetry,
-            has_ice=f.ice_tex is not None)
+            has_ice=f.ice_tex is not None, tau_shear=march.tau_shear)
         cells = math.prod(dims)
         every = sum(math.prod(n) for n in multigrid_levels(dims))
         bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
@@ -351,7 +354,7 @@ class QuickLight:
                   for m in range(COPIES)]
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
         self._run(_passes(dims, cell_dims, grid_dims), params, shared, copies,
-                  f.scene_group(light_tau=tau_tex,
+                  f.scene_group(light_tau=march.tau_tex,
                                 sea=light.wind_speed is not None))
 
         def read(binding, *shape):

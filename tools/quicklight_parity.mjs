@@ -103,7 +103,7 @@ async (input) => {
         : await LM.LightMarcher.create(field, light, sources, phase,
                                        { majorantBuf: quick.majorantBuf, lit: false });
       const t1 = performance.now();
-      const filled = await quick.fill(light, next.tauTex);
+      const filled = await quick.fill(light, next);
       const [flux, grid] = [await halves(filled.fluxTex), await halves(filled.gridTex)];
       const t2 = performance.now();
       await next.take(filled);
@@ -118,7 +118,7 @@ async (input) => {
       out.push({
         params: toB64(QL.quickParams(quick.layout, light, {
           dims, bmin: field.bmin, bmax: field.bmax, meta: phase.meta,
-          hasIce: light.hasIce })),
+          hasIce: light.hasIce, tauShear: march.tauShear })),
         flux: toB64(flux), grid: toB64(grid), j: toB64(filled.j),
         profile: toB64(filled.profile), seaDown: filled.seaDown,
         radiance: toB64(drawn.radiance), jobs: filled.jobs, seconds });

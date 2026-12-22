@@ -277,6 +277,40 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
+// The optical depth toward the sun at p from a grid of lines to it
+// (lightmarch/grids.wgsl, lm_tau_lines), bound as light_tau: a column of its
+// texels along z is not over one place but on one straight line to the sun, so
+// a texel lies `shear` texels in x and y further against the sun's side per
+// metre of height than sample_light_cache's would. The filter's four lines at
+// a level are the ones round p, and its two levels are up and down the line
+// p itself is on: a shadow is read along its own edge. Tiled, the lines
+// repeat with the field; otherwise the columns are a ring two texels longer
+// than the box is wide, a texel past each side of it, in which the line that
+// has left the box on one side makes room for one that enters on the other.
+fn sample_sun_lines(p: vec3<f32>, shear: vec2<f32>) -> f32 {
+    let q = wrap_to_domain(p);
+    let ring = vec2<f32>(textureDimensions(light_tau, 0).zy);
+    let past = select(1.0, 0.0, PERIODIC_DOMAIN);
+    let at = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * (ring - 2.0 * past)
+           + past - shear * (q.z - u.bmin.z);
+    var z = (q.z - u.bmin.z) / (u.bmax.z - u.bmin.z);
+    if (UNEVEN_LEVELS) {
+        z = level_frac_z(q.z);
+    }
+    return textureSampleLevel(light_tau, vol_wrap_samp,
+                              vec3<f32>(z, at.y / ring.y, at.x / ring.x),
+                              0.0).r;
+}
+
+// The optical depth toward the sun at p from the grid of it (light_tau) as the
+// host had it filled: by `lines` to the sun, or by places.
+fn sample_sun_grid(p: vec3<f32>, lines: u32, shear: vec2<f32>) -> f32 {
+    if (lines != 0u) {
+        return sample_sun_lines(p, shear);
+    }
+    return sample_light_cache(p).r;
+}
+
 // Extinction (m^-1) from the outer level stored as bricks (FIELD_BRICKS;
 // fieldbricks.wgsl says how): what sample_level returns from the one texture
 // of every voxel, read from the bricks that hold cloud.
