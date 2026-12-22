@@ -5,11 +5,10 @@ import json
 import re
 import time
 
-# The menu's rows by mode (ui.js MODES), in the order they are drawn.
+# The menu's rows by mode (panels/modes.js MODES), in the order they are drawn.
 ROWS = {
-    "research": ["mode", "lightingModel", "sun", "quality", "ice", "lensWater",
-                 "periodic", "open", "capture", "terminal", "controls", "tutorial",
-                 "fov", "leave"],
+    "research": ["mode", "sun", "quality", "ice", "lensWater",
+                 "periodic", "open", "capture", "controls", "tutorial", "fov", "leave"],
     "basic": ["mode", "sun", "lensWater", "capture", "controls", "tutorial", "leave"],
 }
 ROWS["cyberpunk"] = ROWS["basic"]
@@ -161,7 +160,7 @@ class Soar:
                         line.includes("could not be read"))""",
                    "the ice fraction to be read", WORK_S)
         assert self.js("soar.iceModeOn && soar.renderer.iceMode"), self.said()[-3:]
-        return self.hear("Ice detection on — liquid burns red, ice glows cyan.")
+        return self.hear("Ice detection on: liquid is red, ice is cyan")
 
     def press(self, key):
         self.page.keyboard.press(key)
@@ -215,7 +214,8 @@ class Soar:
     def lit(self):
         """The choices that are on, in the open panel."""
         return self.page.eval_on_selector_all(
-            "#menu .segmented:not(.mode) button.on", "(all) => all.map((b) => b.textContent)")
+            "#menu .segmented:not(.mode, .model) button.on",
+            "(all) => all.map((b) => b.textContent)")
 
     def open(self, key, panel):
         """A row of the pause menu that opens `panel`."""
@@ -236,15 +236,19 @@ class Soar:
         return self.page.locator("#menu").inner_text()
 
     def lighting_model(self, kind):
-        """One of the two buttons of the Lighting model row."""
-        return self.row("lightingModel").locator("button").filter(has_text=kind)
+        """One of the two buttons at the head of the lighting screen."""
+        return self.page.locator("#menu .model button").filter(has_text=kind.capitalize())
+
+    def lighting_screen(self):
+        """The lighting screen, from the pause menu's row."""
+        return self.open("sun", {"glimpse": "sun", "witness": "witnessSun"}[self.drawn_by])
 
     def draw_with(self, kind):
-        """Pick `kind` in the Lighting model row, and wait until it draws."""
-        self.menu()
+        """Pick `kind` on the lighting screen, wait until it draws, and go
+        back to the menu."""
         if self.drawn_by != kind:
-            self.lighting_model(kind).click()
+            self.lighting_screen().lighting_model(kind).click()
             self.until(f"soar.renderer.rendererKind === {json.dumps(kind)}",
                        f"{kind} to draw", WORK_S)
-        self.settled()
+        self.menu().settled()
         return self

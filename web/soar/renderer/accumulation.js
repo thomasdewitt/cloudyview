@@ -144,22 +144,4 @@ export const accumulation = {
     return { prevWeight, sampleWeight, nextCount, subpixel, jitterScale,
              still };
   },
-
-  /**
-   * A further jittered sample of the SAME view inside one presented frame.
-   *
-   * Not _accumulationPlan: that one asks whether the scene changed, and
-   * within a frame it has not — asked twice it would read the unchanged key
-   * as "motion has just ended" and throw the samples already taken away.
-   * This is the plain running average, continuing whatever the frame's first
-   * sample decided (a motion blend, or a fresh start).
-   */
-  _extraSamplePlan(jitterScale) {
-    const nextCount = this._accumCount + 1;
-    return {
-      prevWeight: this._accumCount / nextCount,
-      sampleWeight: 1.0 / nextCount,
-      nextCount, subpixel: true, jitterScale,
-    };
-  },
 };

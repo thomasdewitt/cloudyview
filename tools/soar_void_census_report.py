@@ -12,7 +12,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-TIER_ORDER = ("minimal", "low", "medium", "high", "max")
+TIER_ORDER = ("minimal", "low", "medium", "high")
 ARMS = ("full", "zero", "nomarch", "nomarch_live", "oracle_px", "oracle_t16")
 # Arms only later runs carry (run3 on); a cell without one shows "–".
 LATE_ARMS = ("oracle_null",)

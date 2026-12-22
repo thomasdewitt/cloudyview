@@ -1,6 +1,6 @@
 """Which renderer a visitor flies who is not offered the choice, and the suns
 they may pick (viewer/witnessing.js rendererFor, rendererPicked,
-takeReadyMade; ui.js's Time of day row and _panel_readySuns).
+takeReadyMade; the Time of day row, panels/pause.js, and _panel_readySuns).
 
 Thomas, 2026-12-18: "Basic mode gets witness if it is performant enough,
 otherwise glimpse." and "Only ready made suns for basic."
@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from tests.app.test_lighting_model_row import _DOM
+from tests.app.test_lighting_screen import _DOM
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
 
 _JS = _DOM + """
     globalThis.location = { search: "" };
-    const { UI, MODES } = await import("SOAR/ui.js");
+    const { UI } = await import("SOAR/ui.js");
+    const { MODES } = await import("SOAR/panels/modes.js");
     const { witnessing, rendererFor } = await import("SOAR/viewer/witnessing.js");
     const { sunscreen } = await import("SOAR/viewer/sunscreen.js");
     const { ice } = await import("SOAR/viewer/ice.js");
@@ -173,8 +174,7 @@ _JS = _DOM + """
       const { v, ui, log } = viewer("research", { ...over });
       globalThis.localStorage = { setItem() {} };
       if (withIce) {
-        Object.assign(v, { iceModeOn: true, _iceLentByWitness: true });
-        v.renderer.witness = { periodic: true, lightingIndex: 0 };
+        v.iceModeOn = true;
       }
       ui.setMode("basic");
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -183,8 +183,8 @@ _JS = _DOM + """
     out.come = { witnessSlow: await come({ kind: "witness" }),
                  glimpseSlow: await come({}),
                  glimpseFast: await come({ rate: true }),
-                 iceLent: await come({}, true),
-                 iceLentFast: await come({ rate: true }, true) };
+                 ice: await come({}, true),
+                 iceFast: await come({ rate: true }, true) };
     // Something happens while witness's lighting loads for basic.
     const meanwhile = async (act) => {
       const { v, ui, log } = viewer("research", { rate: true });
@@ -203,7 +203,7 @@ _JS = _DOM + """
     // The Time of day row.
     const row = (mode, over) => {
       const { v, ui, log } = viewer(mode, over);
-      Object.assign(v, { openSunScreen: () => log.push("sun screen") });
+      ui.openLight = () => log.push("the lighting screen");
       const at = UI.prototype._sunRow.call(ui);
       at.on.click?.();
       return { words: at.children.map((c) => c.textContent), log };
@@ -288,7 +288,7 @@ def test_witness_is_given_with_room_under_the_line_it_is_refused_at(out):
     drawn = {name: kind for name, (kind, _) in out["read"].items()}
     assert drawn["roomy"] == "witness"
     assert drawn["between"] == drawn["over"] == "glimpse"
-    assert out["read"]["between"][1] == ["say This mode is drawn by glimpse."]
+    assert out["read"]["between"][1] == ["say Lighting model set to Glimpse."]
 
 
 def test_the_room_is_asked_at_the_cheapest_tier_and_by_the_page_alone(out):
@@ -321,18 +321,18 @@ def test_coming_to_basic_in_flight(out):
     come = out["come"]
     assert come["witnessSlow"]["kind"] == "glimpse"
     assert come["witnessSlow"]["log"] == ["draw glimpse",
-                                          "say This mode is drawn by glimpse."]
+                                          "say Lighting model set to Glimpse."]
     assert come["glimpseSlow"] == {"kind": "glimpse", "log": []}
     assert come["glimpseFast"]["kind"] == "witness"
-    # Ice detection goes off with the mode, and gives back only what is flown.
-    assert come["iceLent"] == {"kind": "glimpse", "log": []}
-    assert come["iceLentFast"]["kind"] == "witness"
+    # Ice detection goes off with the mode, unsaid.
+    assert come["ice"] == {"kind": "glimpse", "log": []}
+    assert come["iceFast"]["kind"] == "witness"
 
 
 def test_a_visitor_gone_before_witness_has_loaded_is_not_moved(out):
     """Back in research, where the choice is theirs, or on another field."""
     assert out["meanwhile"]["nothing"] == {
-        "kind": "witness", "log": ["draw witness", "say This mode is drawn by witness."]}
+        "kind": "witness", "log": ["draw witness", "say Lighting model set to Witness."]}
     for gone in ("back", "field"):
         assert out["meanwhile"][gone] == {"kind": "glimpse", "log": []}, gone
 
@@ -341,21 +341,22 @@ def test_time_of_day_in_basic(out):
     """Under witness, the ready-made suns alone; with no other to pick, the
     row says the sun and is nothing to press."""
     rows = out["rows"]
-    assert rows["glimpse"]["log"] == ["open sun"]
+    assert rows["glimpse"]["log"] == ["the lighting screen"]
     assert rows["one"] == {"words": ["Time of day", "Current: 39° zenith, sun to the E"],
                            "log": []}
     assert rows["two"]["log"] == ["open readySuns"]
     assert rows["computed"]["log"] == ["open readySuns"], "the ready-made one is another"
-    assert rows["research"]["log"] == ["sun screen"]
+    assert rows["research"] == {
+        "words": ["Lighting model & time of day",
+                  "Current: Witness, 39° zenith, sun to the E"],
+        "log": ["the lighting screen"]}
 
 
 def test_picking_a_ready_made_sun(out):
     assert out["controls"] == 0, "no slider, no haze, no photons"
     assert out["suns"] == [["39° zenith, sun to the E", "The sun now", True],
                            ["Golden hour", "Loads its light", False]]
-    assert out["took"] == ["hold 1 at 255 12",
-                           "say The sun is at azimuth 255°, elevation 12°.",
-                           "open readySuns"]
+    assert out["took"] == ["hold 1 at 255 12", "open readySuns"]
     assert out["late"] == ["destroyed"]
 
 

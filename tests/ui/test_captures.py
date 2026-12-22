@@ -33,12 +33,12 @@ def save(tab, button, seconds=WORK_S):
 
 def still(tab, kind):
     tab.press("p")
-    tab.pick(kind)
+    tab.pick(kind.capitalize())
     tab.pick("1280 x 720")
-    file = save(tab, "Save a still")
+    file = save(tab, "Render in browser")
     assert re.fullmatch(r"cloudyview_soar.*\.png", file.suggested_filename)
     assert png_size(file.path()) == (1280, 720)
-    tab.hear(f"Saved a 1280x720 {kind} still.", 30)
+    tab.hear(f"Saved a 1280x720 {kind.capitalize()} still.", 30)
 
 
 def record(tab, seconds=1.0):
@@ -60,14 +60,32 @@ def test_a_still_and_r_after_it(tab, kind):
     tab.mark()
     record(tab)
     assert re.search(r"[1-9]\d* samples over \d", tab.words())
-    tab.button("Discard it").click()
+    # Left by Escape it is kept, and the menu has the way back to it.
+    tab.escape()
     assert tab.panel == "main"
+    tab.row("track").click()
+    assert tab.panel == "track"
+    tab.button("Discard it").click()
+    assert tab.panel == "main" and tab.row("track").count() == 0
 
 
-def test_a_witness_still_from_a_glimpse_flight(tab):
-    tab.draw_with("witness").draw_with("glimpse").resume()
+def test_a_witness_still_from_a_glimpse_flight(shared, demos):
+    """Its lighting is loaded first where witness has not been flown yet."""
+    tab = shared(demos.lit, own="still").resume()
+    assert tab.drawn_by == "glimpse" and not tab.js("soar.renderer.witness")
     still(tab, "witness")
-    assert tab.drawn_by == "glimpse"
+    assert tab.drawn_by == "glimpse" and tab.js("soar.renderer.witness.lightingIndex") == 0
+    still(tab, "witness")
+
+
+def test_no_witness_still_under_another_sun(shared, demos):
+    tab = shared(demos.lit, own="still").open("sun", "sun")
+    tab.slide("Solar zenith", 60)
+    tab.open("capture", "capture")
+    greyed = tab.button("Witness", exact=True)
+    assert greyed.is_disabled() and greyed.get_attribute("data-tip") == (
+        "Photon density field not yet computed for Witness. "
+        "Compute it in the Lighting model panel.")
 
 
 @pytest.mark.parametrize("flown, kind, how", [
@@ -85,11 +103,9 @@ def test_a_cancelled_still_is_not_saved(tab, flown, kind, how):
 
     tab.page.on("download", on_download)
     tab.press("p")
-    tab.pick(kind)
+    tab.pick(kind.capitalize())
     tab.pick("4K")
-    if kind == "witness":
-        tab.pick("1,024")
-    tab.button("Save a still").click()
+    tab.button("Render in browser").click()
     tab.until("""parseFloat(document.querySelector(
                    "#viewer-progress .bar span").style.width) > 0""",
               "the still's first samples", WORK_S)
@@ -146,6 +162,7 @@ def test_escape_cancels_a_video(tab):
     tab.press("Escape")
     tab.hear("Video cancelled; nothing was saved.", 60)
     assert not tab.js("soar._capturing") and tab.panel is None
+    assert tab.menu().row("track").is_visible(), "the recording went with the video"
 
 
 def test_the_track_is_saved(tab):
@@ -153,7 +170,7 @@ def test_the_track_is_saved(tab):
     file = save(tab, "Save the track")
     assert file.suggested_filename.endswith(".json")
     track = json.loads(file.path().read_text())
-    count = int(re.search(r"Saved (\d+) samples\.", tab.hear("Saved "))[1])
+    count = int(re.search(r"\((\d+) samples\)", tab.hear("Track saved "))[1])
     assert len(track["samples"]) == count >= 2
     time.sleep(0.1)
     assert tab.panel == "main"
@@ -186,16 +203,16 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
     tab.js("soar.captureOverlays = false")      # the bird flies on in between
 
     tab.press("p")
-    tab.pick("witness")
+    tab.pick("Witness")
     tab.pick("1280 x 720")
-    tab.pick("64")
+    tab.pick("4")
 
     def whole():
         with tab.page.expect_download(timeout=WORK_S * 1000) as download:
             # The samples' seeds follow the flight's count of frames.
             tab.js("() => { soar.frameIndex = 0; soar.saveScreenshot(); }")
         picture = np.asarray(Image.open(download.value.path()))
-        tab.hear("Saved a 1280x720 witness still.", 30)
+        tab.hear("Saved a 1280x720 Witness still.", 30)
         tab.until(HALF_GRID, "the flight's grid again", WORK_S)
         tab.mark()
         return picture

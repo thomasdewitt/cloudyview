@@ -187,13 +187,21 @@ def chrome(base):
         browser.close()
 
 
+@pytest.fixture
+def own_chrome(chrome):
+    """A second Chrome, for a test that breaks the one it runs in."""
+    browser = chrome.browser_type.launch(channel="chromium", headless=True, args=CHROME)
+    yield browser
+    browser.close()
+
+
 @pytest.fixture(scope="session")
 def new_tab(chrome, base):
     """Opens a tab with storage of its own (a new visitor), at a window size.
     The start page's web font is answered with nothing, so that the suite
-    needs no network."""
-    def make(window=None):
-        context = chrome.new_context(viewport=window or WINDOW, accept_downloads=True)
+    needs no network. In a `browser` of the test's own where it gives one."""
+    def make(window=None, browser=chrome):
+        context = browser.new_context(viewport=window or WINDOW, accept_downloads=True)
         context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
         context.route(re.compile(r"^https?://(?!127\.0\.0\.1)"),
                       lambda route: route.fulfill(status=200, content_type="text/css", body=""))

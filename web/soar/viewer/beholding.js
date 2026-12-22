@@ -23,6 +23,7 @@ import {
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
 import { airNumbers, beholdPicture, beholdExposure } from "../behold.js";
+import { hazeDryOfKm } from "../hazescale.js";
 import { imageDataToPng, download, timestampedName } from "../capture.js";
 import { uneven } from "../levels.js";
 
@@ -35,6 +36,14 @@ const BEHOLD_ROUNDS = 12;
 const FILM_SCALE = Math.max(...SUN_IRRADIANCE);
 
 export const beholding = {
+  /** The air behold traces in: the view's, at the haze chosen by hand where
+   *  one was. { hazeDry, relativeHumidity } */
+  get beholdAir() {
+    const air = this.flownAir;
+    return this.beholdHazeKm === null ? air
+      : { ...air, hazeDry: hazeDryOfKm(this.beholdHazeKm, air.relativeHumidity) };
+  },
+
   /**
    * Why behold cannot trace this scene at this size, or null when it can.
    * Facts about the scene, said as such; there is no fallback.
@@ -43,21 +52,11 @@ export const beholding = {
     const s = this.scene;
     if (!s) return "Nothing is loaded yet.";
     if (s.city) {
-      return "behold traces clouds over the sea or over nothing; it has no " +
-        "night city to trace. Switch the surface back to the sea to render " +
-        "this field with behold.";
-    }
-    // A demo baked before tools/prebake_demos.py wrote the levels' heights
-    // into its meta. A file always has them (the ingest reads its z).
-    if (!s.zLevels) {
-      return "behold cannot trace this demo yet: the copy of it here was " +
-        "made without the heights of the model's levels, and without them " +
-        "the cloud would be traced at the wrong heights. A field you open " +
-        "yourself (Open a NetCDF file…) has them, and behold traces it.";
+      return "Behold does not render the night city.";
     }
     if (s.iceFileOutdated) {
-      return "behold needs this demo's ice file, which is in an older " +
-        "format. behold is unavailable here until it is updated.";
+      return "Behold needs this demo's ice file, which is in an older " +
+        "format. Behold is unavailable here until it is updated.";
     }
     const filmBytes = size[0] * size[1] * PIXEL_WORDS * 4;
     const most = this.device.limits.maxStorageBufferBindingSize;
@@ -95,7 +94,7 @@ export const beholding = {
   /** A note on what behold leaves out of this scene, or null. */
   get beholdNote() {
     return this.scene?.nested
-      ? "This scene has a nest: behold traces the outer field alone."
+      ? "This scene has a nest: Behold traces the outer field alone."
       : null;
   },
 
@@ -136,11 +135,10 @@ export const beholding = {
       this.ui.say(problem, 8);
       return;
     }
-    const [lo, hi] = WIND_RANGE_M_S;
+    const [lo, hi] = WIND_RANGE_M_S;       // the panel's slider keeps to it
     if (!(this.beholdWind >= lo && this.beholdWind <= hi)) {
-      this.ui.say(`The wind is from ${lo.toFixed(2)} to ${hi} m/s over the ` +
-                  "sea.", 6);
-      return;
+      throw new Error(`the wind over the sea is from ${lo.toFixed(2)} to ` +
+                      `${hi} m/s; got ${this.beholdWind}`);
     }
     // The sea at its static offset, as behold.py lays it, so the
     // reproduction command makes this picture and not one whose waves are
@@ -158,7 +156,7 @@ export const beholding = {
     };
     this.beholdRun = {
       scene: this.scene, status: "starting", size, spp: this.beholdSpp,
-      haze: this.beholdHaze, humidity: this.beholdHumidity,
+      haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
       wind: this.beholdWind, seed: 0, look,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
@@ -232,10 +230,10 @@ export const beholding = {
       run.fraction = fraction;
       this.ui.refreshBehold();
     };
-    say("behold: getting ready…", 0);
+    say("Behold: getting ready…", 0);
     try {
       if (this.scene.hasIce && !this.scene.iceTexture) {
-        say("behold: reading the ice fraction…", 0);
+        say("Behold: reading the ice fraction…", 0);
         await this.readIceFraction(this.scene, () => {});
       }
       const tracer = await this._beholdTracer();
@@ -255,8 +253,8 @@ export const beholding = {
           const eta = rate > 0 ? (run.spp - perPixel) / rate : null;
           const fraction = samples / total;
           run.seconds = (now - t0) / 1000;
-          say(`behold: ${Math.floor(perPixel)} of ${run.spp} ` +
-              `samples a pixel${eta === null ? "" : ` · ${timeLeft(eta)} left`}` +
+          say(`Behold: ${Math.floor(perPixel)} of ${run.spp} ` +
+              `samples per pixel${eta === null ? "" : ` · ${timeLeft(eta)} left`}` +
               " · keep this tab open", fraction);
         },
         onCheckpoint: (cp) => {
@@ -288,7 +286,7 @@ export const beholding = {
         // there would cover it.
         if (!this.ui.beholdOnPanel) {
           this.ui.say(result.checkpoint
-            ? `Stopped at ${result.spp} samples a pixel; Resume carries on.`
+            ? `Stopped at ${result.spp} samples per pixel; Resume carries on.`
             : "Stopped before the first round ended; nothing was kept.", 5);
         }
       }
@@ -296,7 +294,7 @@ export const beholding = {
       run.status = run.checkpoint ? "stopped" : "failed";
       run.error = err.message;
       if (!this.ui.beholdOnPanel) {
-        this.ui.say(`behold could not render: ${err.message}`, 8);
+        this.ui.say(`Behold could not render: ${err.message}`, 8);
       }
     } finally {
       run.controller = null;
@@ -385,17 +383,12 @@ export const beholding = {
       this.ui.say(`The picture could not be saved: ${err.message}`, 8);
       return;
     }
-    this.ui.say(`Saved a ${run.size[0]}x${run.size[1]} behold picture, ` +
-                `${run.done} samples a pixel.`, 4);
+    this.ui.say(`Saved a ${run.size[0]}x${run.size[1]} Behold picture, ` +
+                `${run.done} samples per pixel.`, 4);
   },
 
   /** What made a behold picture, so it can be made again. */
   beholdMetadata(run) {
-    const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
-    const q = (v) => (/\s/.test(String(v)) ? JSON.stringify(String(v))
-                                            : String(v));
-    const source = this.scene.sourceName ?? "<your-file.nc>";
-    const group = this.scene.groupPath ?? null;
     return {
       schema: "cloudyview.render.v1",
       source: {
@@ -427,23 +420,12 @@ export const beholding = {
         contrast: run.look.contrast,
       },
       timestamp: new Date().toISOString(),
-      reproduction_command: [
-        "behold", q(source), "--spp", String(run.spp),
-        "--size", String(run.size[0]), String(run.size[1]),
-        ...(group ? ["--group", q(group)] : []),
-        ...this._selectionFlags(q),
-        "--camera-position", ...run.relative.map(n),
-        "--camera-azimuth", n(run.view.camera.azimuth),
-        "--camera-elevation", n(run.view.camera.elevation),
-        "--fov", n(run.view.camera.fov),
-        "--sun-azimuth", n(run.sun[0]), "--sun-elevation", n(run.sun[1]),
-        "--haze", n(run.haze), "--relative-humidity", n(run.humidity),
-        "--wind-speed", n(run.wind), "--seed", String(run.seed),
-        ...(run.state.periodic ? ["--periodic"] : []),
-        "--exposure", n(run.look.exposure), "--gamma", n(run.look.gamma),
-        "--white-point", n(run.look.whitePoint),
-        "--contrast", n(run.look.contrast),
-      ].join(" "),
+      reproduction_command: this.beholdCommand({
+        target: { group: this.scene.groupPath ?? null }, relative: run.relative,
+        camera: run.view.camera, sun: run.sun, size: run.size, spp: run.spp,
+        haze: run.haze, humidity: run.humidity, wind: run.wind, seed: run.seed,
+        periodic: run.state.periodic, look: run.look,
+      }),
     };
   },
 };

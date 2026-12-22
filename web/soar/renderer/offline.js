@@ -31,7 +31,7 @@ export const offline = {
    * restarts the GPU process — which loses every WebGPU device with "A
    * valid external Instance reference no longer exists". A video loop that
    * queues a whole video frame's marches before the read-back syncs puts
-   * 32 of them in the queue at Max, 1.5–2.5 s at 1080p on a 5080, so a
+   * 32 of them in the queue, 1.5–2.5 s at 1080p on a 5080, so a
    * heavier frame crosses the line and the render dies minutes in.
    * Metal's command-buffer watchdog is the same shape of limit.
    *

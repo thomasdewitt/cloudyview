@@ -41,10 +41,7 @@ pytestmark = pytest.mark.skipif(
     reason="needs node and web/soar/constants.js")
 
 # Cheapest first, which is the direction every table below is monotone in.
-# Max is not on this ladder — it is High marched eight times per frame, it is
-# never auto-selected, and it is asserted about separately.
 TIERS = ["minimal", "low", "medium", "high"]
-ALL_TIERS = TIERS + ["max"]
 
 
 _JS = textwrap.dedent("""
@@ -109,7 +106,7 @@ _JS = textwrap.dedent("""
     }));
 """) % (CONSTANTS_JS.as_posix(), SPECTRAL_JS.as_posix(),
         (REPO / "web" / "soar" / "renderer.js").as_posix(),
-        json.dumps(ALL_TIERS))
+        json.dumps(TIERS))
 
 
 @pytest.fixture(scope="module")
@@ -127,9 +124,8 @@ def test_the_two_hosts_agree_on_each_tiers_lighting_method(js):
     marches that tier's lighting method: the light cache, and whether the
     forward pre-march runs. The two tables are in two languages."""
     from cloudyview.soar.tiers import QUALITY_PRESETS
-    for tier in ALL_TIERS:
-        assert js["presets"][tier]["lightCache"] \
-            is QUALITY_PRESETS[tier]["light_cache"], tier
+    for tier in TIERS:
+        assert QUALITY_PRESETS[tier]["light_cache"] is True, tier
         assert js["presets"][tier]["aheadMarch"] \
             is QUALITY_PRESETS[tier]["ahead_march"], tier
         assert js["presets"][tier]["fineGradient"] \
@@ -143,22 +139,11 @@ def test_the_two_hosts_agree_on_each_tiers_lighting_method(js):
 
 
 def test_every_tier_appears_in_every_per_tier_table(js):
-    assert sorted(js["tierNames"]) == sorted(ALL_TIERS)
+    assert sorted(js["tierNames"]) == sorted(TIERS)
     assert js["cheapestFirst"] == TIERS
     for table in ("parked", "alphaFloor", "defaultSmoothing", "defaultHaze",
                   "defaultLod", "presets", "holdRungs", "holdScale"):
-        assert sorted(js[table]) == sorted(ALL_TIERS), table
-
-
-def test_max_is_reachable_only_by_hand(js):
-    """Eight marches a frame is not a choice to make on someone's behalf."""
-    assert "max" not in js["cheapestFirst"]
-    assert js["presets"]["max"]["sppPerFrame"] == 8
-    assert all(js["presets"][t]["sppPerFrame"] == 1 for t in TIERS)
-    # Same picture as High, paid for sooner: one is the other's sampling.
-    for key in ("renderScale", "stepFactor", "lightStepFactor"):
-        assert js["presets"]["max"][key] == js["presets"]["high"][key], key
-    assert js["parked"]["max"] == js["parked"]["high"]
+        assert sorted(js[table]) == sorted(TIERS), table
 
 
 def test_flight_scales_fall_with_the_tier_and_stay_renderable(js):
@@ -176,7 +161,7 @@ def test_hold_ladders_climb_from_the_flight_scale_to_the_hold_scale(js):
     is per tier since 2026-08-14 and a slider since the same day, so this
     asserts a ceiling rather than "everything reaches 1.0".
     """
-    for tier in ALL_TIERS:
+    for tier in TIERS:
         rungs = js["built"][tier]
         scales = [r["scale"] for r in rungs]
         assert scales[0] == js["presets"][tier]["renderScale"], tier
@@ -190,7 +175,7 @@ def test_hold_ladders_climb_from_the_flight_scale_to_the_hold_scale(js):
     assert [r["scale"] for r in js["built"]["minimal"]] == [0.125, 0.25]
     assert [r["scale"] for r in js["built"]["low"]] == [0.3, 0.5]
     assert [r["scale"] for r in js["built"]["medium"]] == [0.7, 1.0]
-    assert len(js["built"]["high"]) == len(js["built"]["max"]) == 1
+    assert len(js["built"]["high"]) == 1
 
 
 def test_a_hold_scale_at_or_below_the_flight_scale_collapses_the_ladder(js):

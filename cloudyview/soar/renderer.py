@@ -212,7 +212,7 @@ class SoarRenderer:
             mag_filter="linear", min_filter="linear", mipmap_filter="linear")
 
         self._vol_tex = None
-        self._store = None
+        self._store, self._owns_store = None, False
         self._nest_tex = self._dummy_volume()
         # Binding 7 starts as the same 1x1x1 zero texture the nest uses;
         # bake_light_cache replaces it with a real cache, and render() calls
@@ -377,13 +377,20 @@ class SoarRenderer:
             raise ValueError(
                 f"Volume {nx}x{ny}x{nz} exceeds this device's 3D texture "
                 f"limit of {limit} on one axis.")
-        if self._store is not None:
-            self._store.destroy()
         # Every voxel in one texture, or the field's bricks that hold cloud
         # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
         # modules' FIELD_BRICKS.
-        self._store = fieldbricks.FieldStore(self.device, sigma,
-                                             bricks=bricks)
+        self.share_volume(fieldbricks.FieldStore(self.device, sigma,
+                                                 bricks=bricks))
+        self._owns_store = True
+
+    def share_volume(self, store: "fieldbricks.FieldStore") -> None:
+        """Read the field from `store`, a field already on this renderer's
+        device, whose owner keeps it there for as long as this renderer
+        draws."""
+        if self._store is not None and self._owns_store:
+            self._store.destroy()
+        self._store, self._owns_store = store, False
         self._vol_tex = self._store.vol
         self._light_cache_key = None
         self._bind_group = None
@@ -1041,7 +1048,7 @@ class SoarRenderer:
 
         final = targets["accum"][accum_index]
         if lens_dt is not None:
-            final = self._lens_pass(state, view, final, lens_dt)
+            final = self._lens_pass(state, view, final, lens_dt, (w, h))
         img = self._read_back(final, w, h)
         bad = ~np.isfinite(img).all(axis=-1)
         if bad.any():
@@ -1070,13 +1077,38 @@ class SoarRenderer:
         """The current lens state texel (wetness, w*, 0, 0)."""
         return self._read_back_texel(self._lens_state[self._lens_index])
 
-    def _lens_pass(self, state: SceneState, view: ViewState, final, dt: float):
+    def through_lens(self, state: SceneState, view: ViewState,
+                     picture: np.ndarray, dt: float) -> np.ndarray:
+        """`picture`, `view`'s (height, width, 3) display values from
+        another march, through the lens `dt` seconds after the last one: what
+        render(lens_dt=) does to its own."""
+        self._check_scene(state)
+        h, w = picture.shape[:2]
+        if (w, h) != tuple(view.render_size):
+            raise ValueError(f"the picture is {w} x {h} and the view "
+                             f"{view.render_size}")
+        rgba = np.ones((h, w, 4), np.float32)
+        rgba[..., :3] = picture
+        usage = self.wgpu.TextureUsage
+        source = self.device.create_texture(
+            size=(w, h, 1), dimension="2d", format=ACCUM_FORMAT,
+            usage=usage.TEXTURE_BINDING | usage.COPY_DST)
+        self.device.queue.write_texture(
+            {"texture": source}, rgba,
+            {"bytes_per_row": 16 * w, "rows_per_image": h}, (w, h, 1))
+        out = self._read_back(
+            self._lens_pass(state, view, source, dt, (w, h)), w, h)
+        source.destroy()
+        return out
+
+    def _lens_pass(self, state: SceneState, view: ViewState, final, dt: float,
+                   size):
         """One step of the lens state (fs_lens_state in shader/passes.wgsl,
         dt in u.lens_dt), then the accumulated image `final` through it
         (shader/lens.wgsl). Returns the texture the post pass wrote."""
         if not (math.isfinite(dt) and dt >= 0.0):
             raise ValueError(f"lens_dt must be a finite dt >= 0; got {dt}.")
-        w, h = self._targets["size"]
+        w, h = size
         if self._lens_groups is None:
             # Group 1 for the state pass: the previous state.
             self._lens_groups = [

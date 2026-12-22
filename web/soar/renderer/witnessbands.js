@@ -18,6 +18,14 @@ export const witnessbands = {
       ? c.perPixelS : null;
   },
 
+  /** What a frame at the size and settings in hand is taken to cost on the
+   *  card, ms, by the marches before it; null before one was timed. */
+  witnessFrameMs() {
+    const cost = this.witnessActive ? this._witnessPixelCost(this.witness) : null;
+    const t = this._targets;
+    return cost === null || !t ? null : cost * t.w * t.h * 1000;
+  },
+
   /** What a pixel's cost rests on besides the view: the march's settings
    *  and the grid in hand. */
   _witnessMarchKey(witness) {

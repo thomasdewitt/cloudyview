@@ -12,7 +12,7 @@ import subprocess
 
 import pytest
 
-from tests.app.test_lighting_model_row import _DOM
+from tests.app.test_lighting_screen import _DOM
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -31,13 +31,13 @@ _JS = _DOM + """
         {}, Object.getOwnPropertyDescriptors(sunscreen))), {
           scene: { bmax: [1, 1, 1], lightingRuns }, sceneLightings: [],
           renderer: { periodic: true, witness: null }, lightingPhotons: 10_000_000,
-          sunAzimuth: 65, sunElevation, sunZenith: 90 - sunElevation, sunCompass: "E",
-          setSun({ zenith }) { this.sunZenith = zenith; this.sunElevation = 90 - zenith; } });
+          sunAzimuth: 65, sunElevation,
+          setSun({ zenith }) { this.sunElevation = 90 - zenith; } });
       app._sunScreen = { before: { kind: "glimpse", azimuth: 65, elevation: 45,
                                    periodic: true },
                          hazeDry: 5e-5, error: null, computing: null };
       const ui = Object.assign(Object.create(UI.prototype),
-                               { app, menu: new Node("div"), panel: "witnessSun" });
+                               { app, menu: new Node("div"), panel: "witnessSun", mode: "research" });
       ui._panel_witnessSun();
       const says = () => ({
         note: ui.menu.all("div").map((d) => d.textContent)

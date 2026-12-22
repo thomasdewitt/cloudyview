@@ -60,8 +60,7 @@ _JS = """
         });
       await viewer.toggleIceMode();
       const onI = said.splice(0);
-      viewer.toggleRenderer();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await viewer.pickRenderer("witness");
       out[name] = {
         has: scene.hasIce, available: scene.iceAvailable, note: scene.iceNote,
         witness: witnessProblem(scene), behold: viewer.beholdProblem([320, 180]),
@@ -98,9 +97,8 @@ def test_an_old_ice_file_is_said_plainly_and_nothing_is_read(said):
 def test_witness_and_behold_refuse_it_before_any_work(said):
     old = said["old"]
     assert old["has"] is True and old["available"] is False
-    # The menu's row says it at once: no sun to choose for a lighting that
-    # cannot be made.
-    assert old["picked"] == [f"Not switched to witness: {old['witness']}"]
+    # Said at once: no sun to choose for a lighting that cannot be made.
+    assert old["picked"] == [f"Could not switch to Witness: {old['witness']}"]
     assert old["kind"] == "glimpse"
     # A fact about the demo, not something that went wrong in the page.
     assert old["errors"] == []

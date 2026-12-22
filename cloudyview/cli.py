@@ -125,11 +125,13 @@ def add_dataset_selection_arguments(parser: argparse.ArgumentParser) -> None:
              "when not given.",
     )
     parser.add_argument(
-        "--coord-units", choices=["m", "km"],
-        help="Units to assume for a spatial coordinate whose units "
+        "--coord-units", metavar="UNITS",
+        help="Units (m or km) to assume for a spatial coordinate whose units "
              "attribute is present but not recognized. Recognized length "
              "units convert on their own; without this flag an unrecognized "
-             "units string is an error.",
+             "units string is an error. By axis, as x=km,z=m, it also "
+             "speaks for a coordinate with no units attribute, which is else "
+             "taken to be in meters.",
     )
     for axis in ("x", "y", "z"):
         parser.add_argument(
@@ -138,7 +140,7 @@ def add_dataset_selection_arguments(parser: argparse.ArgumentParser) -> None:
                  f"file has no {axis} coordinate in a unit of length (none, "
                  "degrees, a level index). Cells are placed this far apart "
                  "from 0, uniformly. Refused on an axis that has meters of "
-                 "its own.",
+                 "its own; a coordinate with no units attribute gives way.",
         )
     parser.add_argument(
         "--z-first", choices=["top", "bottom"],

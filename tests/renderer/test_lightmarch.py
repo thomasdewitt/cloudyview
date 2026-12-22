@@ -382,7 +382,9 @@ def test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does(
     optical depth it has with lod_degrees 0, within the scatter of the
     seeds' own means (4 standard errors of the difference, and the test
     refuses a case whose standard error is over 0.4 %: it would prove
-    nothing). The cloud is a sheet, a column, a layer or a lattice of
+    nothing) and 1e-4 of itself (a step's length follows the light left, so
+    where the steps fall depends a little on the draw: 3e-5 of the depth in
+    these cases at 0.3 degrees). The cloud is a sheet, a column, a layer or a lattice of
     columns; the field open or tiled, on even or uneven levels, stored
     whole or as bricks; the camera inside the box or outside it. No air,
     and cloud too thin for a ray to be given up, so every ray counts all it
@@ -396,7 +398,7 @@ def test_a_step_by_angle_counts_thin_cloud_as_a_short_step_does(
     se = math.sqrt((means.var(ddof=1) + at_0.var(ddof=1)) / seeds)
     assert at_0.mean() > 1e-3, "the view misses the cloud"
     assert se < 0.004 * at_0.mean(), "too noisy a case to hold anything"
-    assert abs(means.mean() - at_0.mean()) < 4.0 * se, (
+    assert abs(means.mean() - at_0.mean()) < 4.0 * se + 1e-4 * at_0.mean(), (
         means.mean() / at_0.mean(), se / at_0.mean())
 
 

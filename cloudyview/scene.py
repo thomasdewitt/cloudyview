@@ -18,6 +18,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import ice_share, optical_depth, scattering
+from .atmosphere import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY  # noqa: F401
 from .camera import Camera
 from .field import CloudField, load as _load_field
 from .glimpse import RE_LIQUID_UM
@@ -31,11 +32,6 @@ from .soar.uniforms import (
 
 DEFAULT_SIZE = (960, 640)
 
-# The haze when none is given: H_d, the extinction of dry haze at the ground
-# (m^-1), and the relative humidity of the whole atmosphere. Together, an
-# optical depth from the ground to space of 0.14.
-DEFAULT_HAZE = 5e-5
-DEFAULT_RELATIVE_HUMIDITY = 0.8
 # The wind over the sea (m/s), which sets the slopes of its small waves.
 DEFAULT_WIND_SPEED = 5.0
 

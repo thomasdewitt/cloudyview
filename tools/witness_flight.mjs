@@ -41,15 +41,15 @@
 // draw with a lighting for the field as it now tiles (after --sun, if both).
 //
 // --stills saves two stills from the capture panel while witness flies, as
-// its Save does: witness's (STILL_RAYS rays a pixel, the near march) and
+// its Save does: witness's (STILL_RAYS rays per pixel, the near march) and
 // glimpse's (the panel's tier). Each must leave witness flying, and its
 // PNG's metadata must name the march that made it; with --out both PNGs are
 // written there.
 //
-// --ice presses I under witness, as a hand does: glimpse must draw the
-// false colour with the readout, and I again must give witness back. Then I
-// and witness picked in the menu's Lighting model row, which must turn ice
-// detection off. The demo must have ice.
+// --ice presses I under witness, which must refuse it in a line, then under
+// glimpse, which must draw the false colour with the readout; then picks
+// witness on the lighting screen, which must turn ice detection off. The
+// demo must have ice.
 //
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
@@ -80,7 +80,7 @@ const sunTo = option("--sun", null)?.split(",").map(Number) ?? null;
 const retile = argv.includes("--retile");
 const stills = argv.includes("--stills");
 const iceCheck = argv.includes("--ice");
-const STILL_RAYS = 64;
+const STILL_RAYS = 4;
 // The witness still's march toward the sun before the grid: not the
 // default (0), so the metadata shows the panel's choice reached the march.
 const STILL_NEAR = 4;
@@ -161,8 +161,8 @@ try {
   console.log(`auto quality gave witness ${auto.tier}` +
               `${auto.probing ? ", and is probing it" : ""}: "${auto.said}"`);
   await tab.eval(`window.soar.setQualityTier(${JSON.stringify(tier)}); true`);
-  // From witness the sun screen opens once glimpse's stored sun shadows are
-  // made again, so what opens it is followed by this wait.
+  // The other tiling's sun screen opens once glimpse can draw it, so what
+  // opens it is followed by this wait.
   await tab.eval(`window.__sunScreenOpen = async () => {
     const s = window.soar, t = performance.now();
     while (s.ui.panel !== "witnessSun") {
@@ -189,8 +189,8 @@ try {
       s.pause("main");
       s.openSunScreen();
       await window.__sunScreenOpen();
-      if (s.renderer.rendererKind !== "glimpse" || s.ui.panel !== "witnessSun") {
-        throw new Error("the sun screen did not open with glimpse drawing");
+      if (s.renderer.rendererKind !== before.kind || s.ui.panel !== "witnessSun") {
+        throw new Error("the sun screen did not open over the picture as it was");
       }
       window.__firstScreen = ${SCREEN_NOW};
       s.setSun({ azimuth: ${az}, elevation: ${el} });
@@ -354,42 +354,43 @@ try {
                              drawn: s.renderer.iceModeActive, said: toast() });
       if (s.ui.isOpen) s.resume({ capture: false });   // keys reach the flight
       const out = { start: state() };
+      key("i");                                // glimpse's: refused here
+      out.refused = state();
+      s.openSunScreen();
+      await s.pickRenderer("glimpse");
+      s.resume({ capture: false });
       key("i");
       await until(() => s.iceModeOn, "ice detection on");
       out.on = state();
       await new Promise((r) => setTimeout(r, 1500));
       const c = document.querySelector("canvas");
       out.picture = c.toDataURL("image/png");
-      key("i");
-      await until(() => s.renderer.rendererKind === "witness", "witness back");
-      out.off = state();
-      key("i");
-      await until(() => s.iceModeOn, "ice detection on again");
       s.pause("main");
-      [...document.querySelectorAll('#menu [data-menu-key="lightingModel"] button')]
-        .find((b) => b.textContent === "witness").click();
-      await until(() => s.renderer.rendererKind === "witness" && /^witness,/.test(toast()),
-                  "witness after the menu's row");
-      out.row = state();
+      document.querySelector('#menu [data-menu-key="sun"]').click();
+      [...document.querySelectorAll("#menu .model button")]
+        .find((b) => b.textContent === "Witness").click();
+      await until(() => s.renderer.rendererKind === "witness" && /set to Witness/.test(toast()),
+                  "witness after the lighting screen's button");
+      out.witness = state();
       s.resume({ capture: false });
       return out;
     })()`, 300000);
     const line = (name, st) => console.log(`ice ${name}: drawing ${st.kind}, ice ${st.ice}, ` +
       `false colour ${st.drawn}; "${st.said.replace(/\n+/g, " / ")}"`);
     line("at start", got.start);
-    line("after I", got.on);
-    line("after I again", got.off);
-    line("after I then the menu's row", got.row);
+    line("after I under witness", got.refused);
+    line("after I under glimpse", got.on);
+    line("back under witness", got.witness);
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
       writeFileSync(join(outDir, "ice.png"),
                     Buffer.from(got.picture.split(",")[1], "base64"));
     }
     const ok = got.start.kind === "witness" && !got.start.ice &&
+      got.refused.kind === "witness" && !got.refused.ice &&
+      /requires the Glimpse lighting model/.test(got.refused.said) &&
       got.on.kind === "glimpse" && got.on.ice && got.on.drawn &&
-      got.off.kind === "witness" && !got.off.ice && !got.off.drawn &&
-      got.row.kind === "witness" && !got.row.ice &&
-      /Ice detection is off/.test(got.row.said);
+      got.witness.kind === "witness" && !got.witness.ice && !got.witness.drawn;
     if (!ok) {
       console.log("ice: wrong");
       await done(1);
@@ -414,7 +415,7 @@ try {
           const chip = (label) => chips.find((b) => b.textContent === label);
           const panel = { on: chips.filter((b) => b.classList.contains("on"))
                                    .map((b) => b.textContent),
-                          witnessDisabled: chip("witness")?.disabled ?? null,
+                          witnessDisabled: chip("Witness")?.disabled ?? null,
                           rays: chip("${STILL_RAYS}") !== undefined };
           const t = performance.now();
           await s.saveScreenshot();
@@ -452,7 +453,7 @@ try {
                                  `${JSON.stringify(got.witness.floor)}` : "") +
                   `, command ${got.command ? "given" : "none"}`);
       const ok = got.flying === "witness" && got.march === kind &&
-        got.panel.on.includes(kind) && (kind === "witness"
+        got.panel.on.includes(kind === "witness" ? "Witness" : "Glimpse") && (kind === "witness"
           ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command &&
             got.witness.near_voxels === STILL_NEAR && [1, 2, 4].includes(got.witness.tau_divisor)
           : got.witness === null && Boolean(got.command));

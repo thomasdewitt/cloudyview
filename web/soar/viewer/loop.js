@@ -83,7 +83,7 @@ export const loop = {
    */
   _viewKwargs({ lodStrength = this._liveLodStrength(),
                 tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER } = {}) {
-    const preview = this.sunScreenPreview;
+    const preview = this.renderer.witnessActive ? null : this.sunScreenPreview;
     return {
       camera: this.camera,
       jitter: true,
