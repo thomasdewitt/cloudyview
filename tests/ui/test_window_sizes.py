@@ -64,7 +64,7 @@ def test_what_lies_over_the_flight_lies_apart(flown, size):
     width, height = size
     flown.page.set_viewport_size({"width": width, "height": height})
     if flown.panel:
-        flown.js("soar.resume()")
+        flown.js("soar.resume({ capture: false })")
     flown.until(f"innerWidth === {width} && soar.canvas.clientWidth === {width}", "the window")
     flown.js("soar.ui.say('A message of some length, as the app says them, to see where it lies.', 5)")
     flown.until("document.getElementById('toast').getAnimations().length === 0", "it to rest")
