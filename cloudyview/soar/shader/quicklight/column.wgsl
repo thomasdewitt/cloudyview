@@ -24,7 +24,7 @@
 // without the cloud's dimming, and without C: what a ray that has got
 // through the cloud meets beyond it. ql_kernel is the two phase functions
 // between bins and ql_first the beam's first scattering, made once by
-// ql_kernel_fill and ql_first_fill.
+// ql_kernel_fill and ql_first_fill, as ql_sea is by ql_sea_fill.
 
 @group(2) @binding(1) var<storage, read_write> ql_sky: array<vec4<f32>>;
 @group(2) @binding(2) var<storage, read_write> ql_source: array<vec4<f32>>;
@@ -36,8 +36,13 @@
 // light still about the beam, D* - D (rgb), and B (a).
 @group(2) @binding(18) var<storage, read_write> ql_mean: array<vec4<f32>>;
 
+// What the sea sends into each bin going up (rows) of the light in each bin
+// going down, and in the row's last of the sun's beam (ql_sea_fill).
+@group(2) @binding(21) var<storage, read_write> ql_sea: array<vec4<f32>>;
+
 const QL_SUB: u32 = 6u;        // points per bin side in the kernel
 const QL_SUB_MU: u32 = 6u;     // vertical cosines per bin in the transport
+const QL_SEA_SUB: u32 = 6u;    // points per side of a bin the sea sends into
 
 fn ql_bin_mu(m: u32, part: f32) -> f32 {
     return (f32(m) + part) * 2.0 / f32(QL_MU) - 1.0;
@@ -53,8 +58,11 @@ fn ql_phases(c: f32) -> vec2<f32> {
     return vec2<f32>(mc_rayleigh(c), mc_hg(c, ql.haze_g));
 }
 
-// ql_kernel[out * QL_BINS + in]: the mean over the bins of the phase
-// functions times a bin's solid angle (both sides of the sun's plane).
+// ql_kernel[in * QL_BINS + out]: the mean over the bins of the phase
+// functions times a bin's solid angle (both sides of the sun's plane). In this
+// order the lanes of ql_scatter, a bin out each, read side by side; the other
+// way round each reads a row of its own, 15 times as slow on an integrated
+// Radeon.
 // Scaled so that what a bin sends out sums to what it scattered.
 @compute @workgroup_size(64)
 fn ql_kernel_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -62,8 +70,8 @@ fn ql_kernel_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (into >= QL_BINS * QL_BINS) {
         return;
     }
-    let b_out = into / QL_BINS;
-    let b_in = into % QL_BINS;
+    let b_in = into / QL_BINS;
+    let b_out = into % QL_BINS;
     var sum = vec2<f32>(0.0);
     for (var i = 0u; i < QL_SUB * QL_SUB; i = i + 1u) {
         let part = (vec2<f32>(f32(i / QL_SUB), f32(i % QL_SUB)) + 0.5)
@@ -125,14 +133,14 @@ fn ql_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn ql_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let at = gid.x + gid.y * QL_BINS;
     if (gid.x >= QL_BINS || gid.y >= ql.levels) {
         return;
     }
+    let at = gid.x + gid.y * QL_BINS;
     var molecules = vec3<f32>(0.0);
     var haze = vec3<f32>(0.0);
     for (var b = 0u; b < QL_BINS; b = b + 1u) {
-        let k = ql_kernel[gid.x * QL_BINS + b];
+        let k = ql_kernel[b * QL_BINS + gid.x];
         let l = ql_sky[gid.y * QL_BINS + b].rgb;
         molecules = molecules + k.x * l;
         haze = haze + k.y * l;
@@ -145,25 +153,57 @@ fn ql_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         ql_molecules(z) * molecules + ql_haze(z) * ql.haze_albedo * haze, 0.0);
 }
 
-// The light the sea sends into the direction `out` (up): the beam's and the
-// sky's off the facets and out of the water, by mc_sea_sunlit's BRDF. The
-// radiance coming down is the lowest level's.
-fn ql_floor(out: vec3<f32>) -> vec3<f32> {
+// ql_sea: off the facets and out of the water, by mc_sea_sunlit's BRDF, the
+// mean over both bins. A low sun's image in the sea is narrower than a bin, and
+// near the horizon the BRDF changes within one: at the bins' middles alone the
+// sea sent up a quarter of a 12 degree sun's light and twice the sky's.
+@compute @workgroup_size(64)
+fn ql_sea_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let into = gid.x + gid.y * 64u * 256u;
+    let row = QL_BINS / 2u + 1u;
+    if (into >= row * (QL_BINS / 2u)) {
+        return;
+    }
     if (ql.sea_alpha2 <= 0.0) {
-        return vec3<f32>(0.0);
+        ql_sea[into] = vec4<f32>(0.0);
+        return;
     }
     let up = vec3<f32>(0.0, 0.0, 1.0);
-    var sum = ql_beam(0.0) * ql_mean_at(0u, ql_sectors()).a
-            * mc_sea_sunlit(u.water_reflectance, up, out, u.sun_dir, ql.sea_alpha2);
-    let solid = QL_FOUR_PI / f32(QL_BINS);
-    for (var b = 0u; b < QL_BINS / 2u; b = b + 1u) {
-        let mu = ql_bin_mu(b / QL_PHI, 0.5);
-        let a = ql_bin_phi(b % QL_PHI, 0.5);
-        let f = 0.5 * (mc_sea_sunlit(u.water_reflectance, up, out,
-                                     -ql_direction(mu, a), ql.sea_alpha2)
-                     + mc_sea_sunlit(u.water_reflectance, up, out,
-                                     -ql_direction(mu, -a), ql.sea_alpha2));
-        sum = sum + f * solid * ql_sky[b].rgb;
+    let b_out = QL_BINS / 2u + into / row;
+    let b_in = into % row;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < QL_SEA_SUB * QL_SEA_SUB; i = i + 1u) {
+        let part = (vec2<f32>(f32(i / QL_SEA_SUB), f32(i % QL_SEA_SUB)) + 0.5)
+                 / f32(QL_SEA_SUB);
+        let out = ql_direction(ql_bin_mu(b_out / QL_PHI, part.x),
+                               ql_bin_phi(b_out % QL_PHI, part.y));
+        if (b_in == row - 1u) {
+            sum = sum + mc_sea_sunlit(u.water_reflectance, up, out, u.sun_dir,
+                                      ql.sea_alpha2);
+            continue;
+        }
+        for (var j = 0u; j < 9u; j = j + 1u) {
+            let q = (vec2<f32>(f32(j / 3u), f32(j % 3u)) + 0.5) / 3.0;
+            let mu = ql_bin_mu(b_in / QL_PHI, q.x);
+            let a = ql_bin_phi(b_in % QL_PHI, q.y);
+            sum = sum + (mc_sea_sunlit(u.water_reflectance, up, out,
+                                       -ql_direction(mu, a), ql.sea_alpha2)
+                         + mc_sea_sunlit(u.water_reflectance, up, out,
+                                         -ql_direction(mu, -a), ql.sea_alpha2))
+                      * QL_FOUR_PI / f32(18u * QL_BINS);
+        }
+    }
+    ql_sea[into] = vec4<f32>(sum / f32(QL_SEA_SUB * QL_SEA_SUB), 0.0);
+}
+
+// The light the sea sends into the bin b (up). The radiance coming down is the
+// lowest level's.
+fn ql_floor(b: u32) -> vec3<f32> {
+    let row = QL_BINS / 2u + 1u;
+    let at = (b - QL_BINS / 2u) * row;
+    var sum = ql_beam(0.0) * ql_mean_at(0u, ql_sectors()).a * ql_sea[at + row - 1u].rgb;
+    for (var i = 0u; i < QL_BINS / 2u; i = i + 1u) {
+        sum = sum + ql_sea[at + i].rgb * ql_sky[i].rgb;
     }
     return sum;
 }
@@ -194,11 +234,15 @@ fn ql_transport(@builtin(global_invocation_id) gid: vec3<u32>) {
         ql_sky[level * QL_BINS + b] = vec4<f32>(about, 0.0);
         ql_open[level * QL_BINS + b] = vec4<f32>(0.0);
     }
+    var off_sea = vec3<f32>(0.0);
+    if (rising) {
+        off_sea = ql_floor(b);
+    }
     for (var s = 0u; s < QL_SUB_MU; s = s + 1u) {
         let mu = ql_bin_mu(m, (f32(s) + 0.5) / f32(QL_SUB_MU));
         var l = vec3<f32>(0.0);
         if (rising) {
-            l = ql_floor(ql_direction(mu, ql_bin_phi(b % QL_PHI, 0.5)));
+            l = off_sea;
         } else {
             // The air above the levels, its light per unit of extinction as
             // at their top.

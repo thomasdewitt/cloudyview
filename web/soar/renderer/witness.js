@@ -7,6 +7,12 @@ import * as K from "../constants.js";
 import { GUIDE_FORMAT } from "../reproject.js";
 import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
 
+/** The march on screen (LightMarcher.screenPipeline) as a frame draws it, with
+ *  the motion guide beside it where `guide`, and as the meter reads it. */
+export const FRAME_VARIANT = (guide) => ({
+  toneMap: true, guide, formats: guide ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
+export const METER_VARIANT = { toneMap: false, guide: false, formats: [ACCUM_FORMAT] };
+
 export const witness = {
   /** "glimpse", or "witness" once a lighting is held and chosen. */
   get rendererKind() { return this._rendererKind; },
@@ -43,7 +49,9 @@ export const witness = {
   releaseWitnessGrid() {
     if (!this._witnessGridHeld) return;
     this._witnessGridHeld = false;
-    this.witness?.setSettings(this._holdLadder[this._holdRung].witness);
+    for (const screen of [this.witness, this.quick]) {
+      screen?.setSettings(this._holdLadder[this._holdRung].witness);
+    }
     this._watchWitnessGrid();
   },
 
@@ -61,7 +69,7 @@ export const witness = {
    * stays). Once a fill.
    */
   _watchWitnessGrid() {
-    const w = this.witness;
+    const w = this.screen;
     const wanted = w?.grid.wanted ?? null;
     if (wanted === null || this._witnessGridWatched === w.gridReady) return;
     const run = w.gridReady;
@@ -86,11 +94,11 @@ export const witness = {
       throw new Error(`unknown renderer '${kind}': ${K.RENDERERS.join(", ")}`);
     }
     if (kind === this._rendererKind) return;
-    // Every glimpse march reads the cache's green, the cloud overhead: it
-    // is made again before glimpse draws after witness (releaseLightCache).
-    if (kind === "glimpse" && !this._lightTauTex) {
-      throw new Error("glimpse's stored sun shadows were let go while witness drew: " +
-                      "make them again (allocateLightCache, startLightBake) first");
+    // What glimpse draws with was let go while witness drew (releaseGlimpse),
+    // and is made again first.
+    if (kind === "glimpse" && !this.glimpseReady) {
+      throw new Error("glimpse's light was let go while witness drew: make it " +
+                      "again (lightGlimpse, or allocateLightCache and startLightBake) first");
     }
     if (kind === "witness") {
       if (!this.witness) throw new Error("witness has no lighting for this scene");
@@ -100,30 +108,19 @@ export const witness = {
                         `and it is drawn ${this.periodic ? "tiled" : "untiled"}`);
       }
     }
-    // The tier's render scale is each renderer's own: a scale that was the
-    // tier's goes over to the other's, and one set by hand stays.
-    const tiers = this._flightRenderScale === this._tierFlightScale(this.qualityTier);
-    this._rendererKind = kind;
-    if (tiers) this._flightRenderScale = this._tierFlightScale(this.qualityTier);
-    this._applyEffectiveQuality();
-    this._resetAccumulation();
+    this._changeMarch(() => { this._rendererKind = kind; });
   },
 
   /** witness's pipeline for the frame's sample as the frame asks for it. */
   _witnessPipeline(witness) {
-    return witness.pipeline({
-      toneMap: true, guide: this.reproject.on,
-      formats: this.reproject.on ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
+    return witness.pipeline(FRAME_VARIANT(this.reproject.on));
   },
 
-  /** Compile what witness draws with, before it is chosen: the frame's
+  /** Compile what `screen` draws with, before it is asked for: the frame's
    *  pipeline and the meter's. */
-  async prepareWitness() {
-    const w = this.witness;
-    if (!w) throw new Error("witness has no lighting for this scene");
-    await Promise.all([this._witnessPipeline(w),
-                       w.pipeline({ toneMap: false, guide: false,
-                                    formats: [ACCUM_FORMAT] })]);
+  async prepareScreen(screen) {
+    await Promise.all([this._witnessPipeline(screen),
+                       screen.pipeline(METER_VARIANT)]);
   },
 
   /** Read witness's capped loops, without holding up the frame; whatever

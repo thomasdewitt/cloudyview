@@ -6,6 +6,7 @@
 import * as K from "../constants.js";
 import { packUniforms, meterSize } from "../uniforms.js";
 import { ACCUM_FORMAT } from "./formats.js";
+import { METER_VARIANT } from "./witness.js";
 import { isPending } from "./pipelines.js";
 
 export const meter = {
@@ -64,16 +65,15 @@ export const meter = {
       this._meterTargets ??= { w: mw, h: mh, sample: this._meterTex };
       await this._ensureSurfaceTarget(this._meterTargets);
       if (typeof view === "function") view = view();
-      const witness = this.witnessActive ? this.witness : null;
+      const witness = this.screen;
       if (witness) {
         // witness's linear radiance, one unjittered ray a meter pixel.
-        const pipeline = witness.pipeline({ toneMap: false, guide: false,
-                                            formats: [ACCUM_FORMAT] });
+        const pipeline = witness.pipeline(METER_VARIANT);
         if (isPending(pipeline)) {
           pipeline.catch(() => {});
           return null;
         }
-        witness.requireSun(view);
+        view = witness.under(view);
         witness.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
         const u = packUniforms(witness.sceneState(), {
           ...view, outputSize, renderSize: [mw, mh],

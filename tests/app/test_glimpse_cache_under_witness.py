@@ -1,8 +1,9 @@
-"""glimpse's stored sun shadows (the cache of the depth toward the sun,
-soar-light-tau) are let go while witness draws, and made again before
-glimpse's first frame on the way back (viewer/witnessing.js _showGlimpse;
-renderer/lightcache.js releaseLightCache), with witness's frames going on meanwhile
-(shareLightBake). Decided 2026-12-17: the cache is 992 MiB on Utah's field,
+"""What glimpse draws with, its quick light by day or the stored sun shadows
+of its own march (the cache of the depth toward the sun, soar-light-tau), is
+let go while witness draws, and made again before glimpse's first frame on the
+way back (viewer/witnessing.js _showGlimpse; renderer/lightcache.js
+releaseGlimpse), with witness's frames going on meanwhile. Decided 2026-12-17
+for the shadows: the cache is 992 MiB on Utah's field,
 and its own work 0.4 to 0.6 s on an RTX 5080
 (benchmarking/2026-12-17-browser-lighting/results.md). On an integrated
 Radeon it is 15 s, for which the picture stood still until 2026-12-20."""
@@ -41,7 +42,7 @@ _RENDERER_JS = textwrap.dedent("""
       device: { queue: { onSubmittedWorkDone: () => Promise.resolve() } },
       _rendererKind: "witness", _lightTauTex: tex,
       _lightCacheDims: { cx: 4, cy: 4, cz: 4 }, _lightBake: null,
-      _lightCacheReady: true, witness: {},
+      _lightCacheReady: true, witness: {}, quick: null, scene: { nested: true },
     });
     let groups = 0;
     r.refreshBindGroup = () => { groups += 1; };
@@ -63,7 +64,7 @@ def test_letting_the_cache_go_puts_the_march_on_the_stand_in():
     assert got["held"] is False and got["ready"] is False
     assert got["groups"] == 1, "the march's group must drop the texture"
     assert got["destroyed"] == ["tau"]
-    # glimpse cannot be drawn on the stand-in: every march reads the cache.
+    # glimpse's own march cannot draw on the stand-in: it reads the cache.
     assert "let go while witness drew" in got["glimpse"]
     assert got["kind"] == "witness"
 
@@ -71,6 +72,9 @@ def test_letting_the_cache_go_puts_the_march_on_the_stand_in():
 _VIEWER_JS = textwrap.dedent("""
     import { witnessing } from "%s";
 
+    globalThis.location = { search: "" };
+    // By DAY glimpse draws with its quick light, else with its own march.
+    const DAY = %s;
     function viewer({ failBake = false, during = () => {} } = {}) {
       const log = [];
       const self = Object.create(witnessing);
@@ -78,21 +82,32 @@ _VIEWER_JS = textwrap.dedent("""
         _kind: "witness", held: false,
         get rendererKind() { return this._kind; },
         get witnessActive() { return this._kind === "witness"; },
-        get lightCacheHeld() { return this.held; },
+        glimpseIsQuick: DAY, lightBakePending: false,
+        get glimpseReady() { return this.held; },
         device: { queue: { onSubmittedWorkDone: async () => log.push("done on the card") } },
         async allocateLightCache() { this.held = true; log.push("allocate"); },
-        startLightBake() { log.push("bake"); },
+        startLightBake() { this.lightBakePending = true; log.push("bake"); },
         async finishLightBake() { log.push("finish at once"); },
+        async lightGlimpse(view, { onProgress }) {
+          log.push("light");
+          await this.shared(onProgress);
+          this.held = true;
+          log.push("lit");
+        },
         async shareLightBake({ onProgress }) {
+          await this.shared(onProgress);
+          this.lightBakePending = false;
+          log.push("shared");
+        },
+        async shared(onProgress) {
           if (failBake) throw new Error("no pipeline");
           for (const share of [0.252, 0.254, 0.5, 1]) {
             await null;
             during(self, share);
             onProgress(share);
           }
-          log.push("shared");
         },
-        releaseLightCache() { this.held = false; log.push("release"); },
+        releaseGlimpse() { this.lightBakePending = false; this.held = false; log.push("release"); },
         setRendererKind(kind) { this._kind = kind; log.push(`draw ${kind}`); },
       };
       Object.assign(self, {
@@ -108,25 +123,25 @@ _VIEWER_JS = textwrap.dedent("""
     {
       const { self, log } = viewer();
       await self._showGlimpse();
-      out.back = { log: [...log], held: self.renderer.lightCacheHeld,
+      out.back = { log: [...log], held: self.renderer.glimpseReady,
                    preparing: self._preparingGlimpse !== null };
       log.length = 0;
       self._showRenderer("witness");
-      out.away = { log, held: self.renderer.lightCacheHeld };
+      out.away = { log, held: self.renderer.glimpseReady };
     }
     {
       const { self, log } = viewer({ failBake: true });
       try { await self._showGlimpse(); out.failed = "drawn"; }
       catch (err) { out.failed = err.message; }
       out.failedState = { log, kind: self.renderer.rendererKind,
-                          held: self.renderer.lightCacheHeld,
+                          held: self.renderer.glimpseReady,
                           preparing: self._preparingGlimpse !== null };
     }
     {
       // A still owns the card: nothing to share it with, and its own words.
       const { self, log } = viewer();
       self._capturing = true;
-      await self._prepareGlimpseCache();
+      await self._prepareGlimpse();
       out.still = log;
     }
     {
@@ -148,7 +163,7 @@ _VIEWER_JS = textwrap.dedent("""
         v._wake = () => {};
       };
       const over = (v, log) => {
-        v.renderer.releaseLightCache();
+        v.renderer.releaseGlimpse();
         v._capturing = false;
         v._capture = null;
         log.push("still over");
@@ -165,7 +180,7 @@ _VIEWER_JS = textwrap.dedent("""
         over(self, log);
       }
       await shown;
-      out[`still ${at}`] = { log, held: self.renderer.lightCacheHeld };
+      out[`still ${at}`] = { log, held: self.renderer.glimpseReady };
     }
     for (const [name, other] of [["left", false], ["leftByOne", true]]) {
       // No longer wanted by who asked, a quarter of the way; and by one of two.
@@ -174,22 +189,54 @@ _VIEWER_JS = textwrap.dedent("""
       const asks = [self._showGlimpse(() => wanted)];
       if (other) asks.push(self._showGlimpse());
       await Promise.all(asks);
-      out[name] = { log, kind: self.renderer.rendererKind, held: self.renderer.lightCacheHeld,
+      out[name] = { log, kind: self.renderer.rendererKind, held: self.renderer.glimpseReady,
                     preparing: self._preparingGlimpse !== null };
     }
     {
       // Another field meanwhile, which holds a cache of its own.
       const { self, log } = viewer({ during: (v, share) => { if (share > 0.3) v.scene = {}; } });
       await self._showGlimpse();
-      out.nextField = { log, held: self.renderer.lightCacheHeld };
+      out.nextField = { log, held: self.renderer.glimpseReady };
     }
     process.stdout.write(JSON.stringify(out));
 """)
 
 
+def _viewer(day):
+    return _node(_VIEWER_JS % ((SOAR / "viewer" / "witnessing.js").as_posix(),
+                               json.dumps(day)))
+
+
+@pytest.fixture(scope="module")
+def day():
+    return _viewer(True)
+
+
 @pytest.fixture(scope="module")
 def viewer():
-    return _node(_VIEWER_JS % (SOAR / "viewer" / "witnessing.js").as_posix())
+    return _viewer(False)
+
+
+def test_by_day_glimpse_is_lit_before_its_first_frame(day):
+    """Its quick light, made while witness draws; none is held till it is
+    whole, and one nobody wants any more is not held at all."""
+    assert day["back"]["log"] == [
+        "say Preparing Glimpse…", "light",
+        "say Preparing Glimpse… (25%)",
+        "say Preparing Glimpse… (50%)",
+        "say Preparing Glimpse…",
+        "lit", "done on the card", "draw glimpse", "probe"]
+    assert day["away"]["log"] == ["draw witness", "release", "probe"]
+    assert day["still"] == ["light", "lit", "done on the card"]
+    assert day["twice"]["log"].count("light") == 1
+    assert day["left"]["kind"] == "witness" and "lit" not in day["left"]["log"]
+    assert day["leftByOne"]["kind"] == "glimpse"
+    assert day["failed"] == "no pipeline"
+    assert day["failedState"]["kind"] == "witness" and not day["failedState"]["held"]
+    for at in ("filling", "filled"):
+        got = day[f"still {at}"]
+        assert got["log"].index("still over") < got["log"].index("draw glimpse")
+        assert got["held"] is True
 
 
 def test_back_to_glimpse_fills_the_cache_before_the_first_frame(viewer):

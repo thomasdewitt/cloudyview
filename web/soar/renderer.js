@@ -25,6 +25,7 @@ import { ACCUM_SHADER } from "./renderer/accumulation.js";
 import { presentShader, encodeOverlays } from "./renderer/present.js";
 import { quality } from "./renderer/quality.js";
 import { holding } from "./renderer/holding.js";
+import { quick } from "./renderer/quick.js";
 import { witness } from "./renderer/witness.js";
 import { witnessbands } from "./renderer/witnessbands.js";
 import { pipelines } from "./renderer/pipelines.js";
@@ -64,12 +65,21 @@ export class Renderer {
     // Each surface's module source (shader.js loadShaders).
     this.shaders = shaders;
     this.scene = scene;
-    // Which march makes the frame's sample: glimpse's, or witness's from a
-    // lighting (witnessscreen.js) once one is held and chosen (setWitness,
-    // setRendererKind). Set before the tier, whose rungs carry witness's
+    // Which march makes the frame's sample (renderer/quick.js `screen`):
+    // glimpse's own, or witness's, lit by glimpse's quick light of the day
+    // (quickscreen.js, held by setQuick) or by witness's lighting
+    // (witnessscreen.js) once one is held and chosen (setWitness,
+    // setRendererKind). Set before the tier, whose rungs carry the march's
     // settings.
     this.witness = null;
+    this.quick = null;
+    this._iceMode = false;
     this._rendererKind = "glimpse";
+    this._destroyed = false;
+    this._retiling = null;
+    // Told when glimpse's light has followed the view to another sun, haze or
+    // tiling: (null), or (error) where it could not.
+    this.onGlimpseLight = null;
     // Told what the checks of witness's capped loops find: (message).
     this.onWitnessProblem = null;
     // Told of witness's grid of the depth toward the sun being filled again
@@ -267,7 +277,6 @@ export class Renderer {
     device.queue.writeTexture(
       { texture: this._iceDummy }, new Uint8Array([0]),
       { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1]);
-    this.iceMode = false;
     this._lightTauTex = null;
     this._lightBake = null;           // in-flight bake state, or null
     // Advanced-panel override for the parked sample count; null follows
@@ -430,8 +439,9 @@ export class Renderer {
     // The march only ever targets the float intermediate now; everything
     // reaches the canvas through the (dithering) present pass. Awaited, so a
     // pipeline that fails to build rejects here with its own message — and
-    // with it the scene's surface passes, which every march needs.
-    await this._rayPipeline(SAMPLE_FORMAT, this.lighting);
+    // with it the scene's surface passes, which every march needs. (By day
+    // the march is witness's, compiled with its light: lightGlimpse.)
+    if (!this.glimpseIsQuick) await this._rayPipeline(SAMPLE_FORMAT, this.lighting);
     for (const sp of this._surfacePipelines()) await sp;
     await this.blockTable?.fill(this._module(this._surfaceSpec()),
                                 this.scene.oceanView, this.scene.oceanFifDx);
@@ -495,6 +505,15 @@ export class Renderer {
     });
   }
 
+  /** Ice detection's false colour, drawn by glimpse's own march. */
+  get iceMode() { return this._iceMode; }
+
+  set iceMode(on) {
+    if (Boolean(on) === this._iceMode) return;
+    this._changeMarch(() => { this._iceMode = Boolean(on); });
+    this.prefetchPipelines();
+  }
+
   /** Ice mode actually reaches the shader only with a real ice texture. */
   get iceModeActive() {
     return Boolean(this.iceMode && this.scene.iceView);
@@ -509,6 +528,8 @@ export class Renderer {
                       "switch to glimpse to change the tiling");
     }
     this.periodic = periodic;
+    // glimpse's quick light is for the field as it tiled: another is made.
+    this._retile();
     // Nothing to re-upload: the wrap is a sampler and a shader branch, not
     // texels. Accumulation resets by itself — u.periodic_flag is in the
     // scene-identity key — and the specialized module is picked per frame.
@@ -599,12 +620,12 @@ export class Renderer {
     let steamPipeline = null;
     let renderSize;
     let targets;
-    // witness's march, where it makes the sample: no surface passes (it has
-    // no land), and its own pipeline.
+    // witness's march, where it makes the sample (`screen`): no surface
+    // passes (it has no land), and its own pipeline.
     let witness;
     for (;;) {
       lighting = this.lighting;
-      witness = this.witnessActive ? this.witness : null;
+      witness = this.screen;
       cloudStride = witness ? 0 : this.cloudStride;
       const [cp, p] = cloudStride > 0
         ? this._cloudLayerPipelines(SAMPLE_FORMAT, lighting)
@@ -633,7 +654,7 @@ export class Renderer {
       if (steamLive) await this._ensureLiveTarget(targets);
       const lightingNow = this.lighting;
       const sizeNow = renderTargetSize(outputSize, this.renderScale);
-      const witnessNow = this.witnessActive ? this.witness : null;
+      const witnessNow = this.screen;
       if (lightingNow.lightCache === lighting.lightCache
           && witnessNow === witness
           && (witness ? 0 : this.cloudStride) === cloudStride
@@ -648,10 +669,15 @@ export class Renderer {
           this._witnessProbeError = null;
           throw err;
         }
+        const seen = () => (typeof view === "function" ? view() : view);
+        // glimpse's light follows the view: the live loop draws with the one
+        // in hand meanwhile, and whoever waits, waits for the view's own.
+        if (witness && waitForPipeline && !witness.litFor(seen())) {
+          await witness.lightFor(seen());
+          continue;
+        }
         if (witness && this._witnessPixelCost(witness) === null) {
-          const probe = this._probeWitnessCost(
-            targets, witness, p, typeof view === "function" ? view() : view,
-            outputSize);
+          const probe = this._probeWitnessCost(targets, witness, p, seen(), outputSize);
           if (!waitForPipeline) return false;
           await probe;
           continue;
@@ -689,10 +715,9 @@ export class Renderer {
     const filterFootprint = historyOn && this._cameraMoving
       ? renderSize[0] / this.historySize(outputSize, renderSize)[0] : 1.0;
     // witness's block is its field's (the floor at z = 0, nothing of
-    // glimpse's surfaces), under the same view; its sun must be the
-    // lighting's.
+    // glimpse's surfaces), under the same view and the sun of its light.
     if (witness) {
-      witness.requireSun(view);
+      view = witness.under(view);
       witness.prepare({ ...view, renderSize });
     }
     const u = witness
@@ -944,8 +969,11 @@ export class Renderer {
     this._lightTauTex = this._lightTauDummy = this._bakeUniformBuf = null;
     this._lightBake = null;
     this._lightCacheReady = false;
+    this._destroyed = true;
     this.witness?.destroy();
     this.witness = null;
+    this.quick?.destroy();
+    this.quick = null;
     this._rendererKind = "glimpse";
   }
 
@@ -977,7 +1005,7 @@ export class Renderer {
 
 // They are methods of the one class: what they keep is the constructor's.
 for (const methods of [
-  quality, holding, witness, witnessbands, pipelines, targets, accumulation,
+  quality, holding, quick, witness, witnessbands, pipelines, targets, accumulation,
   history, offline, lens, steam, present, lightcache, meter,
 ]) {
   Object.defineProperties(Renderer.prototype,

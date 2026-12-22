@@ -35,9 +35,9 @@ VOLUME_CELLS = 1 << 20
 # Points a side averaged in one of its cells.
 TAPS = 3
 # The extinction diffusion is given in clear air, in units of one over the
-# box's height, along x and y and along z. Fitted by eye and by the rms error
-# of the cells' flux on three fields at two suns.
-CLEAR_SIGMA = (4.0, 4.0, 0.3)
+# box's height, along x and y and along z. Fitted by the rms error of the
+# cells' flux on four fields at two suns.
+CLEAR_SIGMA = (8.0, 8.0, 0.15)
 # Rounds of the air's column and the cloud in turn, each lit by the other; the
 # orders of scattering the first column sums, half as many after; multigrid's
 # V cycles in the first round, one after; and the relaxations of its coarsest
@@ -53,6 +53,9 @@ REACH = 0.4
 PROFILE_POINTS = 128
 # The volume's copies, each half as fine, that the gather reads.
 COPIES = 4
+# The light from all around is made for blocks of so many of the march's cells a
+# side in x and y (gather.wgsl's QL_BLOCK).
+BLOCK = 2
 # The most columns of the air's grid a side, GRID_M wide where that is fewer.
 COLUMNS_MOST = 128
 
@@ -65,15 +68,18 @@ VOLUME_FORMAT = "rgba16float"
 # The bindings of group 2 each entry point uses.
 USES = {
     "ql_kernel_fill": (0, 3), "ql_first_fill": (0, 17), "ql_clear": (0, 18),
+    "ql_sea_fill": (0, 21),
     "ql_scatter": (0, 1, 2, 3, 17, 18),
-    "ql_transport": (0, 1, 2, 16, 17, 18),
-    "ql_views_fill": (0, 1, 2, 8, 16, 18),
-    "ql_fill": (0, 4), "ql_graze": (0, 4), "ql_setup": (0, 4, 5, 6, 8),
+    "ql_transport": (0, 1, 2, 16, 17, 18, 21),
+    "ql_views_fill": (0, 1, 2, 8, 16, 17, 18),
+    "ql_sea_views": (0, 1, 7, 8, 18, 21),
+    "ql_fill": (0, 4), "ql_depth": (0, 4), "ql_setup": (0, 4, 5, 6, 7, 8),
     "ql_coarsen": (0, 5), "ql_relax": (0, 5, 6, 7),
     "ql_restrict": (0, 5, 6, 7), "ql_prolong": (0, 7),
     "ql_emit": (0, 4, 7, 11), "ql_shrink": (9, 11),
     "ql_profile": (0, 4, 8, 9, 10, 18),
-    "ql_gather": (0, 4, 8, 9, 10, 12, 13), "ql_grid": (0, 4, 8, 9, 10, 14)}
+    "ql_gather": (0, 4, 7, 8, 9, 10, 13, 20),
+    "ql_flux": (0, 4, 10, 12, 13, 19), "ql_grid": (0, 4, 7, 8, 9, 10, 14)}
 
 
 def params_layout():
@@ -98,6 +104,12 @@ def volume_dims(shape, extent) -> tuple:
         if best is None or nx * ny * nz <= VOLUME_CELLS:
             best = (nx, ny, nz)
     return best
+
+
+def block_dims(cell_dims) -> tuple:
+    """The blocks of the march's cells along x, y and z."""
+    cx, cy, cz = cell_dims
+    return -(-cx // BLOCK), -(-cy // BLOCK), cz
 
 
 def multigrid_levels(dims) -> list:
@@ -170,14 +182,15 @@ def _passes(dims, cell_dims, grid_dims) -> list:
 
     def column(orders):
         return [p for _ in range(orders) for p in (
-            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 30.0),
-            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 0}),
-            _Pass("ql_transport", (-(-bins // 32),), 3.5, {"colour": 1}))
-            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.0)]
+            _Pass("ql_scatter", (-(-bins // 64), LEVELS), 1.7),
+            _Pass("ql_transport", (-(-bins // 32),), 1.1, {"colour": 0}),
+            _Pass("ql_transport", (-(-bins // 32),), 1.1, {"colour": 1}))
+            ] + [_Pass("ql_views_fill", (-(-LEVELS // 16),), 1.8),
+                 _Pass("ql_sea_views", (1,), 6.0)]
 
     def relax(level, times):
         across = _groups(levels[level][:2], (16, 8))
-        return [_Pass("ql_relax", across, 18.0 * cells[level],
+        return [_Pass("ql_relax", across, 14.0 * cells[level],
                       {"level": level, "colour": colour})
                 for _ in range(times) for colour in (0, 1)]
 
@@ -185,46 +198,51 @@ def _passes(dims, cell_dims, grid_dims) -> list:
         last = len(levels) - 1
         down = [p for l in range(last) for p in relax(l, 1) + [
             _Pass("ql_restrict", _groups(levels[l + 1], (4, 4, 4)),
-                  20.0 * cells[l], {"level": l + 1})]]
+                  18.0 * cells[l], {"level": l + 1})]]
         up = [p for l in reversed(range(last)) for p in [
             _Pass("ql_prolong", _groups(levels[l], (4, 4, 4)),
-                  10.0 * cells[l], {"level": l})] + relax(l, 1)]
+                  3.0 * cells[l], {"level": l})] + relax(l, 1)]
         return down + relax(last, COARSEST_RELAXATIONS) + up
 
     def emission():
-        out = [_Pass("ql_emit", box, 8.0 * cells[0], copies=(None, 0))]
+        out = [_Pass("ql_emit", box, 4.5 * cells[0], copies=(None, 0))]
         for m in range(1, COPIES):
             half = [max(n >> m, 1) for n in dims]
             out.append(_Pass("ql_shrink", _groups(half, (4, 4, 4)),
                              8.0 * cells[0] / 8 ** m, copies=(m - 1, m)))
         return out + [_Pass("ql_profile", (-(-means // 16),),
-                            PROFILE_POINTS * means * 3e-5)]
+                            PROFILE_POINTS * means * 1.6e-5)]
 
-    todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 15.0),
-            _Pass("ql_first_fill", (-(-bins // 64),), 0.1),
-            _Pass("ql_clear", (-(-means // 64),), 0.1)]
+    todo = [_Pass("ql_kernel_fill", (256, -(-bins * bins // 16384)), 7.5),
+            _Pass("ql_first_fill", (-(-bins // 64),), 0.3),
+            _Pass("ql_sea_fill", (256, -(-(bins // 2) * (bins // 2 + 1) // 16384)), 13.0),
+            _Pass("ql_clear", (-(-means // 64),), 0.3)]
     todo += [_Pass("ql_fill", (1, box[1], box[2]),
                    2.4 * TAPS ** 3 * cells[0] / box[0], {"first": 4 * i})
              for i in range(box[0])]
-    todo.append(_Pass("ql_graze", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
+    todo.append(_Pass("ql_depth", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
     for r in range(ROUNDS):
         todo += column(ORDERS if r == 0 else ORDERS // 2)
         todo.append(_Pass("ql_setup", box, 25.0 * cells[0]))
         if r == 0:
             todo += [_Pass("ql_coarsen", _groups(levels[l], (4, 4, 4)),
-                           20.0 * cells[l], {"level": l})
+                           12.0 * cells[l], {"level": l})
                      for l in range(1, len(levels))]
         for _ in range(CYCLES if r == 0 else 1):
             todo += cycle()
         todo += emission()
     todo += column(ORDERS // 2)
-    cx, cy, cz = cell_dims
-    todo += [_Pass("ql_gather", _groups((cz, cy, 1), (4, 4, 1)),
-                   cz * cy * sectors * 1.5e-5, {"first": x})
-             for x in range(cx)]
+    bx, by, cz = block_dims(cell_dims)
+    todo += [_Pass("ql_gather", _groups((cz, by, 1), (4, 4, 1)),
+                   cz * by * sectors * 6e-5, {"first": x})
+             for x in range(bx)]
+    cx, cy, _ = cell_dims
+    todo += [_Pass("ql_flux", _groups((cz, cy, 4), (4, 4, 4)),
+                   4 * cz * cy * 2e-5, {"first": x})
+             for x in range(0, cx, 4)]
     gx, gy, gz = grid_dims
     todo += [_Pass("ql_grid", (1, -(-gy // 4), -(-gz // 4)),
-                   4 * gy * gz * sectors * 3e-5, {"first": x})
+                   4 * gy * gz * sectors * 3e-4, {"first": x})
              for x in range(0, gx, 4)]
     return todo
 
@@ -243,10 +261,11 @@ class QuickLight:
         volume = {"storage_texture": {
             "access": "write-only", "format": VOLUME_FORMAT,
             "view_dimension": "3d"}}
-        kinds = {0: {"buffer": {"type": "uniform", "has_dynamic_offset": True}},
+        kinds = {0: {"buffer": {"type": "uniform"}},
                  9: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  10: {"sampler": {"type": "filtering"}},
-                 11: volume, 12: volume, 14: volume,
+                 11: volume, 12: volume, 14: volume, 20: volume,
+                 19: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  13: {"buffer": {"type": "read-only-storage"}}}
         self.layouts, self.pipelines = {}, {}
         for name, uses in USES.items():
@@ -320,9 +339,10 @@ class QuickLight:
         every = sum(math.prod(n) for n in multigrid_levels(dims))
         bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
         rows = {1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every,
-                6: every, 7: every, 8: LEVELS * (3 + sectors),
+                6: every, 7: every, 8: (LEVELS + 1) * (3 + sectors),
                 16: LEVELS * bins,
-                18: grid_dims[2] * (sectors + 1)}            # vec4s
+                18: grid_dims[2] * (sectors + 1),
+                21: bins // 2 * (bins // 2 + 1)}             # vec4s
         usage = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
                  | wgpu.BufferUsage.COPY_DST)
         shared = {b: d.create_buffer(size=16 * n, usage=usage)
@@ -345,6 +365,9 @@ class QuickLight:
         shared[10] = self.sampler
         air = d.create_texture(size=grid_dims, dimension="3d",
                                format=VOLUME_FORMAT, usage=textures)
+        around = d.create_texture(size=block_dims(cell_dims), dimension="3d",
+                                  format=VOLUME_FORMAT, usage=textures)
+        shared[19] = shared[20] = around.create_view()
         shared[12] = flux.create_view()
         shared[14] = air.create_view()
         copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
@@ -367,7 +390,7 @@ class QuickLight:
             profile_radiance=radiance,
             air_grid=f.read_texture(air, np.float16, 4)[..., :3]
             .transpose(2, 1, 0, 3).astype(np.float32))
-        for resource in (*held, emission, flux, air):
+        for resource in (*held, emission, around, flux, air):
             resource.destroy()
         made.stats["sun"] = {"seconds": time.perf_counter() - t0}
         return made
@@ -383,23 +406,22 @@ class QuickLight:
             layout.write(block[:params.size], **p.params)
         uniforms = d.create_buffer_with_data(
             data=blocks, usage=self.wgpu.BufferUsage.UNIFORM)
-        groups = {}
 
-        def group(p):
-            if (p.entry, p.copies) not in groups:
-                own = dict(shared)
-                own[0] = {"buffer": uniforms, "offset": 0,
-                          "size": layout.nbytes}
-                if p.copies:
-                    read, write = p.copies
-                    own[11] = copies[write]
-                    if read is not None:
-                        own[9] = copies[read]
-                groups[p.entry, p.copies] = d.create_bind_group(
-                    layout=self.layouts[p.entry], entries=[
-                        {"binding": b, "resource": own[b]}
-                        for b in USES[p.entry]])
-            return groups[p.entry, p.copies]
+        def group(p, k):
+            # Every pass has a bind group of its own, its parameters at a
+            # fixed offset: in Chrome, offsets set as the passes ran hung an
+            # RTX 5080 (benchmarking/2026-12-21-overnight/quick-light.md).
+            own = dict(shared)
+            own[0] = {"buffer": uniforms, "offset": k * SLOT,
+                      "size": layout.nbytes}
+            if p.copies:
+                read, write = p.copies
+                own[11] = copies[write]
+                if read is not None:
+                    own[9] = copies[read]
+            return d.create_bind_group(
+                layout=self.layouts[p.entry], entries=[
+                    {"binding": b, "resource": own[b]} for b in USES[p.entry]])
 
         at, per_cost = 0, 1e-3               # s per unit of cost, to begin
         while at < len(passes):
@@ -413,8 +435,7 @@ class QuickLight:
                     cost + passes[at].cost) * per_cost <= BUDGET_S):
                 p = passes[at]
                 cp.set_pipeline(self.pipelines[p.entry])
-                cp.set_bind_group(2, group(p),
-                                  [at * SLOT] if 0 in USES[p.entry] else [])
+                cp.set_bind_group(2, group(p, at))
                 cp.dispatch_workgroups(*p.groups)
                 cost += p.cost
                 at += 1

@@ -39,14 +39,15 @@ _JS = _RENDERER.split("const runs = {};")[0] + """
     };
     out.frame = await suns((r, view) => r.drawFrame(
       { of: "canvas" }, "rgba8unorm", [8, 8], view, { deltaSeconds: 1 / 60 }));
-    // The meter asks witness for its sun: a witness that notes it is enough.
+    // The meter has witness draw under the view: a witness that notes its sun
+    // is enough.
     out.meter = await suns(async (r, view, wait) => {
       Object.assign(r, { _meterTex: { width: 0 }, _meterBusy: false,
                          _releaseMeterTargets() {}, _ensureSurfaceTarget: wait,
                          _rendererKind: "witness" });
       r.device = { ...device, createBuffer: () => ({}), createTexture: () => ({}) };
       globalThis.GPUBufferUsage = {}; globalThis.GPUTextureUsage = {}; globalThis.GPUMapMode = {};
-      r.witness = { pipeline: () => ({}), requireSun(v) { out.asked = v.sunElevation;
+      r.witness = { pipeline: () => ({}), under(v) { out.asked = v.sunElevation;
                                                           throw new Error("far enough"); } };
       await r.meterLuminance([8, 8], view).catch(() => {});
     });

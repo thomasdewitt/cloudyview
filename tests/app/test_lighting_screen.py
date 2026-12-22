@@ -92,11 +92,12 @@ _JS = _DOM + """
         renderer: { rendererKind: kind, periodic: tiled,
           get witnessActive() { return this.rendererKind === "witness"; },
           witness: lit ? { periodic: true, sunAzimuth: 65, sunElevation: 45.5, light } : null,
-          resetAccumulation() {}, invalidateLightCache() {}, startLightBake() {},
-          releaseLightCache() {}, lightCacheHeld: true,
+          resetAccumulation() {}, rebakeLightCache() {}, releaseGlimpse() {},
+          glimpseReady: true, glimpseIsQuick: false, releaseLightCache() {},
+          lightCacheHeld: true,
           setPeriodic(on) { this.periodic = on; },
           setRendererKind(to) { this.rendererKind = to; log.push(`draw ${to}`); } },
-        async _prepareGlimpseCache(wanted) {
+        async _prepareGlimpse(wanted) {
           if (slow) await new Promise((resolve) => { ready = resolve; });
         } });
       const words = () => ({
@@ -207,7 +208,7 @@ _JS = _DOM + """
     out.reopened = ["main", "quality", "witnessSun", "sun", null].map((panel) => {
       const opened = [];
       witnessing._showRenderer.call({
-        disableIceMode() {}, renderer: { setRendererKind() {}, releaseLightCache() {} },
+        disableIceMode() {}, renderer: { setRendererKind() {}, releaseGlimpse() {} },
         ui: { panel, open: (name) => opened.push(name), openLight: () => opened.push("light") },
         _autoTier: true, _beginAutoTier() {}, _wake() {} }, "witness");
       return opened;

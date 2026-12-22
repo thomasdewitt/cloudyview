@@ -742,6 +742,16 @@ export class FieldOnDevice {
   }
 }
 
+/** What of a field the programs that read it are specialized for (shader.js):
+ *  its tiling, whether its levels are uneven, and whether it is stored as
+ *  bricks. Of a FieldOnDevice, or of a scene drawn as `periodic`. */
+export function fieldForm(field, periodic = field.periodic) {
+  const { store, bmin, bmax, zLevels } = field;
+  const z = zLevels == null ? null : checkBox(zLevels, bmin[2], bmax[2], store.shape[2]);
+  return { periodic: Boolean(periodic), uneven: z !== null && uneven(z),
+           bricks: store.bricks };
+}
+
 /** The texts the bake's, the quick light's and the march's programs are
  *  joined from, under `shaderBase` (soar's shader/ folder). */
 export async function loadWitnessSources(shaderBase) {

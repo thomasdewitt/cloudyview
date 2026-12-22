@@ -241,7 +241,8 @@ _JS = textwrap.dedent("""
       r.witness = {
         settingsKey: "s", tauDivisor: 1, frames: 0,
         frameUniformBuf: { label: "witness-frame" },
-        pipeline: () => ({}), requireSun() {}, prepare() {}, sceneState: state,
+        pipeline: () => ({}), under: (v) => v, litFor: () => true, prepare() {},
+        sceneState: state,
         takeCapped: async () => ({}),
         encode(encoder, colorAttachments, pipeline, { band = null } = {}) {
           const runs = band ? band.runs : [{ y: 0, rows: H }];
