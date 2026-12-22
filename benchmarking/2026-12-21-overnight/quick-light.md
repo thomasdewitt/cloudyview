@@ -122,7 +122,9 @@ the sea's full table, are made behind them now and take the Radeon some ten seco
 0.3 s.
 
 **In flight there** it is as fast as the old one within a factor of two either way: ms a frame, 20 frames behind each
-other with the camera turning and one wait at the end, 1280 x 720, a demo's opening view.
+other with the camera turning and one wait at the end, 1280 x 720, a demo's opening view. One page load a number, and
+on this card the same view has read up to 1.7 times apart from one load to the next (the sea's and the
+tiers' timings the same night), so no single row says which of the two is faster.
 
 | field | Minimal before | now | Low before | now |
 |---|--:|--:|--:|--:|
@@ -135,7 +137,7 @@ says, up to twice what it did. While the light or the sea's table is still being
 behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
 
 Auto quality on that card, in six cold loads of the night's merged tree: Minimal for marine congestus,
-Low for DYCOMS and Utah, two of two each, and first pictures as in the table (2.98 to 3.13, 2.46, 2.12 and
+Low for DYCOMS and Utah, two of two each, and first pictures as in the table (2.98 and 3.13, 2.46 and 2.48, 2.12 and
 2.21 s). Before that merge it had taken High in two loads: it timed the wait for an empty queue while the light was still
 being made behind the frames, took the queue for no clock, and went by the beat of the frames.
 
