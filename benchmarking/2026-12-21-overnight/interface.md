@@ -180,12 +180,15 @@ Then 81f6792, which has the grid toward the sun faster again: Utah coarse, strat
 frame, no frame alone; RCE (SAM), TWP-ICE and Utah by the table's steps, cold 2.1, 2.4 and 5.5 s. `tests/ui` was on the
 card all that time.
 
+And 495bd5c, where the first frame of a view is softened by its own history (FRAME's), on RCE (SAM) and DYCOMS frame by frame:
+no frame alone. The first frame of a flight and of the switch to Witness is a soft one now where it was a grainy one.
+
 What it found:
 
 - Under another sun or haze the last light's picture showed through the new one for some ten frames, as outlines round
   the clouds and dark patches on the sea, and as blocks for .3 s where the automatic quality was choosing meanwhile. The
   frame history held it. It starts again there now. The first frame's mean distance from the settled picture (High, of
-  255): SAM RCE 11.8 before and 4.8 now, DYCOMS 14.4 and 1.4.
+  255): SAM RCE 11.8 before and 4.8 after, DYCOMS 14.4 and 1.4; on 495bd5c 1.9 and 1.5.
 - Picking a tier put the exposure back to its default, too bright until it was metered again (stratified, 171 to 174 where
   158 is right). The metered one is kept.
 - Leaving a flight while its light was being made logged an error.
