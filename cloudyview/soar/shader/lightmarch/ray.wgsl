@@ -315,12 +315,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             lit_due = lit_due + share;
             if (lit_due >= 1.0) {
                 lit_due = lit_due - 1.0;
-                var tau_sun = 0.0;
-                if (lm.direct_tau != 0u) {
-                    tau_sun = lm_tau_toward(p, u.sun_dir);
-                } else {
-                    tau_sun = lm_tau_sun(p);
-                }
+                let tau_sun = lm_tau_sun(p);
                 let thin = select(vec3<f32>(1.0), c, lm.beam_thinned != 0u);
                 carry.radiance = carry.radiance
                     + (of_flux * lm_flux_at(p)

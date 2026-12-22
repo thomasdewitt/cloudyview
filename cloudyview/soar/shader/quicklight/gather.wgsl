@@ -219,8 +219,7 @@ fn ql_tau_beyond(p: vec3<f32>) -> f32 {
     if (span.y <= max(span.x, 0.0)) {
         return 0.0;
     }
-    return sample_sun_grid(p + u.sun_dir * max(span.x, 0.0),
-                           ql.tau_lines, ql.tau_shear, ql.tau_past);
+    return ql_tau_grid(p + u.sun_dir * max(span.x, 0.0));
 }
 
 // Numbers spread evenly over [0, 1)^3, the n-th.

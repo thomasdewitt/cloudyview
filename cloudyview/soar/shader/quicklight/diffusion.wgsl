@@ -69,7 +69,7 @@ fn ql_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         let scaled = ql_scaled_share(p);
-        let tau = sample_sun_grid(p, ql.tau_lines, ql.tau_shear, ql.tau_past);
+        let tau = ql_tau_grid(p);
         sum = sum + sigma * scaled * vec2<f32>(1.0, exp(-scaled * tau));
     }
     ql_cloud[ql_flat(c, ql.dims)] = vec4<f32>(sum / f32(n * n * n), 0.0, 1.0);

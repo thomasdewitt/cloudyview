@@ -60,6 +60,11 @@ AIR_DZ = 500.0
 # of the grid of the optical depth toward it for that grid to be of such lines
 # (sun_lines).
 LINES_SHEAR = 4.0
+# The widest a 3D texture may be in every browser, which such a grid's texels
+# past the sides of an open field must stay within. (Its rows, padded to 256
+# bytes, then stay within Direct3D 12's 2 GiB too, for every field whose grid
+# may be of full resolution: constants.js, witnessGridDivisor.)
+TEXTURE_SIDE = 2048
 # clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
@@ -249,10 +254,13 @@ def params_layout():
 
 class SunLines(NamedTuple):
     """How a grid of lines to the sun lies (sample_sun_lines): the texels a
-    line goes in x and y toward the sun per metre of height, and the texels
-    the grid has past each side of a field that is not tiled."""
+    line goes in x and y toward the sun per metre of height, the grid's texels
+    in x and y, those of them past each side of a field that is not tiled, and
+    its levels."""
     shear: Tuple[float, float]
+    ring: Tuple[int, int]
     past: int
+    levels: int
 
 
 def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
@@ -333,9 +341,7 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     v["near_m"] = near_voxels * step_voxel
     v["tau_steps"] = tau_steps
     if tau_lines is not None:
-        v["tau_lines"] = 1
-        v["tau_shear"] = tau_lines.shear
-        v["tau_past"] = tau_lines.past
+        v.update({f"tau_{k}": x for k, x in tau_lines._asdict().items()})
     if sea is not None:
         # The sea, as the path tracer takes it (pathtracer.path_params).
         v["sea_alpha2"] = COX_MUNK[0] + COX_MUNK[1] * sea["wind_speed"]
@@ -375,7 +381,8 @@ def sun_lines(field, tau_divisor: int, sun_azimuth: float,
     lines to the sun (lm_tau_lines). None where it is to be of places
     (lm_tau): under a sun so low that a line crosses more than LINES_SHEAR
     texels between two of the grid's levels, across which the grid is read
-    as if even."""
+    as if even; or where the texels it needs past an open field's sides
+    would not fit a texture."""
     toward = sun_direction(sun_azimuth, sun_elevation)
     if toward[2] <= 0:
         return None
@@ -389,7 +396,11 @@ def sun_lines(field, tau_divisor: int, sun_azimuth: float,
     crossed = max(abs(s) for s in shear) * apart
     if crossed > LINES_SHEAR:
         return None
-    return SunLines(shear, 0 if field.periodic else 1 + math.ceil(crossed))
+    past = 0 if field.periodic else 1 + math.ceil(crossed)
+    ring = tuple(n + 2 * past for n in texels[:2])
+    if past and max(ring) > TEXTURE_SIDE:
+        return None
+    return SunLines(shear, ring, past, texels[2])
 
 
 @dataclass
@@ -722,7 +733,7 @@ class LightMarcher:
         cx, cy, cz = (-(-n // self.tau_divisor) for n in f.shape)
         lines = self.tau_lines
         if lines is not None:
-            cx, cy = cx + 2 * lines.past, cy + 2 * lines.past
+            cx, cy = lines.ring
         tex = d.create_texture(
             size=(cz, cy, cx), dimension="3d", format="r16float",
             usage=(wgpu.TextureUsage.TEXTURE_BINDING

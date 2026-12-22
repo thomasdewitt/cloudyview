@@ -83,8 +83,9 @@ struct QlParams {
     reach: f32,
     // How the grid of the optical depth toward the sun lies (LmParams).
     tau_shear: vec2<f32>,
-    tau_lines: u32,
-    tau_past: u32,
+    tau_ring: vec2<f32>,
+    tau_past: f32,
+    tau_levels: f32,
 };
 
 @group(2) @binding(0) var<uniform> ql: QlParams;
@@ -95,6 +96,12 @@ const QL_MU: u32 = 24u;       // lightbake.wgsl's LB_MU_BINS and LB_PHI_BINS
 const QL_PHI: u32 = 16u;
 const QL_BINS: u32 = 384u;
 const QL_FOUR_PI: f32 = 12.566370614359172;
+
+// The grid of the optical depth toward the sun at p.
+fn ql_tau_grid(p: vec3<f32>) -> f32 {
+    return sample_sun_grid(p, SunLines(ql.tau_shear, ql.tau_ring, ql.tau_past,
+                                       ql.tau_levels));
+}
 
 // The air's extinction at height z: the molecules' per channel, the haze's.
 fn ql_molecules(z: f32) -> vec3<f32> {

@@ -277,6 +277,18 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
     return textureSampleLevel(light_tau, vol_samp, tex_coord, 0.0).rg;
 }
 
+// How a grid of lines to the sun lies (sample_sun_lines): the texels a line
+// goes in x and y toward the sun per metre of height, the grid's texels in x and
+// y, those of them past each side of a field that is not tiled, and its levels.
+// The host hands the size over: to ask light_tau for it (textureDimensions) and
+// sample it by the answer hangs an RTX 5080.
+struct SunLines {
+    shear: vec2<f32>,
+    ring: vec2<f32>,
+    past: f32,
+    levels: f32,
+};
+
 // The optical depth toward the sun at p from a grid of lines to it
 // (lightmarch/grids.wgsl, lm_tau_lines), bound as light_tau: a column of its
 // texels along z is not over one place but on one straight line to the sun, so
@@ -289,33 +301,31 @@ fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
 // box on one side makes room for one that enters on the other: as many as a
 // line crosses between two levels and one for the filter, so that a point by a
 // wall finds both levels of its own line, the one past the wall too.
-fn sample_sun_lines(p: vec3<f32>, shear: vec2<f32>, past: u32) -> f32 {
+fn sample_sun_lines(p: vec3<f32>, grid: SunLines) -> f32 {
     let q = wrap_to_domain(p);
-    let ring = vec2<f32>(textureDimensions(light_tau, 0).zy);
-    let more = f32(past);
-    let at = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * (ring - 2.0 * more)
-           + more - shear * (q.z - u.bmin.z);
+    let wide = grid.ring - 2.0 * grid.past;
+    // From the low corner, in texels; and the same along the lines.
+    let side = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * wide;
+    let at = (side + grid.past - grid.shear * (q.z - u.bmin.z)) / grid.ring;
     var z = sun_line_level(q.z);
     if (!PERIODIC_DOMAIN) {
         // Where p's line comes in or goes out by a side of the box between
         // its two levels, it gathers its depth between the levels only as far
         // as the side: what is past it is clear.
-        let wide = ring - 2.0 * more;
-        let side = at - more + shear * (q.z - u.bmin.z);
-        if (any(min(side, wide - side) < vec2<f32>(more - 1.0))) {
+        if (any(min(side, wide - side) < vec2<f32>(grid.past - 1.0))) {
             let span = ray_box(q, safe_inv_dir(u.sun_dir)) * u.sun_dir.z;
-            let level = f32(textureDimensions(light_tau, 0).x);
-            let own = z * level - 0.5;
+            let own = z * grid.levels - 0.5;
             let below = floor(own);
-            let enters = max(sun_line_level(q.z + min(span.x, 0.0)) * level - 0.5, below);
-            let leaves = min(sun_line_level(q.z + max(span.y, 0.0)) * level - 0.5, below + 1.0);
+            let enters = max(sun_line_level(q.z + min(span.x, 0.0)) * grid.levels - 0.5,
+                             below);
+            let leaves = min(sun_line_level(q.z + max(span.y, 0.0)) * grid.levels - 0.5,
+                             below + 1.0);
             let part = clamp((own - enters) / max(leaves - enters, 1e-4), 0.0, 1.0);
-            z = (below + part + 0.5) / level;
+            z = (below + part + 0.5) / grid.levels;
         }
     }
     return textureSampleLevel(light_tau, vol_wrap_samp,
-                              vec3<f32>(z, at.y / ring.y, at.x / ring.x),
-                              0.0).r;
+                              vec3<f32>(z, at.y, at.x), 0.0).r;
 }
 
 // The share of the grid's levels that lies below height z in the box.
@@ -327,10 +337,10 @@ fn sun_line_level(z: f32) -> f32 {
 }
 
 // The optical depth toward the sun at p from the grid of it (light_tau) as the
-// host had it filled: by `lines` to the sun, or by places.
-fn sample_sun_grid(p: vec3<f32>, lines: u32, shear: vec2<f32>, past: u32) -> f32 {
-    if (lines != 0u) {
-        return sample_sun_lines(p, shear, past);
+// host had it filled: by lines to the sun, or with no levels of those by places.
+fn sample_sun_grid(p: vec3<f32>, grid: SunLines) -> f32 {
+    if (grid.levels > 0.0) {
+        return sample_sun_lines(p, grid);
     }
     return sample_light_cache(p).r;
 }

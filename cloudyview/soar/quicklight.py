@@ -124,7 +124,6 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
             return 0.0
         return float(np.mean(1.0 - (1.0 - np.asarray(coalbedo)) * g))
     air = light.air
-    shear, past = ((0.0, 0.0), 0) if tau_lines is None else tau_lines
     return params_layout().pack(
         dims=dims, taps=TAPS, cell=extent / dims,
         clear_sigma=np.array(CLEAR_SIGMA) / extent[2],
@@ -142,7 +141,8 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
         grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
         grid_dims=light.air_grid.shape[:3], profile_points=PROFILE_POINTS,
         bands=BANDS, azimuths=AZIMUTHS, reach=REACH,
-        tau_lines=0 if tau_lines is None else 1, tau_shear=shear, tau_past=past)
+        **({} if tau_lines is None else
+           {f"tau_{k}": v for k, v in tau_lines._asdict().items()}))
 
 
 @dataclasses.dataclass

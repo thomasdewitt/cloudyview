@@ -22,7 +22,7 @@ import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./g
 import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
          describePhase, dot3, roundHalfEven } from "./lightbake.js";
-import { airScattered, floorOf, floorWind, seaDown } from "./lightmarch.js";
+import { airScattered, floorOf, floorWind, seaDown, sunLinesParams } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
 import { specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -119,8 +119,7 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tau
     grid_lo: light.airGridLo, grid_cell: light.airGridCell,
     grid_dims: light.airGridDims, profile_points: PROFILE_POINTS,
     bands: BANDS, azimuths: AZIMUTHS, reach: REACH,
-    tau_lines: tauLines === null ? 0 : 1, tau_shear: tauLines?.shear ?? [0, 0],
-    tau_past: tauLines?.past ?? 0,
+    ...sunLinesParams(tauLines),
   });
 }
 

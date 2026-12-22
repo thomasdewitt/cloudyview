@@ -54,14 +54,14 @@ fn lm_tau_height(k: u32, n: u32) -> f32 {
 // slab's field-x planes; sample_sun_lines says where a texel is.
 @compute @workgroup_size(8, 8, 1)
 fn lm_tau_lines(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let tex = lm_tau_dims() + vec3<u32>(0u, vec2<u32>(2u * lm.tau_past));
+    let ring = lm.tau_ring;
+    let tex = vec3<u32>(u32(lm.tau_levels), u32(ring.y), u32(ring.x));
     let column = vec2<u32>(gid.y + lm.row_base, gid.x);      // (x, y)
     if (column.x >= tex.z || column.y >= tex.y) {
         return;
     }
     let row = (gid.y * tex.y + gid.x) * ((tex.x + 127u) / 128u * 64u);
-    let ring = vec2<f32>(tex.zy);
-    let past = f32(lm.tau_past);
+    let past = lm.tau_past;
     let texel = (u.bmax.xy - u.bmin.xy) / (ring - 2.0 * past);
     let down = -u.sun_dir;
     var tau = 0.0;
@@ -215,7 +215,6 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let texel = vec3<u32>(gid.x, gid.y, cells.x);
     let tex = vec3<i32>(lm_tau_dims());                     // (z, y, x)
-    let ring = vec2<f32>(textureDimensions(light_tau, 0).zy);
     let per = i32(lm.tau_per_cell);
     let first = vec3<i32>(cells) * per;
     var beam = vec3<f32>(0.0);
@@ -228,12 +227,12 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 var held = j.xy;
-                if (lm.tau_lines != 0u) {
+                if (lm.tau_levels > 0.0) {
                     // The line nearest the place at its level.
                     let height = lm_tau_height(u32(j.z), u32(tex.x)) - u.bmin.z;
-                    let line = vec2<f32>(j.xy) + 0.5 + f32(lm.tau_past)
+                    let line = vec2<f32>(j.xy) + 0.5 + lm.tau_past
                              - lm.tau_shear * height;
-                    held = vec2<i32>(line - floor(line / ring) * ring);
+                    held = vec2<i32>(line - floor(line / lm.tau_ring) * lm.tau_ring);
                 }
                 let tau = textureLoad(light_tau,
                                       vec3<i32>(j.z, held.y, held.x), 0).r;

@@ -74,6 +74,9 @@ export const AIR_DZ = 500.0;
 // of the grid of the optical depth toward it for that grid to be of such lines
 // (sunLines).
 export const LINES_SHEAR = 4.0;
+// The widest a 3D texture may be in every browser, which such a grid's texels
+// past the sides of an open field must stay within (lightmarch.py).
+export const TEXTURE_SIDE = 2048;
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 // The furthest a march goes toward the sun from each point (directTau, or
 // nearVoxels), in voxels (the smallest side, or the thinnest level): a
@@ -314,11 +317,12 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
 /**
  * How the grid of the optical depth toward the sun lies where it is of lines to
  * the sun (lm_tau_lines): { shear, the texels a line goes in x and y toward the
- * sun per metre of height; past, the texels the grid has past each side of a
- * field that is not tiled }. null where it is to be of places (lm_tau): under a
+ * sun per metre of height; ring, the grid's texels in x and y; past, those of
+ * them past each side of a field that is not tiled; levels }. null where it is to be of places (lm_tau): under a
  * sun so low that a line crosses more than LINES_SHEAR texels between two of
- * the grid's levels, across which the grid is read as if even (lightmarch.py's
- * sun_lines).
+ * the grid's levels, across which the grid is read as if even; or where the
+ * texels it needs past an open field's sides would not fit a texture
+ * (lightmarch.py's sun_lines).
  */
 export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivisor,
                            sunAzimuth, sunElevation }) {
@@ -337,7 +341,17 @@ export function sunLines({ shape, bmin, bmax, periodic, zLevels = null, tauDivis
   }
   const crossed = Math.max(...shear.map(Math.abs)) * apart;
   if (crossed > LINES_SHEAR) return null;
-  return { shear, past: periodic ? 0 : 1 + Math.ceil(crossed) };
+  const past = periodic ? 0 : 1 + Math.ceil(crossed);
+  const ring = [texels[0] + 2 * past, texels[1] + 2 * past];
+  if (past && Math.max(...ring) > TEXTURE_SIDE) return null;
+  return { shear, ring, past, levels: texels[2] };
+}
+
+/** sunLines' answer as LmParams and QlParams hold it (volume.wgsl's SunLines):
+ *  nothing for a grid of places, whose levels are left at none. */
+export function sunLinesParams(lines) {
+  return lines === null ? {} : { tau_shear: lines.shear, tau_ring: lines.ring,
+                                 tau_past: lines.past, tau_levels: lines.levels };
 }
 
 /** Raise where a march toward the sun from each point would go past
@@ -474,11 +488,7 @@ export function marchParams(layout, {
   v.cell_voxels = cellVoxels;
   v.near_m = nearVoxels * stepVoxel;
   v.tau_steps = tauSteps;
-  if (tauLines !== null) {
-    v.tau_lines = 1;
-    v.tau_shear = tauLines.shear;
-    v.tau_past = tauLines.past;
-  }
+  Object.assign(v, sunLinesParams(tauLines));
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
     v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
@@ -1229,8 +1239,7 @@ export class LightMarcher {
     const d = this.device;
     let [cx, cy, cz] = f.shape.map((n) => Math.ceil(n / tauDivisor));
     const lines = this._lines(tauDivisor);
-    cx += 2 * (lines?.past ?? 0);
-    cy += 2 * (lines?.past ?? 0);
+    if (lines !== null) [cx, cy] = lines.ring;
     openAllocations(d);
     const tex = d.createTexture({
       label: "witness-tau", size: [cz, cy, cx], dimension: "3d", format: TAU_FORMAT,
@@ -1238,7 +1247,7 @@ export class LightMarcher {
              GPUTextureUsage.COPY_SRC });
     const pitch = Math.ceil(cz * TAU_TEXEL_BYTES / 256) * 256;   // as lm_tau
     // lm_tau_lines takes 8 planes a workgroup.
-    const across = lines ? 8 : 1;
+    const across = lines === null ? 1 : 8;
     const slab = across * Math.max(1, Math.min(
       Math.ceil(cx / across), Math.floor(TAU_SLAB_BYTES / (pitch * cy * across))));
     const stage = d.createBuffer({
@@ -1265,12 +1274,12 @@ export class LightMarcher {
       d.queue.writeBuffer(this.paramsBuf, 0, p);
       const enc = d.createCommandEncoder({ label: "lm_tau" });
       const cp = enc.beginComputePass();
-      cp.setPipeline(lines ? this.linesPipeline : this.tauPipeline);
+      cp.setPipeline(lines === null ? this.tauPipeline : this.linesPipeline);
       cp.setBindGroup(0, scene);
       cp.setBindGroup(1, f.layouts.emptyGroup);
       cp.setBindGroup(2, group);
-      if (lines) cp.dispatchWorkgroups(Math.ceil(cy / 8), Math.ceil(n / 8), 1);
-      else cp.dispatchWorkgroups(Math.ceil(cz / 16), Math.ceil(cy / 8), n);
+      if (lines === null) cp.dispatchWorkgroups(Math.ceil(cz / 16), Math.ceil(cy / 8), n);
+      else cp.dispatchWorkgroups(Math.ceil(cy / 8), Math.ceil(n / 8), 1);
       cp.end();
       enc.copyBufferToTexture({ buffer: stage, bytesPerRow: pitch, rowsPerImage: cy },
                               { texture: tex, origin: [0, 0, x0] }, [cz, cy, n]);

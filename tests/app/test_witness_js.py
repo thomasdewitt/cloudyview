@@ -212,7 +212,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         on_step_voxels=2.9 if sea else None,
         lod_degrees=1.3 if sea else 0.0,
         close_at=0.0123 if sea else lm.CLOSE_AT,
-        tau_lines=lm.SunLines((0.0123, -0.0456), 3) if sea else None,
+        tau_lines=lm.SunLines((0.0123, -0.0456), (37, 29), 3, 17) if sea else None,
         sea_sky=({"sea_sky": 2, "sea_sky_azimuths": 32, "sea_sky_rays": 4,
                   "sea_sky_height": 602.5} if sea and air else None),
         air=None if air is None else {
@@ -1084,6 +1084,8 @@ def test_both_hosts_lay_the_grid_toward_the_sun_the_same():
     uneven = [10.0, 40.0, 75.0, 130.0, 200.0, 290.0, 400.0]
     cases = [dict(shape=[64, 48, 33], bmin=[-100.0, 20.0, 0.0],
                   bmax=[1500.0, 1220.0, 825.0], z=None, periodic=True),
+             dict(shape=[2048, 2020, 64], bmin=[0.0, 0.0, 0.0],
+                  bmax=[204800.0, 202000.0, 6400.0], z=None, periodic=False),
              dict(shape=[40, 30, 7], bmin=[0.0, 0.0, 0.0],
                   bmax=[2000.0, 1500.0, 455.0], z=uneven, periodic=False)]
     asks = [(c, d, az, el) for c in cases for d in (1, 2)
@@ -1100,11 +1102,17 @@ def test_both_hosts_lay_the_grid_toward_the_sun_the_same():
                tauDivisor=d, sunAzimuth=az, sunElevation=el)
           for c, d, az, el in asks])
     assert got["limit"] == lm.LINES_SHEAR
+    # Texels past the sides of an open field 2048 wide fit no texture; at half
+    # resolution they do.
+    for (c, d, az, el), w in zip(asks, want):
+        if c["shape"][0] == 2048 and el == 47.0:
+            assert (w is None) == (d == 1), (c["shape"], d)
     assert any(w is None for w in want) and any(w is not None for w in want)
     for (c, d, az, el), ours, theirs in zip(asks, want, got["shears"]):
         assert (ours is None) == (theirs is None), (d, az, el)
         if ours is not None:
             np.testing.assert_allclose(theirs["shear"], ours.shear, rtol=1e-13,
                                        atol=1e-18)
-            assert theirs["past"] == ours.past
+            assert (theirs["ring"], theirs["past"], theirs["levels"]) == (
+                list(ours.ring), ours.past, ours.levels)
             assert (ours.past == 0) == c["periodic"]

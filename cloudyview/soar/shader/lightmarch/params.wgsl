@@ -247,14 +247,13 @@ struct LmParams {
     sea_sky_azimuths: u32,
     sea_sky_rays: u32,
     sea_sky_height: f32,
-    // Whether the grid of the optical depth toward the sun is of lines to the
-    // sun (lm_tau_lines) and not of places (lm_tau), and then how many texels
-    // a line goes in x and y toward the sun per metre of height, and how many
-    // the grid has past each side of a field that is not tiled
-    // (sample_sun_lines).
+    // How the grid of the optical depth toward the sun lies where it is of
+    // lines to the sun (volume.wgsl's SunLines, lm_tau_lines); no levels
+    // where it is of places (lm_tau).
     tau_shear: vec2<f32>,
-    tau_lines: u32,
-    tau_past: u32,
+    tau_ring: vec2<f32>,
+    tau_past: f32,
+    tau_levels: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
