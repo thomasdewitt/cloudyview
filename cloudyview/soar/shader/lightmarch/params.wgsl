@@ -8,7 +8,7 @@
 //     D = E exp(-c tau_sun),   c = 1 - omega f
 // per channel, tau_sun the optical depth toward the sun: marched for
 // lm.near_m, then read from lm_tau's grid beyond (lm_tau_sun), or marched
-// all the way with lm.direct_tau. The bake's flux holds
+// all the way under DIRECT_TAU. The bake's flux holds
 // everything that has scattered at least once, so the part of D that has
 // scattered, E (exp(-c tau) - exp(-tau)), is taken out of it, averaged over
 // each cell as the bake averages (lm_even).
@@ -170,13 +170,11 @@ struct LmParams {
     // One minus the cosine of the sun's angular radius. The transmittance
     // below which a ray stops, nothing behind it then added but the sun's
     // disc. Factors on the even and the first terms (1
-    // and 1; 0 turns one off). 1: march toward the sun from each point
-    // instead of reading the bake's grid.
+    // and 1; 0 turns one off).
     sun_one_minus_cos: f32,
     cutoff: f32,
     even_gain: f32,
     first_gain: f32,
-    direct_tau: u32,
     // 1: the beam is thinned by c (the head of the file); 0: the exact
     // beam, and the flux as baked. The peak's share f. The light_tau texels
     // per cell side (lm_even).

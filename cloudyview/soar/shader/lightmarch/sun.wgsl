@@ -83,8 +83,12 @@ fn lm_tau_grid(p: vec3<f32>) -> f32 {
 // per point, the grid alone puts 1.5 % of the cloud's pixels off by more
 // than 5 %; marching the first 4, 16, 64 voxels, 0.7, 0.13, 0.005 %, at
 // 4, 13, 55 times the grid's cost (benchmarking/2026-12-16-witness).
+//
+// DIRECT_TAU is a switch and not a parameter: tested here at each read, with
+// the march in the program, it cost Medium and High 12 to 17 % of a frame on
+// an RTX 5080 (benchmarking/2026-12-21-overnight/march.md).
 fn lm_tau_sun(p: vec3<f32>) -> f32 {
-    if (lm.direct_tau != 0u) {
+    if (DIRECT_TAU) {
         return lm_tau_toward(p, u.sun_dir);
     }
     if (lm.near_m <= 0.0) {
@@ -118,12 +122,12 @@ fn lm_cloud_beam(p: vec3<f32>, in_box: bool) -> vec3<f32> {
 
 // The cloud's optical depth toward the sun from p, a point outside the box:
 // lm_tau's grid where the ray toward the sun meets the box, or none; marched
-// with lm.direct_tau.
+// under DIRECT_TAU.
 fn lm_tau_from_outside(p: vec3<f32>) -> f32 {
-    let span = lm_span(p, u.sun_dir);
-    if (lm.direct_tau != 0u) {
+    if (DIRECT_TAU) {
         return lm_tau_toward(p, u.sun_dir);
     }
+    let span = lm_span(p, u.sun_dir);
     if (span.y > max(span.x, 0.0)) {
         return lm_tau_grid(p + u.sun_dir * max(span.x, 0.0));
     }

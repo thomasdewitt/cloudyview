@@ -151,7 +151,8 @@ export function specializeShader(source,
                                  { periodic, nested, toneMap = true,
                                    lightCache, motionGuide = false,
                                    aheadMarch = true, fineGradient = true,
-                                   unevenLevels = false, fieldBricks }) {
+                                   unevenLevels = false, fieldBricks,
+                                   directTau = false }) {
   if (typeof lightCache !== "boolean") {
     throw new Error(
       "specializeShader needs the lighting method: lightCache as a boolean; " +
@@ -167,6 +168,7 @@ export function specializeShader(source,
     LIGHT_CACHE: lightCache, MOTION_GUIDE: motionGuide,
     AHEAD_MARCH: aheadMarch, FINE_GRADIENT: fineGradient,
     UNEVEN_LEVELS: unevenLevels, FIELD_BRICKS: fieldBricks,
+    DIRECT_TAU: directTau,
   };
   const header = Object.entries(switches)
     .map(([name, on]) => `const ${name}: bool = ${on ? "true" : "false"};\n`)

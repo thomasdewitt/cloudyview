@@ -206,7 +206,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         liquid_asymmetry=[0.86, 0.857, 0.853],
         ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None,
         ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
-        through=2, sun_disc=False, direct_tau=True, beam_thinned=False,
+        through=2, sun_disc=False, beam_thinned=False,
         even_gain=0.93, first_gain=1.07,
         sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
         on_step_voxels=2.9 if sea else None,
@@ -232,7 +232,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "liquidAsymmetry": args["liquid_asymmetry"],
         "iceCoalbedo": args["ice_coalbedo"],
         "iceAsymmetry": args["ice_asymmetry"], "hasIce": ice, "through": 2,
-        "sunDisc": False, "directTau": True, "beamThinned": False,
+        "sunDisc": False, "beamThinned": False,
         "evenGain": 0.93, "firstGain": 1.07,
         "peakShare": scattering.PEAK_SHARE,
         "sea": None if not sea else {"windSpeed": 6.3, "fov": 57.0,
@@ -524,6 +524,20 @@ def test_the_longest_path_toward_the_sun_is_pythons(name, periodic):
         field=fake.field, light=SimpleNamespace(sun_azimuth=az, sun_elevation=el)))
         for az, el in SUNS]
     np.testing.assert_allclose(got, want, rtol=1e-12)
+
+
+def test_the_march_on_screen_is_never_direct():
+    """The screen's programs hold no march to the sun from every point
+    (DIRECT_TAU): asked for one, screenParams says so."""
+    got = run_node("""
+        const said = [{ directTau: true }, {}].map((opts) => {
+          const m = { floorWind: null, params: () => "drawn" };
+          try { return LM.LightMarcher.prototype.screenParams.call(m, 64, opts); }
+          catch (err) { return err.message; }
+        });
+        console.log(JSON.stringify(said));
+    """, {})
+    assert "directTau is for render()" in got[0] and got[1] == "drawn"
 
 
 def test_no_march_toward_the_sun_past_its_bound_in_the_browser():

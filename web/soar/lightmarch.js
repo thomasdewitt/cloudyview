@@ -465,7 +465,7 @@ export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
-  sunDisc, directTau, beamThinned, evenGain, firstGain, peakShare, sea = null,
+  sunDisc, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
   seaSky = null, tauLines = null,
 }) {
@@ -499,7 +499,6 @@ export function marchParams(layout, {
   v.cutoff = CUTOFF;
   v.even_gain = evenGain;
   v.first_gain = firstGain;
-  v.direct_tau = directTau ? 1 : 0;
   v.beam_thinned = beamThinned ? 1 : 0;
   v.peak_share = peakShare;
   v.tau_per_cell = Math.floor(cellVoxels / tauDivisor);
@@ -1058,7 +1057,7 @@ export class LightMarcher {
       iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
       iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
       hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
-      directTau, beamThinned, evenGain, firstGain,
+      beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),
     });
@@ -1425,7 +1424,7 @@ export class LightMarcher {
   async render(view, opts = {}) {
     const { budgetS = BUDGET_S, ...marchOpts } = opts;
     const d = this.device;
-    const pipeline = await this.pixelPipeline();
+    const pipeline = await this.pixelPipeline(Boolean(marchOpts.directTau));
     const [w, h] = view.outputSize;
     const sea = (marchOpts.windSpeed ?? null) !== null;
     requireFloor(this.floorWind, marchOpts.windSpeed ?? null);
@@ -1527,6 +1526,10 @@ export class LightMarcher {
    *  image's size is otherwise the uniform block's there, camera_ray). */
   screenParams(width, opts = {}) {
     requireFloor(this.floorWind, opts.windSpeed ?? null);
+    if (opts.directTau) {
+      throw new Error("the march on screen reads the grid of the depth toward " +
+                      "the sun: directTau is for render()");
+    }
     return this.params([width, 1], { ...opts, sub: 1 });
   }
 
