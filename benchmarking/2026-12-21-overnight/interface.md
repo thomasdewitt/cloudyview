@@ -62,6 +62,8 @@ Input and layout:
 
 - Ctrl, Cmd and Alt shortcuts were flight keys too: Ctrl+R started a recording, Ctrl+Shift+I read the ice.
 - A demo's download could not be cancelled.
+- A choice made from the keyboard dropped the focus, so the next Tab began at the panel's top. It stays on the choice.
+- Back from a panel that was scrolled down opened the main menu scrolled down as far.
 - The tutorial could not get past "Press Z for zen mode" where zen is refused (a Witness light for a field that is not
   periodic, as TWP-ICE's): Escape went back to its first prompt. The key press clears it now.
 - In a small window the tutorial pointed at rows that were scrolled out of the menu, and the menu was squeezed to its

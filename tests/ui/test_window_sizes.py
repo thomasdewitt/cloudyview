@@ -74,6 +74,16 @@ def test_what_lies_over_the_flight_lies_apart(flown, size):
     assert apart(box(flown, "#toolbar"), (x, y, x + w, y + h)), "the button lies over the minimap"
 
 
+def test_a_menu_opens_at_its_top(flown):
+    """Also from a panel that was scrolled down."""
+    flown.page.set_viewport_size({"width": 700, "height": 420})
+    flown.menu().open("quality", "quality")
+    flown.button("Advanced").click()
+    flown.button("Back", exact=True).click()        # scrolls down to it
+    assert flown.panel == "main"
+    assert flown.js("document.getElementById('menu').scrollTop") == 0
+
+
 def test_the_sun_screen_fits(tab):
     tab.draw_with("witness").open("sun", "witnessSun")
     in_window(tab, "the sun screen")
