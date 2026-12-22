@@ -189,7 +189,13 @@ held view ending on High's march with no angle and real facets.
 Whole frame in flight, ms, as they ship (`cost.mjs`, 1920 x 1080), and each tier
 over the one below it. The least of each over one to four sittings: the box was
 shared through the night, and other work on it only ever lengthens a frame. The
-rows are in `tier_times.jsonl`.
+rows are in `tier_times.jsonl`. The march is the one of that evening; a faster one
+moves the times, and where it moves the steps between them the ratios below want
+timing again:
+
+    node benchmarking/2026-12-21-overnight/cost.mjs --cdp PORT --demo dycoms \
+        --views opening,under,down30 --rounds 3 --out FILE.jsonl --look "minimal|minimal|" \
+        --look "low|low|" --look "medium|medium|" --look "high|high|"
 
 | | Minimal | Low | Medium | High | times |
 |---|---|---|---|---|---|
@@ -237,8 +243,9 @@ times above, 40 s a view and back to the first:
 - Where the browser lets the queue be no clock (Firefox), there is only the beat
   to go by, so a dearer tier is still tried and left within 1 to 3 s, once a view.
 
-Live in Chrome on the 5080 (`settle_live.mjs`, W held for 25 s): DYCOMS and
-stratified go from Minimal to High in 6 to 7.5 s and stay. Congestus at
+Live in Chrome on the 5080 (`settle_live.mjs`, W held for 12 to 25 s): DYCOMS and
+stratified go from Minimal to High in 6 to 7.5 s and stay, DYCOMS at 3840 x 2160
+too. Congestus at
 2560 x 1440 stayed at Medium there, by the old ratio; by the new one the replay
 goes to High.
 
@@ -246,9 +253,10 @@ goes to High.
 cost stays under 400 ms, and those mosts were an older march's. Timed again on the
 Radeon, a distance step saves 3.9 times at most at 0.3 degrees, 4.3 at 0.6 and 6.0
 at 1.2 (`WITNESS_LOD_SAVES` had 3.9, 6.5 and 11.1), and the sea's table 5.5 (10).
-So on that card a held view now goes further before it stops. On the 5080 a held
-High can reach real facets over DYCOMS's opening at 3840 x 2160 too, by the
-numbers (some 380 ms at most); not flown there.
+So on that card a held view now goes further before it stops. By the old numbers
+High on the 5080 at 3840 x 2160 would have stopped short of real facets, some
+700 ms at the most they allowed for a frame that is about 120; now it is on them
+2.5 s after letting go (DYCOMS, live).
 
 **Held.** Every tier climbs to the hold scale by its own march, then drops the
 distance step, then takes real facets, one change at a time and each from the
@@ -261,8 +269,8 @@ first held frame on), and where a rung changes the picture moves by .23 to .25 o
 a level, once .49 where Medium goes to full scale. DYCOMS at High: 2.96, 2.11,
 .92, .61, rising by .05 at most from one frame to the next, and moving by .8 and
 .7 at its rungs.
-In the live page every flight above was on real facets within half a second of
-letting go.
+In the live page the flights at 1920 x 1080 and 2560 x 1440 were on real facets
+within half a second of letting go.
 
 **Max.** It flew at more than one sample a frame, with settings of its own for
 the light, and nobody could fly it. Gone from the browser: the tier, the columns

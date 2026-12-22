@@ -996,13 +996,13 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
 };
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
-// is the same), and the page ends with it; a witness frame at Low is 1.3 to
-// 1.55 s on an integrated Radeon 610M, where one at Minimal is 0.34
-// (benchmarking/2026-12-18-witness-perf/results.md, "No job may run two
-// seconds"). So a tier is drawn only if the one below it, as just
-// measured, puts it under this at the most it can cost (witnessCostAtMost).
-// The ratios above cannot say that: they are a fast card's, for what is
-// worth flying, and the cadence clock and the governor climb without them.
+// is the same; benchmarking/2026-12-18-witness-perf/results.md, "No job may
+// run two seconds"), and the page ends with it; a witness frame at High is 0.2
+// to 1.1 s on an integrated Radeon 610M at 1920 x 1080 and four times that at
+// 3840 x 2160, where one at Minimal is 5 to 90 ms. So a tier is drawn only if
+// the one below it, as just measured, puts it under this at the most it can
+// cost (witnessCostAtMost). The ratios above cannot say that: they are for what
+// is worth flying, and where the queue is no clock a climb is made without them.
 // Half the 2 s is left for what that cannot see: the view flown into next may
 // cost more than the one measured. The 2 s are each job's own run; another
 // program's jobs only make it wait. A job cut off at the limit reads as one
