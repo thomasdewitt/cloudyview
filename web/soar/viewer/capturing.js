@@ -168,7 +168,7 @@ export const capturing = {
     }
   },
 
-  /** A witness still's march: Max's (K.WITNESS_STILL), with the march
+  /** A witness still's march (K.WITNESS_STILL), with the march
    *  toward the sun before the grid chosen in the render panel. */
   witnessStillSettings() {
     if (!K.WITNESS_STILL_NEAR.includes(this.witnessStillNear)) {
@@ -206,25 +206,20 @@ export const capturing = {
 
   set captureStillTier(tier) { this._captureStillTier = tier; },
 
-  /** The video's, drawn by the renderer flown: one chosen that it has not
-   *  is its dearest. */
+  /** The video's, drawn by the renderer flown. */
   get captureVideoTier() {
-    const tier = this._captureVideoTier ?? (this._lookIsCustom ? "custom" : "high");
-    return tier === "custom" ? tier : K.tierFor(this.renderer.rendererKind, tier);
+    return this._captureVideoTier ?? (this._lookIsCustom ? "custom" : "high");
   },
 
   set captureVideoTier(tier) { this._captureVideoTier = tier; },
 
   /**
    * The QUALITY_PRESETS tier a capture at `tier` renders with. "Custom" is
-   * the session's look on the LIVE tier's lighting method and parked spp,
-   * as far as `kind`, the renderer that draws it, has that tier — there is
-   * no custom row in the preset table, deliberately.
+   * the session's look on the LIVE tier's lighting method and parked spp —
+   * there is no custom row in the preset table, deliberately.
    */
-  capturePresetTier(tier, kind = "glimpse") {
-    if (tier === "custom") {
-      return K.tierFor(kind, this.qualityTier ?? K.DEFAULT_QUALITY_TIER);
-    }
+  capturePresetTier(tier) {
+    if (tier === "custom") return this.qualityTier ?? K.DEFAULT_QUALITY_TIER;
     if (!(tier in K.QUALITY_PRESETS)) {
       throw new Error(`unknown capture tier '${tier}'.`);
     }
@@ -249,10 +244,10 @@ export const capturing = {
    * already where the live loop (or the hand) put it. hazeHeightDependent is
    * not tier-varying, so the session value rides through either way.
    */
-  _captureLook(tier, kind = "glimpse") {
+  _captureLook(tier) {
     if (tier === "custom") {
       return {
-        tier: "custom", preset: this.capturePresetTier(tier, kind),
+        tier: "custom", preset: this.capturePresetTier(tier),
         haze: this.haze, hazeHeightDependent: this.hazeHeightDependent,
         lodStrength: this.lodStrength,
         exposure: this.exposure, meter: false,
@@ -549,8 +544,7 @@ export const capturing = {
    * here, so the two videos of one flight share an exposure.
    */
   async _trackLook(size, frame0) {
-    const look = this._captureLook(this.captureVideoTier,
-                                   this.renderer.rendererKind);
+    const look = this._captureLook(this.captureVideoTier);
     look.exposure = await this._meterCaptureExposure(
       look, size, { camera: this._trackPose(frame0),
                     sceneTime: frame0.sceneTime });

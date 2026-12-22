@@ -217,7 +217,7 @@ export const pipelines = {
         }
       }
     }
-    // The bake's one pipeline (see _bakePipeline): every tier but Max bakes
+    // The bake's one pipeline (see _bakePipeline): every tier bakes
     // on the first sun, and a sun change re-bakes.
     try {
       const bake = this._bakePipeline();

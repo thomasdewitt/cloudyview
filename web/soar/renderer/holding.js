@@ -18,21 +18,64 @@ export const holding = {
    * makes both hand-set scales behave: raise the flight scale to the hold
    * scale, or lower the hold scale to the flight scale, and the ladder
    * collapses to a single rung — "hold just accumulates", which is exactly
-   * right in either case.
+   * right in either case. Under witness the last rungs refine more than the
+   * scale and stay (_witnessRungs).
    */
   _buildHoldLadder() {
     const preset = K.QUALITY_PRESETS[this.qualityTier];
+    this._holdLadder = this.screen ? this._witnessRungs(preset)
+                                   : this._glimpseRungs(preset);
+    this._holdRung = 0;
+    this._holdCapped = false;
+  },
+
+  /**
+   * Witness's rungs, one refinement each: the tier's own march at its
+   * stepping stones and then at the scale it is held at, the hold scale or
+   * the flight's where that is finer; at that scale the march a held view
+   * ends on (K.WITNESS_HELD: High's steps, the same at every distance), the
+   * sea still read from its table; and then real facets on the sea. So a
+   * card that cannot afford the last settles as sharp as was asked for, and
+   * every tier that can ends on the real picture, High and one held no
+   * sharper than it flew too. All on the tier's own grid: a held view is not
+   * worth filling it again for. A rung is priced at the most its march can
+   * cost over the one below, as the auto tier's climbs are.
+   */
+  _witnessRungs(preset) {
+    const own = preset.witness;
+    const flight = this._flightRenderScale;
+    const scale = Math.max(flight, this._holdRenderScale);
+    const held = { ...K.WITNESS_HELD, grid: own.grid };
+    const steps = [
+      ...preset.holdRungs.filter((s) => s.scale > flight && s.scale < scale)
+        .map((s) => ({ scale: s.scale, witness: own })),
+      ...(scale > flight ? [{ scale, witness: own }] : []),
+      { scale, witness: { ...held, sea: own.sea } },
+      { scale, witness: held },
+    ];
+    const rung = (at, costRatio) => ({
+      ...at, stepFactor: preset.stepFactor, lightStepFactor: preset.lightStepFactor,
+      costRatio });
+    const rungs = [rung({ scale: flight, witness: own }, 1.0)];
+    for (const at of steps) {
+      rungs.push(rung(at, K.witnessCostAtMost(rungs.at(-1), at)));
+    }
+    return rungs;
+  },
+
+  /** Glimpse's. Each carries the tier's witness march, which a lighting held
+   *  while glimpse draws keeps its grid by. */
+  _glimpseRungs(preset) {
+    const { witness } = preset;
     const rungs = [{
       scale: this._flightRenderScale,
       stepFactor: preset.stepFactor,
       lightStepFactor: preset.lightStepFactor,
-      witness: preset.witness,
-      costRatio: 1.0,
+      witness, costRatio: 1.0,
       // The rung above marches every cloud the flight marches one in stride
       // squared of (cloudStride). At the tiers that skip any, the clouds are
       // then about half of a flight frame.
-      cloudsNext: !this.witnessActive && this.scene.city && this.reproject.on
-          && preset.cityCloudStride > 1
+      cloudsNext: this.scene.city && this.reproject.on && preset.cityCloudStride > 1
         ? (1 + preset.cityCloudStride ** 2) / 2 : 1,
     }];
     const steps = [
@@ -41,30 +84,12 @@ export const holding = {
       // ladder, and it would not if an intermediate rung were still allowed
       // to climb past the destination.
       ...preset.holdRungs.filter((step) => step.scale < this._holdRenderScale),
-      // Under witness's march, where the tier flies with a distance step (lodDegrees)
-      // that the top rung drops: the hold scale at the tier's own sampling,
-      // whatever the hold scale is set to. The top rung then only drops the
-      // step, which may cost many times the stone at the same scale, and a
-      // card that cannot afford it settles on the stone, as sharp as was
-      // asked for. Without the stone the top rung would sharpen and drop
-      // the step at once, and be refused on every card.
-      ...(this.screen && this._holdRenderScale > this._flightRenderScale
-          && preset.witness.lodDegrees > K.QUALITY_PRESETS.high.witness.lodDegrees
-        ? [{ scale: this._holdRenderScale, sampling: this.qualityTier }] : []),
       // The top rung is the hold scale, sampled like High: whatever tier flew
       // you here, a settled picture is stepped and lit the same. A hold scale
       // at or below the flight scale simply drops it, which collapses the
       // ladder to "hold just accumulates" — the honest reading of asking for
       // a still no sharper than the flight.
       { scale: this._holdRenderScale, sampling: "high" },
-      // Under witness's march the flight reads the sea's reflection from a table, and
-      // a held view ends on real facets, in a rung of its own: at High too,
-      // and with a hold scale no finer than the flight's, where nothing else
-      // is left to refine.
-      ...(this.screen ? [this._holdRenderScale > this._flightRenderScale
-        ? { scale: this._holdRenderScale, sampling: "high", facets: true }
-        : { scale: this._flightRenderScale, sampling: this.qualityTier,
-            facets: true }] : []),
     ];
     for (const step of steps) {
       const below = rungs[rungs.length - 1];
@@ -74,18 +99,7 @@ export const holding = {
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
           `tier '${step.sampling}'.`);
       }
-      // witness's march at the rung's sampling, on the tier's own grid: a
-      // held view is not worth filling the grid again for.
-      const witness = { ...sampling.witness, grid: preset.witness.grid };
-      if (step.facets) witness.sea = K.WITNESS_HELD.sea;
-      // A rung is sharper than the one below it, or under witness as sharp
-      // with a shorter distance step, or with real facets where the one below
-      // has the table's.
-      const finer = this.screen && step.scale === below.scale
-        && ((this._holdRenderScale > this._flightRenderScale
-             && witness.lodDegrees < below.witness.lodDegrees)
-            || (step.facets && below.witness.sea !== witness.sea));
-      if (!(step.scale > below.scale || finer)) continue;
+      if (!(step.scale > below.scale)) continue;
       rungs.push({
         scale: step.scale,
         stepFactor: sampling.stepFactor,
@@ -94,29 +108,17 @@ export const holding = {
         // What this rung is expected to cost relative to the one below it.
         // Pixels go as the square of the scale. The view march takes a step
         // every stepFactor voxels, so halving the step factor doubles the
-        // steps. Where the tier marches to the sun (Max), the light march
-        // does the same and is about a third of the frame, hence the
-        // third/two-thirds split. Where the sun is read from the cache
-        // (every other tier) the light step is not in a cloud sample's cost
-        // at all, and charging for it priced Low's climb at 6.5 times its
-        // flight frame and Minimal's at 13, which a slow machine then could
-        // not afford. Crude, and deliberately so: it is a gate, not a
-        // model, and it only has to be right to within the factor of safety
-        // in HOLD_MAX_FRAME_MS.
-        // Under witness's the most that march can cost, as the auto tier has it.
-        costRatio: this.screen
-          ? K.witnessCostAtMost(below, { scale: step.scale, witness })
-          : (below.cloudsNext ?? 1) * (step.scale / below.scale) ** 2
-            * (preset.lightCache
-               ? below.stepFactor / sampling.stepFactor
-               : (2 / 3) * (below.stepFactor / sampling.stepFactor)
-                 + (1 / 3) * (below.lightStepFactor
-                              / sampling.lightStepFactor)),
+        // steps. The sun is read from the cache, so the light step is not in
+        // a cloud sample's cost at all, and charging for it priced Low's
+        // climb at 6.5 times its flight frame and Minimal's at 13, which a
+        // slow machine then could not afford. Crude, and deliberately so: it
+        // is a gate, not a model, and it only has to be right to within the
+        // factor of safety in HOLD_MAX_FRAME_MS.
+        costRatio: (below.cloudsNext ?? 1) * (step.scale / below.scale) ** 2
+          * below.stepFactor / sampling.stepFactor,
       });
     }
-    this._holdLadder = rungs;
-    this._holdRung = 0;
-    this._holdCapped = false;
+    return rungs;
   },
 
   /** Put the current rung's numbers in force, restarting accumulation if they moved. */
@@ -222,7 +224,7 @@ export const holding = {
       this._holdCapped = false;
       this._applyRung();
       // Explicit, not only via _applyRung's changed-check: on a tier whose
-      // flight and hold configurations coincide (High, Max) the rung numbers
+      // flight and hold configurations coincide (High) the rung numbers
       // do not move, and without this the converged still would survive into
       // a mode whose whole point is the un-converged flight look.
       this._resetAccumulation();

@@ -392,6 +392,8 @@ def test_roof_density_tables_agree():
         capture_output=True, text=True, check=True).stdout)
     python = {tier: p["city_roof_density"]
               for tier, p in tiers.QUALITY_PRESETS.items()}
+    # "max" is a still's recipe, which no browser flies; its roofs are High's.
+    assert python.pop("max") == python["high"]
     assert js == python
     # Every density is inside the range the far mean is measured over (the
     # packers refuse anything else).

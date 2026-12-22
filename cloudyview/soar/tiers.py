@@ -51,7 +51,7 @@ QUALITY_PRESETS = {
                 "light_cache": True, "ahead_march": True, "fine_gradient": True,   "accumulate": 24,
                 "city_roof_density": 1.2,
                 "march": {"rays": 16, "step_voxels": 1.0, "on_step_voxels": 4.0,
-                          "near_voxels": 0.0, "close_at": 3e-3, "grid": "fit"}},
+                          "near_voxels": 0.0, "close_at": 3e-3, "grid": "half"}},
     "low":     {"step_factor": 2.0, "light_step_factor": 2.0,
                 "light_cache": True, "ahead_march": False, "fine_gradient": True,  "accumulate": 16,
                 "city_roof_density": 0.7,
@@ -60,7 +60,7 @@ QUALITY_PRESETS = {
     "minimal": {"step_factor": 2.0, "light_step_factor": 2.0,
                 "light_cache": True, "ahead_march": False, "fine_gradient": False,  "accumulate": 8,
                 "city_roof_density": 0.5,
-                "march": {"rays": 4, "step_voxels": 1.5, "on_step_voxels": 6.0,
+                "march": {"rays": 4, "step_voxels": 1.0, "on_step_voxels": 4.0,
                           "near_voxels": 0.0, "close_at": 3e-3, "grid": "small"}},
 }
 

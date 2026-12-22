@@ -34,7 +34,7 @@ export const quality = {
   /** What a view held at `tier` climbs to in this scene. */
   _tierHoldScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
-    if (this.witnessActive) return preset.holdRenderScale;
+    if (this.screen) return preset.holdRenderScale;
     return this.scene.city && this.reproject.on
       ? preset.cityHoldRenderScale : preset.holdRenderScale;
   },
@@ -104,22 +104,14 @@ export const quality = {
     this._applyRung();
   },
 
-  /** Jittered marches per presented frame — 1 everywhere but Max (where
-   *  witness's march draws, its rays a pixel). */
-  get sppPerFrame() {
-    const preset = K.QUALITY_PRESETS[this.qualityTier];
-    if (this.screen) return preset.witness.rays;
-    return preset.sppPerFrame ?? 1;
-  },
-
   /** Samples a held view settles at, which is a property of the tier. */
   get parkedAccumFrames() {
     // In live hold mode the point is to LOOK like flight, and flight is
-    // sppPerFrame samples, not a converged average — accumulating further
+    // one sample a frame, not a converged average — accumulating further
     // would drop the resolution but then settle into a clean still anyway,
-    // which is not what Live shows. Converge at the flight sample count; the
+    // which is not what Live shows. Converge at that one; the
     // loop still sleeps, holding a frame that looks like the one you fly on.
-    if (this._holdMode === "live") return this.sppPerFrame;
+    if (this._holdMode === "live") return 1;
     return this.parkedSppOverride
       ?? K.QUALITY_PRESETS[this.qualityTier].parkedFrames;
   },

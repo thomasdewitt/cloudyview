@@ -72,21 +72,21 @@ from export_web_assets import _volume_aabb
 # `still` block therefore names ONLY what it wants to differ — in practice
 # just exposure — and everything else follows the app.
 #
-# Haze is a function of the quality tier in the app, so the still takes the
-# max tier's: a capture at a named tier is the pure preset and takes
-# that tier's haze (web/soar/constants.js QUALITY_PRESETS; max's is a 70 km
-# sea-level e-folding), and a flight at max or high opens at that same haze,
-# so a still is rendered with max's little haze, not a hazier default.
+# Haze is a function of the quality tier in the app, so the still takes
+# High's: a capture at a named tier is the pure preset and takes
+# that tier's haze (web/soar/constants.js QUALITY_PRESETS; High's is a 70 km
+# sea-level e-folding), and a flight at High opens at that same haze,
+# so a still is rendered with High's little haze, not a hazier default.
 # Restated because Python cannot import that ES module;
 # tests/app/test_soar_meter_grid.py pins the two equal.
-MAX_TIER_HAZE = -0.0380
+HIGH_TIER_HAZE = -0.0380
 
 LOOK_DEFAULTS = {
     "exposure": DEFAULT_EXPOSURE,
     "gamma": DEFAULT_TONE_MAP_GAMMA,
     "white_point": DEFAULT_TONE_MAP_WHITE_POINT,
     "contrast": DEFAULT_CONTRAST,
-    "haze": MAX_TIER_HAZE,
+    "haze": HIGH_TIER_HAZE,
     # Angular LOD, recorded like the rest: a still rendered at one strength
     # and a flight opened at another are the same camera marched two ways,
     # and the `look` block is the record of how the picture was made.
@@ -478,7 +478,7 @@ CYBERPUNK = dict(
     surface="city",
     periodic=True,
     city_offset=(8100.0, -44190.0),             # CITY_TILE_OFFSET_M
-    city_roof_density=QUALITY_PRESETS["max"]["city_roof_density"],
+    city_roof_density=QUALITY_PRESETS["high"]["city_roof_density"],
     sun=dict(azimuth=335.0, elevation=13.5),    # CITY_MOON
     # CITY_START_CAMERA: x and y in metres in the city tile, z world metres.
     camera_city_m=(24240.74, 68827.51, 26.88),

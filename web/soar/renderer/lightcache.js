@@ -37,11 +37,11 @@ export const lightcache = {
    * compiled with (LIGHT_CACHE), from this one getter so the two can never
    * disagree.
    *
-   * What this frame actually does: hand override, else the SELECTED tier's
-   * preset, never the hold ladder's sampling tier. Parking sharpens the
-   * sampling toward High's step factors, but it must not switch the
-   * lighting method underneath: Max's parked march stays live. A wanted
-   * cache is read only once its bake has finished.
+   * What this frame actually does: the SELECTED tier's preset, never the
+   * hold ladder's sampling tier: parking sharpens the sampling toward High's
+   * step factors, but it must not switch the lighting method underneath.
+   * The sun is read from the cache once its bake has finished, and marched
+   * to at every sample until then and where lightCacheMode is "off".
    */
   get lighting() {
     return this._lightingFor(this.qualityTier, this._lightCacheReady);
@@ -50,10 +50,7 @@ export const lightcache = {
   /** The method `tier` runs with the cache ready or not — see `lighting`. */
   _lightingFor(tier, cacheReady) {
     const preset = K.QUALITY_PRESETS[tier];
-    const wanted = this.lightCacheMode === "auto"
-      ? preset.lightCache
-      : this.lightCacheMode === "on";
-    return { lightCache: Boolean(wanted && cacheReady),
+    return { lightCache: Boolean(this.lightCacheMode !== "off" && cacheReady),
              aheadMarch: preset.aheadMarch,
              fineGradient: preset.fineGradient };
   },
@@ -287,9 +284,7 @@ export const lightcache = {
       this._lightCacheReady = true;
       // Frames averaged while the cache was filling read a sky visibility
       // that was not all there yet (and, after a nest was removed or the
-      // domain's wrap changed, one baked for the field as it was). A tier
-      // that reads the sun from the cache restarts its average anyway when
-      // the method changes; Max never changes method, so restart here.
+      // domain's wrap changed, one baked for the field as it was).
       this._resetAccumulation();
       return true;
     }

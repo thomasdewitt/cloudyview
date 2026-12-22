@@ -221,7 +221,6 @@ export const settings = {
    * carrying a stale one.
    */
   setQualityTier(tier) {
-    this._tierChosen = tier;
     this._autoTier = false;
     this._probe = null;
     this._governor = null;
@@ -232,16 +231,6 @@ export const settings = {
     this.renderer.setQualityTier(tier);
     this._applyTierDefaults(tier);
     this._wake("quality tier");
-  },
-
-  /** The tier chosen by hand, as far as the renderer now drawing has it:
-   *  under Max witness's glimpse draws at High, and witness at Max again. */
-  _keepTierChosen() {
-    const tier = K.tierFor(this.renderer.rendererKind, this._tierChosen);
-    if (tier === this.qualityTier) return;
-    this.qualityTier = tier;
-    this.renderer.setQualityTier(tier);
-    this._applyTierDefaults(tier);
   },
 
   /**

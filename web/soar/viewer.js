@@ -24,7 +24,6 @@ import { loadShaders } from "./shader.js";
 import { DEFAULT_PHOTONS } from "./lightbake.js";
 import { TrackRecorder } from "./track.js";
 import { UI } from "./ui.js";
-import { compassOf } from "./spectral.js";
 import { load } from "./viewer/load.js";
 import { autotier } from "./viewer/autotier.js";
 import { loop } from "./viewer/loop.js";
@@ -191,7 +190,6 @@ export class Viewer {
     // by hand, they should not have the choice taken back on the next field.
     this.qualityTier = null;
     this._autoTier = true;
-    this._tierChosen = null;     // the one chosen by hand (_keepTierChosen)
     this._probe = null;
     // One-shot second opinion on a low auto-tier verdict — see
     // _settleAutoTier and AUTO_TIER_CONFIRM_FROM.
@@ -285,12 +283,6 @@ export class Viewer {
     this._trackLensWater = null;
   }
 
-  get sunZenith() { return 90.0 - this.sunElevation; }
-
-  get sunCompass() { return compassOf(this.sunAzimuth); }
-
-  get isFullscreen() { return Boolean(document.fullscreenElement); }
-
   /** Whether soar is still choosing the quality tier by measurement. */
   get autoTier() { return this._autoTier; }
 
@@ -301,16 +293,6 @@ export class Viewer {
   }
 
   async start(source, progress) {
-    // ?ladder=even flies the evenly spaced tiers (constants.js evenLadder)
-    // in place of the shipped ones, for comparing the two on one machine.
-    const ladder = new URLSearchParams(location.search).get("ladder");
-    if (ladder === "even") {
-      const { ratio, scales } = K.applyEvenLadder();
-      console.info(`soar: the even ladder, ${ratio.toFixed(2)}x a tier: ` +
-                   JSON.stringify(scales));
-    } else if (ladder !== null) {
-      throw new Error(`?ladder=${ladder}: expected 'even'.`);
-    }
     const shaders = await loadShaders(new URL("./shader/", import.meta.url));
     this.shaders = shaders.modules;
     this.surfaceGraphs = shaders.graphs;

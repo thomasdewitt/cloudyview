@@ -22,8 +22,8 @@ The settings of a --save run are written beside the renders (run.json), and
 an --against run under other settings is refused.
 
 What to cover. `--tier` renders with a quality tier's flight sampling and
-lighting method instead of the judge views' live sun march; every tier but
-Max reads the light cache, and a change that is neutral on one path can move
+lighting method instead of the judge views' live sun march; every tier
+reads the light cache, and a change that is neutral on one path can move
 the other. `--scene city` renders the night city's views under its moon;
 `--scene nested` binds a synthetic nest so the NESTED paths run; `--periodic
 off` covers the bounded domain. A claim of identity should hold over all of
@@ -74,12 +74,9 @@ EXTRA_VIEWS = {
 ALL_VIEWS = {**SOAR_VIEWS, **EXTRA_VIEWS}
 
 # The flight sampling of each tier (web/soar/constants.js QUALITY_PRESETS):
-# (step_factor, light_step_factor, light cache). Max is High with the live
-# sun march.
 # (view step factor, light step factor, light cache, forward pre-march,
 #  fine gradient stencil)
 TIERS = {
-    "max":     (2.0, 2.0, False, True, True),
     "high":    (2.0, 2.0, True, True, True),
     "medium":  (2.5, 4.0, True, True, True),
     "low":     (3.0, 8.0, True, False, True),

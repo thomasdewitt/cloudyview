@@ -173,14 +173,15 @@ def test_one_haze_in_both_hosts():
 
 
 def test_a_still_marches_as_the_browsers_tier_does():
+    """And at "max", a still's recipe here, as the browser's witness stills do."""
     names = {"step_voxels": "stepVoxels", "on_step_voxels": "onStepVoxels",
              "near_voxels": "nearVoxels", "close_at": "closeAt", "grid": "grid"}
     voxels = [10 ** 6, 57344000, 134217728, 268435456, 5 * 10 ** 8, 2 * 10 ** 9]
     got = run_node(f'''
         const K = await import("{(WEB / "constants.js").as_uri()}");
         console.log(JSON.stringify({{
-          march: Object.fromEntries(Object.entries(K.QUALITY_PRESETS)
-            .map(([tier, p]) => [tier, p.witness])),
+          march: {{ max: K.WITNESS_STILL, ...Object.fromEntries(
+            Object.entries(K.QUALITY_PRESETS).map(([tier, p]) => [tier, p.witness])) }},
           divisors: Object.fromEntries(K.WITNESS_GRID_RULES
             .map((rule) => [rule, INPUT.map((n) => K.witnessGridDivisor(rule, n))])) }}));
         ''', voxels)

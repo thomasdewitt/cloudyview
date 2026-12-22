@@ -43,8 +43,8 @@ def app():
           moon: K.CITY_MOON,
           start: K.CITY_START_CAMERA,
           parkedLod: K.CITY_PARKED_LOD_STRENGTH,
-          maxRoofs: K.QUALITY_PRESETS.max.cityRoofDensity,
-          maxHaze: K.QUALITY_PRESETS.max.haze,
+          maxRoofs: K.QUALITY_PRESETS.high.cityRoofDensity,
+          maxHaze: K.QUALITY_PRESETS.high.haze,
         }}));
     """)
     out = subprocess.run(["node", "--input-type=module", "-e", js],
@@ -67,12 +67,12 @@ def test_the_camera_is_the_start_camera(pb, app):
         assert still[key] == app["start"][key], key
 
 
-def test_the_look_is_a_parked_max_capture(pb, app):
+def test_the_look_is_a_parked_high_capture(pb, app):
     """A named-tier city capture marches CITY_PARKED_LOD_STRENGTH, the
     tier's haze and roofs, and meters its exposure (capturing.js)."""
     assert pb.CYBERPUNK["still"]["lod"] == app["parkedLod"]
     assert pb.CYBERPUNK["city_roof_density"] == app["maxRoofs"]
-    assert pb.CYBERPUNK["still"].get("haze", pb.MAX_TIER_HAZE) == app["maxHaze"]
+    assert pb.CYBERPUNK["still"].get("haze", pb.HIGH_TIER_HAZE) == app["maxHaze"]
     assert pb.CYBERPUNK["still"]["exposure"] == "auto"
 
 

@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from tests.app.test_soar_sample_loop import _JS as _RENDERER
+from tests.app.test_soar_frame_average import _JS as _RENDERER
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
