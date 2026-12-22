@@ -1677,7 +1677,9 @@ fn cc_streetlife_car_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
     let b_pillar = select(0.0,
                           1.0 - smoothstep(0.034, 0.062, abs(cx + 0.02)),
                           fpd < 0.06);
-    let is_glass = q.z > 1.05 && gin > 0.055 + 0.35 * fpd
+    // The surround widens with the pixel to stay one line, up to 9 cm: past
+    // that it would eat the glass it surrounds.
+    let is_glass = q.z > 1.05 && gin > 0.055 + min(0.35 * fpd, 0.035)
                 && !roof_face && b_pillar < 0.5;
     if (is_glass) {
         let fres = pow(1.0 - clamp(abs(dot(dir, h.normal)), 0.0, 1.0), 4.0);
@@ -1743,8 +1745,10 @@ fn cc_streetlife_car_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
                     * clamp(0.55 - 0.75 * nl.z, 0.0, 1.0));
 
     // Head and tail lamps, in the housings the SDF cut for them.
+    // On the body only: the greenhouse's frame, above the belt, leans the
+    // same way and has none.
     let facing = nl.x;
-    if (abs(facing) > 0.35) {
+    if (abs(facing) > 0.35 && q.z < 0.98) {
         let fwd_face = facing > 0.0;
         let dot_e = cc_streetlife_dot(ay, q.z, 0.50, 0.71, 1.2, fpd);
         // A parked car's lamps are standing lights, not driving beams: white
@@ -1759,12 +1763,15 @@ fn cc_streetlife_car_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
         // A tail light bar on the cars that carry one — the cheapest possible
         // cyberpunk signature, and it survives to a distance the dots do not.
         if (!fwd_face && r.z > 0.55) {
-            let bar = (1.0 - smoothstep(0.020, 0.055 + 0.5 * fpd,
+            // Its edge softens over half a pixel each way, and it dims as it
+            // widens, so that the light it gives stays what it is.
+            let hw = 0.0375;
+            let soft = 0.0175 + 0.5 * fpd;
+            let bar = (1.0 - smoothstep(max(hw - soft, 0.0), hw + soft,
                                         abs(q.z - 0.74)))
+                    * min(2.0 * hw / (max(hw - soft, 0.0) + hw + soft), 1.0)
                     * (1.0 - smoothstep(0.55, 0.72, ay));
-            e = e + vec3<f32>(1.00, 0.06, 0.03)
-                    * (1.3 * mix(bar, 0.10, smoothstep(0.05, 0.30, fpd))
-                       * fade);
+            e = e + vec3<f32>(1.00, 0.06, 0.03) * (1.3 * bar * fade);
         }
     }
 
