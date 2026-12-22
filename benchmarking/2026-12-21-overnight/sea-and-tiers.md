@@ -189,7 +189,8 @@ held view ending on High's march with no angle and real facets.
 Whole frame in flight, ms, as they ship (`cost.mjs`, 1920 x 1080), and each tier
 over the one below it. The march is the one of adb9b35, with the night's three
 speedups in it. One page load a field, the least of three runs a row, with the
-card's and the box's locks held; on the Radeon nothing else drew meanwhile. The rows are in
+card's and the box's locks held (two for congestus on the Radeon); on the Radeon
+nothing else drew meanwhile. The rows are in
 `tier_times.jsonl`. A faster march moves the times, and where it moves the steps
 between them the ratios below want timing again:
 
@@ -219,15 +220,13 @@ between them the ratios below want timing again:
 | Radeon, stratified, 30 degrees down | 4.77 | 12 | 50 | 240 | 2.5, 4.2, 4.8 |
 | Radeon, congestus, opening | 9.24 | 37 | 182 | 646 | 4.0, 4.9, 3.5 |
 | Radeon, congestus, under cloud | 9.38 | 37 | 178 | 573 | 3.9, 4.8, 3.2 |
+| Radeon, congestus, 30 degrees down | 6.85 | 19 | 70 | 256 | 2.8, 3.6, 3.6 |
 | Radeon, TWP-ICE, opening | 14 | 49 | 181 | 807 | 3.6, 3.7, 4.5 |
 | Radeon, TWP-ICE, under cloud | 16 | 62 | 188 | 840 | 3.8, 3.0, 4.5 |
 | Radeon, TWP-ICE, 30 degrees down | 11 | 34 | 125 | 599 | 3.1, 3.7, 4.8 |
 
 Before tonight the Radeon over DYCOMS's opening read 10.8, 58, 336 and 2891 ms:
 5.4, 5.8 and 8.6 times.
-
-(Congestus looking down is missing on the Radeon: that page ran into the three
-minutes a lock is held for.)
 
 How far to trust a single time on the Radeon: to a third. Inside one page load a look repeats
 to 3 %, whatever was drawn before it. From one load to another the same look, Low
