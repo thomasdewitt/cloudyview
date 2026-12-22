@@ -364,7 +364,7 @@ def tier_look(presets: dict, tier: str, *, city: bool = False) -> dict:
     tier's LOD strength."""
     p = presets[tier]
     lod = p["cityLodStrength"] if city else p["lodStrength"]
-    return dict(light_cache=bool(p["lightCache"]),
+    return dict(light_cache=True,
                 ahead_march=bool(p["aheadMarch"]),
                 fine_gradient=bool(p["fineGradient"]), haze=float(p["haze"]),
                 haze_height_dependent=False,

@@ -163,8 +163,8 @@ stopped on, so the picture is carried over and not restarted.
 The optical depth toward the sun is the expensive part. It is either marched
 per sample (`light_march_tau`) or read from the **light cache**: a 3D
 texture at half the field's resolution, baked for the current sun by
-`fs_bake_light` one slice at a time. Every tier but Max reads the cache for
-the sun. The cache's second channel is the optical depth of the cloud
+`fs_bake_light` one slice at a time. Every tier flown reads the cache for the
+sun; `glimpse --quality max` marches to it. The cache's second channel is the optical depth of the cloud
 overhead, which every tier reads for how much sky a shadowed sample sees.
 
 While the camera moves the browser renders at the tier's *flight* settings.
@@ -175,18 +175,34 @@ and `glimpse --quality` renders the same thing from Python.
 
 ### The tiers
 
-| | render scale in flight | history scale | view step (voxels) | light step (voxels) | sun | haze e-folding |
-|---|---|---|---|---|---|---|
-| Max | 1.0, 8 samples a frame | (in place) | 2 | 2 | marched | 70 km |
-| High | 1.0 | 1.0 | 2 | 2 | cache | 70 km |
-| Medium | 0.7 | 1.0 | 2.5 | 4 | cache | 25 km |
-| Low | 0.3 | 0.6 | 3 | 8 | cache | 15 km |
-| Minimal | 0.125 | 0.375 | 4 | 12 | cache | 8 km |
+Glimpse's:
+
+| | render scale in flight | history scale | view step (voxels) | light step (voxels) | haze e-folding |
+|---|---|---|---|---|---|
+| High | 1.0 | 1.0 | 2 | 2 | 70 km |
+| Medium | 0.7 | 1.0 | 2.5 | 4 | 25 km |
+| Low | 0.3 | 0.6 | 3 | 8 | 15 km |
+| Minimal | 0.125 | 0.375 | 4 | 12 | 8 km |
 
 The history scale is the reprojected history's size as a fraction of the
-output's. Max, which takes eight samples a frame, is blended in place: with
-that many fresh samples the history's own error is larger than the noise it
-would remove.
+output's.
+
+Witness's (`QUALITY_PRESETS[tier].witness`). Each tier is flown at half the
+scale of the one above it and may step twice as far at a distance, so the work
+of a frame falls about evenly from one to the next, and what is lost is mostly
+sharpness, which the history gives back where the view moves slowly:
+
+| | render scale in flight | history scale | step no shorter than, at a distance | air's cells, optical depth | grid toward the sun |
+|---|---|---|---|---|---|
+| High | 1.0 | 1.0 | 0.15° | 0.05 | full where it fits |
+| Medium | 0.5 | 1.0 | 0.3° | 0.1 | full where it fits |
+| Low | 0.25 | 0.6 | 0.6° | 0.2 | half |
+| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter |
+
+Held, every tier climbs to its hold scale (1, 1, 0.5 and 0.25), then drops the
+distance step for High's, and last takes the sea's reflection from real facets
+instead of the table a flight reads it from. A still (`WITNESS_STILL`) and a
+video march without the distance step and with real facets from the start.
 
 Over the night city the history is the whole output (half of it at
 Minimal), and the tiers fly at their own render scales: High 0.7, Medium

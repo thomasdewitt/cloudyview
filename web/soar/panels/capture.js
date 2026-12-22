@@ -68,7 +68,7 @@ export const capturePanel = {
   _captureGlimpse() {
     const app = this.app;
     this.menu.append(this._captureChoice("Quality", segmented(
-      [...K.tiersFor("glimpse").map(
+      [...K.QUALITY_TIER_NAMES.map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ["Custom", "custom"]],
       (v) => v === app.captureStillTier,

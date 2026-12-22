@@ -304,8 +304,6 @@ export const MOTION_ALPHA_AT_ZERO_SMOOTHING = 0.90;
 // Values set by hand in the panel. Medium smooths LESS
 // than high on purpose: medium flies at a lower render scale, and smoothing
 // stacked on upscale blur reads as smear.
-// Max is the one tier that does not need smoothing to hide sampling noise:
-// it has already paid for eight samples by the time the frame is shown.
 // The default per tier: QUALITY_PRESETS[tier].motionSmoothing.
 
 export function motionAlphaForSmoothing(smoothing, tier) {
@@ -355,14 +353,11 @@ export function motionSmoothingForAlpha(alpha, tier) {
 //
 // The whole table is the city's, day values included, because none of the day
 // numbers survived contact with the scene: the tier that reads as "fine" over
-// clouds reads as a smear of blocks in a street. Max and high are both 0.01 —
+// clouds reads as a smear of blocks in a street. High's is 0.01 —
 // the slider floor, which under the packer's quarter-pixel clamp MEANS "march
 // at a quarter of the pixel angle" rather than any particular small number,
 // so it is resolution-independent rather than an extreme constant (e99cf3e,
-// 471b5bf). High joins max there because high is the
-// tier the auto ladder actually settles on — QUALITY_TIERS_CHEAPEST_FIRST
-// tops out at it — so a city that only looks right at max looks right for
-// nobody. The rest step by a factor of ~3 down to minimal at 0.5, which is
+// 471b5bf). The rest step by a factor of ~3 down to minimal at 0.5, which is
 // the DAY default: the city's coarsest is the cloud scene's normal.
 //
 // These are the FLIGHT numbers only. A parked city view and a city capture march at
@@ -371,7 +366,7 @@ export function motionSmoothingForAlpha(alpha, tier) {
 // Per tier: QUALITY_PRESETS[tier].cityLodStrength.
 
 // What a PARKED or captured city view marches at, whatever tier flew it
-// there: the table's high/max entry — the slider floor, which under the
+// there: High's entry — the slider floor, which under the
 // packer's quarter-pixel clamp means "march at a quarter of the pixel angle"
 // rather than any particular small number, so it is resolution-independent.
 // City only, and only when the LOD slider is not hand-set and the hold mode
@@ -557,10 +552,10 @@ export const LIGHT_CACHE_SHARE = 2;
 // step instead.
 //
 // The step is a uniform, so it costs no compile. The shader is specialized
-// on the lighting method alone (see specializeShader), and every tier but
-// Max shares one module: switching among them — which the startup probe does
-// several times in its first half second, and the quality panel does on a
-// click — compiles nothing, so there is no stall to hide.
+// on the lighting method alone (see specializeShader), and every tier reads
+// the sun from the light cache: switching among them — which the startup probe
+// does several times in its first half second, and the quality panel does on a
+// click — compiles at most the two variants aheadMarch and fineGradient make.
 //
 // The lower tiers therefore do not look like High, on purpose. They are
 // allowed to: their job is to be much faster while the camera moves, and the
@@ -569,27 +564,16 @@ export const LIGHT_CACHE_SHARE = 2;
 // One record per tier: everything that differs between tiers is here, and
 // each field is explained in the section of this file it belongs to.
 //
-//   flight           renderScale, stepFactor, lightStepFactor (above),
-//                    sppPerFrame, lightCache (below)
+//   flight           renderScale, stepFactor, lightStepFactor (above)
 //   held             holdRungs, holdRenderScale, parkedFrames (the hold
 //                    ladder and the capture sections)
 //   look defaults    haze, lodStrength, autoExposure, motionSmoothing,
 //                    motionAlphaFloor (their own sections)
 //   the night city   cityLodStrength, cityRoofDensity
 //
-// `sppPerFrame` is how many jittered marches go into ONE presented frame.
-// Every tier but Max takes a single one and leans on accumulation across
-// frames instead; Max pays for the noise up front so that a frame is clean
-// while it is still moving. See drawFrame for why that is eight separate
-// submissions rather than one eight-times-longer pass.
-//
-// `lightCache` is the tier's lighting method: every tier but Max reads the
-// sun's optical depth from the baked light cache instead of marching to
-// the sun at each sample. The selected tier governs it outright: the hold
-// ladder sharpens a parked view's sampling toward High's step factors, but
-// never switches the method, so Max's march stays live when parked. A
-// capture at the tier chosen on its own panel marches what a parked view
-// at that tier converges to: the tier's lighting method, sample count and
+// A frame is one jittered march at every tier, and the noise is averaged over
+// frames. A capture at the tier chosen on its own panel marches what a parked
+// view at that tier converges to: the tier's lighting method, sample count and
 // look defaults, with the top hold rung's sampling (High's step factors),
 // never the flight stepping below. See Renderer.beginOffline.
 //
@@ -637,7 +621,6 @@ export const LIGHT_CACHE_SHARE = 2;
 // benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
 //
 //   renderScale    the march's scale in flight
-//   rays           a pixel's marches in a frame, as sppPerFrame is glimpse's
 //   stepVoxels     the step through cloud
 //   onStepVoxels   the same for the ray on from a real facet of the sea, four
 //                  times the step in flight and the step itself in a still
@@ -674,50 +657,39 @@ export const LIGHT_CACHE_SHARE = 2;
 //                  (witnessGridDivisor)
 // Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
-  max: {
-    name: "max", label: "Max",
-    renderScale: 1.0, cityRenderScale: 1.0, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.0, lightStepFactor: 2.0,
-    sppPerFrame: 8, lightCache: false, aheadMarch: true, fineGradient: true,
-    holdRungs: [], holdRenderScale: 1.0, parkedFrames: 32,
-    haze: -0.0380,       // 70 km
-    lodStrength: 0.5, autoExposure: true,
-    motionSmoothing: 0.30, motionAlphaFloor: 0.30,
-    cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 4, stepVoxels: 0.5, onStepVoxels: 0.5, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "guided", grid: "fit" },
-  },
   high: {
     name: "high", label: "High",
     renderScale: 1.0, cityRenderScale: 0.7, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.0, lightStepFactor: 2.0,
-    sppPerFrame: 1, lightCache: true, aheadMarch: true, fineGradient: true,
+    aheadMarch: true, fineGradient: true,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 32,
     haze: -0.0380,       // 70 km
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.15, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.15, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
     renderScale: 0.70, cityRenderScale: 0.5, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.5, lightStepFactor: 4.0,
-    sppPerFrame: 1, lightCache: true, aheadMarch: true, fineGradient: true,
+    aheadMarch: true, fineGradient: true,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 24,
     haze: 0.4027,        // 25.2 km
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.5, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
     renderScale: 0.30, cityRenderScale: 0.2, historyScale: 0.6, cityHistoryScale: 1.0, stepFactor: 3.0, lightStepFactor: 8.0,
-    sppPerFrame: 1, lightCache: true, aheadMarch: false, fineGradient: true,
+    aheadMarch: false, fineGradient: true,
     holdRungs: [{ scale: 0.50, sampling: "low" }],
     holdRenderScale: 0.5, parkedFrames: 16,
     haze: 0.6590,        // 15 km
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.25, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -727,17 +699,17 @@ export const QUALITY_PRESETS = {
   minimal: {
     name: "minimal", label: "Minimal",
     renderScale: 0.125, cityRenderScale: 0.125, historyScale: 0.375, cityHistoryScale: 0.5, stepFactor: 4.0, lightStepFactor: 12.0,
-    sppPerFrame: 1, lightCache: true, aheadMarch: false, fineGradient: false,
+    aheadMarch: false, fineGradient: false,
     holdRungs: [{ scale: 0.25, sampling: "minimal" }],
     holdRenderScale: 0.25, parkedFrames: 8,
     haze: 1.0905,        // 8 km
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
   },
 };
-export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
+export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
 // What a held view ends on, whatever tier flew there: High's march with the
 // same step at every distance and real facets on the sea.
 export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
@@ -752,99 +724,8 @@ export const RENDERERS = ["glimpse", "witness"];
 // the path tracer that renders one picture (behold.js).
 export const RENDERER_NAMES = Object.freeze(
   { glimpse: "Glimpse", witness: "Witness", behold: "Behold" });
-/** The tiers `kind` is flown and captured at, dearest first. Max is
- *  witness's alone: glimpse's gave nothing witness does not do better. */
-export function tiersFor(kind) {
-  if (!RENDERERS.includes(kind)) throw new Error(`no quality tiers for '${kind}'`);
-  return kind === "witness" ? QUALITY_TIER_NAMES
-                            : QUALITY_TIER_NAMES.filter((tier) => tier !== "max");
-}
-
-/** `tier` where `kind` has it, else the dearest one `kind` has. */
-export function tierFor(kind, tier) {
-  if (!QUALITY_TIER_NAMES.includes(tier)) throw new Error(`no quality tier '${tier}'`);
-  const tiers = tiersFor(kind);
-  return tiers.includes(tier) ? tier : tiers[0];
-}
-
-// --- the even ladder (?ladder=even): a candidate, not the default ----------
-//
-// The tiers above are unevenly spaced in cost: with the GPU full, High is
-// about 2.9 times Medium, Medium 8.5 times Low and Low 7.7 times Minimal
-// (benchmarking/2026-11-27-void-census/tier_cost.md), so a machine that just
-// misses a tier falls a long way. With the reprojected history on, what a
-// moving view looks like depends only weakly on its render scale, so the
-// render scale can do the spacing. The even ladder keeps each tier's look
-// (steps, level of detail, haze, lighting method) and sets its flight render
-// scale so that each tier costs the same factor less than the one above:
-//
-//   - Max is the top: full scale, ONE sample a frame, the sun marched.
-//   - Minimal is the bottom, at the render scale it has today.
-//   - The factor between is then the fourth root of Max's cost over
-//     Minimal's.
-//
-// TIER_LOOK_COST is what each tier's look costs per frame of pixels:
-// march-pass GPU ms at 2560x1440 with the GPU full, on an RTX 5080, means
-// over nine fields and ten views (tier_cost.md's throughput, divided by the
-// tier's render scale squared). Max's is 3.0 times High's: one marched-sun
-// sample a frame against High's cached one, the mean over the seven fields
-// whose sun is above 30 degrees (results.md section 7). The marched sun
-// costs as 1 / sin(elevation), and over the two fields with a 4.5 degree
-// sun it is 21 and 42 times High, so at a low sun Max is not on this ladder
-// at all; nothing here bounds that.
-export const TIER_LOOK_COST = {
-  max: 18.6, high: 6.205, medium: 4.50, low: 2.844, minimal: 2.176,
-};
-
-/** The even ladder: `{ ratio, scales: { tier: renderScale } }`. */
-export function evenLadder() {
-  const order = QUALITY_TIER_NAMES;                    // dearest first
-  const top = TIER_LOOK_COST.max;
-  const floorScale = QUALITY_PRESETS.minimal.renderScale;
-  const floor = TIER_LOOK_COST.minimal * floorScale * floorScale;
-  const ratio = Math.pow(top / floor, 1 / (order.length - 1));
-  const scales = {};
-  order.forEach((tier, n) => {
-    const scale = Math.sqrt(top / Math.pow(ratio, n) / TIER_LOOK_COST[tier]);
-    scales[tier] = Math.round(Math.min(1.0, scale) * 1000) / 1000;
-  });
-  scales.max = 1.0;
-  scales.minimal = floorScale;
-  return { ratio, scales };
-}
-
-let evenLadderApplied = false;
-/**
- * Put the even ladder in force for this page: each tier's flight render
- * scale, a history of twice that (never more than the output; Minimal, whose
- * scale the ladder does not move, keeps its own), a hold scale
- * no lower than the flight scale, Max at one sample a frame, and the
- * auto-tier gate's ratio the ladder's own at every step. Once; before a
- * viewer is made. Returns the ladder.
- */
-export function applyEvenLadder() {
-  const ladder = evenLadder();
-  if (evenLadderApplied) return ladder;
-  evenLadderApplied = true;
-  for (const [tier, scale] of Object.entries(ladder.scales)) {
-    const preset = QUALITY_PRESETS[tier];
-    preset.renderScale = scale;
-    if (tier !== "minimal") {
-      preset.historyScale = Math.min(1.0, Math.round(2000 * scale) / 1000);
-    }
-    preset.holdRenderScale = Math.max(preset.holdRenderScale, scale);
-  }
-  QUALITY_PRESETS.max.sppPerFrame = 1;
-  for (const tier of Object.keys(AUTO_TIER_COST_RATIO_TO_NEXT)) {
-    AUTO_TIER_COST_RATIO_TO_NEXT[tier] = ladder.ratio;
-  }
-  return ladder;
-}
 // Cheapest first. This is the order the startup probe walks, and the order
 // matters for more than tidiness — see AUTO_TIER_COST_RATIO_TO_NEXT.
-// Max is deliberately absent: the probe walks this list, so a tier that is
-// not in it can only ever be reached by a click. Eight marches a frame is a
-// choice a machine should never make on someone's behalf.
 export const QUALITY_TIERS_CHEAPEST_FIRST = ["minimal", "low", "medium", "high"];
 // The tier a Renderer is born with. In practice the startup probe replaces it
 // before the first frame is presented (viewer.loadField sets the probe's
@@ -896,13 +777,15 @@ export function witnessGridName(divisor) {
 // is told it is under way: a frame or two at 30 a second.
 export const WITNESS_GRID_SLOW_MS = 60;
 
-// witness's stills (the render panel): Max's march, with the rays per pixel
-// chosen from WITNESS_STILL_RAYS (Thomas, 2026-12-20: "let's have options be
-// 1 or 4", having seen no difference between 64 and 256), and the march toward the
-// sun before the grid the still's to choose from WITNESS_STILL_NEAR (under
-// Advanced; 0 by default, as Max: 16 voxels take minutes on the big fields,
-// for a few percent of Utah's cloud pixels where the grid is at half).
-export const WITNESS_STILL = Object.freeze({ ...QUALITY_PRESETS.max.witness });
+// The march of witness's stills (the render panel), finer than any it flies or
+// holds: half a voxel a step, on from the sea as through cloud. The rays per
+// pixel are chosen from WITNESS_STILL_RAYS (Thomas, 2026-12-20: "let's have
+// options be 1 or 4", having seen no difference between 64 and 256), and the
+// march toward the sun before the grid from WITNESS_STILL_NEAR (under Advanced;
+// 0 by default: 16 voxels take minutes on the big fields, for a few percent
+// of Utah's cloud pixels where the grid is at half).
+export const WITNESS_STILL = Object.freeze({
+  ...WITNESS_HELD, stepVoxels: 0.5, onStepVoxels: 0.5 });
 export const WITNESS_STILL_RAYS = Object.freeze([1, 4]);
 export const DEFAULT_WITNESS_STILL_RAYS = 4;
 export const WITNESS_STILL_NEAR = Object.freeze([0, 4, 16]);
@@ -961,8 +844,8 @@ export const RENDER_SCALE_SLIDER_STEP = 0.025;
 // than a table entry they cannot see.
 // Per tier: QUALITY_PRESETS[tier].holdRungs.
 // Where each tier converges when it is held: the top rung's scale, at High's
-// sampling. Equal to the flight scale on High and Max, which is why their
-// ladders collapse to one rung and a hold there merely accumulates.
+// sampling. Equal to the flight scale on High, whose ladder is then one rung
+// under glimpse: a hold there merely accumulates.
 // Per tier: QUALITY_PRESETS[tier].holdRenderScale.
 // Accumulated frames to spend on a rung before climbing to the next. Small,
 // because the point of the low rungs is to show *something* settled while the
@@ -984,7 +867,7 @@ export const LIVE_STEAM_CEILING_M = 375.0;
 // the flight and a parked view converges and sleeps: the live steam costs
 // ~0.15 ms a frame, and the two tiers that cut the most to hold a frame rate
 // keep the cheaper path.
-export const LIVE_STEAM_TIERS = Object.freeze(["max", "high", "medium"]);
+export const LIVE_STEAM_TIERS = Object.freeze(["high", "medium"]);
 
 // The ceiling on a single held frame, and the reason the climb is gated by a
 // measurement rather than run open-loop.
@@ -1343,8 +1226,7 @@ export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
 // on a cooldown. The one over-step is bounded by adjacent-tier cost ratios,
 // exactly the bound the cadence probe already accepts — so the
 // never-render-the-catastrophic-frame property survives: the governor only
-// ever steps to a tier adjacent to one that just measured affordable, and
-// Max is unreachable (it is not in QUALITY_TIERS_CHEAPEST_FIRST).
+// ever steps to a tier adjacent to one that just measured affordable.
 //
 // Under glimpse climb-only, apart from the trial step-back, as decided on
 // 2026-08-19: a tier that held its trial and later hits a heavy region is

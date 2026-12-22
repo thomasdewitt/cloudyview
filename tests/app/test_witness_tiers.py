@@ -21,18 +21,16 @@ SOAR = REPO / "web" / "soar"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
 
-TIERS = ["minimal", "low", "medium", "high", "max"]
-# The decided table: render scale, rays a pixel, step, ray on, the distance
-# step's angle in degrees, grid rule; no near march in any. Minimal and Low
-# fly with a distance step, at glimpse's angles for the same tiers, and
-# Minimal at glimpse's scale (2026-12-20,
-# benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
+TIERS = ["minimal", "low", "medium", "high"]
+# The decided table: render scale, step, ray on, the distance step's angle in
+# degrees, the air's cells, grid rule; no near march in any. Each tier at half
+# the scale of the one above it and twice the angle (2026-12-21,
+# benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
 DECIDED = {
-    "max": (1.0, 4, 0.5, 0.5, 0, 0.05, 500, "fit"),
-    "high": (1.0, 1, 1.0, 4.0, 0.15, 0.05, 500, "fit"),
-    "medium": (0.5, 1, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
-    "low": (0.25, 1, 1.0, 4.0, 0.6, 0.2, 500, "half"),
-    "minimal": (0.125, 1, 1.5, 6.0, 1.2, 0.2, 1000, "small"),
+    "high": (1.0, 1.0, 4.0, 0.15, 0.05, 500, "fit"),
+    "medium": (0.5, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
+    "low": (0.25, 1.0, 4.0, 0.6, 0.2, 500, "half"),
+    "minimal": (0.125, 1.5, 6.0, 1.2, 0.2, 1000, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -60,7 +58,7 @@ _JS = textwrap.dedent("""
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = hold;
       r._buildHoldLadder();
-      return { scale: r._flightRenderScale, spp: r.sppPerFrame, ladder: r._holdLadder };
+      return { scale: r._flightRenderScale, ladder: r._holdLadder };
     }
     const divisors = Object.fromEntries(Object.entries(INPUT.fields).map(([name, shape]) => [
       name, Object.fromEntries(INPUT.tiers.map((t) => [
@@ -108,23 +106,23 @@ def js():
 
 
 def test_the_tiers_are_the_decided_ones(js):
-    for tier, (scale, rays, step, on, lod, dtau, dz, grid) in DECIDED.items():
+    for tier, (scale, step, on, lod, dtau, dz, grid) in DECIDED.items():
         assert js["witness"][tier] == {
-            "renderScale": scale, "rays": rays, "stepVoxels": step,
+            "renderScale": scale, "stepVoxels": step,
             "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": lod,
             "closeAt": 3e-3, "airDtau": dtau, "airDz": dz, "grid": grid,
-            "sea": "guided" if tier == "max" else "table"}, tier
+            "sea": "table"}, tier
 
 
 def test_every_tier_names_every_setting_of_the_march(js):
     """A tier's witness block is the march's settings (lightmarch.js
     MARCH_SETTINGS, which witnessscreen.js hands to the march by that list)
-    and renderScale, rays and grid, no more and no fewer: a setting missing
+    and renderScale and grid, no more and no fewer: a setting missing
     from one tier fails here, not first in a browser."""
     assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
                                    "lodDegrees", "closeAt", "airDtau",
                                    "airDz", "sea"]
-    want = sorted(js["marchSettings"] + ["renderScale", "rays", "grid"])
+    want = sorted(js["marchSettings"] + ["renderScale", "grid"])
     for tier in TIERS:
         assert sorted(js["witness"][tier]) == want, tier
     assert sorted(js["still"]) == want
@@ -138,17 +136,16 @@ def test_the_field_decides_the_grid_as_the_study_says(js):
     for name in FIELDS:
         got = js["divisors"][name]
         top = 2 if name in big else 1
-        assert [got[t] for t in ("max", "high", "medium")] == [top] * 3, name
+        assert [got[t] for t in ("high", "medium")] == [top] * 2, name
         assert got["low"] == 2, name
         assert got["minimal"] == (4 if name in big else 2), name
     assert all(m and "witness's grid" in m for m in js["refused"])
 
 
-def test_under_witness_a_tier_flies_at_its_own_scale_and_rays(js):
-    for tier, (scale, rays, *_rest) in DECIDED.items():
+def test_under_witness_a_tier_flies_at_its_own_scale(js):
+    for tier, (scale, *_rest) in DECIDED.items():
         built = js["built"][tier]
         assert built["scale"] == scale, tier
-        assert built["spp"] == rays, tier
         assert built["ladder"][0]["scale"] == scale, tier
         assert built["ladder"][0]["witness"] == js["witness"][tier], tier
 
@@ -197,8 +194,9 @@ def test_a_held_view_drops_the_distance_step_last(js):
                              (1.0, 0, "guided")]
 
 
-def test_the_still_is_max_with_its_near_march_to_choose(js):
-    assert js["still"] == js["witness"]["max"]
+def test_a_still_is_a_held_view_at_half_the_step(js):
+    assert js["held"] == {**js["witness"]["high"], "lodDegrees": 0, "sea": "guided"}
+    assert js["still"] == {**js["held"], "stepVoxels": 0.5, "onStepVoxels": 0.5}
     assert js["near"] == [0, 4, 16] and js["nearDefault"] == 0
 
 
@@ -615,8 +613,8 @@ def test_a_capture_is_marched_without_the_distance_step():
     """Minimal flies with a distance step (lodDegrees). A video saved from
     it, a capture that gives no settings of its own, is marched with the
     tier's other settings and the same step at every distance, and the
-    flight has its own back afterwards; a still's settings are Max's, which
-    have none."""
+    flight has its own back afterwards; a still's settings
+    (WITNESS_STILL) have none."""
     src = _LEFT_JS.replace("SOAR", SOAR.as_posix())
     proc = subprocess.run(["node", "--input-type=module", "-e", src],
                           capture_output=True, text=True, cwd=REPO, env={**os.environ})
