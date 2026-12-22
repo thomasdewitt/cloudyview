@@ -8,6 +8,10 @@
 //        [--camera X,Y,Z,AZ,EL] [--speed M_PER_S] [--yaw DEG_PER_S] [--strafe] \
 //        [--moving 30] [--keep 2] [--refs 128] [--web web]
 //
+// A --look is the same with a tier's own settings (renderScale, the march's, and
+// historyScale), put into the tier before it is set, as cost.mjs takes them.
+// A --hold is a --look held and not flown: the top of that tier's hold ladder
+// averaged as the reference is, written as one frame.
 // A --vary is name|tier|settings, the settings "prop=value;..." on the viewer
 // (window.soar), each put back after its flight. Every flight ends at the same
 // camera with the same frame indices. ref.u8 is that view as High holds it,
@@ -26,9 +30,10 @@ const option = (name, fallback) => {
 };
 const nums = (s) => (s === null ? null : s.split(",").map(Number));
 const out = option("--out", null);
-const vary = argv.flatMap((a, i) => (a === "--vary" ? [argv[i + 1]] : [])).map((v) => {
+const vary = argv.flatMap((a, i) =>
+  (["--vary", "--look", "--hold"].includes(a) ? [[a, argv[i + 1]]] : [])).map(([a, v]) => {
   const [name, tier, sets = ""] = v.split("|");
-  return { name, tier, sets };
+  return { name, tier, sets, look: a !== "--vary", hold: a === "--hold" };
 });
 const demo = option("--demo", "congestus");
 const kind = option("--renderer", "witness");
@@ -65,6 +70,7 @@ try {
   const meta = await tab.eval(`(async () => {
     const s = window.soar, R = s.renderer;
     const cap = await import("${server.base}/soar/capture.js");
+    const K = await import("${server.base}/soar/constants.js");
     const camMod = await import("${server.base}/soar/camera.js");
     s._capturing = true;
     const W = ${W}, H = ${H}, dt = 1 / ${fps}, N = ${moving};
@@ -124,9 +130,25 @@ try {
       return () => { for (const [obj, p, was] of back) obj[p] = was; };
     };
     window.__flight = {
-      async fly(tier, sets) {
+      look(tier, sets) {
+        const preset = K.QUALITY_PRESETS[tier];
+        const was = { witness: preset.witness, historyScale: preset.historyScale };
+        {
+          preset.witness = { ...preset.witness };
+          for (const kv of sets.split(";").filter(Boolean)) {
+            const [key, value] = kv.split("=");
+            if (key === "historyScale") preset.historyScale = Number(value);
+            else if (key in preset.witness) preset.witness[key] = isNaN(Number(value)) ? value : Number(value);
+            else throw new Error("a tier's witness has no " + key);
+          }
+          s.setQualityTier("high");
+        }
         s.setQualityTier(tier);
-        const undo = put(sets);
+        return () => Object.assign(preset, was);
+      },
+      async fly(tier, sets, look) {
+        if (!look) s.setQualityTier(tier);
+        const undo = look ? this.look(tier, sets) : put(sets);
         await ready();
         R.resetAccumulation();
         R.setCameraMoving(true);
@@ -141,8 +163,9 @@ try {
         undo();
         return { scale, out };
       },
-      async ref(n) {
-        s.setQualityTier("high");
+      async ref(n, tier = "high", sets = null) {
+        const undo = sets === null ? () => {} : this.look(tier, sets);
+        if (sets === null) s.setQualityTier(tier);
         await ready();
         pose(N);
         R.setCameraMoving(false);
@@ -157,7 +180,9 @@ try {
         }
         const px = await grab();
         R.reproject.on = on;
-        return px;
+        const scale = R.renderScale;
+        undo();
+        return { scale, out: [px] };
       },
       end() { readback.destroy(); target.texture.destroy(); s._capturing = false; },
     };
@@ -165,15 +190,16 @@ try {
              sun: [s.sunAzimuth, s.sunElevation] };
   })()`);
   const flights = [];
-  for (const { name, tier, sets } of vary) {
-    const got = await tab.eval(
-      `window.__flight.fly(${JSON.stringify(tier)}, ${JSON.stringify(sets)})`);
+  for (const { name, tier, sets, look, hold } of vary) {
+    const got = await tab.eval(hold
+      ? `window.__flight.ref(${refs}, ${JSON.stringify(tier)}, ${JSON.stringify(sets)})`
+      : `window.__flight.fly(${JSON.stringify(tier)}, ${JSON.stringify(sets)}, ${look})`);
     writeFileSync(join(out, `${name}.u8`),
                   Buffer.concat(got.out.map((b) => Buffer.from(b, "base64"))));
     flights.push({ name, tier, sets, scale: got.scale });
   }
   writeFileSync(join(out, "ref.u8"),
-                Buffer.from(await tab.eval(`window.__flight.ref(${refs})`), "base64"));
+                Buffer.from((await tab.eval(`window.__flight.ref(${refs})`)).out[0], "base64"));
   await tab.eval(`window.__flight.end(); true`);
   writeFileSync(join(out, "meta.json"), JSON.stringify({
     demo, kind, adapter, size: [W, H], crop, fps, moving, keep, refs, yaw, strafe,

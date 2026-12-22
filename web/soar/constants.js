@@ -627,47 +627,51 @@ export const LIGHT_CACHE_SHARE = 2;
 // `haze` is the aerosol coordinate; the comment gives its sea-level
 // e-folding length.
 //
-// `witness` is the tier under witness (witnessscreen.js), from Cirrus's
-// study (benchmarking/2026-12-16-witness/results.md, "Witness's tiers";
-// decided 2026-12-17): the render scale, the rays a pixel (a frame's
-// marches, as sppPerFrame is glimpse's), the view step and the ray on from
-// the sea's step in voxels (four times the step in flight, the step itself
-// in Max, the still), the march toward the sun before the grid of the
-// optical depth toward the sun (0 in every tier: the full grid with none
-// is nearer the march all the way than 16 voxels before the half grid, and
-// cheaper), the angle a step far from the camera is at least as long as
-// (lodDegrees: a step at distance t is no shorter than t times its tangent,
-// glimpse's law at glimpse's angles for the tier: 1.8 degrees in Minimal and
-// 1.2 in Low, which with Minimal's eighth of the window is what lets a weak
-// card fly them; 0.3 in Medium, which shares out the cost of dropping the
-// angle between the step up to Medium and the step up to High (without it
-// Medium was up to 28 times Low on that card); and 0, the same step at
-// every distance, in High and Max, which a still, a video and a held
-// view's last rung are sampled like.
-// Such a step reads the cloud at two points (shader/lightmarch/
-// LM_LONG_READS), and where cloud is does not move with it, but far cloud
-// is a little fainter in the mean and noisier: on congestus over five views
-// the cover falls by at most 0.003 of the picture at 1.8 degrees and 0.0012
-// at 1.2, the mean opacity by at most 0.015 and 0.009, and a far thin
-// cloud's summed depth by up to 1.4 % and 0.7 %; at Medium's 0.3 the cover
-// falls by at most 0.00014, the mean opacity by at most 0.0009 and that
-// summed depth by 0.12 %
-// (benchmarking/2026-12-18-witness-perf/results.md, "The tier block" and
-// "Medium takes a small distance step"). A
-// still and a video are marched without it, and a held view drops it on
-// its last rung), the share of its leg's light under which a ray in cloud
-// is closed (closeAt; lightmarch/ray.wgsl lm_ray: the rest of the ray is taken
-// as going on through cloud like the point it stopped at, so a larger share
-// is fewer steps and a coarser brightness deep in cloud; where cloud is
-// does not move with it), the longest cells of the air, in optical depth and
-// in metres of height (airDtau, airDz; lightmarch/air.wgsl: the air's light is
-// read once in each, and longer ones are noisier and the same in the mean:
-// benchmarking/2026-12-21-overnight/march.md), how the sea's reflection is
-// found (sea; seasky.js SEA_MODES: in flight from the table of the light that
-// comes down on the sea, with no ray of its own, and in a still, a video and a
-// held view's last rung by a real facet's ray; WITNESS_HELD), and the grid's
-// rule (WITNESS_GRID_RULES): what the tier asks of it, which the field's size
-// then decides (witnessGridDivisor).
+// `witness` is the tier under witness (witnessscreen.js). From one tier to
+// the one below it the picture is marched at half the scale, a quarter of the
+// rays, and a step far from the camera may be twice as long: evenly spaced in
+// the march's work, about five times a tier, and most of it by the scale,
+// which the history makes up for in flight. The step's length is all but
+// invisible there and the scale is what shows, so the angles go as the size
+// of a march's pixel, some two of them at every tier (2026-12-21,
+// benchmarking/2026-12-21-overnight/sea-and-tiers.md, "The tiers").
+//
+//   renderScale    the march's scale in flight
+//   rays           a pixel's marches in a frame, as sppPerFrame is glimpse's
+//   stepVoxels     the step through cloud
+//   onStepVoxels   the same for the ray on from a real facet of the sea, four
+//                  times the step in flight and the step itself in a still
+//   nearVoxels     the march toward the sun before the grid of the optical
+//                  depth toward it. 0 in every tier: the full grid with none is
+//                  nearer the march all the way than 16 voxels before the half
+//                  grid, and cheaper (benchmarking/2026-12-16-witness/results.md)
+//   lodDegrees     a step at distance t is no shorter than t times this
+//                  angle's tangent. Such a step reads the cloud at two points
+//                  (shader/lightmarch/ LM_LONG_READS), and where cloud is does
+//                  not move with it, but far cloud is a little fainter in the
+//                  mean and noisier: on congestus over five views the cover
+//                  falls by at most 0.00014 of the picture at 0.3 degrees and
+//                  0.0012 at 1.2, the mean opacity by 0.0009 and 0.009, and a
+//                  far thin cloud's summed depth by 0.12 and 0.7 %
+//                  (benchmarking/2026-12-18-witness-perf/results.md, "The tier
+//                  block"). For flight alone: a still and a video are marched
+//                  without it, and a held view drops it
+//   closeAt        the share of its leg's light under which a ray in cloud is
+//                  closed (lightmarch/ray.wgsl lm_ray): the rest of it is taken
+//                  as going on through cloud like the point it stopped at, so
+//                  a larger share is fewer steps and a coarser brightness deep
+//                  in cloud, with the cloud where it was
+//   airDtau, airDz the longest cells of the air, in optical depth and in metres
+//                  of height (lightmarch/air.wgsl): its light is read once in
+//                  each, and longer ones are noisier and the same in the mean
+//                  (benchmarking/2026-12-21-overnight/march.md)
+//   sea            how the sea's reflection is found (seasky.js SEA_MODES): in
+//                  flight from the table of the light that comes down on the
+//                  sea, with no ray of its own, and in a still, a video and a
+//                  held view's last rung by a real facet's ray (WITNESS_HELD)
+//   grid           what the tier asks of the grid of the optical depth toward
+//                  the sun (WITNESS_GRID_RULES); the field's size decides
+//                  (witnessGridDivisor)
 // Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
   max: {
@@ -690,7 +694,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.15, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -701,7 +705,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 1.05, autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityLodStrength: 0.03, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.6, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 0.5, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" },
   },
   low: {
     name: "low", label: "Low",
@@ -713,7 +717,7 @@ export const QUALITY_PRESETS = {
     lodStrength: 2.0, autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityLodStrength: 0.1, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.35, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.25, rays: 1, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 500, sea: "table", grid: "half" },
   },
   // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
   // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
@@ -730,14 +734,14 @@ export const QUALITY_PRESETS = {
     lodStrength: 3.0, autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityLodStrength: 0.5, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, rays: 1, stepVoxels: 1.5, onStepVoxels: 6.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.2, airDz: 1000, sea: "table", grid: "small" },
   },
 };
 export const QUALITY_TIER_NAMES = ["max", "high", "medium", "low", "minimal"];
-// What a held view's last rung and a video march like, whatever tier flew
-// there: High, with the sea's reflection by real facets.
+// What a held view ends on, whatever tier flew there: High's march with the
+// same step at every distance and real facets on the sea.
 export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
-                                            sea: "guided" });
+                                            lodDegrees: 0, sea: "guided" });
 
 // Which renderer a scene opens with where it can: "glimpse", or "witness"
 // where the scene has a lighting (meta.json's "lights") and no land.
@@ -1122,7 +1126,7 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // small distance step", the larger of the two sittings kept; a third
 // sitting with the textures' usage gone gave 3.9, 6.5, 10.0 and 12.7). An angle a
 // tier is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.15: 3.7, 0.3: 3.9, 0.6: 6.5, 1.2: 11.1, 1.8: 13.5 };
 // The most times shorter the sea's table has been found to make a frame than
 // a real facet's ray on from every pixel of the sea: DYCOMS at Medium looking
 // 30 degrees down, on an RTX 5080 (10.1 and 1.0 ms); 9.0 at most on that

@@ -29,10 +29,10 @@ TIERS = ["minimal", "low", "medium", "high", "max"]
 # benchmarking/2026-12-18-witness-perf/results.md, "The tier block").
 DECIDED = {
     "max": (1.0, 4, 0.5, 0.5, 0, 0.05, 500, "fit"),
-    "high": (1.0, 1, 1.0, 4.0, 0, 0.05, 500, "fit"),
-    "medium": (0.6, 1, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
-    "low": (0.35, 1, 1.0, 4.0, 1.2, 0.2, 500, "half"),
-    "minimal": (0.125, 1, 1.5, 6.0, 1.8, 0.2, 1000, "small"),
+    "high": (1.0, 1, 1.0, 4.0, 0.15, 0.05, 500, "fit"),
+    "medium": (0.5, 1, 1.0, 4.0, 0.3, 0.1, 500, "fit"),
+    "low": (0.25, 1, 1.0, 4.0, 0.6, 0.2, 500, "half"),
+    "minimal": (0.125, 1, 1.5, 6.0, 1.2, 0.2, 1000, "small"),
 }
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
@@ -72,7 +72,7 @@ _JS = textwrap.dedent("""
     process.stdout.write(JSON.stringify({
       marchSettings: MARCH_SETTINGS,
       witness: Object.fromEntries(INPUT.tiers.map((t) => [t, K.QUALITY_PRESETS[t].witness])),
-      still: K.WITNESS_STILL, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
+      still: K.WITNESS_STILL, held: K.WITNESS_HELD, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
       ratios: K.WITNESS_COST_RATIO_TO_NEXT, saves: K.WITNESS_LOD_SAVES,
@@ -179,21 +179,22 @@ def test_a_held_view_keeps_the_tiers_grid(js):
 
 
 def test_a_held_view_drops_the_distance_step_last(js):
-    """Minimal, Low and Medium fly with a distance step, and the top rung,
-    sampled like High, has none. The ladder first sharpens to the hold scale with
-    the tier's own sampling and then drops the step at that scale, so a card
-    that cannot afford the last rung settles on a picture sharper than it
-    flew, which keeps the distance step. Last of all the sea's reflection
-    goes from its table to real facets, which is all High has to climb."""
+    """Every tier flies with a distance step, and what is held ends without.
+    The ladder first sharpens to the hold scale with the tier's own sampling
+    and then drops the step at that scale, so a card that cannot afford the
+    last rung settles on a picture sharper than it flew, which keeps the
+    distance step. Last of all the sea's reflection goes from its table to
+    real facets. High, held at the scale it flies at, has the last two."""
     shape = {tier: [(r["scale"], r["witness"]["lodDegrees"], r["witness"]["sea"])
                     for r in js["built"][tier]["ladder"]] for tier in TIERS}
-    assert shape["minimal"] == [(0.125, 1.8, "table"), (0.25, 1.8, "table"),
+    assert shape["minimal"] == [(0.125, 1.2, "table"), (0.25, 1.2, "table"),
                                 (0.25, 0, "table"), (0.25, 0, "guided")]
-    assert shape["low"] == [(0.35, 1.2, "table"), (0.5, 1.2, "table"),
+    assert shape["low"] == [(0.25, 0.6, "table"), (0.5, 0.6, "table"),
                             (0.5, 0, "table"), (0.5, 0, "guided")]
-    assert shape["medium"] == [(0.6, 0.3, "table"), (1.0, 0.3, "table"),
+    assert shape["medium"] == [(0.5, 0.3, "table"), (1.0, 0.3, "table"),
                                (1.0, 0, "table"), (1.0, 0, "guided")]
-    assert shape["high"] == [(1.0, 0, "table"), (1.0, 0, "guided")]
+    assert shape["high"] == [(1.0, 0.15, "table"), (1.0, 0, "table"),
+                             (1.0, 0, "guided")]
 
 
 def test_the_still_is_max_with_its_near_march_to_choose(js):
@@ -623,7 +624,7 @@ def test_a_capture_is_marched_without_the_distance_step():
         pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
     video = json.loads(proc.stdout)["video"]
     assert video["ended"] == "ready"
-    assert video["flown"]["lodDegrees"] == 1.8
+    assert video["flown"]["lodDegrees"] == 1.2
     assert video["captured"] == {**video["flown"], "lodDegrees": 0, "sea": "guided"}
     assert video["back"] == video["flown"]
 
@@ -632,22 +633,14 @@ def test_a_card_on_the_beat_gets_the_still_it_asked_for(js):
     """Whatever "Render scale, still" is set to, a card whose every frame is
     on a 60 Hz beat (the least the hold's clock can read) climbs the whole
     ladder: it settles at the scale asked for, sampled without a distance
-    step. So no rung may sharpen the picture and drop the step at once from
-    Minimal or Low; and a hold scale no sharper than the flight's leaves the
-    ladder at the flight, and the same with real facets on the sea."""
+    step and with real facets on the sea. So no rung may sharpen the picture
+    and drop the step at once; and with a hold scale no sharper than the
+    flight's the picture is held as sharp as it flew, and ends the same."""
     for tier in TIERS:
         for case in js["sliders"][tier]:
             rungs, where = case["ladder"], (tier, case["hold"])
-            if case["hold"] <= case["flight"]:
-                flown = rungs[0]["witness"]
-                if flown["sea"] == "guided":
-                    assert len(rungs) == 1, where
-                else:
-                    assert [r["witness"] for r in rungs] == [
-                        flown, {**flown, "sea": "guided"}], where
-                    assert rungs[1]["scale"] == rungs[0]["scale"], where
-                continue
             for rung in rungs[1:]:
                 assert 1000 / 60 * rung["costRatio"] <= js["holdMax"], where
-            assert rungs[-1]["scale"] == case["hold"], where
-            assert rungs[-1]["witness"]["lodDegrees"] == 0, where
+            assert rungs[-1]["scale"] == max(case["hold"], case["flight"]), where
+            assert rungs[-1]["witness"] == {
+                **js["held"], "grid": js["witness"][tier]["grid"]}, where
