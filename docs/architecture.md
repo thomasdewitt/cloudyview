@@ -61,6 +61,12 @@ often from the light above. Where the ray meets the sea it goes on from a facet
 of the waves. It draws random numbers where that saves work (which steps of air
 to light, when to end a dim ray), always so that the mean is not moved.
 
+That grid is made for each sun, before the first frame. Its columns do not stand
+upright: each lies along one straight line to the sun, so that one march down the
+line fills it, and a shadow is read along its own edge (`lm_tau_lines`,
+`sample_sun_lines` in `volume.wgsl`). Where such a grid would not fit a texture
+the columns stand upright and every texel is marched by itself (`lm_tau`).
+
 **behold** (`soar/pathtracer.py`, `shader/pathtrace.wgsl`) has no stages: every
 sample is a path from the camera. It shares `shader/transport.wgsl` with the bake
 and the march: phase functions, the air, the sea's facets.

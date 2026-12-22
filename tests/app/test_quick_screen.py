@@ -128,6 +128,20 @@ def test_a_light_that_fails_is_said_once_and_the_old_one_stays():
     assert got["log"] == ["666/1 from 4", "5/1 from 4, a draft", "5/1 from 2"]
 
 
+def test_work_cut_off_by_leaving_is_no_failure():
+    got = run_node(SCREEN + '''
+        const s = screen(); const said = [];
+        s.onLight = (err) => { if (err) said.push(err.message); };
+        // What a buffer destroyed under a read answers.
+        s._light = async () => { s._destroyed = true; throw new Error("unmapped"); };
+        s.under(view(10));
+        const end = s._gridRun.then(() => "over", (err) => err.message);
+        await tick();
+        console.log(JSON.stringify({ said, end: await end }));
+        ''', None)
+    assert got == {"said": [], "end": "over"}
+
+
 def test_which_march_draws():
     """The night city, a nest and ice detection keep glimpse's own march; witness
     where it is on comes first."""

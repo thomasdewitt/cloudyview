@@ -453,7 +453,7 @@ export class Scene {
     }
     if (this.prebaked) {
       return "This demo has no ice data — its source field is liquid only, " +
-             "so there is no phase split to show. The other cases carry one.";
+             "so there is no phase split to show. The other demos have ice.";
     }
     // An upload that was OFFERED a second file and declined it gets a
     // different sentence from one that was never asked: the first has an

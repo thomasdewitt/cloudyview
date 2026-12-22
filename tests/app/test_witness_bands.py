@@ -409,6 +409,40 @@ _JS = textwrap.dedent("""
       out.stoppedBeforeLog = taken();
     }
 
+    // A held view with a history: the same light twice, a finer grid of it,
+    // another light, and that light again. What the history held as the frame
+    // began, and how much of the picture is the frame's own.
+    {
+      const r = stub();
+      pixelS = 0;
+      r.reproject = { on: true, jitterScale: 1, bridgeFrames: 16 };
+      r._history = { valid: true, parked: true };
+      const seen = [];
+      r.historySize = () => [W, H];
+      r._ensureGuideTarget = (made) => { made.guide = texture("guide"); };
+      r._reprojectionPlan = () => {
+        seen.push([r._history.valid]);
+        r._history.valid = true;
+        return r._history;
+      };
+      r._encodeResolve = () => texture("history");
+      const own = r._bridgeWeight.bind(r);
+      r._bridgeWeight = (...args) => {
+        const share = own(...args);
+        seen.at(-1).push(share);
+        return share;
+      };
+      r._encodeBridge = () => {};
+      for (const [n, lightKey, grid] of [[0, "a", 2], [1, "a", 2], [2, "a", 1],
+                                         [3, "b", 1], [4, "b", 1]]) {
+        r.witness.lightKey = lightKey;
+        r.witness.tauDivisor = grid;
+        while (!await live(r, n)) await probed(r);
+      }
+      out.relit = seen;
+      taken();
+    }
+
     process.stdout.write(JSON.stringify(out));
 """) % ((SOAR / "renderer.js").as_posix(), (SOAR / "constants.js").as_posix(),
         (SOAR / "bands.js").as_posix())
@@ -562,3 +596,12 @@ def test_a_stopped_sample_rejects_with_the_signals_reason(frames):
     assert frames["stoppedBefore"] == {"same": True}
     assert band_entries(frames["stoppedBeforeLog"]) == []
     assert submits(frames["stoppedBeforeLog"]) == []
+
+
+def test_another_light_ends_the_history_and_a_finer_grid_does_not(frames):
+    """Another sun's picture carried in shows through the new one as outlines;
+    without anything carried in, one raw sample would be on screen alone."""
+    sixteenth = 1 / 16
+    assert frames["relit"] == [[True, sixteenth], [True, 2 * sixteenth],
+                               [True, sixteenth],
+                               [False, sixteenth], [True, 2 * sixteenth]]

@@ -57,6 +57,12 @@ The contact sheets, 40 of them, were all looked at beside the reference and the 
 break at a box's edge, no tiling, no step at a cloud's base. The one difference that shows at a glance is
 TWP-ICE under the anvil in case D, darker and greyer than it should be.
 
+These were drawn with the march's grid of the depth toward the sun by places. Four of the demos (TWP-ICE,
+DYCOMS, congestus, RCE; A and B) were scored again with the grid by lines and references baked anew. The median change
+of the 94 regions' ratios is 0.003, and 86 are within 20 % where 89 were. Only TWP-ICE from the sea, case B,
+moved much, 1.08 to 0.75 in shaded cloud: the two references differ there by 19 % in the median pixel, with
+blotches in other places, while the quick light has none.
+
 ## The draft
 
 The browser draws first with a draft: the grid of the depth toward the sun a texel a cell, and 4 x 4
@@ -78,7 +84,56 @@ replaced by (the grid a texel every two voxels, 48 directions): mean, and rms of
 
 A dash: the number was not kept. 2 x 4 directions are up to 12 % off in the mean and were left.
 
-TIMES
+## How long it takes
+
+Seconds in Python (`quick_light_times.py`, median of 3 on the 5080 and of 2 on the Radeon, sun 50 degrees up), with the
+march's grid of the depth toward the sun by lines (`march.md`). "All" is a new sun from asking to a march
+ready to draw: that grid at a texel every two voxels, the light with 48 directions, and the even term.
+
+| field | 5080: light | all | Radeon: light | all |
+|---|--:|--:|--:|--:|
+| DYCOMS | 0.12 | 0.23 | 1.28 | 1.42 |
+| Utah, coarse | 0.13 | 0.29 | 1.85 | 2.01 |
+| RCE, DALES | 0.15 | 0.28 | - | - |
+| RCE, SAM | 0.15 | 0.29 | - | - |
+| RCE | 0.18 | 0.31 | 2.92 | 3.14 |
+| marine congestus, coarse | 0.23 | 0.40 | 1.63 | 1.94 |
+| TWP-ICE | 0.27 | 0.44 | - | - |
+| stratified | 0.27 | 0.47 | - | - |
+| congestus | 0.59 | 1.02 | - | - |
+| Utah | 0.67 | 1.19 | - | - |
+
+A dash was not measured. The bake of 10 M photons takes 2 to 10 s on the 5080.
+
+**The first picture on the Radeon comes later than it did.** Seconds from the page's start to the first picture
+off the card, in Chrome, a fresh one with no programs cached for every load, 1280 x 720, median of three:
+
+| field | glimpse before | the quick light at first (one load, to the frame's submission) | now |
+|---|--:|--:|--:|
+| marine congestus, coarse | 1.06 | 4.45 | 3.01 |
+| DYCOMS | 1.02 | 3.65 | 2.44 |
+| Utah, coarse | 0.69 | - | 2.15 |
+
+The aim was no later than before, and it is missed by 1.4 to 2 s. What was won came from the grid by lines
+and the draft from 16 directions. In marine congestus the 1.6 s after the scene stands are the draft's
+light, 1.0 s, the first small table of what the sea reflects, 0.15 s, and the rest the bricks' end, the grid and
+the first frame. The old glimpse drew at once and filled its shadow cache behind the frames. The light from all directions, and
+the sea's full table, are made behind them now and take the Radeon some ten seconds more, in jobs under
+0.3 s.
+
+**In flight there** it is as fast as the old one within a factor of two either way: ms a frame, 20 frames behind each
+other with the camera turning and one wait at the end, 1280 x 720, a demo's opening view.
+
+| field | Minimal before | now | Low before | now |
+|---|--:|--:|--:|--:|
+| marine congestus, coarse | 3.3 | 5.2 | 15.8 | 17.9 |
+| DYCOMS | 5.7 | 4.1 | 20.9 | 13.1 |
+| Utah, coarse | 2.1 | 3.6 | 6.7 | 9.8 |
+
+Minimal draws at 1/8 of the size; Low now at 0.25 and before at 0.3, so a pixel of Low costs more than the table
+says, up to twice what it did. While the light or the sea's table is still being made
+behind the frames they are slower: DYCOMS at Minimal took 14 ms, the card waited for after every frame.
+
 ## Fewer photons do not win
 
 DYCOMS, sun 50 degrees up; the noise is the median over cells near cloud.
@@ -206,6 +261,7 @@ again, and sampled there. Now it samples at the fraction. The values are the sam
 | before | stratified | 1 of 1 | 28 |
 | now | congestus | 0 of 2 | 128 and 59 |
 | now | stratified | 0 of 1 | 161 |
+| now, with the grid by lines | congestus, stratified | 0 of 2 | 40 and 90 |
 
 **Whole lights in Chrome**, the version that hung most (it had hung in 6 of 6 runs
 on Utah convection, after 2 to 4 lights) and the same with this one function changed, in turn:
@@ -216,6 +272,7 @@ on Utah convection, after 2 to 4 lights) and the same with this one function cha
 | that version with the read changed | Utah | 0 of 2 | 68; 91 with no frames drawn |
 | that version with the read changed | congestus | 0 of 1 | 85 |
 | the code as it is now | Utah, congestus | 0 of 2 | 56 and 67 |
+| the same, with the grid by lines | Utah, congestus | 0 of 2 | 65 and 77 |
 
 The old march of glimpse reads the same function. Its pictures are bit for bit what they were: the
 judge's views, the tier High with and without tiling, the night city and a nested field
@@ -233,7 +290,8 @@ there; Python hung with it. Each pass has kept its own group.
 **Same shape, never seen to hang**: other functions ask a texture its size and then sample it, and have
 drawn and baked for hours: the field (`sample_level`, the bricks), the ice's share, the sky's tables
 and the sea's. `ocean_sun_tau_cached` (`ocean.wgsl`, glimpse's old march over nested fields) still asks
-the grid its size and then reads it; it has not been run in a loop. Whoever meets the next Xid 109 should
+the grid its size and then reads it. Run for 40 s over a nested field at the tier High (1500 pictures of 20 frames, four
+views) it held. Whoever meets the next Xid 109 should
 look at these first.
 
 ## Two other faults on the way
