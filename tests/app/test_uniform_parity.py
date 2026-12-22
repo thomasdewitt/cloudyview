@@ -345,6 +345,8 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
     assert slots["lens_dt"] == 4 * row + col
     row, col = sh.SLOT_BAKE_SLICE
     assert slots["bake_slice"] == 4 * row + col
+    row, col = sh.SLOT_TILE_CELL
+    assert slots["tile_cell"] == 4 * row + col
     js = json.loads(subprocess.run(
         ["node", "--input-type=module", "-e",
          'import { SLOT } from "%s"; console.log(JSON.stringify(SLOT));'
@@ -358,7 +360,8 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
         "SCENE_CLOCK": slots["scene_clock"], "LENS_DT": slots["lens_dt"],
         "SUBPIXEL_JITTER": slots["subpixel_jitter"],
         "JITTER_SCALE": slots["jitter_scale"],
-        "BAKE_SLICE": slots["bake_slice"]}
+        "BAKE_SLICE": slots["bake_slice"],
+        "TILE_CELL": slots["tile_cell"]}
     # A few named values, read back out of a packed block at the struct's
     # offsets: a slot the hosts and the shader disagree about would render
     # garbage, but only on a GPU.

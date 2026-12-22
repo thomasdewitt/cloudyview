@@ -509,7 +509,7 @@ struct CityGraffitiLetters {
 
 // A lettering element's colours, apart from its shape so that they are not
 // held through the glyphs' distance fields (city_graffiti_letter_parts) in
-// the register file of the stage that paints: drawn after them, from the
+// the register file of the draw that paints: drawn after them, from the
 // same draws.
 struct CityGraffitiInk {
     fill: vec3<f32>,
@@ -1126,7 +1126,7 @@ fn city_graffiti_paint(run: CityGraffitiRun, u: f32, v: f32,
         return out;
     }
     // The layers' count at run time: a literal bound is unrolled by the
-    // driver, eight copies of a layer in the register file of every stage
+    // driver, eight copies of a layer in the register file of every draw
     // that paints (streetlife's ITERS note). The level is at most 2.
     let n_layers = select(CITY_GRAFFITI_LAYERS, 0, lv.x > 2.5);
     for (var l: i32 = 0; l < n_layers; l = l + 1) {

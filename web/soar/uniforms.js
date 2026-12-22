@@ -27,6 +27,7 @@ export const SLOT = Object.freeze({
   FRAME_INDEX: 4 * 4 + 3,
   DT_LIGHT: 6 * 4 + 3,
   NEST_DT_LIGHT: 8 * 4 + 3,
+  TILE_CELL: 15 * 4,
   SCENE_CLOCK: 16 * 4 + 2,
   LENS_DT: 16 * 4 + 3,
   IMAGE_WIDTH: 17 * 4,            // row 17: width, height

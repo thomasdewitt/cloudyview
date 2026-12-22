@@ -1,7 +1,7 @@
 """glimpse's stored sun shadows (the cache of the depth toward the sun,
 soar-light-tau) are let go while witness draws, and made again before
 glimpse's first frame on the way back (viewer/witnessing.js _showGlimpse;
-renderer.js releaseLightCache), with witness's frames going on meanwhile
+renderer/lightcache.js releaseLightCache), with witness's frames going on meanwhile
 (shareLightBake). Decided 2026-12-17: the cache is 992 MiB on Utah's field,
 and its own work 0.4 to 0.6 s on an RTX 5080
 (benchmarking/2026-12-17-browser-lighting/results.md). On an integrated

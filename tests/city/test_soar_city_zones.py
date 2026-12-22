@@ -6,8 +6,8 @@ The flat facade takes the share of a pixel's footprint each zone holds
 interval overlaps; the shell asks city_zone_at for each bay it walks. If the
 two disagree, a wall changes as the shell hands over to the flat facade, or
 as a footprint grows. This probes both on the GPU, on the city's own
-buildings: the plain pass, rewritten to take the building each pixel hits
-and one of its faces, draws a footprint on that face from the pixel's ray
+buildings: a probe takes the building each pixel hits and one of its faces,
+draws a footprint on that face from the pixel's ray
 (centres anywhere on the face, half sizes from 0.3 m to 30 m, wide and
 narrow), and returns the largest difference between the closed form and a
 128 x 128 point count of city_zone_at over the same footprint. A point
@@ -22,18 +22,13 @@ Needs a real GPU; skips cleanly without one.
 Run with: uv run --extra dev python -m pytest tests/city/test_soar_city_zones.py -v
 """
 
-import math
-
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import SOAR_DATA_FILE, build_soar_level, soar_gpu_adapter
+from tests.city.probe import CityProbe, require_city
 
-SHADER = ShaderModule("city")
-ANCHOR = "    let t_lim = min(select(1e30, chit.t, chit.hit),"
 GRID = 128
 # Out: x the largest |cover - count| over the four shares, y which zones
 # the count found under the footprint (bits), z the largest closed-form
@@ -105,63 +100,20 @@ MIN_PER_KIND = 200
 KIND_NAMES = {1: "solid", 2: "plant", 4: "loft", 8: "shop"}
 
 
-def _plain(r, width, height):
-    import wgpu
-    tex = r._targets["plain"]
-    row = math.ceil(width * 16 / 256) * 256
-    buf = r.device.create_buffer(
-        size=row * height,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": height}, (width, height, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-    buf.unmap()
-    return a.reshape(height, row // 4)[:, :width * 4].reshape(height, width,
-                                                              4)
-
-
 @pytest.mark.gpu
 def test_zone_cover_matches_the_bays():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import SceneState, ViewState
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
+    from cloudyview.soar.uniforms import ViewState
 
-    source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, "the plain pass's anchor moved"
-    level = build_soar_level()
-    r = SoarRenderer(periodic=True, surface="city",
-                     shader_source=source.replace(ANCHOR, PROBE + ANCHOR))
-    r.upload_volume(level.sigma)
-    meta = r.surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
+    require_city()
+    city = CityProbe()
     errs, kinds = [], []
     for x, y, z, az, el, fov in VIEWS:
-        r.render(state, ViewState(
+        p = city.run(ViewState(
             camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
             azimuth=az, elevation=el, fov=fov, output_size=SIZE,
             render_size=SIZE, jitter=False, subpixel=False,
             sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-            view_step_lod_degrees=0.0), frames=1)
-        p = _plain(r, *SIZE)
+            view_step_lod_degrees=0.0), PROBE)
         # A probe counts when the count or the closed form finds a zone
         # under its footprint (either alone is a miss the bound must see).
         zoned = (p[..., 3] > 0.0) & ((p[..., 1] > 0.5) | (p[..., 2] > 0.0))

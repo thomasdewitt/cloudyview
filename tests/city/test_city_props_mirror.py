@@ -5,11 +5,10 @@ web/soar/cityprops.js mirrors, as solids, what the city's components stand
 in the street and the sky — the freeways, the lamps, the parked cars, the
 skybridges, the warehouse roofs' ridges — so that the flight stops where the
 thing on screen is (collide.js, through citylots.js CityLots). This holds the
-mirror to the shader the way the shader is actually used: the city's plain
-pass (surface_pass_city) is patched to write, for every pixel, its ray and
-what city_trace hit along it (distance and hit kind), the views are rendered
-on the GPU, and the same rays are swept through the JS city with a point
-body. Then:
+mirror to the shader the way the shader is actually used: a probe
+(tests/city/probe.py) writes, for every pixel of a set of views, its ray and
+what the passes' own walks meet along it (distance and hit kind), and the
+same rays are swept through the JS city with a point body. Then:
 
   - where the GPU's first hit is a prop the mirror makes solid, the JS meets
     that kind of prop at the same distance, to a couple of centimetres plus
@@ -19,7 +18,7 @@ body. Then:
     front of it — a solid where nothing is drawn is a wall of air.
 
 The buildings are citylots.js's and their own mirror test's: the collider
-grows them by their facade relief (which the plain pass does not draw), so
+grows them by their facade relief (which the probe does not trace), so
 here a building may stand in front of a prop in the JS by up to that relief,
 and those rays are left out of the first check and counted.
 
@@ -41,25 +40,17 @@ import textwrap
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
-from tests.conftest import (
-    REPO,
-    SOAR_DATA_FILE,
-    build_soar_level,
-    soar_gpu_adapter,
-)
+from tests.city.probe import SHADER, CityProbe, require_city
+from tests.conftest import REPO
 
-SHADER = ShaderModule("city")
 SOAR = REPO / "web" / "soar"
 TILE_DIR = REPO / "cloudyview" / "soar" / "city"
 
-ANCHOR = ("    let chit = city_trace(city_o, dir, 0.0, CITY_TRACE_RANGE, "
-          "CITY_TRACE_ALL);\n")
-# Two probes, one render target's worth each: the ray and the hit distance
-# (-1 on a miss), then the hit kind and the ray's city-frame origin.
+# Two values a pixel: the ray and the hit distance (-1 on a miss), then the
+# hit kind and the ray's city-frame origin.
 PROBES = (
     "    return vec4<f32>(dir, select(-1.0, chit.t, chit.hit));\n",
     "    return vec4<f32>(f32(chit.kind), city_o);\n",
@@ -73,7 +64,7 @@ KINDS = {"skyway": range(200, 216), "lamp": (100, 101),
 
 # What the renderer leaves out to save drawing it, which the solids do not:
 # the parked cars inside half a metre a pixel are sphere-traced hulls inside
-# their box (the street stage's), here all drawn as the two boxes they are
+# their box (the furniture draw's), here all drawn as the two boxes they are
 # from there on; a pole's arm, dropped past 0.3 m a pixel, drawn at every
 # footprint; and the walks that stop after the first few candidates along a
 # ray — three bays of freeway columns past the ray's entry under a deck,
@@ -135,63 +126,27 @@ TOL_REL = 2e-7
 
 
 def _probe_renders(view_names):
-    """{view: (dirs, t, kind, origin)} from the patched plain pass."""
-    import wgpu
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import (APP_LIGHT_MARCH_LOD_DEGREES,
-                                          SceneState, ViewState)
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE
+    """{view: (dirs, t, kind, origin)} of the probe."""
+    from cloudyview.soar.uniforms import APP_LIGHT_MARCH_LOD_DEGREES, ViewState
 
     source = SHADER.read_text()
-    assert source.count(ANCHOR) == 1, "surface_pass_city's trace moved"
     for old, new in ECONOMY:
         assert source.count(old) == 1, f"moved: {old!r}"
         source = source.replace(old, new)
-    level = build_soar_level()
-    out = {name: [] for name in view_names}
-    for probe in PROBES:
-        r = SoarRenderer(periodic=True, surface="city",
-                         shader_source=source.replace(ANCHOR, ANCHOR + probe))
-        r.upload_volume(level.sigma)
-        meta = r.surface_meta
-        dx = float(min(level.dx))
-        state = SceneState(
-            bmin=[float(v) for v in level.bmin],
-            bmax=[float(v) for v in level.bmax],
-            dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-            ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-            ocean_fif_dx=float(meta["cell_m"]),
-            ocean_tile_extent=float(meta["tile_extent_m"]),
-            ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-            surface="city")
-        off = state.city_tile_offset_m
-        w, h = SIZE
-        for name in view_names:
-            x, y, z, az, el, fov = VIEWS[name]
-            view = ViewState(
-                camera_position=[x + off[0], y + off[1], z],
-                azimuth=az, elevation=el, fov=fov,
-                output_size=SIZE, render_size=SIZE,
-                jitter=False, subpixel=False,
-                sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-                light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES)
-            r.render(state, view, frames=1)
-            tex = r._targets["plain"]
-            row = -(-w * 16 // 256) * 256
-            buf = r.device.create_buffer(
-                size=row * h,
-                usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-            enc = r.device.create_command_encoder()
-            enc.copy_texture_to_buffer(
-                {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-                {"buffer": buf, "offset": 0, "bytes_per_row": row,
-                 "rows_per_image": h}, (w, h, 1))
-            r.device.queue.submit([enc.finish()])
-            buf.map_sync(wgpu.MapMode.READ)
-            a = np.frombuffer(bytearray(buf.read_mapped()), np.float32)
-            buf.unmap()
-            out[name].append(
-                a.reshape(h, row // 4)[:, :w * 4].reshape(h * w, 4).copy())
+    city = CityProbe(source)
+    off = city.state.city_tile_offset_m
+    out = {}
+    for name in view_names:
+        x, y, z, az, el, fov = VIEWS[name]
+        view = ViewState(
+            camera_position=[x + off[0], y + off[1], z],
+            azimuth=az, elevation=el, fov=fov,
+            output_size=SIZE, render_size=SIZE,
+            jitter=False, subpixel=False,
+            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
+            light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES)
+        a = city.run(view, *PROBES).reshape(-1, 8)
+        out[name] = (a[:, :4], a[:, 4:])
     res = {}
     for name, (pa, pb) in out.items():
         dirs = pa[:, :3].astype(np.float64)
@@ -416,11 +371,7 @@ def test_the_props_repeat_with_the_tile():
 @pytest.mark.gpu
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_js_props_meet_the_rays_the_gpu_traces():
-    if soar_gpu_adapter() is None:
-        pytest.skip("No GPU adapter available (a software rasterizer does "
-                    "not count).")
-    if not SOAR_DATA_FILE.exists():
-        pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
+    require_city()
     renders = _probe_renders(list(VIEWS))
     rng = np.random.default_rng(20261108)
     report, seen = [], {}

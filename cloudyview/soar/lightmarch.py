@@ -24,7 +24,7 @@ from typing import Optional
 import numpy as np
 
 from .. import levels, scattering
-from . import shader
+from . import seasky, shader
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
                         LightBaker, describe_phase, require_normalised,
                         sun_direction)
@@ -252,7 +252,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  air: Optional[dict] = None,
                  on_step_voxels: Optional[float] = None,
                  lod_degrees: float = 0.0,
-                 close_at: float = CLOSE_AT) -> np.ndarray:
+                 close_at: float = CLOSE_AT,
+                 sea_sky: Optional[dict] = None) -> np.ndarray:
     """LmParams (shader/lightmarch/params.wgsl), from plain numbers alone,
     so that another host can be held to it word for word. row_base and
     col_base, the first row (or plane) and the first column of a dispatch,
@@ -275,7 +276,9 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     above the floor, m, whether or not the march reads the grid), and
     "grid": None, or the air grid's lo (x, y), cell (x, y) and dims (nx, ny,
     nz). With air, `sky_on` says that lm_sky holds the table of the air
-    above the grid's top (lm_up_fill) instead of a sky.
+    above the grid's top (lm_up_fill) instead of a sky. `sea_sky` is None,
+    or what lm_meet_sea takes from the sea's sky and how the table lies
+    (seasky.params).
     """
     v = {}
     v["image_size"] = size
@@ -290,6 +293,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     if not 0.0 < close_at < 1.0:
         raise ValueError(f"close_at is a share between 0 and 1; got {close_at}")
     v["close_at"] = close_at
+    if sea_sky is not None:
+        v.update(sea_sky)
     v["sun_irradiance"] = sun_irradiance
     v["flux_scale"] = float(np.asarray(sun_irradiance) @ LUM)
     v["liquid_albedo"] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
@@ -394,7 +399,7 @@ class LightMarcher:
             periodic=f.periodic, nested=False, uneven_levels=f.uneven,
             field_bricks=f.store.bricks))
         vis = wgpu.ShaderStage.COMPUTE
-        self.layout = d.create_bind_group_layout(entries=[
+        self.layout_entries = [
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 1, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
@@ -416,7 +421,10 @@ class LightMarcher:
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
             {"binding": 14, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
-        ])
+            {"binding": 17, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
+        ]
+        self.layout = d.create_bind_group_layout(entries=self.layout_entries)
         self.pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 f.scene_layout, f.empty_layout, self.layout]),
@@ -597,6 +605,9 @@ class LightMarcher:
         self.up_seconds = 0.0
         if light.air is not None:
             self.sky_tex, self.up_seconds = self._up_table()
+        # The table of what the sea reflects, filled by the first render that
+        # has the sea in it.
+        self.sea_sky = None
 
     def _up_table(self):
         """The table of the air above the air's grid by direction
@@ -790,7 +801,8 @@ class LightMarcher:
                 near_voxels=NEAR_VOXELS, air_dtau=AIR_DTAU,
                 air_dz=AIR_DZ, grid=True, up=True, wind_speed=None,
                 fov=None, on_step_voxels=None,
-                lod_degrees=0.0, close_at=CLOSE_AT) -> np.ndarray:
+                lod_degrees=0.0, close_at=CLOSE_AT,
+                sea_sky=None) -> np.ndarray:
         """LmParams for this marcher (march_params)."""
         f, light = self.field, self.light
         air = None
@@ -825,13 +837,12 @@ class LightMarcher:
                  else {"wind_speed": wind_speed, "fov": fov,
                        "down": self.sea_down}),
             air=air, on_step_voxels=on_step_voxels,
-            lod_degrees=lod_degrees, close_at=close_at)
+            lod_degrees=lod_degrees, close_at=close_at, sea_sky=sea_sky)
 
-    def march_group(self, out, *, beam_thinned: bool = True):
-        """lm_pixel's group 2, writing into `out` (a storage buffer of a
-        vec4 a pixel): the even term's flux, or with `beam_thinned` False
-        the flux as baked."""
-        return self.device.create_bind_group(layout=self.layout, entries=[
+    def march_entries(self, *, beam_thinned: bool = True) -> list:
+        """What lm_ray reads of group 2: the even term's flux, or with
+        `beam_thinned` False the flux as baked, and the rest of the light."""
+        return [
             {"binding": 0, "resource": {"buffer": self.params_buf,
                                         "offset": 0, "size": self.params_buf.size}},
             {"binding": 1, "resource": (self.even_tex if beam_thinned
@@ -844,8 +855,6 @@ class LightMarcher:
                 "size": self.baker.majorant_buf.size}},
             {"binding": 5, "resource": self.sky_tex.create_view()},
             {"binding": 6, "resource": self.sky_sampler},
-            {"binding": 7, "resource": {"buffer": out, "offset": 0,
-                                        "size": out.size}},
             {"binding": 10, "resource": {"buffer": self.profile_buf,
                                          "offset": 0,
                                          "size": self.profile_buf.size}},
@@ -855,6 +864,19 @@ class LightMarcher:
             {"binding": 14, "resource": self.grid_sampler},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
                                          "offset": 0, "size": CAPPED_NBYTES}},
+        ]
+
+    def march_group(self, out, *, beam_thinned: bool = True):
+        """lm_pixel's group 2, writing into `out` (a storage buffer of a
+        vec4 a pixel)."""
+        table = self.sea_sky
+        return self.device.create_bind_group(layout=self.layout, entries=[
+            *self.march_entries(beam_thinned=beam_thinned),
+            {"binding": 7, "resource": {"buffer": out, "offset": 0,
+                                        "size": out.size}},
+            {"binding": 17, "resource": (
+                self.field.dummy_3d if table is None
+                else table.tex).create_view()},
         ])
 
     def render(self, view: ViewState, *, sub: int = SUB,
@@ -868,7 +890,7 @@ class LightMarcher:
                on_step_voxels: Optional[float] = None,
                lod_degrees: float = 0.0,
                close_at: float = CLOSE_AT,
-               surface_offset=None) -> MarchResult:
+               sea: str = "guided", surface_offset=None) -> MarchResult:
         """The image `view` sees (its output_size), in linear radiance.
 
         The floor is black unless `wind_speed` (m/s, at 12.5 m) is given:
@@ -896,6 +918,11 @@ class LightMarcher:
         than the distance times the angle's tangent (0: the same step at
         every distance, as every still is made). `surface_offset` is where
         the sea's waves sit (SceneState.surface_offset_m).
+
+        `sea` is how the sea's reflection is found in air (seasky.MODES):
+        "guided", a real facet's ray, with the sea's sky saying which;
+        "table", the sea's sky alone, as soar flies; "traced", a facet's ray
+        by the facets' own chances. A light without air is always traced.
         """
         modes = ("thinned", "scaled", "exact")
         if through not in modes:
@@ -917,12 +944,20 @@ class LightMarcher:
                 raise ValueError(
                     f"the sea needs a wind speed from {lo:.2f} to {hi} m/s "
                     f"(WIND_RANGE_M_S); got {wind_speed}")
+        if sea not in seasky.MODES:
+            raise ValueError(f"sea is one of {seasky.MODES}; got {sea!r}")
         f, d, wgpu = self.field, self.device, self.wgpu
         light = self.light
         light.require_floor(wind_speed)
         if (abs(view.sun_azimuth - light.sun_azimuth) > 1e-6
                 or abs(view.sun_elevation - light.sun_elevation) > 1e-6):
             raise ValueError("the view's sun is not the bake's")
+        table = None
+        if wind_speed is not None and light.air is not None \
+                and sea != "traced":
+            if self.sea_sky is None:
+                self.sea_sky = seasky.SeaSky(self)
+            table = self.sea_sky.params(sea)
         w, h = (int(v) for v in view.output_size)
         f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view,
                          surface_offset=surface_offset)
@@ -940,7 +975,7 @@ class LightMarcher:
             near_voxels=near_voxels, air_dtau=air_dtau, air_dz=air_dz,
             grid=grid, up=up, wind_speed=wind_speed, fov=view.fov,
             on_step_voxels=on_step_voxels, lod_degrees=lod_degrees,
-            close_at=close_at)
+            close_at=close_at, sea_sky=table)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to

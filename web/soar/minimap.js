@@ -107,7 +107,7 @@ const CITY_MAP_H_EXP = 1.2;
 // The lot and street words (tools/city_lots.py) and what the shader
 // raises on each land use: an urban block shows its LOT OWNER's height — a
 // supertall's whole lot is the tower, not its members' own cascade values —
-// a warehouse its mean roof (city_cell's warehouse law, 9-14.5 m in half
+// a warehouse its mean roof (city_build's warehouse law, 9-14.5 m in half
 // metres, averages 11.75), and yards and open scrub are ground.
 const CITY_MAP_WORD_OFFSET = 2048.0;
 const CITY_MAP_USE_URBAN = 0;
@@ -124,7 +124,7 @@ const CITY_MAP_H_FULL = 700.0;
 /**
  * Mean building height per block, in metres, from the city tile's cells.
  *
- * city_cell's height, with its per-building random factor dropped — that
+ * city_build's height, with its per-building random factor dropped — that
  * factor is `0.70 + 0.60 * rand`, mean exactly 1, so leaving it out gives the
  * expected height of the block rather than a different field — taken from
  * the block's LOT OWNER, because every member of a lot reports the owner's

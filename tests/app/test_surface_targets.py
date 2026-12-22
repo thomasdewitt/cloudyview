@@ -1,23 +1,14 @@
-"""The surface intermediates a size's stage chain needs, held and retired.
+"""The textures a traced surface's passes need, made once a size and retired.
 
-Both hosts hold, per render size, the intermediates the surface stage chain
-alternates between (surface_stage_plan): one for each stage after the first,
-up to two. Grow-only: a set that already holds enough is kept. What is
-pinned here, on a counting stand-in for the GPU device (no GPU needed):
+Both hosts hold, per render size, the targets shader/manifest.json lists for
+the surface. What is pinned here, on a counting stand-in for the GPU device
+(no GPU needed):
 
-- The Python host holds the city's chain at once, and a second ensure of the
-  same size allocates nothing.
-- The browser's set is the final surface, the veil and the intermediates,
-  made once per size.
-- A set made and then not kept (two ensures of one size racing, each
-  allocating: the later finds the other's set already covering its chain)
-  is retired, and its textures are destroyed only after the queue reports
-  the submitted work done — never while a frame in flight may still read
-  them.
-
-(Until 2026-11-09 the desert's tier-dependent chain drove these: its Low ran
-one stage, its High three with an optical-depth target. The desert left this
-line, and the city's chain is the same at every tier.)
+- A second ensure of the same size allocates nothing, in either host.
+- A set made and then not kept (two ensures of one size racing in the
+  browser, each allocating: the later finds the other's set already there) is
+  retired, and its textures are destroyed only after the queue reports the
+  submitted work done, never while a frame in flight may still read them.
 
 The node half skips without node.
 """
@@ -29,7 +20,7 @@ import textwrap
 
 import pytest
 
-from cloudyview.soar.surfaces import SURFACE_STAGES
+from cloudyview.soar.passgraph import PassGraph, surface_targets
 from cloudyview.soar.renderer import SoarRenderer
 
 from tests.conftest import REPO
@@ -38,58 +29,46 @@ RENDERER_JS = REPO / "web" / "soar" / "renderer.js"
 
 
 class _Tex:
-    def __init__(self, log, fmt):
-        self.fmt = fmt
-        log.append(fmt)
-
     def create_view(self):
         return self
 
 
 class _Device:
     def __init__(self):
-        self.made = []
+        self.made = 0
 
-    def create_texture(self, *, size, dimension, format, usage):
-        return _Tex(self.made, format)
+    def create_texture(self, **_):
+        self.made += 1
+        return _Tex()
 
-    def create_bind_group(self, *, layout, entries):
-        return ("group", len(entries))
+    def create_bind_group(self, **_):
+        return "group"
 
-
-def _renderer(surface):
-    import wgpu
-    r = object.__new__(SoarRenderer)
-    r.wgpu = wgpu
-    r.device = _Device()
-    r.surface = surface
-    r.surface_cs = None
-    r._targets = None
-    r._surface_dummy = _Tex([], "dummy")
-    r._veil_dummy = _Tex([], "dummy")
-    r._surface_layout = None
-    return r
-
-
-def test_python_host_without_a_view_holds_the_longest_chain():
-    r = _renderer("city")
-    t = r._ensure_targets((8, 8))
-    assert t["plain"] is not None and t["mid"] is not None
+    create_bind_group_layout = create_pipeline_layout = create_bind_group
 
 
 def test_python_host_allocates_a_size_once():
-    r = _renderer("city")
+    import wgpu
+    r = object.__new__(SoarRenderer)
+    r.wgpu, r.device = wgpu, _Device()
+    r._targets = None
+    r._surface_dummy, r._veil_dummy = _Tex(), _Tex()
+    r._surface_layout = None
+    r._graph = PassGraph(r.device, wgpu, "city", None, None)
     r._ensure_targets((8, 8))
-    first = len(r.device.made)
+    first = r.device.made
+    assert first >= len(surface_targets("city"))
     r._ensure_targets((8, 8))
-    assert len(r.device.made) == first
+    assert r.device.made == first
 
 
 _JS = textwrap.dedent("""
-    import * as K from "%s";
+    import { readFileSync } from "node:fs";
     import { Renderer } from "%s";
+    import { PassGraph } from "%s";
 
     globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 };
+    globalThis.GPUShaderStage = { FRAGMENT: 2 };
     const made = [];
     let destroyed = 0;
     let pendingDone = [];
@@ -102,21 +81,23 @@ _JS = textwrap.dedent("""
         return t;
       },
       createBindGroup() { return {}; },
+      createBindGroupLayout() { return {}; },
+      createPipelineLayout() { return {}; },
       queue: { onSubmittedWorkDone: () => new Promise((res) => {
         pendingDone.push(res); }) },
     };
     const r = Object.create(Renderer.prototype);
     r.device = device;
-    r.scene = { city: true };
+    const { surfaces } = JSON.parse(readFileSync("%s", "utf8"));
+    r.surfaceGraph = new PassGraph(device, "city", surfaces.city, {}, {});
     r._surfaceDummy = { createView: () => ({}) };
-    r._veilDummy = { createView: () => ({}) };
     r.surfaceLayout = {};
     const out = {};
     const targets = { w: 8, h: 8 };
     await r._ensureSurfaceTarget(targets);
-    out.first = { made: made.length, nMid: targets.surface.nMid };
+    out.first = made.length;
     await r._ensureSurfaceTarget(targets);
-    out.again = made.length - out.first.made;
+    out.again = made.length - out.first;
     // Two ensures of one fresh size, racing: both allocate; the later keeps
     // the earlier's set and retires its own.
     const raced = { w: 16, h: 16 };
@@ -131,7 +112,9 @@ _JS = textwrap.dedent("""
     await new Promise((res) => setTimeout(res, 0));
     out.destroyedAfterDone = destroyed;
     console.log(JSON.stringify(out));
-""") % ((REPO / "web" / "soar" / "constants.js").as_uri(), RENDERER_JS.as_uri())
+""") % (RENDERER_JS.as_uri(),
+       (REPO / "web" / "soar" / "passgraph.js").as_uri(),
+       REPO / "web" / "soar" / "shader" / "manifest.json")
 
 
 @pytest.fixture(scope="module")
@@ -145,15 +128,13 @@ def js():
 
 
 def test_browser_host_makes_a_size_once(js):
-    full = len(SURFACE_STAGES["city"])
-    # The final surface, the veil, and the chain's intermediates.
-    assert js["first"]["nMid"] == min(full - 1, 2), js["first"]
-    assert js["first"]["made"] == 2 + min(full - 1, 2), js["first"]
+    assert js["first"] == sum("over" not in t
+                              for t in surface_targets("city").values())
     assert js["again"] == 0
 
 
 def test_retired_textures_wait_for_the_gpu(js):
-    per_set = js["first"]["made"]
+    per_set = js["first"]
     # Both racers allocated a whole set; the one not kept is retired but
     # destroyed nothing while the queue had not reported its work done ...
     assert js["raced"]["made"] == 2 * per_set, js["raced"]

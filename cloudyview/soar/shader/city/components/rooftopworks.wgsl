@@ -1408,10 +1408,10 @@ fn cc_rooftopworks_roof(cc: CityCell, h: CityHit, fp: f32, fp_filter: f32,
     if (!d.ok || abs(h.pos.z - d.z) > 0.2) {
         return vec3<f32>(0.0);
     }
-    let cr = city_crown(cc, h.cell);
+    let cr = city_crown(cc);
     let bk = cc_rooftopworks_bulk(cc, h.cell, cr);
     // Props are drawn only on the view ray, inside the range; a reflection
-    // traces none (CITY_TRACE_PLAIN), so it sees the far means at any range.
+    // meets none, so it sees the far means at any range.
     var far = cc_rooftopworks_FarLamps(0.0, 0.0, 0.0, 0.0, vec3<f32>(0.0));
     var hidden = false;
     if (!(direct && city_props_drawn(h.cell, h.pos, h.t))) {
@@ -1807,7 +1807,7 @@ fn cc_rooftopworks_props_trace(o: vec3<f32>, dir: vec3<f32>,
     if (z_hi >= cc_rooftopworks_deck_low(cc) - 1.0
         && z_lo <= cc.height + cc_rooftopworks_HEADROOM) {
         let d0 = cc_rooftopworks_deck(cc, 0);
-        let cr = city_crown(cc, ci);
+        let cr = city_crown(cc);
         if (d0.ok) {
             // The parapet lives in a 1.25 m band on one deck: a tighter z
             // test than the section gate, and it comes before its hash.
@@ -1998,7 +1998,7 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
 
     // --- helipad -----------------------------------------------------------
     if (h.kind == cc_rooftopworks_K_PAD) {
-        let cr = city_crown(cc, h.cell);
+        let cr = city_crown(cc);
         var e = cc_rooftopworks_dark(h, CITY_ROOF_ALBEDO * 0.8);
         if (h.normal.z > 0.5) {
             // Paint: a ring and a bar. Albedo only — at night it is barely
@@ -2038,7 +2038,7 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
     // --- the bulkhead --------------------------------------------------------
     if (h.kind == cc_rooftopworks_K_BULK) {
         let bk = cc_rooftopworks_bulk(cc, h.cell,
-                                      city_crown(cc, h.cell));
+                                      city_crown(cc));
         var e = cc_rooftopworks_dark(h, cc_rooftopworks_BULK_ALBEDO);
         if (bk.lamp) {
             let src = cc_rooftopworks_spot(h.pos, bk.seat,
@@ -2113,7 +2113,7 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
         // sides; a few pixels out it is the casing's mean.
         var e = cc_rooftopworks_dark(h, 0.22);
         let k = 1.0 - smoothstep(0.15, 0.6, fp);
-        let crs = city_crown(cc, h.cell);
+        let crs = city_crown(cc);
         let bk = cc_rooftopworks_bulk(cc, h.cell, crs);
         var un = cc_rooftopworks_unit(cc, h.cell, 0, crs, bk);
         for (var j: i32 = 1; j < cc_rooftopworks_UNIT_N; j = j + 1) {
@@ -2140,7 +2140,7 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
 
     // --- runs --------------------------------------------------------------
     if (h.kind == cc_rooftopworks_K_RUN) {
-        let crs = city_crown(cc, h.cell);
+        let crs = city_crown(cc);
         let bk = cc_rooftopworks_bulk(cc, h.cell, crs);
         // Which run: the one whose box holds the hit.
         var rn = cc_rooftopworks_run(cc, h.cell, 0, crs, bk);
@@ -2192,7 +2192,7 @@ fn cc_rooftopworks_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
     let is_acc = h.kind >= cc_rooftopworks_K_ACC;
     let s = h.kind - select(cc_rooftopworks_K_MECH, cc_rooftopworks_K_ACC,
                             is_acc);
-    let crs = city_crown(cc, h.cell);
+    let crs = city_crown(cc);
     let m = cc_rooftopworks_mech(cc, h.cell, s,
                                  cc_rooftopworks_mech_on(cc), crs,
                                  cc_rooftopworks_bulk(cc, h.cell, crs));

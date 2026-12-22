@@ -39,7 +39,6 @@ const CITY_MAX_STOREYS: f32 = 1500.0;             // CITY_MAX_H / CITY_FLOOR_H
 const CITY_STREET_HALF: f32 = 6.0;  // half-width of a minor street (m)
 const CITY_AVENUE_EXTRA: f32 = 10.0; // extra half-width on avenue boundaries
 const CITY_AVENUE_PERIOD: i32 = 8;  // avenue every this many blocks
-const CITY_TRACE_MAX_CELLS: i32 = 512;
 const CITY_TRACE_RANGE: f32 = 30000.0;
 // Building presence and mass. rank below EMPTY -> unbuilt lot; the sprawl
 // ramp suppresses height just above the threshold so the outskirts are
@@ -201,8 +200,8 @@ const CITY_MOON_BLOOM_W: f32 = 0.0008;
 //                        radius.
 //   cc_near_props_trace  per-cell prop geometry seen only close (street
 //                        furniture, the parked cars' hulls), below
-//                        CITY_FURNITURE_TOP, traced only by the street stage
-//                        (surface_street_city) out to city_near_reach.
+//                        CITY_FURNITURE_TOP, traced only by
+//                        fs_city_furniture out to city_near_reach.
 //   cc_component_shade   radiance at a component hit (kind >= 100; each
 //                        component owns kind_base .. kind_base+15).
 //   cc_facade_detail     additive facade emission (balconies, signage,
@@ -233,15 +232,14 @@ const CITY_MOON_BLOOM_W: f32 = 0.0008;
 
 const CITY_PROP_RANGE: f32 = 2200.0;
 
-// Whether city_trace ran cell_props for the camera's view ray to a point
-// in cell ci: props run for a cell whose ray segment starts inside
+// Whether the camera's view ray to a point in cell ci was asked for the
+// cell's props: they run for a cell whose ray segment starts inside
 // CITY_PROP_RANGE, and that start is where the ray enters the cell's
 // column, or enters the city slab from above if that is later
-// (city_trace's t_cur). Recomputed from the camera, for the roof hooks,
+// (city_walk's t_cur). Recomputed from the camera, for the roof hooks,
 // which add a geometry's far mean exactly where the geometry is not drawn.
 // For a hit on the view ray only (t its distance from the camera): a
-// reflection's trace (CITY_TRACE_PLAIN) runs no props, which callers test
-// first.
+// reflection meets no props, which callers test first.
 fn city_props_drawn(ci: vec2<i32>, p: vec3<f32>, t: f32) -> bool {
     let o = city_camera_origin();
     let dir = (p - o) / max(t, 1e-3);
@@ -289,10 +287,9 @@ const CITY_RAND_MEDIA: u32 = 2u;
 // coordinate names a building, so a replayed track — which serializes only
 // the tile phase — renders the very buildings that were flown past, and the
 // whole-tile ambiguity in u.surface_offset, which is folded, is invisible.
+// n is a power of two (the hosts check), so the fold is a mask.
 fn city_tile_cell(ci: vec2<i32>) -> vec2<i32> {
-    let dims = textureDimensions(ocean_normals, 0);
-    let n = vec2<i32>(i32(dims.x), i32(dims.y));
-    return ((ci % n) + n) % n;
+    return ci & (vec2<i32>(textureDimensions(ocean_normals, 0)) - 1);
 }
 
 // World xy into the canonical city frame: the offset removed, then folded
@@ -314,8 +311,7 @@ fn city_camera_origin() -> vec3<f32> {
 }
 
 fn city_is_avenue(k: i32) -> bool {
-    return ((k % CITY_AVENUE_PERIOD) + CITY_AVENUE_PERIOD)
-           % CITY_AVENUE_PERIOD == 0;
+    return (k & (CITY_AVENUE_PERIOD - 1)) == 0;   // the period is 2^3
 }
 
 // The lamp line's inset from the CELL BOUNDARY on line k. Lamps stand
@@ -421,7 +417,7 @@ struct CityCell {
     palette: vec3<f32>,
     store_draw: f32,
     plot_min: vec2<f32>, plot_max: vec2<f32>,
-    // The architecture (see the archetype block in city_cell): 0 slab /
+    // The architecture (see the archetype block in city_build): 0 slab /
     // setback stack, 2 growth (cantilevered buds), 3 tapered shaft,
     // 4 spire crown. Archetypes 3 and 4 carry a frustum: a rectangular
     // cross-section scaling linearly from 1 at fmin.z to fscale at fmax.z.
@@ -434,7 +430,7 @@ struct CityCell {
     // 2x2 under a warehouse (tools/city_lots.py); every member cell
     // then reports the same plot, seed and boxes.
     merged: bool,
-    // The window style (see the style block in city_cell): 0 grid,
+    // The window style (see city_style): 0 grid,
     // 1 ribbon bands, 2 vertical strips, 3 curtain wall, 4 punched.
     // Pitch and pane bounds are per building so no two lattices agree.
     win_style: i32,
@@ -457,9 +453,13 @@ struct CityCell {
     // The whole lot's rectangle of cells (city frame, metres): the column
     // every prim of the lot's building stays inside.
     lot_min: vec2<f32>, lot_max: vec2<f32>,
-    // The DDA cell this was decoded for. Everything above is the lot's;
-    // the crown (city_crown) is the one per-CELL thing in the massing.
+    // The block this was read for. Everything above is the lot's; the
+    // crown (city_crown) is the one per-BLOCK thing in the massing: its
+    // kind, its rectangle and its top, on the roof at `height`.
     cell: vec2<i32>,
+    crown_kind: i32,
+    crown_lo: vec2<f32>, crown_hi: vec2<f32>,
+    crown_z1: f32,
 }
 
 // A packed lot word from its float16 channel (see CITY_WORD_OFFSET).
@@ -472,7 +472,26 @@ fn city_edge_street(cc: CityCell, side: i32) -> bool {
     return ((cc.streets >> u32(side)) & 1u) != 0u;
 }
 
-fn city_cell(ci: vec2<i32>) -> CityCell {
+// The inset of a lot's plot from its rectangle, low corner then high corner:
+// half a street on every outer edge, avenue boundaries wider. The inset holds
+// on an edge that carries no street too — there the strip is bare lot ground
+// rather than asphalt — so a plot edge is a kerb line wherever a street runs,
+// and an avenue corridor is empty air whatever runs on it (skyway's decks
+// rely on that). The avenue test can take the unwrapped index: its period (8)
+// divides the blocks per tile (1024), so it is already the same function of
+// the tile coordinate.
+fn city_plot(base: vec2<i32>, span: vec2<i32>) -> vec4<f32> {
+    let far = base + span;
+    return vec4<f32>(CITY_STREET_HALF) + select(
+        vec4<f32>(0.0), vec4<f32>(CITY_AVENUE_EXTRA),
+        vec4<bool>(city_is_avenue(base.x), city_is_avenue(base.y),
+                   city_is_avenue(far.x), city_is_avenue(far.y)));
+}
+
+// The building on block ci, worked out from the tile: its lot and its
+// massing. Run once a block, when the scene opens (cs_city_table in
+// blocks.wgsl); the passes read what it found (city_cell).
+fn city_build(ci: vec2<i32>) -> CityCell {
     var c: CityCell;
     c.cell = ci;
     let cell = u.tile_cell;
@@ -512,26 +531,16 @@ fn city_cell(ci: vec2<i32>) -> CityCell {
     c.rank = t_own.g;
     c.seed = pcg2d(vec2<u32>(bitcast<u32>(wo.x), bitcast<u32>(wo.y)));
 
-    // The plot: the lot's rectangle less half a street on every outer edge,
-    // avenue boundaries wider. The inset holds on an edge that carries no
-    // street too — there the strip is bare lot ground rather than asphalt —
-    // so a plot edge is a kerb line wherever a street runs, and an avenue
-    // corridor is empty air whatever runs on it (skyway's decks rely on
-    // that). The avenue test can take the unwrapped index: its period (8)
-    // divides the blocks per tile (1024), so it is already the same function
-    // of the tile coordinate.
+    // The plot: the lot's rectangle less its streets.
     let cmin = vec2<f32>(base) * cell;
     let cmax = vec2<f32>(base + span) * cell;
     c.lot_min = cmin;
     c.lot_max = cmax;
-    let hx0 = CITY_STREET_HALF
-        + select(0.0, CITY_AVENUE_EXTRA, city_is_avenue(base.x));
-    let hx1 = CITY_STREET_HALF
-        + select(0.0, CITY_AVENUE_EXTRA, city_is_avenue(base.x + span.x));
-    let hy0 = CITY_STREET_HALF
-        + select(0.0, CITY_AVENUE_EXTRA, city_is_avenue(base.y));
-    let hy1 = CITY_STREET_HALF
-        + select(0.0, CITY_AVENUE_EXTRA, city_is_avenue(base.y + span.y));
+    let inset = city_plot(base, span);
+    let hx0 = inset.x;
+    let hy0 = inset.y;
+    let hx1 = inset.z;
+    let hy1 = inset.w;
     c.plot_min = cmin + vec2<f32>(hx0, hy0);
     c.plot_max = cmax - vec2<f32>(hx1, hy1);
     let r4 = city_rand4(c.seed);
@@ -540,15 +549,6 @@ fn city_cell(ci: vec2<i32>) -> CityCell {
 
     c.built = c.land_use == CITY_USE_URBAN
            || c.land_use == CITY_USE_INDUSTRIAL;
-    // Occupancy follows the cascade: downtown towers burn, outskirts
-    // buildings are mostly asleep. This is what makes the density clusters
-    // read at night — the same field that raised the buildings lights them.
-    c.lit_frac = min(
-        (0.14 + 0.55 * r4c.x * r4c.x)
-            * mix(0.55, 1.5, smoothstep(0.05, 0.50, c.density)),
-        0.40);
-    c.palette = vec3<f32>(r4c.y, -1.0, 0.0);
-    c.store_draw = r4c.z;
     c.tiers = 1;
     c.has_mast = false;
     c.height = 0.0;
@@ -598,13 +598,6 @@ fn city_cell(ci: vec2<i32>) -> CityCell {
         }
         c.b1min = vec3<f32>(lo, CITY_GROUND_Z);
         c.b1max = vec3<f32>(hi, h);
-        c.win_style = 4;
-        c.win_pitch = 3.2 * (0.85 + 0.40 * r4b.z);
-        c.pane_lo = vec2<f32>(0.30, 0.45);
-        c.pane_hi = vec2<f32>(0.70, 0.80);
-        c.win_mono = -1.0;
-        c.palette.x = min(c.palette.x * 1.4 + 0.1, 1.0);
-        c.lit_frac = CITY_INDUSTRY_LIT_FRAC * (0.3 + 1.4 * r4c.x);
         return c;
     }
 
@@ -880,75 +873,6 @@ fn city_cell(ci: vec2<i32>) -> CityCell {
         }
     }
 
-    // The window style: the lattice itself varies building to building, or
-    // mid-distance towers all wear the same texture and blur together.
-    // Style follows height and architecture loosely —
-    // curtain walls on towers, punched openings on low-rise — and pitch is
-    // jittered so even two buildings sharing a style disagree in period.
-    let r4e = city_rand4(c.seed ^ vec2<u32>(0xb5297a4du, 0x68e31da4u));
-    var style = 0;
-    if (h > 350.0 || c.arch == 3) {
-        if (r4e.x < 0.45) { style = 3; }
-        else if (r4e.x < 0.70) { style = 0; }
-        else if (r4e.x < 0.90) { style = 1; }
-        else { style = 2; }
-    } else if (h < 40.0) {
-        if (r4e.x < 0.50) { style = 4; }
-        else if (r4e.x < 0.80) { style = 0; }
-        else { style = 1; }
-    } else {
-        if (r4e.x < 0.30) { style = 0; }
-        else if (r4e.x < 0.55) { style = 1; }
-        else if (r4e.x < 0.75) { style = 2; }
-        else if (r4e.x < 0.90) { style = 3; }
-        else { style = 4; }
-    }
-    c.win_style = style;
-    if (style == 1) {          // ribbon: low continuous bands, thin mullions
-        c.win_pitch = 3.0 * (0.85 + 0.40 * r4e.y);
-        c.pane_lo = vec2<f32>(0.04, 0.34);
-        c.pane_hi = vec2<f32>(0.96, 0.86);
-    } else if (style == 2) {   // vertical strips: narrow, full-height
-        c.win_pitch = 2.2 * (0.85 + 0.40 * r4e.y);
-        c.pane_lo = vec2<f32>(0.32, 0.10);
-        c.pane_hi = vec2<f32>(0.58, 0.94);
-    } else if (style == 3) {   // curtain wall: all glass, hairline mullions
-        c.win_pitch = 2.8 * (0.85 + 0.40 * r4e.y);
-        c.pane_lo = vec2<f32>(0.05, 0.08);
-        c.pane_hi = vec2<f32>(0.95, 0.94);
-        c.palette.x = c.palette.x * 0.5;   // cooler house spectrum
-    } else if (style == 4) {   // punched: small openings in a lot of wall
-        c.win_pitch = 2.6 * (0.85 + 0.40 * r4e.y);
-        c.pane_lo = vec2<f32>(0.30, 0.38);
-        c.pane_hi = vec2<f32>(0.70, 0.80);
-        c.palette.x = min(c.palette.x * 1.4 + 0.1, 1.0); // warmer
-    } else {                   // grid: the founding lattice
-        c.win_pitch = 3.4 * (0.85 + 0.40 * r4e.y);
-        c.pane_lo = vec2<f32>(0.14, 0.28);
-        c.pane_hi = vec2<f32>(0.86, 0.90);
-    }
-    // A fifth of buildings keep a house color: every window draws near one
-    // palette coordinate, so a tower can be THE cyan tower — the color
-    // balance is a property of the building, not only of the window.
-    let mono_draw = city_rand4(
-        c.seed ^ vec2<u32>(0x3c6ef372u, 0xa54ff53au));
-    c.win_mono = select(-1.0, mono_draw.y, mono_draw.x < 0.20);
-    // Every other house leans toward one band of the palette, by its own
-    // amount: a pinker tower beside a whiter one, so the colour balance
-    // varies building to building at range and not only window to window
-    // (Thomas, 2026-11-25: "the pink probability, say, should be higher
-    // on one building overall than the next").
-    if (c.win_mono < 0.0) {
-        let lean = city_rand4(
-            c.seed ^ vec2<u32>(0x2545f491u, 0x9e3779b9u));
-        c.palette.y = f32(city_palette_lean_band(lean.x));
-        c.palette.z = CITY_PALETTE_LEAN_MAX * lean.y * lean.y;
-    }
-    // Widen the occupancy spread too: some towers near-dark, some ablaze,
-    // so neighbours separate at range by brightness as well as texture.
-    c.lit_frac = clamp(
-        c.lit_frac * (0.45 + 1.35 * r4e.z * r4e.z), 0.02, 0.50);
-
     // Roof furniture belongs on roofs: a spire crown has no flat top to
     // stand a mast on, and a tapered shaft only offers its shrunken crown
     // cap (bridges and antennas only on the building types that can carry
@@ -981,6 +905,106 @@ fn city_cell(ci: vec2<i32>) -> CityCell {
         c.top_z = max(c.top_z, h + CITY_CROWN_H_HI);
     }
     return c;
+}
+
+// What a building looks like at night: how much of it is lit, its windows'
+// lattice and its colours. Draws of the lot's own seed, on top of the massing.
+fn city_style(c: ptr<function, CityCell>) {
+    let r4c = city_rand4((*c).seed ^ vec2<u32>(0xdeadbeefu, 0x41c64e6du));
+    // Occupancy follows the cascade: downtown towers burn, outskirts
+    // buildings are mostly asleep. This is what makes the density clusters
+    // read at night — the same field that raised the buildings lights them.
+    (*c).lit_frac = min(
+        (0.14 + 0.55 * r4c.x * r4c.x)
+            * mix(0.55, 1.5, smoothstep(0.05, 0.50, (*c).density)),
+        0.40);
+    (*c).palette = vec3<f32>(r4c.y, -1.0, 0.0);
+    (*c).store_draw = r4c.z;
+    if (!(*c).built) {
+        return;
+    }
+    if ((*c).land_use == CITY_USE_INDUSTRIAL) {
+        let r4b = city_rand4((*c).seed
+                             ^ vec2<u32>(0x9e3779b9u, 0x85ebca6bu));
+        (*c).win_style = 4;
+        (*c).win_pitch = 3.2 * (0.85 + 0.40 * r4b.z);
+        (*c).pane_lo = vec2<f32>(0.30, 0.45);
+        (*c).pane_hi = vec2<f32>(0.70, 0.80);
+        (*c).win_mono = -1.0;
+        (*c).palette.x = min((*c).palette.x * 1.4 + 0.1, 1.0);
+        (*c).lit_frac = CITY_INDUSTRY_LIT_FRAC * (0.3 + 1.4 * r4c.x);
+        return;
+    }
+    let h = (*c).height;
+
+    // The window style: the lattice itself varies building to building, or
+    // mid-distance towers all wear the same texture and blur together.
+    // Style follows height and architecture loosely —
+    // curtain walls on towers, punched openings on low-rise — and pitch is
+    // jittered so even two buildings sharing a style disagree in period.
+    let r4e = city_rand4((*c).seed ^ vec2<u32>(0xb5297a4du, 0x68e31da4u));
+    var style = 0;
+    if (h > 350.0 || (*c).arch == 3) {
+        if (r4e.x < 0.45) { style = 3; }
+        else if (r4e.x < 0.70) { style = 0; }
+        else if (r4e.x < 0.90) { style = 1; }
+        else { style = 2; }
+    } else if (h < 40.0) {
+        if (r4e.x < 0.50) { style = 4; }
+        else if (r4e.x < 0.80) { style = 0; }
+        else { style = 1; }
+    } else {
+        if (r4e.x < 0.30) { style = 0; }
+        else if (r4e.x < 0.55) { style = 1; }
+        else if (r4e.x < 0.75) { style = 2; }
+        else if (r4e.x < 0.90) { style = 3; }
+        else { style = 4; }
+    }
+    (*c).win_style = style;
+    if (style == 1) {          // ribbon: low continuous bands, thin mullions
+        (*c).win_pitch = 3.0 * (0.85 + 0.40 * r4e.y);
+        (*c).pane_lo = vec2<f32>(0.04, 0.34);
+        (*c).pane_hi = vec2<f32>(0.96, 0.86);
+    } else if (style == 2) {   // vertical strips: narrow, full-height
+        (*c).win_pitch = 2.2 * (0.85 + 0.40 * r4e.y);
+        (*c).pane_lo = vec2<f32>(0.32, 0.10);
+        (*c).pane_hi = vec2<f32>(0.58, 0.94);
+    } else if (style == 3) {   // curtain wall: all glass, hairline mullions
+        (*c).win_pitch = 2.8 * (0.85 + 0.40 * r4e.y);
+        (*c).pane_lo = vec2<f32>(0.05, 0.08);
+        (*c).pane_hi = vec2<f32>(0.95, 0.94);
+        (*c).palette.x = (*c).palette.x * 0.5;   // cooler house spectrum
+    } else if (style == 4) {   // punched: small openings in a lot of wall
+        (*c).win_pitch = 2.6 * (0.85 + 0.40 * r4e.y);
+        (*c).pane_lo = vec2<f32>(0.30, 0.38);
+        (*c).pane_hi = vec2<f32>(0.70, 0.80);
+        (*c).palette.x = min((*c).palette.x * 1.4 + 0.1, 1.0); // warmer
+    } else {                   // grid: the founding lattice
+        (*c).win_pitch = 3.4 * (0.85 + 0.40 * r4e.y);
+        (*c).pane_lo = vec2<f32>(0.14, 0.28);
+        (*c).pane_hi = vec2<f32>(0.86, 0.90);
+    }
+    // A fifth of buildings keep a house color: every window draws near one
+    // palette coordinate, so a tower can be THE cyan tower — the color
+    // balance is a property of the building, not only of the window.
+    let mono_draw = city_rand4(
+        (*c).seed ^ vec2<u32>(0x3c6ef372u, 0xa54ff53au));
+    (*c).win_mono = select(-1.0, mono_draw.y, mono_draw.x < 0.20);
+    // Every other house leans toward one band of the palette, by its own
+    // amount: a pinker tower beside a whiter one, so the colour balance
+    // varies building to building at range and not only window to window
+    // (Thomas, 2026-11-25: "the pink probability, say, should be higher
+    // on one building overall than the next").
+    if ((*c).win_mono < 0.0) {
+        let lean = city_rand4(
+            (*c).seed ^ vec2<u32>(0x2545f491u, 0x9e3779b9u));
+        (*c).palette.y = f32(city_palette_lean_band(lean.x));
+        (*c).palette.z = CITY_PALETTE_LEAN_MAX * lean.y * lean.y;
+    }
+    // Widen the occupancy spread too: some towers near-dark, some ablaze,
+    // so neighbours separate at range by brightness as well as texture.
+    (*c).lit_frac = clamp(
+        (*c).lit_frac * (0.45 + 1.35 * r4e.z * r4e.z), 0.02, 0.50);
 }
 
 // Slab test against an arbitrary box (ray_box is hardwired to the volume).
@@ -1106,220 +1130,101 @@ struct CityHit {
     cell: vec2<i32>,
 }
 
-// 2D DDA over the block grid. Exact: every building the ray passes is slab-
-// tested; the only rejections are cells whose whole z-extent the segment
-// clears. Opaque geometry, so the first hit wins. `t_max` bounds the walk:
-// the view ray passes CITY_TRACE_RANGE, a wet street's reflected ray its own
-// short range (a rising ray would otherwise walk cells until it cleared
-// CITY_SLAB_TOP, kilometres up). `mode` picks what is traced; every call
-// site passes a constant, so each call inlines only its own mode's code:
-//   CITY_TRACE_ALL    buildings, ground, extra_trace and cell_props hooks —
-//                     the view ray (surface_pass_city);
-//   CITY_TRACE_PLAIN  buildings and ground only — the wet street's reflected
-//                     ray (a second inlined copy of every component's hooks
-//                     is what a reflection costs where none is traced);
-//   CITY_TRACE_NEAR   the near_props hooks only (street furniture), for the
-//                     street stage (surface_street_city), which already
-//                     knows the nearest opaque surface and asks only what
-//                     stands in front of it.
-const CITY_TRACE_ALL: i32 = 0;
-const CITY_TRACE_PLAIN: i32 = 1;
-const CITY_TRACE_NEAR: i32 = 2;
-fn city_trace(o: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32,
-              mode: i32) -> CityHit {
+// The massing prims of a block, by index: its tiers 0 to 2, the frustum, the
+// crown and the mast.
+const CITY_PRIM_FRUSTUM: i32 = 3;
+const CITY_PRIM_CROWN: i32 = 4;
+const CITY_PRIM_MAST: i32 = 5;
+const CITY_PRIMS: i32 = 6;
+
+fn city_prim_has(cc: CityCell, k: i32) -> bool {
+    if (k == CITY_PRIM_FRUSTUM) { return cc.has_frustum; }
+    if (k == CITY_PRIM_CROWN) { return cc.crown_kind == 1; }
+    if (k == CITY_PRIM_MAST) { return cc.has_mast; }
+    return k < cc.tiers;
+}
+
+// A prim as a box (not the frustum).
+fn city_prim_box(cc: CityCell, k: i32) -> CityBox {
+    if (k == CITY_PRIM_CROWN) {
+        return CityBox(vec3<f32>(cc.crown_lo, cc.height),
+                       vec3<f32>(cc.crown_hi, cc.crown_z1));
+    }
+    if (k == CITY_PRIM_MAST) { return CityBox(cc.mast_min, cc.mast_max); }
+    return city_tier_box(cc, k);
+}
+
+// What the ray meets first between t_min and t_max, the buildings plain boxes
+// (and frustums) and the ground a plane. Exact: every building the ray comes
+// down to is tested (city_walk_next).
+fn city_trace(o: vec3<f32>, dir: vec3<f32>, t_min: f32, t_max: f32)
+        -> CityHit {
     var res: CityHit;
     res.hit = false;
     res.t = 1e30;
-    let cell = u.tile_cell;
-
-    var t0 = t_min;
-    if (o.z + t0 * dir.z > CITY_SLAB_TOP) {
-        if (dir.z >= -1e-7) {
-            return res;
-        }
-        t0 = max(t0, (CITY_SLAB_TOP - o.z) / dir.z);
-        if (t0 > t_max) {
-            return res;
-        }
-    }
-    let p0 = o + t0 * dir;
-
-    var ci = vec2<i32>(floor(p0.xy / cell));
-    let stp = vec2<i32>(select(-1, 1, dir.x > 0.0),
-                        select(-1, 1, dir.y > 0.0));
-    let inv2 = vec2<f32>(
-        select(1e30, 1.0 / dir.x, abs(dir.x) > 1e-9),
-        select(1e30, 1.0 / dir.y, abs(dir.y) > 1e-9)
-    );
-    let cmin0 = vec2<f32>(ci) * cell;
-    var tmax = vec2<f32>(
-        t0 + (select(cmin0.x, cmin0.x + cell, dir.x > 0.0) - p0.x) * inv2.x,
-        t0 + (select(cmin0.y, cmin0.y + cell, dir.y > 0.0) - p0.y) * inv2.y
-    );
-    // A zero direction component never crosses that axis.
-    tmax = vec2<f32>(
-        select(1e30, tmax.x, abs(dir.x) > 1e-9),
-        select(1e30, tmax.y, abs(dir.y) > 1e-9)
-    );
-    let tdelta = vec2<f32>(cell * abs(inv2.x), cell * abs(inv2.y));
-
-    let inv3 = vec3<f32>(
-        inv2.x, inv2.y,
-        select(1e30, 1.0 / dir.z, abs(dir.z) > 1e-9)
-    );
     var ground_t = 1e30;
     if (dir.z < -1e-9) {
         ground_t = (CITY_GROUND_Z - o.z) / dir.z;
     }
-
-    // Grid-independent component geometry (elevated highways and their
-    // kin): traced once, and the nearest of it and whatever the DDA finds
-    // wins at every exit below.
-    var extra: CityHit;
-    extra.hit = false;
-    extra.t = 1e30;
-    if (mode == CITY_TRACE_ALL) {
-        extra = cc_extra_trace(o, dir, inv3);
-    }
-
-    var t_cur = t0;
-    for (var i: i32 = 0; i < CITY_TRACE_MAX_CELLS; i = i + 1) {
-        let t_exit = min(min(tmax.x, tmax.y), t_max);
-        let z_a = o.z + t_cur * dir.z;
-        let z_b = o.z + t_exit * dir.z;
-        if (min(z_a, z_b) > CITY_SLAB_TOP && dir.z >= 0.0) {
-            return extra;   // climbed out of the slab for good
-        }
-
-        let cc = city_cell(ci);
-        var best_t = 1e30;
-        var best_min = vec3<f32>(0.0);
-        var best_max = vec3<f32>(0.0);
-        var best_kind = -1;
-        var best_fnormal = vec3<f32>(0.0);
-        if (mode != CITY_TRACE_NEAR && cc.built
-            && min(z_a, z_b) < cc.top_z + 1.0) {
-            let h1 = city_box_hit(o, inv3, cc.b1min, cc.b1max);
-            if (h1.x <= h1.y && h1.x > 0.0 && h1.x < best_t) {
-                best_t = h1.x; best_min = cc.b1min; best_max = cc.b1max;
-                best_kind = 1;
+    var best_t = 1e30;
+    var best_k = -1;
+    var w = city_walk(o, dir, t_min, min(t_max, ground_t));
+    while (best_k < 0 && city_walk_next(&w, 0.0)) {
+        let cc = city_block(w.ci);
+        for (var k: i32 = 0; k < CITY_PRIMS; k = k + 1) {
+            if (!city_prim_has(cc, k)) {
+                continue;
             }
-            if (cc.tiers >= 2) {
-                let h2 = city_box_hit(o, inv3, cc.b2min, cc.b2max);
-                if (h2.x <= h2.y && h2.x > 0.0 && h2.x < best_t) {
-                    best_t = h2.x; best_min = cc.b2min; best_max = cc.b2max;
-                    best_kind = 1;
-                }
-            }
-            if (cc.tiers >= 3) {
-                let h3 = city_box_hit(o, inv3, cc.b3min, cc.b3max);
-                if (h3.x <= h3.y && h3.x > 0.0 && h3.x < best_t) {
-                    best_t = h3.x; best_min = cc.b3min; best_max = cc.b3max;
-                    best_kind = 1;
-                }
-            }
-            if (cc.has_frustum) {
+            var span: vec2<f32>;
+            if (k == CITY_PRIM_FRUSTUM) {
                 let hf = city_frustum_hit(o, dir, cc.fmin, cc.fmax,
                                           cc.fscale);
-                if (hf.t_near <= hf.t_far && hf.t_near > 0.0
-                    && hf.t_near < best_t) {
-                    best_t = hf.t_near;
-                    best_fnormal = hf.normal;
-                    best_kind = 5;
-                }
-            }
-            // The crown, behind a gate that costs no draw: only a cell whose
-            // ray segment crosses the crown's z band hashes for it. Without
-            // the gate every tall cell a ray passes hashes — on a street
-            // view, looking up past towers, that was +7% of the stage.
-            if (city_crown_possible(cc)
-                && max(z_a, z_b) >= cc.height
-                && min(z_a, z_b) <= cc.height + CITY_CROWN_H_HI) {
-                let cr = city_crown(cc, ci);
-                if (cr.kind == 1) {
-                    let pmin = vec3<f32>(cr.lo, cr.z0);
-                    let pmax = vec3<f32>(cr.hi, cr.z1);
-                    let hp = city_box_hit(o, inv3, pmin, pmax);
-                    if (hp.x <= hp.y && hp.x > 0.0 && hp.x < best_t) {
-                        best_t = hp.x; best_min = pmin; best_max = pmax;
-                        best_kind = 1;
-                    }
-                }
-            }
-            if (cc.has_mast) {
-                let hm = city_box_hit(o, inv3, cc.mast_min, cc.mast_max);
-                if (hm.x <= hm.y && hm.x > 0.0 && hm.x < best_t) {
-                    best_t = hm.x; best_min = cc.mast_min;
-                    best_max = cc.mast_max;
-                    best_kind = 3;
-                }
-            }
-        }
-        if (mode != CITY_TRACE_NEAR
-            && ground_t > t_cur - 1e-4 && ground_t <= t_exit + 1e-4
-            && ground_t < best_t) {
-            best_t = ground_t;
-            best_kind = 0;
-        }
-        if (best_kind >= 0 && best_t <= t_exit + 1e-4) {
-            res.hit = true;
-            res.t = best_t;
-            res.pos = o + best_t * dir;
-            res.cell = ci;
-            if (best_kind == 0) {
-                res.normal = vec3<f32>(0.0, 0.0, 1.0);
-                res.kind = 0;
-            } else if (best_kind == 5) {
-                // A frustum face carries its own normal; the crown cap is
-                // roof, the sloped skin is facade.
-                res.normal = best_fnormal;
-                res.kind = select(1, 2, res.normal.z > 0.7);
+                span = vec2<f32>(hf.t_near, hf.t_far);
             } else {
-                res.normal = city_box_normal(res.pos, best_min, best_max);
-                if (best_kind == 3) {
-                    res.kind = select(
-                        3, 4,
-                        res.pos.z > best_max.z - CITY_BEACON_LEN);
-                } else {
-                    res.kind = select(1, 2, res.normal.z > 0.5);
-                }
+                let b = city_prim_box(cc, k);
+                span = city_box_hit(o, w.inv3, b.bmin, b.bmax);
             }
-        }
-        // Near-field props: the whole prop budget lives inside
-        // CITY_PROP_RANGE, so the far city never pays for a garbage can.
-        if (mode == CITY_TRACE_NEAR) {
-            let nh = cc_near_props_trace(o, dir, inv3, t_cur, t_exit, ci, cc);
-            if (nh.hit && nh.t < res.t && nh.t <= t_exit + 1e-3) {
-                res = nh;
+            // A lot's building stands on several blocks, and the hit is the
+            // block's that holds it: one past this block is met again there.
+            if (span.x <= span.y && span.x > 0.0 && span.x < best_t
+                && span.x <= w.t_exit + 1e-4) {
+                best_t = span.x;
+                best_k = k;
             }
-        }
-        if (mode == CITY_TRACE_ALL && t_cur < CITY_PROP_RANGE) {
-            let ph = cc_cell_props_trace(o, dir, inv3, t_cur, t_exit, ci, cc);
-            if (ph.hit && ph.t < res.t && ph.t <= t_exit + 1e-3) {
-                res = ph;
-            }
-        }
-        if (res.hit) {
-            if (extra.hit && extra.t < res.t) {
-                return extra;
-            }
-            return res;
-        }
-
-        if (t_exit >= t_max) {
-            return extra;
-        }
-        if (tmax.x < tmax.y) {
-            ci.x = ci.x + stp.x;
-            t_cur = tmax.x;
-            tmax.x = tmax.x + tdelta.x;
-        } else {
-            ci.y = ci.y + stp.y;
-            t_cur = tmax.y;
-            tmax.y = tmax.y + tdelta.y;
         }
     }
-    return extra;
+    if (best_k < 0 || ground_t < best_t) {
+        if (ground_t >= t_min && ground_t <= t_max) {
+            res.hit = true;
+            res.t = ground_t;
+            res.pos = o + ground_t * dir;
+            res.normal = vec3<f32>(0.0, 0.0, 1.0);
+            res.kind = 0;
+            res.cell = vec2<i32>(floor(res.pos.xy / u.tile_cell));
+        }
+        return res;
+    }
+    res.hit = true;
+    res.t = best_t;
+    res.pos = o + best_t * dir;
+    res.cell = w.ci;
+    let cc = city_block(w.ci);
+    if (best_k == CITY_PRIM_FRUSTUM) {
+        // A frustum's face carries its own normal; the crown cap is roof,
+        // the sloped skin is facade.
+        res.normal = city_frustum_hit(o, dir, cc.fmin, cc.fmax,
+                                      cc.fscale).normal;
+        res.kind = select(1, 2, res.normal.z > 0.7);
+        return res;
+    }
+    let b = city_prim_box(cc, best_k);
+    res.normal = city_box_normal(res.pos, b.bmin, b.bmax);
+    if (best_k == CITY_PRIM_MAST) {
+        res.kind = select(3, 4, res.pos.z > b.bmax.z - CITY_BEACON_LEN);
+    } else {
+        res.kind = select(1, 2, res.normal.z > 0.5);
+    }
+    return res;
 }
 
 // One window's color: a palette draw shifted by the building's own mood.

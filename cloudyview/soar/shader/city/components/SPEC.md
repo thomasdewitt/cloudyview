@@ -92,20 +92,18 @@ Signatures:
   nearest hit with `t` in that segment, or `hit = false`.
 - `near_props` — same signature as `cell_props` — geometry below
   `CITY_FURNITURE_TOP` (3 m) that is only drawn close: street furniture,
-  the parked cars' sphere-traced hulls. It runs ONLY in the city's street
-  stage (`fs_surface_street`), after the facade shell, over the stretch of
-  the view ray below 3 m, up to the surface the earlier stages found and at
-  most `city_near_reach` — so heavy code here costs the first stage no
-  registers. Two things follow. (1) `t0` in the first cell is where the ray
-  comes down to 3 m, not the cell's entry: take a footprint for a stage
-  decision from the thing's own entry (streetlife's per-car switch), never
-  from `t0`. (2) The contract: draw nothing where
+  the parked cars' sphere-traced hulls. It runs in the furniture's draw
+  (`fs_city_furniture`), over the stretch of the view ray below 3 m, up to
+  the walls and at most `city_near_reach`. Two things follow. (1) `t0` in
+  the first cell is where the ray comes down to 3 m, not the cell's entry:
+  take a footprint for a decision between the two hooks from the thing's
+  own entry (streetlife's per-car switch), never from `t0`. (2) The
+  contract: draw nothing where
   `max(0.35 pixel_angle, true_pixel_angle) * t > CITY_NEAR_FP` (0.75), the
-  street stage's reach. A hook is not in wet reflections
-  (`CITY_TRACE_PLAIN`), and nothing makes it continuous with `cell_props`:
-  a component that draws the same thing in both (streetlife's cars: boxes
-  in the first stage, hulls here) must split it so each instance is
-  exactly one stage's.
+  draw's reach. A hook is not in wet reflections, and nothing makes it
+  continuous with `cell_props`: a component that draws the same thing in
+  both (streetlife's cars: boxes there, hulls here) must split it so each
+  instance is exactly one hook's.
 - `extra_trace` — `fn (o: vec3<f32>, dir: vec3<f32>, inv_dir: vec3<f32>)
   -> CityHit` — geometry independent of the block grid (an elevated
   highway network). Must stay below `CITY_SLAB_TOP`.
@@ -161,7 +159,7 @@ Signatures:
   t_max: f32, pixel_angle: f32, rnd: f32) -> vec4<f32>` — participating
   media between the eye and the city hit at `t_max` (steam): in-scattered
   radiance in rgb, transmittance in a; `(0, 0, 0, 1)` is the identity. The
-  street stage packs the result into the VEIL at `t_low`, where the ray
+  veil's pass packs the result into the VEIL at `t_low`, where the ray
   first comes down to `CITY_NEAR_TOP` (15 m), and fs_main composites it
   when its march reaches that distance — so the steam lies in front of
   whatever is behind it, cloud and sky included, and never in the surface
@@ -185,16 +183,15 @@ reflects off it) exactly as it shades the z = 0 plane beyond the prop range.
 That is the one sanctioned exception to "component hits use your own kinds".
 
 **Wet reflections do not see props.** The reflected ray off wet ground is
-traced with `CITY_TRACE_PLAIN`: no `cell_props`, `near_props` or `extra_trace`
-hook runs for it (their second inlined copy cost 20-36% on views that never reflect). A
-component's geometry therefore never appears in a puddle; its facade and
+traced by `city_trace` alone: no `cell_props`, `near_props` or `extra_trace`
+hook runs for it. A component's geometry therefore never appears in a puddle; its facade and
 window hooks do, because the reflected hit is shaded by `city_shade`.
 
 ## The facade shell (core)
 
 Up close a building face is not a box face: the core traces it as a SHELL
-(`../facade.wgsl`, "Facade shell"), in the city's second surface stage
-(`fs_surface_refine`) — recessed windows with the glass set back, sills,
+(`../facade.wgsl`, "Facade shell"), in a draw of its own
+(`fs_city_relief`) — recessed windows with the glass set back, sills,
 hoods, ledges, cornices, fins and mullion caps, AC units, drainpipes on
 brackets, rain canopies, balconies, fire escapes, and an interior-mapped
 room behind every lit pane. What that means for a component:

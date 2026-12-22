@@ -180,7 +180,7 @@ def test_the_map_reads_land_use_with_the_shaders_codes(js_name, wgsl_name):
 
 
 def test_the_map_warehouse_is_the_shaders_mean_warehouse():
-    """city_cell's warehouse roof is floor((9 + 6 r) * 2) / 2 for uniform r."""
+    """city_build's warehouse roof is floor((9 + 6 r) * 2) / 2 for uniform r."""
     r = (np.arange(200000) + 0.5) / 200000
     mean = np.mean(np.floor((9.0 + 6.0 * r) * 2.0) * 0.5)
     js = _number(MINIMAP_JS.read_text(),
@@ -189,7 +189,7 @@ def test_the_map_warehouse_is_the_shaders_mean_warehouse():
 
 
 def _height(density, rank):
-    """city_cell's urban height with the per-building jitter (mean 1) left out."""
+    """city_build's urban height with the per-building jitter (mean 1) left out."""
     empty, full, floor_ = 0.22, 0.60, 0.15
     if not rank > empty:
         return 0.0

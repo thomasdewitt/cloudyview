@@ -206,7 +206,7 @@ export async function loadOceanTile(device, baseUrl, onProgress,
       // buildings up again on the CPU, so both read the SAME bytes rather
       // than fetching anything of their own: level 0 is one texel per block,
       // which is the resolution the districts actually have. Decoded on the
-      // way past and the fp16 dropped; all four channels city_cell reads —
+      // way past and the fp16 dropped; all four channels city_build reads —
       // density, rank, and the lot and street words — are kept.
       if (keepCells && level === 0) {
         const halves = new Uint16Array(

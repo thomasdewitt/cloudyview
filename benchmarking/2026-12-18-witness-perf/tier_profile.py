@@ -238,11 +238,14 @@ def views_of(args) -> dict:
 
 
 def keywords(text: str) -> dict:
-    """key=value,... as numbers."""
+    """key=value,... as numbers, or a name where the value is none."""
     out = {}
     for item in filter(None, text.split(",")):
         key, value = item.split("=")
-        out[key.strip()] = float(value)
+        try:
+            out[key.strip()] = float(value)
+        except ValueError:
+            out[key.strip()] = value.strip()
     return out
 
 
@@ -368,7 +371,7 @@ def run_witness(args, presets, spec, out):
             kw = dict(sub=sub, step_voxels=step, on_step_voxels=on_step,
                       near_voxels=w["nearVoxels"],
                       wind_speed=scene.DEFAULT_WIND_SPEED,
-                      **{"lod_degrees": w["lodDegrees"],
+                      **{"sea": w["sea"], "lod_degrees": w["lodDegrees"],
                          "close_at": w["closeAt"], **args.set})
             row = dict(renderer="witness", demo=args.demo, tier=tier,
                        view=name, size=list(size), window=[W, H],
@@ -404,7 +407,7 @@ def run_witness(args, presets, spec, out):
             emit(row, out)
 
 
-def tight_ms(m, view, frames, *, wind_speed, **march):
+def tight_ms(m, view, frames, *, wind_speed, sea, **march):
     """A frame's time with the host's waiting taken out: `frames` marches of
     the whole picture, one dispatch each with a seed of its own, submitted
     one after another and waited for once. What LightMarcher.render adds to
@@ -420,6 +423,7 @@ def tight_ms(m, view, frames, *, wind_speed, **march):
                                  | wgpu.BufferUsage.COPY_SRC))
     group = m.march_group(out)
     params = m._params((w, h), seed=0, wind_speed=wind_speed, fov=view.fov,
+                       sea_sky=m.sea_sky and m.sea_sky.params(sea),
                        **march)
     ints = params.view(np.uint32)
     ints[2], ints[67] = 0, 0
