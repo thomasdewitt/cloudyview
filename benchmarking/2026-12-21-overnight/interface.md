@@ -180,12 +180,15 @@ Then 81f6792, which has the grid toward the sun faster again: Utah coarse, strat
 frame, no frame alone; RCE (SAM), TWP-ICE and Utah by the table's steps, cold 2.1, 2.4 and 5.5 s. `tests/ui` was on the
 card all that time.
 
+And 495bd5c, where the first frame of a view is softened by its own history (FRAME's), on RCE (SAM) and DYCOMS frame by frame:
+no frame alone. The first frame of a flight and of the switch to Witness is a soft one now where it was a grainy one.
+
 What it found:
 
 - Under another sun or haze the last light's picture showed through the new one for some ten frames, as outlines round
   the clouds and dark patches on the sea, and as blocks for .3 s where the automatic quality was choosing meanwhile. The
   frame history held it. It starts again there now. The first frame's mean distance from the settled picture (High, of
-  255): SAM RCE 11.8 before and 4.8 now, DYCOMS 14.4 and 1.4.
+  255): SAM RCE 11.8 before and 4.8 after, DYCOMS 14.4 and 1.4; on 495bd5c 1.9 and 1.5.
 - Picking a tier put the exposure back to its default, too bright until it was metered again (stratified, 171 to 174 where
   158 is right). The metered one is kept.
 - Leaving a flight while its light was being made logged an error.
@@ -202,8 +205,13 @@ What it found:
 - **A flight into the sun opens too bright.** Until the automatic quality has chosen, the exposure is the default 4.0; then
   it is metered and glides down. Marine congestus coarse: mean 176 of 255 for 1.2 s, then down to 112 in another 1.5 s.
   A still meters first (`_meterCaptureExposure`); the opening could too. It changes how every demo opens, so not done.
-- RCE (CM1) settles at Medium on the RTX 5080 since the joined tree, six loads of eight (Low and Minimal the other two,
-  with other work on the card; High before that tree): 8.4 to 8.5 ms at Medium by the probe, with 3.6 times that expected of High. What High takes there was not measured.
+- **RCE (CM1) opens at Medium on the RTX 5080, though High would fit.** With nothing else on the card, 81f6792, 1440 x 820:
+  Medium three loads of three, 7.5 to 8.3 ms by the app's probe; RCE (SAM) and Utah High three of three. The climb prices
+  High at 3.6 times Medium (`WITNESS_COST_RATIO_TO_NEXT`, the dearest step seen on the 5080), which misses the budget. Let
+  on to High by a smaller ratio, in the page only, the same probe read 19.5 to 20.7 ms over four loads: 2.5 times, and
+  inside 1000/30 ms. The ratio holds for every field and card, so it was left alone.
+- With other work on the card the automatic quality settles anywhere: RCE (SAM) at Minimal, Medium and High, Utah three times
+  at Low, while `tests/ui` ran. It is what it is for, but no tier read in such an hour says anything.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
 - Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
   his Witness-over-the-city item.
