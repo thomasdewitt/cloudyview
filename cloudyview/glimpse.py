@@ -646,7 +646,7 @@ def glimpse(
         The haze of the air: the extinction of its dry haze at the ground
         (m^-1), as witness and behold take it, in air at a relative humidity
         of 0.8. 0 is clean air, which one sees about 340 km through; the
-        default 5e-5 leaves 37 km, 2e-4 leaves 10.
+        default 1e-5 leaves 130 km, 2e-4 leaves 10.
     haze_height_dependent : bool, optional
         In glimpse's own march, let the haze thin with height instead of
         being uniform (the default). By day it always does, and this is
@@ -1019,7 +1019,7 @@ def cli():
                         help="Extinction of the dry haze at the ground (1/m), "
                              "as witness's and behold's: 0 is clean air, seen "
                              "340 km through; 2e-4 leaves 10 km "
-                             f"(default: {DEFAULT_HAZE:g}, 37 km)")
+                             f"(default: {DEFAULT_HAZE:g}, 130 km)")
     parser.add_argument("--haze-height-dependent",
                         action=argparse.BooleanOptionalAction, default=None,
                         help="In the night city and over a nested field, let "

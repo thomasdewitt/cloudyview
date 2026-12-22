@@ -9,6 +9,7 @@ import shutil
 
 import pytest
 
+from cloudyview import atmosphere
 from cloudyview.soar import look, tiers
 from tests.app.test_witness_js import WEB, run_node
 
@@ -200,7 +201,7 @@ def test_one_haze_in_both_hosts():
           km: H.kmOfAir({{ hazeDry: 5e-5, relativeHumidity: 0.8 }}) }}));
         ''', settings)
     assert got["dry"] == pytest.approx(dry, rel=1e-9, abs=1e-12)
-    assert got["day"] == pytest.approx(5e-5, rel=1e-9)
+    assert got["day"] == pytest.approx(atmosphere.DEFAULT_HAZE, rel=1e-9)
     assert got["km"] == pytest.approx(9.4, abs=0.05)
 
 

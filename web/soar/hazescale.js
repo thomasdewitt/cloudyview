@@ -38,7 +38,7 @@ export function dryOfHaze(haze) {
 }
 
 /** The setting whose air is the one witness's lightings and behold have by
- *  default, 9.4 km: glimpse's own default by day. */
+ *  default, 33 km: glimpse's own default by day. */
 export const DAY_HAZE = hazeFromEFoldingKm(kmOfAir({
   hazeDry: DEFAULT_HAZE, relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }));
 

@@ -75,11 +75,13 @@ def test_the_quality_panel_offers_what_the_march_drawing_reads(icy):
     tab.slide("Haze", 0.0)
     assert "86.4 km" in tab.words()                       # the molecules' own
     tab.pick("Auto")
-    assert "9.4 km" in tab.words()
+    assert "32.7 km" in tab.words()                       # the default
     tab.resume().ice_on()
     assert advanced(tab) == (True, True, True)
     tab.resume().press("i")
     tab.draw_with("witness")
     assert advanced(tab) == (False, False, False)
-    assert "Haze: 9.4 km, part of this lighting." in tab.words()
+    air = tab.js("(({ rayleigh, haze }) => ({ rayleigh, haze }))(soar.renderer.witness.light.air)")
+    km = 1e-3 / (air["rayleigh"][1] + air["haze"])
+    assert f"Haze: {km:.1f} km, part of this lighting." in tab.words()
     tab.button("Advanced").click()

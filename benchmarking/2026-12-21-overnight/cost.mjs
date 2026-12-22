@@ -4,7 +4,7 @@
 //   node benchmarking/2026-12-21-overnight/cost.mjs --cdp 9343 --demo dycoms \
 //        --look "high|high|" --look "a|low|renderScale=0.25;lodDegrees=0.6" \
 //        [--window 1920x1080] [--views opening,under,down30] [--rounds 3] \
-//        [--web web] [--out FILE.jsonl] [--adapter WORD]
+//        [--web web] [--demos DIR] [--out FILE.jsonl] [--adapter WORD]
 //
 // A --look is name|tier|settings: renderScale and the march's own settings
 // go into the tier's witness record, historyScale into the tier itself, before
@@ -43,7 +43,9 @@ if (!looks.length || !places) {
   process.exit(2);
 }
 
-const server = await serveTree(option("--web", "web"));
+const demos = option("--demos", null);   // a demo set in place of the tree's own
+const server = await serveTree(option("--web", "web"),
+                               demos ? { mounts: { "/soar/demos": demos } } : {});
 let tab = null;
 const done = async (code) => { await tab?.close(); server.close(); process.exit(code); };
 try {

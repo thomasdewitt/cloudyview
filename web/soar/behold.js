@@ -15,7 +15,7 @@ import { autoExposureTarget } from "./viewer/exposure.js";
 
 // behold.py's defaults: dry haze at the ground (m^-1), relative humidity,
 // and the wind over the sea (m/s).
-export const DEFAULT_HAZE = 5e-5;
+export const DEFAULT_HAZE = 1e-5;
 export const DEFAULT_RELATIVE_HUMIDITY = 0.8;
 export const DEFAULT_WIND_SPEED = 5.0;
 

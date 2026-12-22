@@ -138,8 +138,10 @@ RAYLEIGH = tuple(float(v) for v in
 
 # The haze when none is given, in every renderer: H_d, the extinction of dry
 # haze at the ground (m^-1), and the relative humidity of the whole
-# atmosphere. Together, an optical depth from the ground to space of 0.14.
-DEFAULT_HAZE = 5e-5
+# atmosphere. Together, an optical depth from the ground to space of 0.03,
+# and 1/e of the light left after 33 km along the ground. The browser app's
+# is web/soar/behold.js DEFAULT_HAZE.
+DEFAULT_HAZE = 1e-5
 DEFAULT_RELATIVE_HUMIDITY = 0.8
 
 HAZE_HEIGHT_M = 1500.0
