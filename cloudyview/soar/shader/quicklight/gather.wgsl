@@ -19,8 +19,8 @@
 @group(2) @binding(12) var ql_flux_out: texture_storage_3d<rgba16float, write>;
 // The march's cells' majorants (bricks.wgsl).
 @group(2) @binding(13) var<storage, read> ql_majorant: array<f32>;
-// The air's grid's flux.
-@group(2) @binding(14) var<storage, read_write> ql_air_out: array<vec4<f32>>;
+// The air's grid's flux, (x, y, level) as the march reads it (lm_air_grid).
+@group(2) @binding(14) var ql_air_out: texture_storage_3d<rgba16float, write>;
 
 const QL_LENGTH: f32 = 100.0;
 const QL_STEPS: u32 = 96u;
@@ -318,7 +318,7 @@ fn ql_grid(@builtin(global_invocation_id) gid: vec3<u32>) {
         flux = flux + ql_flux_from(p, s);
         flux = flux + ql_near_beam(p) * ql_beam(p.z) / f32(ql_sectors());
     }
-    ql_air_out[ql_flat(c, d)] = vec4<f32>(flux, 0.0);
+    textureStore(ql_air_out, c, vec4<f32>(flux * ql.flux_scale, 0.0));
 }
 
 // ql_mean (column.wgsl): at each of the air's grid's levels, the averages

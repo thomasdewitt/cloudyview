@@ -71,7 +71,6 @@ export async function fillSeaSky(marcher, settings, { nextPlanes, onSlab = null 
   const t0 = performance.now();
   let slabs = 0;
   try {
-    f.writeUniforms(m.light.sunAzimuth, m.light.sunElevation);
     const side = Math.ceil(settings.places / 4);
     let planes = 1;
     let z0 = 0;
@@ -87,7 +86,7 @@ export async function fillSeaSky(marcher, settings, { nextPlanes, onSlab = null 
       const enc = d.createCommandEncoder({ label: "lm_sea_sky_fill" });
       const cp = enc.beginComputePass();
       cp.setPipeline(m.seaSkyPipeline);
-      cp.setBindGroup(0, f.sceneGroup(m.tauTex.createView()));
+      cp.setBindGroup(0, f.sceneGroup(m.tauTex.createView(), m.uniformBuf));
       cp.setBindGroup(1, f.layouts.emptyGroup);
       cp.setBindGroup(2, d.createBindGroup({
         label: "lm_sea_sky_fill", layout: m.seaSkyLayout, entries: [

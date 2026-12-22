@@ -22,10 +22,10 @@ import numpy as np
 
 from .. import scattering
 from . import shader
-from .lightbake import (GRID_HEADROOM_M, GRID_M, GRID_MAX, LEVEL_DZ, LEVELS,
-                        LUM, MU_BINS, PHI_BINS, BakedLight, LightBaker,
+from .lightbake import (GRID_HEADROOM_M, GRID_M, LEVEL_DZ, LEVELS, LUM, MU_BINS,
+                        PHI_BINS, BakedLight, LightBaker,
                         air_description, describe_phase, ice_name)
-from .pathtracer import COX_MUNK, phase_buffer
+from .pathtracer import COX_MUNK, SUN_HALF_ANGLE_DEG, phase_buffer
 
 # The volume's cells along x and y (each 2^k or 3 2^k, so that multigrid can
 # halve them), and the most it has along z and in all.
@@ -53,6 +53,8 @@ REACH = 0.4
 PROFILE_POINTS = 128
 # The volume's copies, each half as fine, that the gather reads.
 COPIES = 4
+# The most columns of the air's grid a side, GRID_M wide where that is fewer.
+COLUMNS_MOST = 128
 
 # The time a job may take on the card (s): a driver ends one at 2 s, and the
 # screen waits for it.
@@ -244,7 +246,7 @@ class QuickLight:
         kinds = {0: {"buffer": {"type": "uniform", "has_dynamic_offset": True}},
                  9: {"texture": {"sample_type": "float", "view_dimension": "3d"}},
                  10: {"sampler": {"type": "filtering"}},
-                 11: volume, 12: volume,
+                 11: volume, 12: volume, 14: volume,
                  13: {"buffer": {"type": "read-only-storage"}}}
         self.layouts, self.pipelines = {}, {}
         for name, uses in USES.items():
@@ -266,14 +268,14 @@ class QuickLight:
     def outline(self, *, sun_azimuth: float, sun_elevation: float,
                 sun_irradiance, liquid: "scattering.PhaseFunction", ice, air,
                 wind_speed, margin: float,
-                sun_half_angle_deg: float = 0.2666) -> BakedLight:
+                sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG) -> BakedLight:
         """What fill() is to make, as LightBaker.bake() takes it: a light
         that says all of what it is for and holds no light yet."""
         f = self.field
         if f.periodic:
             margin = 0.0
         period = np.subtract(f.bmax[:2], f.bmin[:2]) + 2.0 * margin
-        columns = [int(min(max(round(v / GRID_M), 1), GRID_MAX))
+        columns = [int(min(max(round(v / GRID_M), 1), COLUMNS_MOST))
                    for v in period]
         tops = int(min(LEVELS, math.ceil(
             (f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ)))
@@ -319,7 +321,7 @@ class QuickLight:
         bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
         rows = {1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every,
                 6: every, 7: every, 8: LEVELS * (3 + sectors),
-                14: math.prod(grid_dims), 16: LEVELS * bins,
+                16: LEVELS * bins,
                 18: grid_dims[2] * (sectors + 1)}            # vec4s
         usage = (wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
                  | wgpu.BufferUsage.COPY_DST)
@@ -341,7 +343,10 @@ class QuickLight:
                                 format=VOLUME_FORMAT, usage=textures)
         shared[9] = emission.create_view()
         shared[10] = self.sampler
+        air = d.create_texture(size=grid_dims, dimension="3d",
+                               format=VOLUME_FORMAT, usage=textures)
         shared[12] = flux.create_view()
+        shared[14] = air.create_view()
         copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
                   for m in range(COPIES)]
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
@@ -360,8 +365,9 @@ class QuickLight:
             complete=texels[..., 3] > 0,
             profile=radiance.sum(axis=(1, 2)) * np.float32(4 * math.pi / bins),
             profile_radiance=radiance,
-            air_grid=read(14, *grid_dims) * scale)
-        for resource in (*held, emission, flux):
+            air_grid=f.read_texture(air, np.float16, 4)[..., :3]
+            .transpose(2, 1, 0, 3).astype(np.float32))
+        for resource in (*held, emission, flux, air):
             resource.destroy()
         made.stats["sun"] = {"seconds": time.perf_counter() - t0}
         return made
