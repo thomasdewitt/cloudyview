@@ -62,6 +62,10 @@ Input and layout:
 
 - Ctrl, Cmd and Alt shortcuts were flight keys too: Ctrl+R started a recording, Ctrl+Shift+I read the ice.
 - A demo's download could not be cancelled.
+- The tutorial could not get past "Press Z for zen mode" where zen is refused (a Witness light for a field that is not
+  periodic, as TWP-ICE's): Escape went back to its first prompt. The key press clears it now.
+- In a small window the tutorial pointed at rows that were scrolled out of the menu, and the menu was squeezed to its
+  first line. The menu moves up for the prompt, and the row is scrolled into view.
 - The Fullscreen button lay over the minimap; it is at the top left. The quality panel was cut off in a small window.
 
 ## Left
