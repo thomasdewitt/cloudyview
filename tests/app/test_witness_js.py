@@ -83,7 +83,7 @@ def test_the_constants_are_pythons():
             "WORKGROUP", "ROW", "DEFAULT_LANES", "STEPS", "MAX_ROUND_PHOTONS",
             "PACK_SHARE", "PACK_FLOOR", "UNIT_HEADROOM", "UNIT_TARGET",
             "UNIT_CEILING", "LEVEL_DZ", "LEVELS", "LEVEL_COPIES",
-            "PROFILE_PIECES", "CUT_SHARE_MAX", "MU_BINS", "PHI_BINS",
+            "COUNTER_HALF", "CUT_SHARE_MAX", "MU_BINS", "PHI_BINS",
             "LEVEL_TAIL",
             "LEVEL_HEADROOM_M", "GRID_M", "GRID_MAX", "GRID_HEADROOM_M",
             "GRID_CLEAR_MIN"]
