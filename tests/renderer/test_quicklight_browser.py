@@ -3,8 +3,8 @@
 hosts, and what they make compared: the parameters word for word, and the
 light, what the march reads of it, and a picture in it closely.
 
-Each field is lit under two suns, the second beside the first as the app makes
-it (LightMarcher.beside), so this also holds that a light made beside another
+Each field is lit under two suns, the second from a draft's few directions
+(quickscreen.js) and beside the first as the app makes it (LightMarcher.beside), so this also holds that a light made beside another
 is the light made alone, as Python makes each.
 
 Needs what test_witness_browser.py needs.
@@ -29,6 +29,7 @@ from tests.renderer.test_witness_browser import b64, clouds, js_view, words
 
 WIND = 7.0
 HUMIDITY = 0.8
+DRAFT = (4, 4)
 
 
 def cases():
@@ -42,13 +43,14 @@ def cases():
             periodic=False, shape=shape, bmin=[0.0, 0.0, 500.0],
             bmax=[4800.0, 4000.0, 2900.0], z_levels=None,
             sigma=clouds(shape, 1), ice=None,
-            asks=[(160.0, 30.0, 4e-5), (200.0, 55.0, 1e-5)],
+            asks=[(160.0, 30.0, 4e-5, ql.DIRECTIONS), (200.0, 55.0, 1e-5, DRAFT)],
             camera=([2400.0, -3500.0, 700.0], 5.0, 8.0, 60.0)),
         "tiled, uneven levels, ice": dict(
             periodic=True, shape=shape, bmin=[0.0, 0.0, float(bottom)],
             bmax=[4800.0, 4000.0, float(top)], z_levels=z.tolist(),
             sigma=clouds(shape, 4), ice=ice,
-            asks=[(250.0, 45.0, 5e-5), (80.0, 12.0, 5e-5), (80.0, 12.0, 2e-5)],
+            asks=[(250.0, 45.0, 5e-5, ql.DIRECTIONS), (80.0, 12.0, 5e-5, DRAFT),
+                  (80.0, 12.0, 2e-5, ql.DIRECTIONS)],
             camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0))}
 
 
@@ -73,7 +75,7 @@ def python_lights(c):
     phases = dict(liquid=scattering.liquid(),
                   ice=scattering.ice() if c["ice"] is not None else None)
     out = []
-    for azimuth, elevation, haze in c["asks"]:
+    for azimuth, elevation, haze, directions in c["asks"]:
         light = quick.outline(
             sun_azimuth=azimuth, sun_elevation=elevation,
             sun_irradiance=SUN_IRRADIANCE, wind_speed=WIND,
@@ -82,11 +84,11 @@ def python_lights(c):
         params = ql.quick_params(
             light, dims=ql.volume_dims(field.shape,
                                        np.subtract(field.bmax, field.bmin)),
-            bmin=field.bmin, bmax=field.bmax, has_ice=c["ice"] is not None,
+            bmin=field.bmin, bmax=field.bmax, has_ice=c["ice"] is not None, directions=directions,
             **{f"{k}_{what}": getattr(v, what, None)
                for k, v in phases.items() for what in ("coalbedo", "asymmetry")})
         march = lm.LightMarcher(baker, light, lit=False, **phases)
-        light = quick.fill(light, march.tau_tex, **phases)
+        light = quick.fill(light, march.tau_tex, directions=directions, **phases)
         march.take(light)
         picture = march.render(view_of(c, azimuth, elevation),
                                wind_speed=WIND, seed=1)
@@ -113,7 +115,8 @@ def both(tmp_path_factory):
             ice=None if ice is None else b64(ice),
             iceShape=None if ice is None else list(ice.shape), windSpeed=WIND,
             asks=[dict(sunAzimuth=a, sunElevation=e, hazeDry=h,
-                       margin=margin(c, e)) for a, e, h in c["asks"]],
+                       margin=margin(c, e), directions=d)
+                  for a, e, h, d in c["asks"]],
             view=js_view(view_of(c, *c["asks"][0][:2])))
     (work / "in.json").write_text(json.dumps({
         "phase": {"meta": meta, "data": b64(data)},

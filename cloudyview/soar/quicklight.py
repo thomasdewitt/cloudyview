@@ -4,7 +4,8 @@ on a fast card and a second or two on a slow one, for glimpse.
 What is solved, and how, is told at the head of shader/quicklight/params.wgsl.
 This file sizes the grids, lists the passes in their order (_passes) and runs
 them in jobs short enough for any card (_run). web/soar/quicklight.js is its
-twin, and tests/app/test_quicklight_parity.py holds the two together.
+twin: tests/app/test_quicklight_js.py holds the lists of passes together, and
+tests/renderer/test_quicklight_browser.py the light they make.
 
     quick = QuickLight(baker)                   # the pipelines, for one field
     ask = quick.outline(sun_azimuth=..., ...)   # the light, with nothing in it
@@ -46,9 +47,9 @@ ROUNDS = 2
 ORDERS = 6
 CYCLES = 2
 COARSEST_RELAXATIONS = 8
-# The gather's directions, its step over its distance, and the points averaged
-# at each level for the column.
-BANDS, AZIMUTHS = 6, 8
+# The gather's directions, bands in the vertical by azimuths; its step over its
+# distance; and the points averaged at each level for the column.
+DIRECTIONS = 6, 8
 REACH = 0.4
 PROFILE_POINTS = 128
 # The volume's copies, each half as fine, that the gather reads.
@@ -124,7 +125,7 @@ def multigrid_levels(dims) -> list:
 
 def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                  liquid_asymmetry, ice_coalbedo, ice_asymmetry,
-                 has_ice: bool) -> np.ndarray:
+                 has_ice: bool, directions=DIRECTIONS) -> np.ndarray:
     """QlParams for the outline `light`, but for the members each pass sets
     (first, level, colour), from plain numbers alone, so that the browser can
     be held to it word for word."""
@@ -152,7 +153,7 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                     else COX_MUNK[0] + COX_MUNK[1] * light.wind_speed),
         grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
         grid_dims=light.air_grid.shape[:3], profile_points=PROFILE_POINTS,
-        bands=BANDS, azimuths=AZIMUTHS, reach=REACH)
+        bands=directions[0], azimuths=directions[1], reach=REACH)
 
 
 @dataclasses.dataclass
@@ -171,10 +172,9 @@ def _groups(cells, size) -> tuple:
     return tuple(-(-int(n) // s) for n, s in zip(cells, size))
 
 
-def _passes(dims, cell_dims, grid_dims) -> list:
-    """Every pass of a light, in order."""
+def _passes(dims, cell_dims, grid_dims, sectors) -> list:
+    """Every pass of a light that looks in `sectors` directions, in order."""
     bins = MU_BINS * PHI_BINS
-    sectors = BANDS * AZIMUTHS
     levels = multigrid_levels(dims)
     cells = [math.prod(d) / 1e6 for d in levels]              # millions
     box = _groups(dims, (4, 4, 4))
@@ -322,9 +322,11 @@ class QuickLight:
             wind_speed=wind_speed, made_by="quick")
 
     def fill(self, light: BakedLight, tau_tex, *,
-             liquid: "scattering.PhaseFunction", ice) -> BakedLight:
+             liquid: "scattering.PhaseFunction", ice,
+             directions=DIRECTIONS) -> BakedLight:
         """The outline `light` with its light in it. `tau_tex` is the grid of
-        the optical depth toward its sun (LightMarcher.tau_tex)."""
+        the optical depth toward its sun (LightMarcher.tau_tex); `directions`
+        are DIRECTIONS or fewer."""
         t0 = time.perf_counter()
         f, d, wgpu = self.field, self.device, self.wgpu
         dims = volume_dims(f.shape, np.subtract(f.bmax, f.bmin))
@@ -334,10 +336,10 @@ class QuickLight:
             liquid_coalbedo=liquid.coalbedo, liquid_asymmetry=liquid.asymmetry,
             ice_coalbedo=None if ice is None else ice.coalbedo,
             ice_asymmetry=None if ice is None else ice.asymmetry,
-            has_ice=f.ice_tex is not None)
+            has_ice=f.ice_tex is not None, directions=directions)
         cells = math.prod(dims)
         every = sum(math.prod(n) for n in multigrid_levels(dims))
-        bins, sectors = MU_BINS * PHI_BINS, BANDS * AZIMUTHS
+        bins, sectors = MU_BINS * PHI_BINS, math.prod(directions)
         rows = {1: LEVELS * bins, 2: LEVELS * bins, 4: cells, 5: every,
                 6: every, 7: every, 8: (LEVELS + 1) * (3 + sectors),
                 16: LEVELS * bins,
@@ -373,7 +375,7 @@ class QuickLight:
         copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
                   for m in range(COPIES)]
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
-        self._run(_passes(dims, cell_dims, grid_dims), params, shared, copies,
+        self._run(_passes(dims, cell_dims, grid_dims, sectors), params, shared, copies,
                   f.scene_group(light_tau=tau_tex,
                                 sea=light.wind_speed is not None))
 
@@ -408,9 +410,7 @@ class QuickLight:
             data=blocks, usage=self.wgpu.BufferUsage.UNIFORM)
 
         def group(p, k):
-            # Every pass has a bind group of its own, its parameters at a
-            # fixed offset: in Chrome, offsets set as the passes ran hung an
-            # RTX 5080 (benchmarking/2026-12-21-overnight/quick-light.md).
+            # Every pass has a bind group of its own, for its own parameters.
             own = dict(shared)
             own[0] = {"buffer": uniforms, "offset": k * SLOT,
                       "size": layout.nbytes}
