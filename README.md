@@ -4,7 +4,7 @@ A toolkit for 3D cloud field visualization with optical depth calculations and M
 
 ## Interactive rendering in browser (recommended)
 
-Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF file containing cloud condensate, adjust quality and time of day, and render images and videos. Soar uses the `glimpse` renderer, described below.
+Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF file containing cloud condensate, adjust quality and time of day, and render images and videos. Soar flies with the `glimpse` or the `witness` renderer, and takes stills with `behold` too; all three are described below.
 
 ![Glimpse render of a STEAM cloud field, looking into the sun](https://raw.githubusercontent.com/thomasdewitt/cloudyview/main/docs/witness_small_c002_s0100_into_sun.png)
 
@@ -13,7 +13,7 @@ Visit [thomasddewitt.com/soar](https://thomasddewitt.com/soar), open your NetCDF
 For rendering with more fine-grained control, `cloudyview` may be installed to give four terminal commands for renders in four increasing levels of cost:
 
 - **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
-- **Glimpse** (`glimpse`): Fast volumetric ray marching with visually tuned heuristics, on GPU
+- **Glimpse** (`glimpse`): Ray marching on the GPU in a second or two, in a light that is worked out without photons
 - **Witness** (`witness`): A Monte Carlo light bake on the GPU, then a ray march through it, in physical radiance; one bake serves any number of views
 - **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, air, haze and sea, in colour
 
@@ -47,7 +47,12 @@ Options:
 glimpse example_cloud.nc
 ```
 
-Generates a volumetric ray-marched render with multi-scattering, procedural sky, and ocean surface.
+Draws the picture `witness` does, in a light made in a moment without photons
+(by diffusion inside the cloud, and at each point by what it sees), so there is
+nothing to bake. Sky, haze and sea are witness's; the light in the cloud is
+within some 10 to 30 % of witness's from place to place. The night city, and a
+field with a finer one nested in it, are drawn by an older march whose light is
+tuned by eye.
 
 `--size W H` sets the image size (default 600×400). `--quality` sets the tier:
 `minimal`, `low`, `medium` or `high`, as in the app, or `max`, which the app does
@@ -68,9 +73,9 @@ Options:
 | `--gamma`                 | `1.66`       | Tone-map gamma                                                                |
 | `--white-point`           | `15.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
-| `--haze`                  | `1.0`        | Aerosol amount, as soar's haze slider: -0.22 (clearest) to 2.5                |
-| `--haze-height-dependent` | off          | Thin the haze with height on a 1500 m scale height                            |
-| `--lod`                   | `0.5`        | Angular level of detail; smaller is finer and slower                          |
+| `--haze`                  | `5e-05`      | Extinction of dry haze at the ground, per metre, as for `behold`              |
+| `--haze-height-dependent` | off          | Night city and nests: thin the haze with height, on 1500 m                    |
+| `--lod`                   | `0.5`        | Night city and nests: angular level of detail; smaller is finer and slower    |
 | `--periodic`              | off          | Wrap the domain in x and y, as soar does for LES fields                       |
 | `--nest-group GROUP`      | —            | NetCDF group in the same file holding a finer field to render as a nest       |
 
@@ -239,9 +244,8 @@ Notes:
 
 - Render functions never write files; use `cv.save_image` or matplotlib for
   output.
-- `cv.glimpse(...)` drives soar's WGSL ray marcher through wgpu,
-  `cv.witness(...)` the light bake and its march, and `cv.behold(...)` the
-  path tracer.
+- `cv.glimpse(...)`, `cv.witness(...)` and `cv.behold(...)` run the same WGSL
+  shaders as the browser app, through wgpu.
 - `cv.witness` keeps the field on the GPU between calls, so more views of
   it cost only their march; `from cloudyview.witness import release` lets
   it go. A field changed in place after its first bake or witness is still
@@ -355,9 +359,9 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
   four renderers (`peek.py`, `glimpse.py`, `witness.py`, `behold.py`),
   what witness and behold share (`scene.py`), and `track.py`, which renders
   a recorded flight (`soar TRACK.json`).
-- `cloudyview/soar/` is the renderer that `glimpse` and the browser share:
-  the WGSL shader (`shader/`), its surface tiles, and the Python host that
-  drives it through wgpu.
+- `cloudyview/soar/` is what the renderers and the browser share: the WGSL
+  shaders (`shader/`), the surface tiles, and the Python hosts that run them
+  through wgpu.
 - `web/soar/` is the browser app.
 - `docs/architecture.md` describes how the pieces fit.
 
@@ -366,7 +370,7 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ### Visualizations
 
 - **Peek**: 2D column optical depth visualization
-- **Glimpse**: Fast volumetric ray marching with multi-scattering
+- **Glimpse**: Witness's ray march in a light made without photons
 - **Witness**: A Monte Carlo light bake and a ray march through it, in physical radiance
 - **Behold**: Monte Carlo path tracing, in physical radiance
 
