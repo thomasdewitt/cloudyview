@@ -136,7 +136,18 @@ export const load = {
       // frame pay for a second compile.
       renderer.setQualityTier(this._startingQualityTier());
       progress("Compiling the shader…", 0.97);
-      await renderer.init();
+      // The city's are some thirty programs, and a graphics driver that has
+      // not met them takes from a quarter of a minute (Chrome) to over half
+      // of one (Firefox, one after another): counted off while it lasts.
+      const count = setInterval(() => {
+        const [done, all] = renderer.programs;
+        if (all > 1) progress(`Compiling the shaders… (${done} of ${all})`, 0.97);
+      }, 250);
+      try {
+        await renderer.init();
+      } finally {
+        clearInterval(count);
+      }
 
       // The map and the bird are overlays, not the picture. A GPU that cannot
       // hold one (or a field too wide for a 2D texture) is a reason to fly
