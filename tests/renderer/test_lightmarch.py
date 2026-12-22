@@ -164,7 +164,7 @@ def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau):
     az, el = 0.0, 55.0
     m, light = marcher(device, sigma, voxel, True, az, el)
     v = view((400.0, 400.0, 100.0), 180.0, 60.0, 4.0, (32, 32), az, el)
-    got = m.render(v, sub=4, even_gain=0.0, through="exact",
+    got = m.render(v, sub=16, even_gain=0.0, through="exact",
                    beam_thinned=False, direct_tau=direct_tau,
                    sun_disc=False).radiance.astype(np.float64)
     ys, xs = np.mgrid[0:32, 0:32] + 0.5
@@ -179,7 +179,8 @@ def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau):
         want[..., c] = SUN[c] * np.vectorize(single_scattering)(
             pv, d[..., 2], sun[2], tau)
     ratio = got / want
-    # The mean, to the march's jitter; each pixel, to its 16 rays' noise.
+    # The mean, to the march's jitter; each pixel, to its 256 rays' noise.
+    # (A step this thin has its light read one time in four, LM_LIT_LEAST.)
     assert abs(ratio.mean() - 1.0) < 5e-4
     assert np.abs(ratio - 1.0).max() < 4e-3
 

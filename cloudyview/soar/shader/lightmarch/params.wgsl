@@ -330,6 +330,16 @@ const LM_LONG_READS: f32 = 2.0;
 // whose steps begin longer.
 const LM_GROW: f32 = 8.0;
 const LM_GROW_ON: f32 = 2.0;
+// What a stretch of cloud adds to a pixel for one read of its light, over the
+// sun's irradiance; the least share of a read a step has; and the flux and the
+// part of the beam a step is taken to have for that, over the sun's
+// irradiance (lm_ray).
+const LM_LIT: f32 = 0.002;
+const LM_LIT_LEAST: f32 = 0.25;
+const LM_LIT_LIKELY: vec2<f32> = vec2<f32>(1.5, 0.5);
+// The boxes of empty cells a turn of the march's loop goes over at most
+// (lm_empty_ahead).
+const LM_HOPS: u32 = 2u;
 // How many times as much a ray under lm.cutoff carries where it goes on, one
 // time in as many (lm_ray).
 const LM_CHANCE: f32 = 4.0;
