@@ -4,7 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { cameraBasis, worldToRelative } from "../camera.js";
+import { worldToRelative } from "../camera.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
 export const commands = {
@@ -203,10 +203,6 @@ export const commands = {
       bmin: this.scene?.bmin,
       bmax: this.scene?.bmax,
     };
-  },
-
-  beholdGroup() {
-    return this.beholdTarget().group;
   },
 
   /**

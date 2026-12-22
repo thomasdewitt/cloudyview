@@ -10,7 +10,7 @@
 
 import {
   acquireAdapter, acquireDevice, limitsSummary, watchDevice, volumeFits,
-  WebGPUUnavailable, browserGuess,
+  WebGPUUnavailable,
 } from "./gpu.js";
 
 const el = (id) => document.getElementById(id);

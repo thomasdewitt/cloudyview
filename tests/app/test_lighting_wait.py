@@ -31,8 +31,8 @@ _JS = _DOM + """
         {}, Object.getOwnPropertyDescriptors(sunscreen))), {
           scene: { bmax: [1, 1, 1], lightingRuns }, sceneLightings: [],
           renderer: { periodic: true, witness: null }, lightingPhotons: 10_000_000,
-          sunAzimuth: 65, sunElevation, sunZenith: 90 - sunElevation, sunCompass: "E",
-          setSun({ zenith }) { this.sunZenith = zenith; this.sunElevation = 90 - zenith; } });
+          sunAzimuth: 65, sunElevation,
+          setSun({ zenith }) { this.sunElevation = 90 - zenith; } });
       app._sunScreen = { before: { kind: "glimpse", azimuth: 65, elevation: 45,
                                    periodic: true },
                          hazeDry: 5e-5, error: null, computing: null };

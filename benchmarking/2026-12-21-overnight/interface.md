@@ -54,7 +54,7 @@ Said wrongly or not at all:
 - When the graphics card was lost, a raw error replaced the panel that says so and what to do.
 - A file that is not NetCDF gave "error - name not defined!".
 - "Fields up to 16384 × 16384 × 16384 cells (4398.0 billion voxels)" on Firefox. It states the longest axis.
-- "Recording…" stayed up after the recording had stopped. The video button never showed its note.
+- "Recording…" stayed up after the recording had stopped, and "Zen mode. Z or Esc to leave." after zen. The video button never showed its note.
 - Behold could be picked in cyberpunk, to say that it cannot and to point at a switch there is none of. It is greyed.
 - A phone or tablet was not told that flying needs a keyboard and a mouse.
 
@@ -75,4 +75,6 @@ Input and layout:
 - **Taking a demo's ready-made light jumps from Glimpse's haze (70 km at High) to that light's (9.4 km).** One default
   for both is LIGHT's and Thomas's to choose.
 - "Custom" under Render image has nothing to set there: it means the settings of the quality panel. Asked Thomas.
+- Cyberpunk's menu says "Time of day" and "sun to the NW" for what is the moon. Asked Thomas; moving the moon is part of
+  his Witness-over-the-city item.
 - Safari and Windows have not been tried. Firefox was driven by hand-written scripts, not by `tests/ui`.
