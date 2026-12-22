@@ -54,7 +54,8 @@ _JS = textwrap.dedent("""
         camera: { position: [0.5, 0.5, 0.5], azimuth: 10, elevation: -5,
                   fov: 100, relativePosition: () => [0, 0, -0.999] },
         canvas: { width: 640, height: 360 },
-        renderer: { periodic: true, cameraMoving: false },
+        renderer: { periodic: true, cameraMoving: false,
+                    rendererKind: "glimpse" },
         sunAzimuth: 20, sunElevation: 55,
         exposure: 2.5, toneMapGamma: 1.66, toneMapWhitePoint: 15,
         contrast: 1.0,
@@ -192,7 +193,8 @@ _JS = textwrap.dedent("""
         scene: { sourceName: "field.nc", bmin: [0, 0, 0],
                  bmax: [1000, 1000, 1000], cityPosition: () => null,
                  surfacePeriod: 1638.4 },
-        renderer: { periodic: true, cameraMoving: false,
+        renderer: { rendererKind: "glimpse",
+                     periodic: true, cameraMoving: false,
                     finishLightBake: async () => {},
                     meterLuminance: async (size, kw) => {
                       metered.push({ size, position: [...kw.camera.position],
@@ -276,7 +278,7 @@ def test_custom_carries_the_session_verbatim(js):
     # Hand-set look selects Custom on both panels by itself...
     assert js["customSelected"] == ["custom", "custom"]
     # ...nothing hand-set keeps today's defaults...
-    assert js["defaultSelected"] == ["max", "high"]
+    assert js["defaultSelected"] == ["high", "high"]
     # ...and an explicit named pick stays pure.
     assert js["pickedOverCustom"] == "low"
 

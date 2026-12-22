@@ -63,7 +63,7 @@ def test_from_end_to_end(visitor):
     # Research mode's own, the first time it is chosen.
     tab.row("mode").locator("button", has_text="research").click()
     tab.until("soar.tutorial.active", "research mode's tutorial")
-    assert press_through(tab) == ["quality", "open", "terminal", "ice", "periodic", "leave"]
+    assert press_through(tab) == ["quality", "open", "capture", "ice", "periodic", "leave"]
 
     page.reload()
     tab.loaded()

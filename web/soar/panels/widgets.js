@@ -1,0 +1,182 @@
+// The panels' building blocks: a node, a row, a slider, a choice of chips, a
+// flip switch, a button; and the lengths and suns that several panels say.
+
+"use strict";
+
+import * as K from "../constants.js";
+import { kmOfPlace, placeOfKm, spellKm } from "../hazescale.js";
+import { compassOf } from "../spectral.js";
+
+export const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+
+/**
+ * A labelled slider row that reports live and commits continuously.
+ *
+ * `label` is a string, or a list of strings and nodes when the label carries
+ * a control of its own — the exposure row's auto toggle rides inside its
+ * parentheses rather than spending a row of a panel meant to be looked past.
+ */
+export function sliderRow(label, { min, max, step, value, format, onInput }) {
+  const row = el("div", "row");
+  const tag = el("label");
+  tag.append(...(Array.isArray(label) ? label : [label]));
+  row.append(tag);
+  const input = el("input");
+  input.type = "range";
+  input.min = min; input.max = max; input.step = step; input.value = value;
+  const readout = el("span", "value", format(value));
+  input.addEventListener("input", () => {
+    const v = Number(input.value);
+    readout.textContent = format(v);
+    onInput(v);
+  });
+  row.append(input, readout);
+  row.setValue = (v) => { input.value = v; readout.textContent = format(v); };
+  return row;
+}
+
+/** The haze, as a distance (hazescale.js): from `clearest` km at the left to
+ *  the haziest at the right. `onInput` is given km. */
+export function hazeRow(label, { km, clearest, onInput }) {
+  return sliderRow(label, {
+    min: 0, max: 1, step: 0.002, value: placeOfKm(km, clearest),
+    format: (p) => spellKm(kmOfPlace(p, clearest)),
+    onInput: (p) => onInput(kmOfPlace(p, clearest)),
+  });
+}
+
+/**
+ * A row of mutually exclusive chips. An option may carry a third element,
+ * `{ disabled, tip }` — a segment naming something real that this menu
+ * cannot reach has to be visible to be honest about, unclickable to be true,
+ * and to say why on hover rather than on a click defined to do nothing. The
+ * tip is drawn by viewer.css (`.segmented button[data-tip]`), at once and in
+ * the menu's own look, where a `title` waits a second and is the browser's.
+ */
+export function segmented(options, isOn, onPick) {
+  const wrap = el("div", "segmented");
+  const buttons = options.map(([label, value, opts = {}]) => {
+    const b = el("button", null, label);
+    if (opts.disabled) {
+      b.disabled = true;
+      if (opts.tip) {
+        b.dataset.tip = opts.tip;
+        b.setAttribute("aria-label", `${label}. ${opts.tip}`);
+      }
+    } else {
+      b.addEventListener("click", () => onPick(value));
+    }
+    b.dataset.value = String(value);
+    return b;
+  });
+  wrap.append(...buttons);
+  wrap.refresh = () => {
+    for (const b of buttons) b.classList.toggle("on", isOn(b.dataset.value));
+  };
+  wrap.refresh();
+  return wrap;
+}
+
+/** A choice on one line: its label, the `segmented` buttons, and `end` (a
+ *  switch) at the line's end. Rows one under another line up. */
+export function choiceRow(label, choice, end = null) {
+  const row = el("div", "choice-row");
+  row.append(el("h3", null, label), choice);
+  if (end) row.append(end);
+  return row;
+}
+
+/** What few will change, folded away under `summary`; `open` and `onToggle`
+ *  carry whether it is out across a panel drawn again. */
+export function advanced(summary, open, onToggle, ...children) {
+  const fold = el("details", "advanced");
+  fold.open = Boolean(open);
+  fold.addEventListener("toggle", () => onToggle(fold.open));
+  fold.append(el("summary", null, summary), ...children);
+  return fold;
+}
+
+/** A length in the unit that reads at its own magnitude. */
+export function distance(metres) {
+  return Math.abs(metres) < 1000.0
+    ? `${metres.toFixed(0)} m`
+    : `${(metres / 1000.0).toFixed(2)} km`;
+}
+
+/** A sun in words: its preset's name where it sits on one (the test the sun
+ *  panel lights its segment by), else its zenith angle and its direction. */
+export function sunWords(azimuth, elevation) {
+  const preset = K.SUN_PRESETS.find(
+    (p) => Math.abs(elevation - p.elevation) < 0.05
+           && Math.abs((azimuth - p.azimuth) % 360.0) < 0.05);
+  return preset ? preset.name
+    : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
+}
+
+/** The flip switch's track and knob, without a word on it. */
+function flipTrack() {
+  const track = el("span", "flip-track");
+  track.append(el("span", "flip-knob"));
+  return track;
+}
+
+/** Make `button` a switch: `isOn()` is drawn as its state and read out with
+ *  it, and a press gives `onFlip` the other one. */
+function switching(button, isOn, onFlip) {
+  button.setAttribute("role", "switch");
+  button.refresh = () => {
+    button.classList.toggle("on", isOn());
+    button.setAttribute("aria-checked", String(isOn()));
+  };
+  if (onFlip) {
+    button.addEventListener("click", () => { onFlip(!isOn()); button.refresh(); });
+  }
+  button.refresh();
+  return button;
+}
+
+/** A labelled flip switch. The whole control — label included — greys out
+ *  when off, so the state reads without finding the knob. */
+export function flipSwitch(label, isOn, onFlip) {
+  const b = el("button", "flip");
+  b.append(el("span", null, label), flipTrack());
+  return switching(b, isOn, onFlip);
+}
+
+/** A flip switch small enough to live inside a slider's label, in the
+ *  running text; `name` is what it switches, for who cannot see that. */
+export function inlineSwitch(name, isOn, onFlip) {
+  const b = el("button", "flip inline");
+  b.setAttribute("aria-label", name);
+  b.append(flipTrack());
+  return switching(b, isOn, onFlip);
+}
+
+/**
+ * A menu row that is on or off: its name, a flip switch at the line's end,
+ * and a note under it where there is something to say. Greyed (`disabled`)
+ * it cannot be flipped, and the note says why.
+ */
+export function switchRow(label, note, isOn, onFlip, { disabled = false } = {}) {
+  const b = el("button", "item switch");
+  const line = el("span", "switch-line");
+  line.append(el("span", null, label), flipTrack());
+  b.append(line);
+  if (note) b.append(el("span", "note", note));
+  if (disabled) b.disabled = true;
+  return switching(b, isOn, disabled ? null : onFlip);
+}
+
+export function item(label, note, onClick, { disabled = false } = {}) {
+  const b = el("button", "item");
+  b.append(el("span", null, label));
+  if (typeof note === "string") b.append(el("span", "note", note));
+  if (disabled) b.disabled = true;
+  else b.addEventListener("click", onClick);
+  return b;
+}

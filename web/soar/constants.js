@@ -735,6 +735,24 @@ export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
 // ?renderer=glimpse|witness overrides it. glimpse until witness flies well.
 export const DEFAULT_RENDERER = "glimpse";
 export const RENDERERS = ["glimpse", "witness"];
+// What each is called on screen: the two lighting models of the flight, and
+// the path tracer that renders one picture (behold.js).
+export const RENDERER_NAMES = Object.freeze(
+  { glimpse: "Glimpse", witness: "Witness", behold: "Behold" });
+/** The tiers `kind` is flown and captured at, dearest first. Max is
+ *  witness's alone: glimpse's gave nothing witness does not do better. */
+export function tiersFor(kind) {
+  if (!RENDERERS.includes(kind)) throw new Error(`no quality tiers for '${kind}'`);
+  return kind === "witness" ? QUALITY_TIER_NAMES
+                            : QUALITY_TIER_NAMES.filter((tier) => tier !== "max");
+}
+
+/** `tier` where `kind` has it, else the dearest one `kind` has. */
+export function tierFor(kind, tier) {
+  if (!QUALITY_TIER_NAMES.includes(tier)) throw new Error(`no quality tier '${tier}'`);
+  const tiers = tiersFor(kind);
+  return tiers.includes(tier) ? tier : tiers[0];
+}
 
 // --- the even ladder (?ladder=even): a candidate, not the default ----------
 //
@@ -865,14 +883,15 @@ export function witnessGridName(divisor) {
 // is told it is under way: a frame or two at 30 a second.
 export const WITNESS_GRID_SLOW_MS = 60;
 
-// witness's stills (the capture panel): Max's march, with rays a pixel
-// beyond the live view's from WITNESS_STILL_RAYS, and the march toward the
+// witness's stills (the render panel): Max's march, with the rays per pixel
+// chosen from WITNESS_STILL_RAYS (Thomas, 2026-12-20: "let's have options be
+// 1 or 4", having seen no difference between 64 and 256), and the march toward the
 // sun before the grid the still's to choose from WITNESS_STILL_NEAR (under
 // Advanced; 0 by default, as Max: 16 voxels take minutes on the big fields,
 // for a few percent of Utah's cloud pixels where the grid is at half).
 export const WITNESS_STILL = Object.freeze({ ...QUALITY_PRESETS.max.witness });
-export const WITNESS_STILL_RAYS = Object.freeze([64, 256, 1024]);
-export const DEFAULT_WITNESS_STILL_RAYS = 256;
+export const WITNESS_STILL_RAYS = Object.freeze([1, 4]);
+export const DEFAULT_WITNESS_STILL_RAYS = 4;
 export const WITNESS_STILL_NEAR = Object.freeze([0, 4, 16]);
 export const DEFAULT_WITNESS_STILL_NEAR = 0;
 // The floor is minimal's flight scale. Only two
@@ -1252,8 +1271,9 @@ export const AUTO_TIER_SAMPLE_FRAMES = 3;
 export const AUTO_TIER_CLOCK_CALIBRATION_ROUNDS = 3;
 // An empty-queue round-trip above this means the clock cannot resolve a
 // frame budget and the probe switches to its cadence clock (below). Chrome
-// measures well under 1 ms here; Firefox's poll cadence is far above it.
-export const AUTO_TIER_CLOCK_OVERHEAD_MAX_MS = 4.0;
+// measures well under 1 ms here; Firefox 3 to 4, with its card asked every
+// 4 ms (gpu.js hearAtOnce), which is a quarter of a frame.
+export const AUTO_TIER_CLOCK_OVERHEAD_MAX_MS = 2.0;
 // The cadence clock: no queue waits at all — just the rAF-to-rAF wall time
 // of marched frames. It saturates at the vsync interval, so it cannot see
 // headroom below one vsync and cannot PREDICT the next tier the way the

@@ -5,7 +5,8 @@
 
 import * as K from "../constants.js";
 import { cameraBasis, worldToRelative } from "../camera.js";
-import { dryOfHaze } from "../witnessscreen.js";
+import { dryOfHaze } from "../hazescale.js";
+import { LEVEL_NUMBERS } from "../levels.js";
 
 export const commands = {
   /**
@@ -132,15 +133,22 @@ export const commands = {
       // block above. A witness still has none: the witness command marches
       // at its own settings and from the source file, not the field drawn
       // here, so the witness block says what this one was made with.
-      reproduction_command: look.tier === "witness" ? null : this.glimpseCommand({
-        size,
-        lodStrength: look.lodStrength,
-        haze: look.haze,
-        hazeHeightDependent: look.hazeHeightDependent,
-        exposure: look.exposure,
-        quality: look.preset,
-      }),
+      reproduction_command: look.tier === "witness" ? null
+                                                    : this._stillCommand(size, look),
     };
+  },
+
+  /** The glimpse command for a still of `size` marched at `look`
+   *  (_captureLook, its exposure metered). */
+  _stillCommand(size, look) {
+    return this.glimpseCommand({
+      size,
+      lodStrength: look.lodStrength,
+      haze: look.haze,
+      hazeHeightDependent: look.hazeHeightDependent,
+      exposure: look.exposure,
+      quality: look.preset,
+    });
   },
 
   /** What a witness still was made with (renderMetadata): its lighting,
@@ -253,11 +261,14 @@ export const commands = {
     // demands the flag and the loader asked the question.
     if (s?.timeDim) flags.push("--timestep", String(s.timestep ?? 0));
     if (s?.unitsAssumed) flags.push("--units", quote(s.unitsAssumed));
-    // The coordinate-units answer: which length a units string nothing
-    // recognized turned out to mean. Same argument as --units — the CLI's
-    // own reading must not be trusted to reach the same answer.
-    if (s?.coordUnitsAssumed) {
-      flags.push("--coord-units", quote(s.coordUnitsAssumed));
+    // The coordinate-units answers: which length a coordinate without units
+    // the loader knows is in. Same argument as --units — the CLI's own
+    // reading must not be trusted to reach the same answer. Level numbers are
+    // no length: their axis has a spacing below.
+    const lengths = Object.entries(s?.coordUnitsAssumed ?? {})
+      .filter(([, unit]) => unit !== LEVEL_NUMBERS);
+    if (lengths.length) {
+      flags.push("--coord-units", lengths.map(([axis, unit]) => `${axis}=${unit}`).join(","));
     }
     // The grid-spacing answer, for the axes it placed and only those: the
     // CLI refuses a spacing on an axis with meters of its own, the same rule
@@ -282,9 +293,24 @@ export const commands = {
     return flags;
   },
 
-  beholdCommand() {
-    const { group, bmin, bmax } = this.beholdTarget();
-    const rel = worldToRelative(this.camera.position, bmin, bmax);
+  /**
+   * The behold command for the render panel as it is set, or for a run made
+   * (viewer/beholding.js), whose exposure is known: without one the command
+   * meters its own, as the panel's render does.
+   */
+  beholdCommand({ target = this.beholdTarget(),
+                  relative = worldToRelative(this.camera.position,
+                                             target.bmin, target.bmax),
+                  camera = this.camera,
+                  sun = [this.sunAzimuth, this.sunElevation],
+                  size = this.captureDimensions(), spp = this.beholdSpp,
+                  haze = this.beholdAir.hazeDry,
+                  humidity = this.beholdAir.relativeHumidity,
+                  wind = this.beholdWind, seed = 0,
+                  periodic = this.renderer.periodic,
+                  look = { exposure: null, gamma: this.toneMapGamma,
+                           whitePoint: this.toneMapWhitePoint,
+                           contrast: this.contrast } } = {}) {
     const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
     const q = (v) => (/\s/.test(String(v))
       ? JSON.stringify(String(v)) : String(v));
@@ -292,16 +318,21 @@ export const commands = {
     // path here is a name to be completed in the terminal, not a path.
     const source = this.scene.sourceName ?? "<your-file.nc>";
     return [
-      "behold", q(source), "--spp", String(this.beholdSpp),
-      ...(group ? ["--group", q(group)] : []),
+      "behold", q(source), "--spp", String(spp),
+      "--size", String(size[0]), String(size[1]),
+      ...(target.group ? ["--group", q(target.group)] : []),
       ...this._selectionFlags(q),
-      "--camera-position", n(rel[0]), n(rel[1]), n(rel[2]),
-      "--camera-azimuth", n(this.camera.azimuth),
-      "--camera-elevation", n(this.camera.elevation),
-      "--fov", n(this.camera.fov),
-      "--sun-azimuth", n(this.sunAzimuth),
-      "--sun-elevation", n(this.sunElevation),
-      ...(this.renderer.periodic ? ["--periodic"] : []),
+      "--camera-position", ...relative.map(n),
+      "--camera-azimuth", n(camera.azimuth),
+      "--camera-elevation", n(camera.elevation),
+      "--fov", n(camera.fov),
+      "--sun-azimuth", n(sun[0]), "--sun-elevation", n(sun[1]),
+      "--haze", n(haze), "--relative-humidity", n(humidity),
+      "--wind-speed", n(wind), "--seed", String(seed),
+      ...(periodic ? ["--periodic"] : []),
+      ...(look.exposure === null ? [] : ["--exposure", n(look.exposure)]),
+      "--gamma", n(look.gamma), "--white-point", n(look.whitePoint),
+      "--contrast", n(look.contrast),
     ].join(" ");
   },
 
@@ -350,7 +381,7 @@ export const commands = {
    * look the capture actually marched (a named tier's parked defaults, or
    * Custom's session values), so the command reproduces the CAPTURE — at
    * the capture's pixel size too, which is not the canvas's. With no
-   * overrides — the terminal panel — the live values go out.
+   * overrides the live values go out.
    */
   glimpseCommand({ size = [this.canvas.width, this.canvas.height],
                    lodStrength = this.lodStrength,

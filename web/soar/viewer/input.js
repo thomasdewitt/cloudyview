@@ -11,7 +11,7 @@ import * as K from "../constants.js";
 // it has its own rule (Tutorial.interceptEscape), because one flight step
 // asks for it.
 const TUTORIAL_REFUSED = new Set(
-  ["Tab", "f", "F3", "`", "b", "i", "m", "r", "k", "p", "F12", "z"]);
+  ["Tab", "f", "F3", "`", "b", "i", "m", "r", "p", "F12", "z"]);
 
 /** True when a key pressed on `target` is text being typed into a field. */
 function typingInto(target) {
@@ -185,6 +185,12 @@ export const input = {
     // frame to find that out.
     this._wake("keydown");
 
+    // The browser's own shortcuts are not flight keys: Ctrl+R reloads and
+    // must not start a recording, nor Ctrl+Shift+I read the ice. And while
+    // Cmd is held a Mac does not say that the other key came up again, which
+    // would leave the camera descending after Cmd+C.
+    if ((e.ctrlKey || e.metaKey || e.altKey) && key !== "Escape") return;
+
     // While the walkthrough runs, the flight is the walkthrough's. Every key
     // in the switch below either opens a panel the tutorial is not expecting
     // (P/F12 onto capture, R's track panel once a recording stops) or cycles
@@ -236,7 +242,7 @@ export const input = {
       return;
     }
     // And but for F the only key then: the others fly, change what is drawn
-    // (I, K), or open the menu (P), where anything can be changed.
+    // (I), or open the menu (P), where anything can be changed.
     if (this._capture) {
       if (key === "f") this.toggleFullscreen();
       return;
@@ -280,9 +286,6 @@ export const input = {
       case "m": this.toggleMinimap(); return;
       case "r": this.toggleTrackRecording(); return;
       case "z": this.startZen(); return;
-      // Quality is the research mode's business; in basic the tier is
-      // whatever the probe measured, and this key would move it.
-      case "k": if (this.ui.allows("quality")) this.toggleLightCache(); return;
       // Through pause(), not ui.open() directly: the dialog needs the mouse,
       // so the pointer must be released first — opening it under a held lock
       // leaves the camera turning behind an unusable panel.

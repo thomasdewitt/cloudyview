@@ -35,12 +35,8 @@ export const zen = {
     if (madePeriodic && this.renderer.witnessActive) {
       // Tiling it here would leave witness with a lighting for the field
       // untiled, and computing one is the viewer's to ask for.
-      const inMenu = this.ui.allows("periodic") && this.ui.allows("lightingModel")
-        ? " In the menu, Periodic domain computes one for it tiled, and " +
-          "Lighting model switches to glimpse, which zen can fly as it is."
-        : "";
-      this.ui.say("Zen mode tiles the field, and witness's lighting here is " +
-                  `for it untiled.${inMenu}`, 8);
+      this.ui.say("Zen mode needs a periodic domain, and this Witness lighting " +
+                  "was made without one.", 8);
       return;
     }
     if (madePeriodic) this._setPeriodic(true);
@@ -70,14 +66,10 @@ export const zen = {
     if (!was) return;
     this._zen = null;
     this.minimapMode = was.minimapMode;
-    if (was.madePeriodic && this.renderer.periodic) {
-      // witness, taken up during zen with a lighting for the field tiled,
-      // keeps the tiling its lighting is for.
-      if (this.renderer.witnessActive) {
-        this.ui.say("The field stays tiled: witness's lighting is for it tiled.", 5);
-      } else {
-        this._setPeriodic(false);
-      }
+    // witness, taken up during zen with a lighting for the field tiled,
+    // keeps the tiling its lighting is for.
+    if (was.madePeriodic && this.renderer.periodic && !this.renderer.witnessActive) {
+      this._setPeriodic(false);
     }
     if (was.enteredFullscreen && document.fullscreenElement) {
       document.exitFullscreen();

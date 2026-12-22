@@ -203,10 +203,12 @@ def load(
     fallback_ice_units : str, optional
         Same, for the ice variable specifically; falls back to
         `fallback_units` when not given.
-    fallback_coord_units : str, optional
+    fallback_coord_units : str or dict, optional
         'm' or 'km': units to assume for a spatial coordinate whose units
-        attribute is present but unrecognized. Without it an unrecognized
-        units string stays an error.
+        attribute is present but unrecognized. Without it an
+        unrecognized units string stays an error. By axis, as 'x=km,z=m' or
+        {'x': 'km'}, it also speaks for a coordinate with no units attribute,
+        which is else taken to be in metres.
     timestep : int, optional
         Which step to take from a multi-timestep file. A multi-step file
         without it is an error; a single-step file needs no choice.

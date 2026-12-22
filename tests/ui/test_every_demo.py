@@ -20,10 +20,11 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
     assert "This panel failed to build" not in tab.words()
     if mode == "research":
         assert tab.row("ice").is_enabled() == ice_is_read(meta)
-        what = ("older format" if meta.get("ice") and not ice_is_read(meta) else
-                "witness computes it first" if meta.get("lights") else
-                "has no light for this field yet")
-        assert what in tab.row("lightingModel").inner_text()
+        assert "Current: Glimpse, " in tab.row("sun").inner_text()
+        greyed = tab.lighting_screen().lighting_model("witness").is_disabled()
+        assert greyed == bool(meta.get("ice") and not ice_is_read(meta))
+        assert (tab.js("soar.beholdProblem()") is None) == (not greyed)
+        tab.menu()
     if mode == "basic":
         # The page picks: witness where the case is lit and this machine holds
         # the rate with it, which it has then tried.

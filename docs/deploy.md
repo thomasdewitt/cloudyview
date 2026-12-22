@@ -42,6 +42,15 @@ ice's share of the extinction per block (`ice.bin.gz`), the minimap, the
 still, and witness's ready-made lightings. `tools/prebake_demos.py` makes all
 but the lightings from the model output in `data/demos`.
 
+`volume.z_levels` in `meta.json` is the height of every level of the field,
+which each renderer reads it at. A demo baked before 2026-12-16 has none and
+is drawn on even levels; from its source,
+
+    uv run python tools/prebake_demos.py --levels-only --only ID
+
+adds them to its `meta.json` and touches nothing else. A lighting made before
+then still fits where the levels are even, which the box says already.
+
 A lighting is one file per sun, named under `"lights"`:
 
     uv run python tools/demo_light.py web/soar/demos/ID --sun AZ EL --out SCRATCH/ID

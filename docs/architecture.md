@@ -56,6 +56,13 @@ cloudyview/               the Python package
     look.py               haze curves and the low-sun colour model
     renderer.py           SoarRenderer: the wgpu host
 web/soar/                 the browser app (ES modules, no build step)
+  main.js, index.html     the start page
+  viewer.js, viewer/      a flight: the Viewer, one concern a file (loading,
+                          the frame loop, input, captures, witness's lighting…)
+  ui.js, panels/          the menu: the UI, a file a panel, and widgets.js,
+                          what the panels are made of
+  ingest/                 a dropped NetCDF file, in a worker
+  renderer.js             the WebGPU host of the shader
 tools/                    tile and demo bakers, deploy staging, and checks
 tests/                    library/ (the package and CLIs), app/ (web/soar under
                           node), renderer/ (the shader on a GPU, the sea),

@@ -14,6 +14,7 @@ import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
 import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
+import { assertHdf5 } from "../ingest/signature.js";
 
 const OCEAN_URL = "ocean";
 const CITY_URL = "city";
@@ -28,8 +29,12 @@ export const load = {
   async _releaseField() {
     await this.releaseBehold();
     this._stopLoop();
-    // Zen's flight was laid over this field's bounds or this city.
+    // Zen's flight was laid over this field's bounds or this city, and a
+    // track is a flight through this field.
     this.endZen();
+    if (this.recorder.recording) this.recorder.stop();
+    this.ui?.unsay("recording");
+    this.flownTrack = null;
     if (!this.scene) return;
     try {
       await this.device.queue.onSubmittedWorkDone();
@@ -188,7 +193,6 @@ export const load = {
     // field's fraction has not been read — that is the point of reading it on
     // demand — so the mode starts off and the next I pays for it.
     this.iceModeOn = false;
-    this._iceLentByWitness = false;
     // Any read still in flight is for the scene it names, not for this one,
     // and toggleIceMode's guard compares against the scene rather than being
     // cleared here.
@@ -265,8 +269,8 @@ export const load = {
     if (flyerProblem) notes.push(`Flying without a flyer: ${flyerProblem}`);
     if (scene.skipped?.length) {
       notes.push(
-        `${scene.skipped.length} group(s) in this file could not be read, ` +
-        `and were not offered:\n${scene.skipped.join("\n")}`);
+        `${scene.skipped.length} group(s) in this file could not be read ` +
+        `and were skipped: ${scene.skipped.join("; ")}`);
     }
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
@@ -284,22 +288,25 @@ export const load = {
 
     // witness where the mode picks it, or the page asks for it (?renderer,
     // DEFAULT_RENDERER) and the case has a lighting for it. Where it cannot,
-    // glimpse flies and the reason is said; nothing of witness is loaded
-    // unasked.
+    // glimpse flies and the reason is said, in a mode that has the choice;
+    // nothing of witness is loaded unasked.
     const asked = (wantedRenderer() ?? this.rendererPicked ??
                    K.DEFAULT_RENDERER) === "witness";
+    const refused = (message) => {
+      console.info(`soar: ${message}`);
+      if (this.ui.allows("lightingModel")) this.ui.say(message, 10);
+    };
     if (asked && this.witnessUnavailable) {
-      this.ui.say("Flying glimpse: witness cannot draw this case. " +
-                  this.witnessUnavailable, 10);
+      refused(`Lighting model set to Glimpse. ${this.witnessUnavailable}`);
     } else if (asked && !this.sceneLightings.length) {
       // Nothing is computed unasked.
-      this.ui.say(`Flying glimpse: ${NO_LIGHTING}${this.whereLightingIsComputed}`, 10);
+      refused(`Lighting model set to Glimpse (${NO_LIGHTING}).`);
     } else if (asked) {
       try {
         await this.setRenderer("witness", progress);
       } catch (err) {
         console.error(err);
-        this.ui.say(`Flying glimpse: witness cannot draw this case. ${err.message}`, 10);
+        this.ui.say(`Lighting model set to Glimpse. ${err.message}`, 10);
       }
     }
   },
@@ -394,6 +401,7 @@ export const load = {
 
   /** Open a netCDF file and fly it, releasing the current one. */
   async pickFile() {
+    if (!this._mayDropPicture()) return;
     this.ui.close();
     let file = null;
     try {
@@ -428,6 +436,42 @@ export const load = {
       return;
     }
 
+    return this.openFile(file);
+  },
+
+  /** A file dropped on the flight: opened where the menu would open one. */
+  dropFile(file) {
+    const free = this.scene && !this._capture && !this.tutorial?.active
+      && (this.ui.panel === null || this.ui.panel === "main");
+    if (!free) return;
+    if (!this.ui.allows("open")) {
+      this.ui.say("Research mode opens files.", 4);
+      return;
+    }
+    if (!this._mayDropPicture()) return;
+    this.endZen();
+    if (this.captured) document.exitPointerLock();
+    this.ui.close();
+    this.openFile(file);
+  },
+
+  /** Asked before another field takes the place of a picture not yet saved. */
+  _mayDropPicture() {
+    return !this.beholdUnsaved || window.confirm(
+      "The Behold picture has not been saved. Open another field without it?");
+  },
+
+  /** Fly `file`, releasing the current field: not for a file that is none. */
+  async openFile(file) {
+    if (this.scene) {
+      try {
+        await assertHdf5(file);
+      } catch (err) {
+        this.ui.say([err.message, err.advice].filter(Boolean).join(" "), 6);
+        if (this.paused) this.ui.open("main");
+        return;
+      }
+    }
     this.paused = true;
     this.setLoadingVisible?.(true);
     try {
@@ -524,8 +568,11 @@ export const load = {
     this.device.destroy();
   },
 
+  /** To the start page. Without its query: ?demo would start the flight again. */
   async leave() {
-    await this.dispose();
-    location.reload();
+    // Where a picture would be lost the browser asks (viewer/input.js,
+    // beforeunload), and staying has to find it still there.
+    if (!this.beholdUnsaved) await this.dispose();
+    location.replace(location.pathname);
   },
 };

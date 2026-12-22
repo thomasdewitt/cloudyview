@@ -16,7 +16,7 @@ def choices(tab):
 def test_a_new_visitor_gets_basic_mode(tab, base):
     tab.page.goto(f"{base}/soar/")
     tab.page.wait_for_selector("#fly-less:visible")
-    assert mode(tab) == "basic mode"
+    assert mode(tab) == "Basic mode"
     assert [c.split("\n")[0] for c in choices(tab)] == [
         "Fly less detailed clouds", "Fly more detailed clouds"]
     assert not tab.page.locator("#rail").is_visible()
@@ -24,11 +24,11 @@ def test_a_new_visitor_gets_basic_mode(tab, base):
 
 def test_the_mode_picked_is_kept(tab):
     tab.visit("basic")
-    for name in ("research mode", "cyberpunk mode", "basic mode", "research mode"):
+    for name in ("Research mode", "Cyberpunk mode", "Basic mode", "Research mode"):
         tab.page.locator("#mode-toggle button", has_text=name).click()
         assert mode(tab) == name
     tab.page.reload()
-    assert mode(tab) == "research mode"
+    assert mode(tab) == "Research mode"
 
 
 def test_research_mode_lists_every_demo(tab, demos):
@@ -46,6 +46,20 @@ def test_the_page_says_what_it_will_draw_with(tab):
                     tab.page.locator("#capability").inner_text().replace("\n", " "))
 
 
+def test_no_adapter_at_first_is_asked_for_again(tab):
+    """A browser just started, or whose GPU process starts anew, has none for
+    the first request; the page took that for the machine's last word."""
+    tab.page.add_init_script("""{
+      const ask = GPU.prototype.requestAdapter;
+      window.__asked = 0;
+      GPU.prototype.requestAdapter = function (...of) {
+        return ++window.__asked < 3 ? Promise.resolve(null) : ask.apply(this, of); };
+    }""")
+    tab.visit("basic")
+    tab.page.wait_for_selector("#capability.good, #capability.warn")
+    assert tab.js("window.__asked") >= 3
+
+
 def test_a_demo_on_the_list_flies(tab, demos):
     tab.visit("research")
     tab.page.wait_for_selector("#rail button")
@@ -61,11 +75,13 @@ def test_the_button_flies_the_less_detailed_clouds(tab, name, ground):
     tab.loaded()
     assert tab.js("soar.ui.mode") == name
     assert tab.js("Boolean(soar.scene.city)") == (ground == "city")
+    tab.open("capture", "capture")
+    assert tab.button("Behold").is_disabled() == (ground == "city")
 
 
 def test_back_to_the_start_page(tab, demos):
     tab.fly(demos.small, "basic")
-    tab.page.evaluate("history.replaceState(null, '', location.pathname)")
     tab.menu().row("leave").click()
+    tab.page.wait_for_url("**/soar/")            # without the ?demo that flew it
     tab.page.wait_for_selector("#viewer", state="hidden")
     assert choices(tab)

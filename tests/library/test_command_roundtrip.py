@@ -47,7 +47,8 @@ SCENE = {
     "timeDim": {"name": "time", "size": 4},
     "timestep": 2,
     "unitsAssumed": "kg/kg",
-    "coordUnitsAssumed": "km",
+    # x in km and z told to count levels: only the length is a unit.
+    "coordUnitsAssumed": {"x": "km", "y": "m", "z": "levels"},
     "dimNames": {"x": "xt", "y": "yt", "z": "zt"},
     "coordNames": {"x": "xt", "y": "yt", "z": "zt"},
 }
@@ -117,7 +118,7 @@ def test_full_selection_round_trips(monkeypatch, emitted):
     # --coord-units); the argparse dest is the CLI's own business.
     assert "g/kg" in kwargs.values()          # --ice-units, distinct from
     assert kwargs["fallback_units"] == "kg/kg"  # the main --units
-    assert "km" in kwargs.values()            # --coord-units
+    assert "x=km,y=m" in kwargs.values()      # --coord-units
 
 
 def test_answered_units_are_emitted_at_all(emitted):
@@ -125,11 +126,12 @@ def test_answered_units_are_emitted_at_all(emitted):
     dropped from the copied command; the coord-units answer is new. Both
     must appear, under the contract's exact flag names."""
     assert "--ice-units g/kg" in emitted["full"]
-    assert "--coord-units km" in emitted["full"]
+    assert "--coord-units x=km,y=m" in emitted["full"]
     # And only when there is something to say: no split-file ice, no
     # answered ice units.
     assert "--ice-units" not in emitted["noIce"]
     assert "--ice-units" not in emitted["sameFileIce"]
+    assert "--coord-units" not in emitted["spaced"]
 
 
 def test_a_view_without_ice_stays_without_ice(monkeypatch, emitted):

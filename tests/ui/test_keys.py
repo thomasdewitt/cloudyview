@@ -1,5 +1,6 @@
 """The flight's keys and the mouse."""
 
+import re
 import time
 
 import pytest
@@ -47,7 +48,7 @@ def test_m_b_and_the_readout_cycle(tab):
         tab.press("m")
         modes.append(tab.js("soar.minimapMode"))
     assert sorted(modes) == ["corner", "full", "off"]
-    tab.hear("Minimap fullscreen")
+    tab.hear("The minimap is fullscreen. Click to travel, or press M to close it.")
     flyers = []
     for _ in range(3):
         tab.press("b")
@@ -58,6 +59,45 @@ def test_m_b_and_the_readout_cycle(tab):
         tab.page.locator("#stats", has_text="fps").wait_for()
         tab.press(key)
         tab.page.locator("#stats").wait_for(state="hidden")
+
+
+def test_the_browsers_own_shortcuts_are_not_flight_keys(tab):
+    """Ctrl+R reloads and records nothing, Ctrl+Shift+I reads no ice. Sent as
+    events, so that the browser does not act on them as well."""
+    state = """[soar.minimapMode, soar.flyerLabel, soar.zenOn, soar.iceModeOn,
+                soar.recorder.recording, soar.ui.panel, soar.camera.keys.size]"""
+    before = tab.js(state)
+    for held in ("ctrlKey", "metaKey", "altKey"):
+        for key in ("b", "m", "z", "i", "r", "p", "c", "w", "`"):
+            tab.js("""([key, held]) => document.dispatchEvent(new KeyboardEvent(
+              "keydown", { key, [held]: true, bubbles: true, cancelable: true }))""", [key, held])
+            assert tab.js(state) == before, (held, key)
+
+
+def test_space_after_a_click_climbs_and_presses_nothing(new_tab, demos):
+    """The button last clicked keeps the focus, and Space presses the button
+    that has it: a demo's on the start page, Fullscreen in flight."""
+    tab = new_tab()
+    tab.visit("research")
+    tab.page.wait_for_selector("#capability.good, #capability.warn")
+    tab.page.locator("#rail button").nth(demos.ids.index(demos.small)).click()
+    tab.loaded()
+    tab.js("window.flight = soar")
+    height = tab.at[2]
+    tab.hold(" ", 0.4)
+    assert tab.at[2] > height
+    tab.page.locator("#toolbar button").click()
+    tab.until("document.fullscreenElement", "fullscreen")
+    tab.hold(" ", 0.4)
+    time.sleep(0.3)
+    assert tab.js("Boolean(document.fullscreenElement) && soar === window.flight"
+                  " && document.getElementById('loading').hidden")
+    tab.escape()
+    for _ in range(3):
+        tab.press("Tab")
+        assert not tab.js("document.getElementById('landing').contains(document.activeElement)")
+    assert tab.errors == []
+    tab.page.context.close()
 
 
 def test_f_is_fullscreen_and_back(tab):
@@ -86,19 +126,9 @@ def test_p_opens_the_still_panel(tab):
     assert tab.panel == "capture"
 
 
-def test_k_is_the_stored_sun_shadows(tab):
-    on = tab.js("soar.lightCacheOn")
-    tab.press("k")
-    assert tab.js("soar.lightCacheOn") != on
-    tab.hear("tored sun shadows")
-    tab.settled()
-    tab.press("k")
-    assert tab.js("soar.lightCacheOn") == on
-    tab.settled()
-
-
-def test_g_is_no_key(tab):
+def test_g_and_k_are_no_keys(tab):
     tab.press("g")
+    tab.press("k")
     time.sleep(0.3)
     assert tab.said() == [] and tab.panel is None and tab.drawn_by == "glimpse"
 
@@ -107,11 +137,10 @@ def test_research_keys_do_nothing_in_basic(tab):
     tab.menu().row("mode").locator("button", has_text="basic").click()
     tab.resume()
     try:
-        on = tab.js("soar.lightCacheOn")
-        tab.press("k")
         tab.press("i")
         time.sleep(0.5)
-        assert tab.js("soar.lightCacheOn") == on and not tab.js("soar.iceModeOn")
-        assert tab.said() == []
+        assert not tab.js("soar.iceModeOn")
+        # Basic picks its renderer by itself, and may be saying so.
+        assert not [line for line in tab.said() if re.search(r"\bice\b", line, re.I)]
     finally:
         tab.menu().row("mode").locator("button", has_text="research").click()
