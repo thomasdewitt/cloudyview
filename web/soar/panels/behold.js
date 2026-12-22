@@ -5,7 +5,9 @@
 
 import * as K from "../constants.js";
 import { WIND_RANGE_M_S } from "../pathtracer.js";
-import { el, inlineSwitch, item, segmented, sliderRow } from "./widgets.js";
+import {
+  advanced, choiceRow, el, inlineSwitch, item, segmented, sliderRow,
+} from "./widgets.js";
 
 export const beholdPanel = {
   /**
@@ -31,22 +33,17 @@ export const beholdPanel = {
     m.append(cols);
 
     left.append(...head);
-    left.append(el("h3", null, "Samples per pixel"));
-    left.append(segmented(
+    left.append(choiceRow("Samples per pixel", segmented(
       K.BEHOLD_SPP_CHOICES.map((n) => [String(n), n, busy
         ? { disabled: true, tip: "Behold is rendering" } : {}]),
       (v) => Number(v) === app.beholdSpp,
-      (v) => { app.beholdSpp = v; this.open("capture"); }));
+      (v) => { app.beholdSpp = v; this.open("capture"); })));
 
     // The air: behold.py's defaults, which few will change.
-    const advanced = el("details", "advanced");
-    advanced.open = Boolean(this._beholdAdvancedOpen);
-    advanced.addEventListener("toggle", () => {
-      this._beholdAdvancedOpen = advanced.open;
-    });
-    advanced.append(el("summary", null, "Advanced: the air and the sea"));
     const [windLo, windHi] = WIND_RANGE_M_S;
-    advanced.append(
+    const air = advanced(
+      "Advanced: the air and the sea", this._beholdAdvancedOpen,
+      (open) => { this._beholdAdvancedOpen = open; },
       sliderRow("Dry haze at the ground", {
         min: 0, max: 20, step: 0.5, value: app.beholdHaze / 1e-5,
         format: (v) => `${v.toFixed(1)}e-5`,
@@ -67,11 +64,11 @@ export const beholdPanel = {
          "Haze is the dry aerosol's extinction at sea level, per metre; " +
          "the humidity swells it. The wind roughens the sea."));
     if (busy) {
-      for (const input of advanced.querySelectorAll("input")) {
+      for (const input of air.querySelectorAll("input")) {
         input.disabled = true;
       }
     }
-    left.append(advanced);
+    left.append(air);
 
     const fresh = !run || run.status === "failed";
     const problem = fresh ? app.beholdProblem(size) : null;

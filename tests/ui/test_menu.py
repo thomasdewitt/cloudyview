@@ -54,7 +54,7 @@ def test_the_sun_moves_by_preset_and_by_slider(tab):
     tab.open("sun", "sun").slide("Solar zenith", 40)
     tab.slide("Solar azimuth", 200)
     assert tab.sun == [200, 50]
-    assert "zenith 40.0°" in tab.words()
+    assert "Zenith 40.0°" in tab.words()
     assert "Current: Glimpse, 40° zenith, sun to the S" in tab.menu().row("sun").inner_text()
     tab.settled()
 

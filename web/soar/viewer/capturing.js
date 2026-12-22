@@ -337,12 +337,13 @@ export const capturing = {
     this._wake("track recording");
     this.ui.say(
       "Recording the flight path. Press R to stop. It stops by itself after " +
-      `${Math.round(MAX_TRACK_SECONDS / 60)} minutes.`, 4);
+      `${Math.round(MAX_TRACK_SECONDS / 60)} minutes.`, 4, "recording");
   },
 
   /** Stop recording and offer what was caught. */
   _finishTrackRecording(reachedLimit = false) {
     const samples = this.recorder.stop();
+    this.ui.unsay("recording");
     if (samples.length < 2) {
       this.ui.say("Too short to be a track, so nothing was recorded.", 3);
       return;

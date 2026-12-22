@@ -3,7 +3,7 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { el, flipSwitch, item, segmented, sliderRow } from "./widgets.js";
+import { choiceRow, el, item, segmented, sliderRow } from "./widgets.js";
 
 export const trackPanel = {
   /** What R offers when you stop recording — including every video option.
@@ -19,15 +19,14 @@ export const trackPanel = {
     m.append(summary);
 
     m.append(el("div", "divider"));
-    m.append(el("h3", null, "Size"));
-    m.append(segmented(
+    m.append(choiceRow("Size", segmented(
       [["Window", "window"],
        ...K.CAPTURE_SIZE_PRESETS.map(([label, size]) => [label, size.join("x")])],
       (v) => v === (app.captureSize ? app.captureSize.join("x") : "window"),
       (v) => {
         app.captureSize = v === "window" ? null : v.split("x").map(Number);
         this.open("track", { samples, knocks });
-      }));
+      })));
 
     // Whether video works at all is a question only video.js can answer, and
     // it answers it by encoding a frame — so the button is built optimistically
@@ -62,11 +61,6 @@ export const trackPanel = {
           `preset, ${app.videoFps.toFixed(0)} fps`;
       }
     };
-    m.append(sliderRow("Frame rate", {
-      min: K.VIDEO_FPS_LIMITS[0], max: K.VIDEO_FPS_LIMITS[1], step: 1,
-      value: app.videoFps, format: (v) => `${v.toFixed(0)} fps`,
-      onInput: (v) => { app.videoFps = v; refresh(); },
-    }));
     // The video's tier: each rendered frame is what a PARKED view at that
     // tier converges to, at the capture size, accumulated to its parked spp.
     // "Custom" is the session's hand-set look verbatim, and is what the
@@ -74,23 +68,18 @@ export const trackPanel = {
     // by hand — a named tier is the pure preset and would silently discard
     // exactly what the user just set. Refreshed in place — reopening the
     // panel would drop its {samples} context, which is the recording itself.
-    const qualityRow = el("div", "seg-row");
-    const qualityGroup = el("div", "seg-group");
-    qualityGroup.append(el("h3", null, "Quality"));
     const tierSeg = segmented(
       [...K.tiersFor(app.renderer.rendererKind).map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ["Custom", "custom"]],
       (v) => v === app.captureVideoTier,
       (v) => { app.captureVideoTier = v; refresh(); tierSeg.refresh(); });
-    qualityGroup.append(tierSeg);
-    // One switch for both overlays, shared with the still panel: a capture
-    // either shows the flight apparatus or it doesn't.
-    qualityRow.append(qualityGroup, flipSwitch(
-      "Include flyer and minimap",
-      () => app.captureOverlays,
-      (v) => { app.captureOverlays = v; }));
-    m.append(qualityRow);
+    m.append(this._captureChoice("Quality", tierSeg));
+    m.append(sliderRow("Frame rate", {
+      min: K.VIDEO_FPS_LIMITS[0], max: K.VIDEO_FPS_LIMITS[1], step: 1,
+      value: app.videoFps, format: (v) => `${v.toFixed(0)} fps`,
+      onInput: (v) => { app.videoFps = v; refresh(); },
+    }));
 
     m.append(el("div", "divider"));
     m.append(render);

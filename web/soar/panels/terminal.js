@@ -25,7 +25,11 @@ export const terminalPanel = {
         (v) => { app.beholdField = v; app.openTerminal(); }));
     }
     const command = app.terminalCommand;
-    m.append(el("div", "row command", command));
+    // A flag and its values stay on one line where they fit.
+    const shown = el("div", "row command");
+    shown.append(...command.split(/ (?=--[a-z])/).flatMap(
+      (part, i) => [...(i ? [" "] : []), el("span", null, part)]));
+    m.append(shown);
     m.append(item("Copy the command", null, async () => {
       try {
         await navigator.clipboard.writeText(command);

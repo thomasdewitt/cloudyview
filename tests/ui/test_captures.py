@@ -164,7 +164,7 @@ def test_the_track_is_saved(tab):
     file = save(tab, "Save the track")
     assert file.suggested_filename.endswith(".json")
     track = json.loads(file.path().read_text())
-    count = int(re.search(r"Saved (\d+) samples\.", tab.hear("Saved "))[1])
+    count = int(re.search(r"\((\d+) samples\)", tab.hear("Track saved "))[1])
     assert len(track["samples"]) == count >= 2
     time.sleep(0.1)
     assert tab.panel == "main"

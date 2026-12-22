@@ -72,6 +72,25 @@ export function segmented(options, isOn, onPick) {
   return wrap;
 }
 
+/** A choice on one line: its label, the `segmented` buttons, and `end` (a
+ *  switch) at the line's end. Rows one under another line up. */
+export function choiceRow(label, choice, end = null) {
+  const row = el("div", "choice-row");
+  row.append(el("h3", null, label), choice);
+  if (end) row.append(end);
+  return row;
+}
+
+/** What few will change, folded away under `summary`; `open` and `onToggle`
+ *  carry whether it is out across a panel drawn again. */
+export function advanced(summary, open, onToggle, ...children) {
+  const fold = el("details", "advanced");
+  fold.open = Boolean(open);
+  fold.addEventListener("toggle", () => onToggle(fold.open));
+  fold.append(el("summary", null, summary), ...children);
+  return fold;
+}
+
 /** A length in the unit that reads at its own magnitude. */
 export function distance(metres) {
   return Math.abs(metres) < 1000.0
@@ -146,7 +165,7 @@ export function switchRow(label, note, isOn, onFlip, { disabled = false } = {}) 
 export function item(label, note, onClick, { disabled = false } = {}) {
   const b = el("button", "item");
   b.append(el("span", null, label));
-  if (note) b.append(el("span", "note", note));
+  if (typeof note === "string") b.append(el("span", "note", note));
   if (disabled) b.disabled = true;
   else b.addEventListener("click", onClick);
   return b;

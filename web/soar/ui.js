@@ -118,7 +118,7 @@ export class UI {
     // "mouse free, menu closed, Escape swallowed"; Escape pauses reliably
     // from the keydown route, and a net left up would hide the next
     // regression.
-    this.fsButton = el("button", "chip", "⛶ fullscreen");
+    this.fsButton = el("button", "chip", "⛶ Fullscreen");
     this.fsButton.addEventListener("click", () => this.app.toggleFullscreen());
     this.toolbar.append(this.fsButton);
 
@@ -128,7 +128,7 @@ export class UI {
 
     this.toast = el("div", "panel");
     this.toast.id = "toast";
-    this._toastUp = null;         // { kind } of the line up, kind null for say's
+    this._toastUp = null;         // { kind } of the line up, null where it has none
     this._notices = new Map();    // the notices waiting, by kind
 
     this.progress = el("div", "panel");
@@ -149,8 +149,17 @@ export class UI {
   // --- transient messages --------------------------------------------------
 
   /** Say what was asked for, or what stopped it: shown at once, in place of
-   *  whatever is up. What goes on by itself is a notice, below. */
-  say(message, seconds = 2.5) { this._showToast(null, message, seconds); }
+   *  whatever is up. What goes on by itself is a notice, below. A line that
+   *  can stop being so before its time is up gives a `kind`, to `unsay`. */
+  say(message, seconds = 2.5, kind = null) {
+    this._showToast(kind, message, seconds);
+  }
+
+  /** Take down the line of this `kind`, shown or waiting: no longer so. */
+  unsay(kind) {
+    this._notices.delete(kind);
+    if (this._toastUp?.kind === kind) this._toastDone();
+  }
 
   /**
    * Say what goes on by itself: the quality measured, a grid being filled.
@@ -175,16 +184,20 @@ export class UI {
     this.toast.classList.add("show");
     this._toastUp = { kind };
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => {
-      this._toastUp = null;
-      for (const [next, n] of this._notices) {
-        this._notices.delete(next);
-        if (n.still && !n.still()) continue;
-        this._showToast(next, n.message, n.seconds);
-        return;
-      }
-      this.toast.classList.remove("show");
-    }, seconds * 1000);
+    this._toastTimer = setTimeout(() => this._toastDone(), seconds * 1000);
+  }
+
+  /** The line up has had its time: the next notice waiting, or none. */
+  _toastDone() {
+    clearTimeout(this._toastTimer);
+    this._toastUp = null;
+    for (const [next, n] of this._notices) {
+      this._notices.delete(next);
+      if (n.still && !n.still()) continue;
+      this._showToast(next, n.message, n.seconds);
+      return;
+    }
+    this.toast.classList.remove("show");
   }
 
   /** The panel over the picture that says what is being done and how far it
