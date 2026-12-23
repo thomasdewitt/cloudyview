@@ -4,6 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { highlight } from "../highlight.js";
 import { packUniforms, meterSize } from "../uniforms.js";
 import { ACCUM_FORMAT } from "./formats.js";
 import { METER_VARIANT } from "./witness.js";
@@ -11,8 +12,8 @@ import { isPending } from "./pipelines.js";
 
 export const meter = {
   /**
-   * One tiny linear-radiance render of `view`, read back and reduced to the
-   * luminance at AUTO_EXPOSURE_PERCENTILE. Returns null when a previous
+   * One tiny linear-radiance render of `view`, read back and reduced to what
+   * the automatic exposure goes by (highlight.js). Returns null when a previous
    * meter's readback is still in flight (one is ever allowed), or while its
    * pipelines are still compiling: either way the AE loop just tries again
    * next interval.
@@ -90,7 +91,7 @@ export const meter = {
           { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
           [mw, mh]);
         this.device.queue.submit([encoder.finish()]);
-        return await this._meterReading(mw, mh);
+        return await this._meterReading(mw);
       }
       const lighting = { lightCache: false };
       const spec = this._shaderSpec({ toneMap: false, lighting,
@@ -124,7 +125,7 @@ export const meter = {
         { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
         [mw, mh]);
       this.device.queue.submit([encoder.finish()]);
-      return await this._meterReading(mw, mh);
+      return await this._meterReading(mw);
     } finally {
       // Errors are the caller's: null means only "not now" (a reading in
       // flight, or its pipelines compiling — both end). A failed meter that
@@ -134,29 +135,15 @@ export const meter = {
     }
   },
 
-  /** The meter's highlight statistic from its target, once read back. */
-  async _meterReading(mw, mh) {
+  /** What the automatic exposure goes by (highlight.js), of the meter's
+   *  target once it is read back. */
+  async _meterReading(mw) {
     await this._meterReadBuf.mapAsync(GPUMapMode.READ);
-    const data = new Float32Array(this._meterReadBuf.getMappedRange());
-    const lums = new Float32Array(mw * mh);
-    const rowFloats = this._meterRowBytes / 4;
-    for (let y = 0; y < mh; y++) {
-      for (let x = 0; x < mw; x++) {
-        const t = y * rowFloats + x * 4;
-        lums[y * mw + x] = 0.2126 * data[t] + 0.7152 * data[t + 1]
-                         + 0.0722 * data[t + 2];
-      }
-    }
+    const highest = highlight(
+      new Float32Array(this._meterReadBuf.getMappedRange()),
+      { stride: 4, width: mw, row: this._meterRowBytes / 4 });
     this._meterReadBuf.unmap();
-    lums.sort();
-    // The highlight statistic: mean of everything above the rank. See
-    // AUTO_EXPOSURE_PERCENTILE for why the mean and not the percentile.
-    const rank = Math.min(
-      lums.length - 1,
-      Math.floor(K.AUTO_EXPOSURE_PERCENTILE * lums.length));
-    let sum = 0.0;
-    for (let i = rank; i < lums.length; i++) sum += lums[i];
-    return sum / (lums.length - rank);
+    return highest;
   },
 
   /** The meter's size-bound resources: its target, surface set, readback. */

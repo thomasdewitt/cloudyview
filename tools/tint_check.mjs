@@ -109,9 +109,8 @@ const setup = `(async () => {
   }
   const F = await import(base + "flyer.js");
   for (const f of ["bird.wgsl", "dart.wgsl"]) {
-    jobs.push({ label: f + " + shader/fieldbricks.wgsl",
-                code: async () => F.flyerShader(await text(f),
-                                                loaded.fieldBricks) });
+    jobs.push({ label: f + " + shader/tonemap.wgsl and fieldbricks.wgsl",
+                code: async () => F.flyerShader(await text(f), loaded) });
   }
   const N = await import(base + "negative.js");
   jobs.push({ label: "negative.wgsl + shader/tonemap.wgsl",

@@ -197,6 +197,10 @@ export const PERIODIC_MAX_RANGE_M = 4.0e5;
 export const APP_LIGHT_MARCH_LOD_DEGREES = 1.4;
 export const APP_VIEW_STEP_LOD_DEGREES = 0.6;
 
+// The most light a channel of the camera holds, in units of a sunlit white
+// wall's: tonemap.wgsl's, which says why.
+export const SATURATION = 30.0;
+
 // Tone-map gamma. 1.4 is glimpse's reference.
 // The default is 1.66 — the gamma the look constants were tuned against a
 // real photo at; the look and the encode are a matched pair.

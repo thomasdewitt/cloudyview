@@ -144,18 +144,6 @@ class NestedLevel:
         )
 
 
-def tone_map(image, exposure=4.0, gamma=1.4):
-    """Reinhard plus gamma, for linear radiance (return_linear=True).
-
-    This is behold's encode. It is not the shader's tone map, which has a
-    white point and a contrast term; and an image rendered without
-    return_linear is already tone-mapped, so do not run this over it.
-    """
-    exposed = image * exposure
-    tone_mapped = exposed / (1.0 + exposed)
-    return np.power(np.clip(tone_mapped, 0, 1), 1.0 / gamma)
-
-
 # One field is usually rendered many times (a demo bake moves a camera
 # through hundreds of positions in one volume). Creating a device and
 # uploading a several-hundred-megabyte texture per call would cost more than

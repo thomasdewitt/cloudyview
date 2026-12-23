@@ -47,7 +47,7 @@
 // --- Public API -----------------------------------------------------------
 //
 //   const flyer = new Bird(device, { store, sampler, bmin, bmax });
-//   await flyer.init(targetFormat, flyerShader(birdWgsl, fieldBricksWgsl));
+//   await flyer.init(targetFormat, flyerShader(birdWgsl, shaders));
 //   flyer.update(dtSeconds, camera);
 //   flyer.writeUniforms(camera, [outW, outH], { sunAzimuth, ... });
 //   flyer.encodePass(commandEncoder, targetView, targetFormat, [outW, outH]);
@@ -198,14 +198,22 @@ export function attitudeFrame(headingDeg, pitchDeg, bankDeg) {
   ];
 }
 
-/** A flyer's module: its own .wgsl, and shader/fieldbricks.wgsl (shader.js
- *  loadShaders' fieldBricks), which reads the cloud field where it is
+/** A flyer's module, of loadShaders' texts (shader.js): its own .wgsl; the
+ *  camera's curve (tonemap.wgsl), the picture's own, which reads its settings
+ *  from `u`; and fieldbricks.wgsl, which reads the cloud field where it is
  *  stored as bricks. */
-export function flyerShader(source, fieldBricks) {
-  if (typeof source !== "string" || typeof fieldBricks !== "string") {
-    throw new Error("a flyer's shader needs its own text and fieldbricks.wgsl's.");
+export function flyerShader(source, { tone, fieldBricks }) {
+  for (const text of [source, tone, fieldBricks]) {
+    if (typeof text !== "string") {
+      throw new Error("a flyer's shader needs its own text, tonemap.wgsl's "
+                      + "and fieldbricks.wgsl's.");
+    }
   }
-  return `${source}\n${fieldBricks}`;
+  return `${source}
+struct Shown { white_point: f32, contrast: f32 };
+var<private> u: Shown;
+${tone}
+${fieldBricks}`;
 }
 
 /**

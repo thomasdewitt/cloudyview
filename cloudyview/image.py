@@ -21,6 +21,10 @@ from .radiance import SUN_IRRADIANCE, RadianceImage
 
 LUMINANCE = np.array((0.2126, 0.7152, 0.0722))
 
+# The most light a channel of the camera holds, in units of a sunlit white
+# wall's (SATURATION in tonemap.wgsl, which says why).
+SATURATION = 30.0
+
 # The tone curve's defaults, and how far highlights move to the curve that
 # keeps their colour (TONE_MAP_SHOULDER in tonemap.wgsl).
 DEFAULT_GAMMA = 1.66
@@ -50,7 +54,8 @@ def relative_radiance(view: RadianceImage) -> np.ndarray:
 def auto_exposure(view: RadianceImage,
                   white_point: float = DEFAULT_WHITE_POINT) -> float:
     """The exposure the app's automatic exposure would settle on."""
-    y = np.sort((relative_radiance(view) @ LUMINANCE).ravel())
+    y = np.sort((np.minimum(relative_radiance(view), SATURATION)
+                 @ LUMINANCE).ravel())
     highlight = float(y[int(AUTO_HIGHLIGHT_RANK * y.size):].mean())
     if not highlight > 0:
         raise ValueError("the image holds no light, so there is nothing to "
@@ -67,7 +72,7 @@ def tone_map(scene, exposure: float, gamma: float = DEFAULT_GAMMA,
              contrast: float = DEFAULT_CONTRAST) -> np.ndarray:
     """Linear (..., 3) values to display values in [0, 1]: tonemap.wgsl's
     tone_map."""
-    e = np.asarray(scene, np.float64) * exposure
+    e = np.minimum(np.asarray(scene, np.float64), SATURATION) * exposure
     w2 = white_point ** 2
     per_channel = e * (1.0 + e / w2) / (1.0 + e)
     y = (e @ LUMINANCE)[..., None]

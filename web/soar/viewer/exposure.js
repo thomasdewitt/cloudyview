@@ -12,9 +12,8 @@ import * as K from "../constants.js";
  * and with it the exposure multiply — compiled out), so the result is an
  * absolute exposure, not a correction.
  *
- * The ONE statement of the formula: _aeTick glides toward it, a capture
- * applies it directly, and tools/prebake_demos.py restates it in Python
- * (auto_exposure — change one, change both). Callers own the non-positive-
+ * The page's one statement of the formula: _aeTick glides toward it and a
+ * capture applies it directly. cloudyview/image.py's auto_exposure is its twin. Callers own the non-positive-
  * highlight case (the live loop ignores the reading; a capture keeps
  * DEFAULT_EXPOSURE), so a meter that saw no light at all is an error here,
  * not a silent 4.0.

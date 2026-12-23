@@ -1,6 +1,8 @@
-// The tone map, linear radiance to display values, and its inverse.
+// The camera: linear radiance to display values, and the inverse.
 //
-// With e = exposure * radiance, w the white point (u.white_point) and
+// First each channel of the light is held at what the camera can hold,
+// SATURATION. Then, with e = exposure * light, w the white point
+// (u.white_point) and
 // y = luminance(e), the curve is extended Reinhard,
 //
 //     per channel:        m = e (1 + e / w^2) / (1 + e)
@@ -21,6 +23,15 @@
 // output target must be a plain unorm format, never an sRGB one, or the
 // encoding would be applied twice.
 
+// The most light a channel holds, in units of a sunlit white wall's. The
+// sun's disc is some 46000 of them, and more in a few dozen pixels than in all
+// the rest of a picture, so what goes by a picture's brightest pixels (the
+// automatic exposure) would go by the disc alone. The cloud, the sky and the
+// sea stay under it, all but the glow within about a degree of the sun, and at
+// every setting of the camera it shows as white or nearly
+// (tests/renderer/test_tone_unmap.py).
+const SATURATION: f32 = 30.0;
+
 // How far bright regions (y > 1) move from the per-channel curve toward the
 // chroma-preserving one. Per-channel compression desaturates highlights
 // toward grey; the other keeps the beam's colour in them. Sky and shadow
@@ -39,7 +50,7 @@ fn tone_map_most() -> vec3<f32> {
 }
 
 fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
-    let exposed = hdr * exposure;
+    let exposed = min(hdr, vec3<f32>(SATURATION)) * exposure;
     let wp = u.white_point;
     let w2 = wp * wp;
     let per_channel = exposed * (1.0 + exposed / w2) / (1.0 + exposed);
@@ -59,7 +70,7 @@ fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
 // accumulated in display values.
 //
 // It is exact wherever tone_map is invertible. What tone_map's clamps
-// discarded does not come back: a channel whose curve reached 1 (at the
+// discarded does not come back: a channel over SATURATION returns that, a channel whose curve reached 1 (at the
 // white point, or below it for a saturated colour in the shoulder, where the
 // chroma-preserving curve overshoots) returns the radiance at which it
 // reached 1, and under contrast > 1 a value clipped to 0 or 1 returns the
