@@ -22,6 +22,7 @@ from .soar.lightbake import BakedLight, FieldOnDevice, LightBaker
 from .soar.lightmarch import TAU_DIVISOR, LightMarcher
 from .soar.nightcity import NightCity
 from .soar.quicklight import QuickLight
+from .soar.tiers import grid_divisor
 
 
 class Held:
@@ -81,10 +82,17 @@ class Held:
         return self.bmax[2] / math.tan(math.radians(sun_elevation))
 
     def march_of(self, light: BakedLight, kinds) -> LightMarcher:
-        """The march of `light`, built when it is not the last one's."""
+        """The march of `light`, built when it is not the last one's. The grid
+        of the optical depth toward the sun has the outer field's voxels, so
+        where there is a nest it is as fine as fits: at half, a nest of 4
+        times finer voxels was 20 % (rms) off behold and at full 8 %, the
+        fine field alone 6 % (benchmarking/2026-12-23-nested-light)."""
         if self.light is not light:
             self.light, self.march = None, None
-            self.march = LightMarcher(self.baker, light, **kinds)
+            self.march = LightMarcher(
+                self.baker, light, **kinds,
+                tau_divisor=(grid_divisor("fit", math.prod(self.shape))
+                             if self.device.nested else TAU_DIVISOR))
             self.light = light
         return self.march
 
