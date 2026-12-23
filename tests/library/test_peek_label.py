@@ -242,6 +242,8 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
             "liquid_water_data": DummyArray(lw),
             "ice_water_var": None,
             "ice_water_data": None,
+            "rain_water_var": None,
+            "rain_water_data": None,
             "x_coord": np.array([1000.0, 0.0]),   # descending x
             "y_coord": np.array([1000.0, 0.0]),   # descending y
             "z_coord": np.array([0.0, 100.0]),
