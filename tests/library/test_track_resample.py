@@ -220,9 +220,9 @@ def _header(tmp_path, *, surface="city", size=(1920, 961)):
             "renderer": "soar-web", "size": list(size), "tier": "custom",
             "quality": "max", "periodic": True, "accumulate_frames": 32,
             "tone_map_gamma": 1.66, "tone_map_white_point": 15,
-            "contrast": 1, "haze_dry": 3e-5, "haze_height_dependent": False,
+            "contrast": 1, "haze_dry": 3e-5,
             "ice": ["plate", "smooth"],
-            "exposure": 3.88, "lod_strength": 0.01, "lens_water": True,
+            "exposure": 3.88, "lens_water": True,
         },
     }
     if surface == "city":
@@ -240,19 +240,17 @@ def test_settings_come_from_the_header(tmp_path):
     assert s.quality == "max"                 # Custom names its preset here
     assert s.periodic is True
     assert (s.sun_azimuth, s.sun_elevation) == (181.0, 20.0)
-    assert s.exposure == 3.88 and s.lod_strength == 0.01
-    assert s.haze == 3e-5 and s.haze_height_dependent is False
+    assert s.exposure == 3.88 and s.haze == 3e-5
     assert s.ice == ("plate", "smooth")
     assert s.lens_water is True
     assert s.liquid_var == "QC" and s.ice_var is None
     assert s.surface == "city"
-    assert s.city_tile_offset_m == (75330.0, -17010.0)
 
 
 def test_overrides_and_day_scene(tmp_path):
     s = tr.settings_from_header(_header(tmp_path, surface="ocean"),
                                 size=(640, 361), fps=24, quality="low")
-    assert s.surface == "ocean" and s.city_tile_offset_m is None
+    assert s.surface == "ocean"
     assert s.size == (640, 360) and s.fps == 24.0 and s.quality == "low"
 
 
@@ -261,7 +259,7 @@ def test_missing_field_and_missing_keys_are_named(tmp_path):
     h["source"]["path"] = str(tmp_path / "elsewhere.nc")
     with pytest.raises(FileNotFoundError, match="--field"):
         tr.settings_from_header(h)
-    for key in ("exposure", "haze_dry", "ice", "lod_strength", "lens_water"):
+    for key in ("exposure", "haze_dry", "ice", "lens_water"):
         h = _header(tmp_path)
         del h["render"][key]
         with pytest.raises(ValueError, match=f"'{key}'"):

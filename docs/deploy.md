@@ -160,9 +160,8 @@ stratified "STEAM stratified cirrus".
 | | asks for | GiB in one buffer |
 |---|---|---|
 | Utah, to the end of its load | the bricks | 1.35 |
-| Utah or congestus, flown under glimpse | glimpse's stored shadows | 1.00 |
-| Utah or congestus under witness, Quality at Minimal, then Low | witness's grid, made again in flight | 0.50 |
-| stratified under witness, Quality at Low, then Medium | the same | 0.75 |
+| Utah or congestus, Quality at Minimal, then Low | the grid toward the sun, made again in flight | 0.50 |
+| stratified, Quality at Low, then Medium | the same | 0.75 |
 
 Only the first is new. The others have never been a render target.
 
@@ -173,8 +172,7 @@ size exceeds the max buffer size limit": every buffer here is under it.
 
 **If the bricks fail,** lower `VOLUME_CLEAR_STAGING_MAX_BYTES` to 1 GiB. Of
 the demos that makes Utah's bricks alone a render target again, and slow to
-read as they were. It takes away the 1.35 GiB and none of the others:
-glimpse still needs its 1.00 on Utah and on congestus. Two tests in
+read as they were. It takes away the 1.35 GiB and none of the others. Two tests in
 `tests/app/test_soar_volume_upload.py` then fail and are to be changed with
 it: `test_the_render_target_usage_is_by_the_clear_s_staging_bytes`, which
 holds the line's value, and

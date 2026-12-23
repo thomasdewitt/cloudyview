@@ -1,17 +1,14 @@
 """A capture at a named tier is a parked view at that tier, full stop.
 
-The rule: a capture at tier T must march exactly what
-a parked (held) T view converges to, at the capture's explicit pixel size —
-the tier's haze default, its parked LOD (the city's quarter-pixel floor over
-a city), a once-metered exposure, and the hold ladder's top-rung sampling
-(High's step factors for every tier). Hand-set look values no longer silently
+The rule: a capture at tier T must march exactly what a parked (held) T view
+converges to, at the capture's explicit pixel size: the default haze, a
+once-metered exposure, the tier's march (tests/app/test_witness_tiers.py) and,
+over the city, the held view's detail. Hand-set look values do not silently
 mix into named tiers; they live in the capture panels' "Custom" entry, which
-carries the session's values verbatim. And over the city only, a parked view
-marches finer LOD than a moving one.
+carries the session's values verbatim.
 
 This pins those contracts under node against the real viewer and capture
-modules, with stub renderers — no GPU, no DOM — plus the soar/tiers.py mirror,
-whose --quality presets must carry the same parked stepping.
+modules, with stub renderers: no GPU, no DOM.
 """
 
 import json
@@ -22,13 +19,11 @@ import textwrap
 
 import pytest
 
-from cloudyview.soar.look import haze_of_dry
-from cloudyview.soar.tiers import QUALITY_PRESETS
+from cloudyview.atmosphere import DEFAULT_HAZE
 
 from tests.conftest import REPO
 
 VIEWER_JS = (REPO / "web" / "soar" / "viewer.js").as_posix()
-RENDERER_JS = (REPO / "web" / "soar" / "renderer.js").as_posix()
 CONSTANTS_JS = (REPO / "web" / "soar" / "constants.js").as_posix()
 
 needs_node = pytest.mark.skipif(
@@ -37,7 +32,6 @@ needs_node = pytest.mark.skipif(
 
 _JS = textwrap.dedent("""
     import { Viewer, autoExposureTarget } from "%s";
-    import { Renderer } from "%s";
     import * as K from "%s";
 
     // One field of the tier record, as a table by tier.
@@ -59,7 +53,7 @@ _JS = textwrap.dedent("""
         sunAzimuth: 20, sunElevation: 55,
         exposure: 2.5, autoExposure: false, toneMapGamma: 1.66, toneMapWhitePoint: 15,
         contrast: 1.0,
-        haze: 1.7, hazeHeightDependent: true, lodStrength: 1.3,
+        haze: 1.7e-4,
         qualityTier: "medium",
         frameIndex: 7,
         _holdMode: "still",
@@ -75,23 +69,23 @@ _JS = textwrap.dedent("""
     // (a) A named-tier capture is the pure parked preset, whatever the
     // session's hand-set look says.
     {
-      const v = makeViewer({ _byHand: new Set(["haze", "lod"]) });
-      const day = v._captureLook("high");
-      const kw = v._captureViewKwargs(day);
-      out.namedDay = { look: day, haze: kw.haze,
-                       hazeHeightDependent: kw.hazeHeightDependent,
-                       viewLod: kw.viewStepLodDegrees };
-      const vc = makeViewer({ _byHand: new Set(["haze", "lod"]) });
+      const v = makeViewer({ _byHand: new Set(["haze"]) });
+      const look = v._captureLook("high");
+      out.named = { look, haze: v._captureViewKwargs(look).haze };
+      // Over the city a capture has the held view's detail, whatever moves.
+      const vc = makeViewer({ renderer: { cameraMoving: true } });
       vc.scene = { ...vc.scene, city: true };
-      out.namedCity = vc._captureLook("high");
-      out.namedMinimal = makeViewer()._captureLook("minimal");
+      out.cityDetail = Object.fromEntries(K.QUALITY_TIER_NAMES.map((tier) => {
+        const { cityLodDegrees, cityRoofDensity } =
+          vc._captureViewKwargs(vc._captureLook(tier));
+        return [tier, [cityLodDegrees, cityRoofDensity]];
+      }));
     }
 
     // (b) Custom carries the session's hand-set values verbatim, on the
     // live tier's preset.
     {
-      const v = makeViewer({ _byHand: new Set(["haze", "lod",
-                                               "autoExposure"]) });
+      const v = makeViewer({ _byHand: new Set(["haze", "autoExposure"]) });
       out.custom = v._captureLook("custom");
       out.customSelected = [v.captureStillTier, v.captureVideoTier];
       const untouched = makeViewer();
@@ -123,53 +117,18 @@ _JS = textwrap.dedent("""
         v._captureLook("high"), [64, 36]);
     }
 
-    // (d) Renderer.beginOffline marches parked (High) sampling for every
-    // tier.
+    // (d) The city's detail on the live view: the flight tier's while moving,
+    // a still's while parked, and hold mode "live" never sharpens.
     {
-      const r = {
-        flightRenderScale: 0.125, qualityTier: "minimal",
-        parkedSppOverride: null,
-        finishLightBake: async () => {},
-        setQualityTier(t) {           // the real one resets to flight stepping
-          this.qualityTier = t;
-          this.stepFactor = K.QUALITY_PRESETS[t].stepFactor;
-          this.lightStepFactor = K.QUALITY_PRESETS[t].lightStepFactor;
-        },
-        setRenderScale(s) { this.renderScale = s; },
-        resetAccumulation() {},
-      };
-      Renderer.prototype.beginOffline.call(r, "minimal");
-      out.offline = { stepFactor: r.stepFactor,
-                      lightStepFactor: r.lightStepFactor,
-                      renderScale: r.renderScale,
-                      tier: r.qualityTier };
-    }
-
-    // (e) The parked city LOD: flight value while moving, the quarter-pixel
-    // floor while parked; a hand-set slider is the user's both ways, and
-    // hold mode "live" never sharpens.
-    {
-      const lod = (over) => {
-        const v = makeViewer({ lodStrength: 0.5, ...over });
-        v.scene = { ...v.scene, city: true };
-        return v._liveLodStrength();
-      };
+      const detail = (over) => makeViewer(over)._liveCityLodDegrees();
       out.city = {
-        moving: lod({ renderer: { cameraMoving: true } }),
-        parked: lod({ renderer: { cameraMoving: false } }),
-        handSetMoving: lod({ renderer: { cameraMoving: true },
-                             _byHand: new Set(["lod"]), lodStrength: 0.2 }),
-        handSetParked: lod({ renderer: { cameraMoving: false },
-                             _byHand: new Set(["lod"]), lodStrength: 0.2 }),
-        liveHold: lod({ renderer: { cameraMoving: false },
-                        _holdMode: "live" }),
+        moving: detail({ renderer: { cameraMoving: true } }),
+        parked: detail({ renderer: { cameraMoving: false } }),
+        liveHold: detail({ renderer: { cameraMoving: false }, _holdMode: "live" }),
       };
-      const day = makeViewer({ lodStrength: 1.05,
-                               renderer: { cameraMoving: false } });
-      out.dayParked = day._liveLodStrength();
     }
 
-    // (f) The honesty trail: metadata and the reproduction command say what
+    // (e) The honesty trail: metadata and the reproduction command say what
     // the capture marched.
     {
       const v = makeViewer({ _byHand: new Set(["haze"]) });
@@ -184,7 +143,7 @@ _JS = textwrap.dedent("""
         .reproduction_command;
     }
 
-    // (g) A saved track's header is the video's look, metered where the
+    // (f) A saved track's header is the video's look, metered where the
     // video meters: at frame 0's pose and clock, not the live camera.
     {
       const metered = [];
@@ -220,20 +179,17 @@ _JS = textwrap.dedent("""
         surfacePeriod: payload.surface_period_m,
         render: payload.header.render,
         expected: autoExposureTarget(4.0, 15),
-        videoHaze: K.QUALITY_PRESETS.high.haze,
       };
     }
 
     out.tables = {
-      haze: by("haze"), lod: by("lodStrength"),
-      cityParked: K.CITY_PARKED_LOD_STRENGTH,
-      cityTable: by("cityLodStrength"),
+      cityStill: K.CITY_STILL_LOD_DEGREES, cityFlown: by("cityLodDegrees"),
+      cityRoofs: by("cityRoofDensity"),
       defaultExposure: K.DEFAULT_EXPOSURE,
-      high: K.QUALITY_PRESETS.high,
       parkedFrames: by("parkedFrames"),
     };
     process.stdout.write(JSON.stringify(out));
-""") % (VIEWER_JS, RENDERER_JS, CONSTANTS_JS)
+""") % (VIEWER_JS, CONSTANTS_JS)
 
 
 @pytest.fixture(scope="module")
@@ -248,30 +204,23 @@ def js():
 
 @needs_node
 def test_a_named_tier_capture_is_the_pure_parked_preset(js):
-    day = js["namedDay"]
-    assert day["look"]["haze"] == js["tables"]["haze"]["high"]
-    assert day["haze"] == js["tables"]["haze"]["high"]        # not the 1.7
-    assert day["look"]["lodStrength"] == js["tables"]["lod"]["high"]
-    # The session's hazeHeightDependent rides through: it is not tier-varying.
-    assert day["hazeHeightDependent"] is True
-    # And the kwargs actually carry the capture LOD, not the slider's 1.3.
-    assert day["viewLod"] == pytest.approx(0.6 * js["tables"]["lod"]["high"])
+    named = js["named"]
+    assert named["look"]["haze"] == DEFAULT_HAZE
+    assert named["haze"] == DEFAULT_HAZE                      # not the 1.7e-4
 
 
 @needs_node
-def test_a_city_capture_marches_the_parked_city_lod(js):
-    assert js["tables"]["cityParked"] == 0.01
-    assert js["tables"]["cityParked"] == js["tables"]["cityTable"]["high"]
-    assert js["namedCity"]["lodStrength"] == js["tables"]["cityParked"]
-    # Every named tier: the capture parks, so the city floor is not per-tier.
-    assert js["namedMinimal"]["lodStrength"] == js["tables"]["lod"]["minimal"]
+def test_a_city_capture_has_a_held_views_detail(js):
+    tables = js["tables"]
+    assert js["cityDetail"] == {
+        tier: [tables["cityStill"], roofs] for tier, roofs in tables["cityRoofs"].items()}
+    assert tables["cityStill"] == min(tables["cityFlown"].values())
 
 
 @needs_node
 def test_custom_carries_the_session_verbatim(js):
     custom = js["custom"]
-    assert custom["haze"] == 1.7
-    assert custom["lodStrength"] == 1.3
+    assert custom["haze"] == 1.7e-4
     assert custom["exposure"] == 2.5
     assert custom["meter"] is False              # its exposure is by hand
     assert custom["preset"] == "medium"          # the LIVE tier's methods
@@ -301,26 +250,11 @@ def test_the_metered_exposure_formula_and_the_minimal_refusal(js):
 
 
 @needs_node
-def test_offline_render_marches_parked_sampling(js):
-    offline = js["offline"]
-    high = js["tables"]["high"]
-    assert offline["tier"] == "minimal"          # lighting method is the tier's
-    assert offline["stepFactor"] == high["stepFactor"]
-    assert offline["lightStepFactor"] == high["lightStepFactor"]
-    assert offline["renderScale"] == 1.0         # no hold-scale cap: no frame
-                                                 # to protect
-
-
-@needs_node
-def test_a_parked_city_view_sharpens_and_a_hand_set_slider_wins(js):
-    city = js["city"]
-    assert city["moving"] == 0.5                 # the flight table's value
-    assert city["parked"] == js["tables"]["cityParked"]
-    assert city["handSetMoving"] == 0.2
-    assert city["handSetParked"] == 0.2          # the user's, both ways
-    assert city["liveHold"] == 0.5               # live never sharpens
-    # Over clouds the day defaults already are the parked numbers.
-    assert js["dayParked"] == 1.05
+def test_a_parked_city_view_sharpens(js):
+    city, tables = js["city"], js["tables"]
+    assert city["moving"] == tables["cityFlown"]["medium"]
+    assert city["parked"] == tables["cityStill"] < city["moving"]
+    assert city["liveHold"] == city["moving"]                 # live never does
 
 
 def _flag(command, name):
@@ -332,32 +266,23 @@ def _flag(command, name):
 def test_metadata_and_command_record_what_was_marched(js):
     named = js["metaNamed"]
     assert named["tier"] == "high" and named["quality"] == "high"
-    assert named["haze"] == js["tables"]["haze"]["high"]
+    assert named["haze_dry"] == DEFAULT_HAZE
     assert named["exposure"] == 1.75
-    assert named["lod_strength"] == js["tables"]["lod"]["high"]
-    assert named["step_factor"] == js["tables"]["high"]["stepFactor"]
     assert named["accumulate_frames"] == js["tables"]["parkedFrames"]["high"]
     cmd = js["cmdNamed"]
     assert "--quality high" in cmd
-    # The command's haze is the dry haze of the same air, and by day it has
-    # no LOD, which only the night city's march takes.
-    assert haze_of_dry(_flag(cmd, "--haze")) == pytest.approx(
-        js["tables"]["haze"]["high"], rel=1e-9)
-    assert named["haze_dry"] == pytest.approx(_flag(cmd, "--haze"), rel=1e-9)
+    assert _flag(cmd, "--haze") == DEFAULT_HAZE
     assert "--exposure 1.75" in cmd
-    assert "--lod" not in cmd
 
     custom = js["metaCustom"]
     assert custom["tier"] == "custom"
     assert custom["quality"] == "medium"         # the live tier's preset
-    assert custom["haze"] == 1.7
+    assert custom["haze_dry"] == 1.7e-4
     assert custom["exposure"] == 2.5
-    assert custom["lod_strength"] == 1.3
     # The CLI has no "custom": the command names the preset and carries the
     # hand-set look as explicit flags.
     assert "--quality medium" in js["cmdCustom"]
-    assert haze_of_dry(_flag(js["cmdCustom"], "--haze")) == pytest.approx(
-        1.7, rel=1e-9)
+    assert _flag(js["cmdCustom"], "--haze") == 1.7e-4
 
 
 @needs_node
@@ -372,18 +297,7 @@ def test_a_saved_track_holds_the_exposure_its_video_meters(js):
     assert m["size"] == [640, 360]
     assert m["position"] == pytest.approx(t["pose0"])
     assert m["sceneTime"] == 12.5
-    assert m["haze"] == t["videoHaze"]
+    assert m["haze"] == DEFAULT_HAZE
     assert t["render"]["tier"] == "high" and t["render"]["quality"] == "high"
     assert t["render"]["exposure"] == pytest.approx(t["expected"])
     assert t["surfacePeriod"] == 1638.4
-
-def test_glimpse_quality_presets_carry_parked_stepping():
-    """The CLI promise — '--quality renders as the in-app capture at that
-    soar tier' — now means parked sampling: High's step factors for every
-    tier, with the tiers differing in lighting method and spp only."""
-    for name, preset in QUALITY_PRESETS.items():
-        assert preset["step_factor"] == 2.0, name
-        assert preset["light_step_factor"] == 2.0, name
-    assert QUALITY_PRESETS["max"]["light_cache"] is False
-    assert QUALITY_PRESETS["high"]["light_cache"] is True
-    assert QUALITY_PRESETS["minimal"]["accumulate"] == 8

@@ -1,12 +1,13 @@
 // Viewer methods (settings). The look and quality setters the menu and the
-// keys call: sun, tone map, haze, LOD, hold mode, tier, render scale, lens
-// water, periodic domain.
+// keys call: sun, tone map, haze, hold mode, tier, render scale, lens water,
+// periodic domain.
 
 "use strict";
 
 import * as K from "../constants.js";
-import { DAY_HAZE } from "../hazescale.js";
-import { mod360, hazeFromEFoldingKm, HAZE_MIN } from "../spectral.js";
+import { DEFAULT_HAZE } from "../behold.js";
+import { hazeDryOfKm } from "../hazescale.js";
+import { mod360 } from "../spectral.js";
 
 // Lens water's setting, per browser: default on. Storage can be missing or
 // refuse (a private window); the setting then simply is not remembered.
@@ -44,13 +45,8 @@ export const settings = {
     }
     this.sunAzimuth = sun.azimuth;
     this.sunElevation = sun.elevation;
-    // By day glimpse's light follows the view, the one in hand drawn with
-    // until the next is made (quickscreen.js). Where glimpse's own march
-    // draws, its stored sun shadows are baked again, and the march goes to
-    // the sun itself until they are, so dragging the sun is correct
-    // throughout and merely slower. The texture is reused, so this never
-    // re-risks the load-time memory probe.
-    this.renderer.rebakeLightCache(this._viewKwargs());
+    // glimpse's light follows the view, the one in hand drawn with until the
+    // next is made (quickscreen.js).
     this._wake("sun");
   },
 
@@ -86,13 +82,14 @@ export const settings = {
   },
 
   /**
-   * How much aerosol is in the air, 0 to 1. Unlike the gamma above this is
-   * not a display choice — it changes what the march computes, so the frames
-   * already averaged are of a different sky and cannot be kept.
+   * The haze glimpse draws in, by day and by night: a dry aerosol's
+   * extinction at the ground (m^-1), as every renderer takes it. It changes
+   * what the march computes, so the frames already averaged are of a
+   * different sky and cannot be kept.
    */
   setHaze(haze, { byHand = true } = {}) {
-    if (!(haze >= HAZE_MIN && haze <= K.HAZE_MAX)) {
-      throw new Error(`haze must be in [${HAZE_MIN}, ${K.HAZE_MAX}]; got ${haze}.`);
+    if (!(Number.isFinite(haze) && haze >= 0)) {
+      throw new Error(`the dry haze is an extinction, 0 or more (m^-1); got ${haze}.`);
     }
     if (byHand) this._byHand.add("haze");
     this.haze = haze;
@@ -100,44 +97,8 @@ export const settings = {
     this._wake("haze");
   },
 
-  /** Glimpse's haze by its distance at the ground (hazescale.js), held to
-   *  what glimpse draws. */
-  setHazeKm(km, options) {
-    this.setHaze(Math.min(K.HAZE_MAX, Math.max(HAZE_MIN, hazeFromEFoldingKm(km))),
-                 options);
-  },
-
-  /**
-   * Whether that aerosol thins with height.
-   *
-   * Off is uniform haze — the sea-level extinction at every altitude, which
-   * is unphysical and is the cheapest range lever in the renderer: an
-   * exponential atmosphere at a 1.5 km scale height lets an upward ray leave
-   * the haze without ever reaching the cutoff optical depth, so only the
-   * range ceiling bounds it. Changes what the march computes, so the
-   * accumulated frames are of a different sky and cannot be kept.
-   */
-  setHazeHeightDependent(on, { byHand = true } = {}) {
-    if (byHand) this._byHand.add("hazeHeightDependent");
-    this.hazeHeightDependent = Boolean(on);
-    this.renderer.resetAccumulation();
-    this._wake("haze profile");
-  },
-
-  /**
-   * How coarsely the far field is stepped, as a multiple of the tuned angular
-   * LOD. Cheap distance, and it degrades along the grain of the look.
-   */
-  setLodStrength(strength, { byHand = true } = {}) {
-    const [lo, hi] = K.LOD_STRENGTH_LIMITS;
-    if (!(strength >= lo && strength <= hi)) {
-      throw new Error(`LOD strength must be in [${lo}, ${hi}]; got ${strength}.`);
-    }
-    if (byHand) this._byHand.add("lod");
-    this.lodStrength = strength;
-    this.renderer.resetAccumulation();
-    this._wake("level of detail");
-  },
+  /** The same by its distance at the ground (hazescale.js). */
+  setHazeKm(km) { this.setHaze(hazeDryOfKm(km, this.flownAir.relativeHumidity)); },
 
   /**
    * Live or still: what a held view settles to. See HOLD_MODES.
@@ -161,35 +122,23 @@ export const settings = {
   get holdMode() { return this._holdMode ?? K.DEFAULT_HOLD_MODE; },
 
   /**
-   * The tier's own defaults for the three settings that have them, skipping
-   * any the user has set by hand. Motion smoothing is carried across in
-   * SMOOTHING units rather than alpha, so a tier change moves the floor
-   * without moving where the slider sits.
+   * The tier's own defaults for the settings that have them, and the one haze
+   * of every tier, skipping any the user has set by hand. Motion smoothing is
+   * carried across in SMOOTHING units rather than alpha, so a tier change
+   * moves the floor without moving where the slider sits.
    */
   _applyTierDefaults(tier) {
     if (!this._byHand.has("haze")) {
-      this.setHaze(this.tierHaze(tier), { byHand: false });
+      this.setHaze(DEFAULT_HAZE, { byHand: false });
     }
     if (!this._byHand.has("autoExposure")) {
       this.setAutoExposure(K.QUALITY_PRESETS[tier].autoExposure ?? false,
                            { byHand: false });
     }
-    if (!this._byHand.has("lod")) {
-      this.setLodStrength(
-        K.tierLodStrength(tier, this.scene?.city), { byHand: false });
-    }
     const smoothing = this._byHand.has("smoothing")
       ? this.motionSmoothing
       : K.QUALITY_PRESETS[tier].motionSmoothing;
     this.setMotionSmoothing(smoothing, { byHand: false });
-  },
-
-  /** The haze `tier` flies in where none is set by hand. By day one air at
-   *  every tier, the one witness and behold have by default, so that nothing
-   *  changes with the model or the machine; where glimpse's own march draws
-   *  the tier's, as a thick haze is what lets that march end early. */
-  tierHaze(tier, renderer = this.renderer) {
-    return renderer.glimpseIsQuick ? DAY_HAZE : K.QUALITY_PRESETS[tier].haze;
   },
 
   /** Where the motion-smoothing slider sits, in its own units. */
@@ -247,7 +196,6 @@ export const settings = {
     this.setToneMapGamma(K.DEFAULT_TONE_MAP_GAMMA);
     this.setToneMapWhitePoint(K.DEFAULT_TONE_MAP_WHITE_POINT);
     this.setContrast(K.DEFAULT_CONTRAST);
-    this.setHazeHeightDependent(K.DEFAULT_HAZE_HEIGHT_DEPENDENT);
     // Directly, not through setExposure — that setter reads a drag on the
     // slider and turns auto-exposure off, which the tier default about to be
     // applied may immediately turn back on. One the meter found is no
@@ -343,12 +291,6 @@ export const settings = {
     this.renderer.setPeriodic(on);
     this.camera.periodic = this.renderer.periodic;
     this.camera.constrain();
-    // The baked sun-tau cache marched its shadows under the OLD wrap: baked
-    // non-periodic, the sun ray tapers into zero at the domain wall, and
-    // reading that cache in a periodic fly paints a lighting seam on every
-    // lateral face. Same recovery as setSun: live march while the fresh
-    // bake lands. (The renderer sees to glimpse's light by day.)
-    this.renderer.rebakeLightCache(this._viewKwargs());
     this._wake("periodic");
   },
 };

@@ -30,6 +30,12 @@
 // has scattered, so its flux is phi* + D* - D with D = E exp(-tau) the beam
 // itself, and lm_even makes the march's even term of it as of a bake's.
 //
+// By night (CITY) three lights fall on the cloud, each white, of unit strength
+// and in a colour channel of its own, and the march gives them their colours
+// (city/nightsky.wgsl): in red the moon, the sun here; in green a sky as bright
+// in every direction; in blue a floor glowing evenly. There is no air to speak
+// of, so the sky and the floor are all that column.wgsl has.
+//
 // Group 0 is uniforms.wgsl's (the field, the ice, and lm_tau's grid at
 // light_tau); group 2 is this program's. Fluxes are in units of ql.flux_scale.
 

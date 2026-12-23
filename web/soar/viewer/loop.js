@@ -51,43 +51,34 @@ export const loop = {
   },
 
   /**
-   * The LOD the LIVE view marches this frame. The flight slider, except over
-   * a parked city: there a held view sharpens to CITY_PARKED_LOD_STRENGTH —
-   * the quarter-pixel floor the city's high/max fly at — because the city's
-   * lower flight tiers trade windows for frame rate and a parked view has no
-   * frame to protect. Only when the slider is not hand-set (a hand-set
-   * slider is the user's, moving or parked) and the hold mode is not "live"
-   * (what you flew on is what you keep). The LOD angles sit in the scene key
-   * (u.light_lod_tan, u.view_lod_tan), so the flip restarts accumulation by itself, once,
+   * The angle the city's detail is resolved at this frame, for the LIVE view:
+   * the tier's in flight, and held, the one every still has
+   * (K.CITY_STILL_LOD_DEGREES), as the lower tiers trade windows for frame
+   * rate and a held view has no frame to protect. Not where the hold mode is
+   * "live": what you flew on is what you keep. The angle sits in the scene
+   * key (u.city_lod_tan), so the flip restarts accumulation by itself, once,
    * at the moment of parking — which parking does anyway.
    */
-  _liveLodStrength() {
-    if (this.scene?.city && this.holdMode !== "live"
-        && !this._byHand.has("lod")
-        && this.renderer && !this.renderer.cameraMoving) {
-      return K.CITY_PARKED_LOD_STRENGTH;
-    }
-    return this.lodStrength;
+  _liveCityLodDegrees() {
+    return this.renderer.cameraMoving || this.holdMode === "live"
+      ? K.QUALITY_PRESETS[this.qualityTier ?? K.DEFAULT_QUALITY_TIER].cityLodDegrees
+      : K.CITY_STILL_LOD_DEGREES;
   },
 
   /**
    * The per-frame view state.
    *
-   * `lodStrength` is overridable because an offline render should not
-   * inherit a march chosen to keep flight smooth — captures pass their
-   * tier's parked LOD (see _captureLook). Everything else follows the live
-   * view; a capture overrides haze and exposure on top, in
-   * _captureViewKwargs. While the sun screen is open glimpse draws in the
-   * air and the ice crystals chosen there (sunScreenPreview), the air
-   * thinning with height, in place of the flyer's own, which are left as they
-   * are.
+   * A capture overrides on top what is its own (_captureViewKwargs): its
+   * haze and camera, and the city's detail, which follows the tier it is made
+   * at. While the sun screen is open glimpse draws in the haze and the ice
+   * crystals chosen there (sunScreenPreview), in place of the flyer's own,
+   * which are left as they are.
    */
-  _viewKwargs({ lodStrength = this._liveLodStrength(),
+  _viewKwargs({ cityLodDegrees = this._liveCityLodDegrees(),
                 tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER } = {}) {
     const preview = this.renderer.witnessActive ? null : this.sunScreenPreview;
     return {
       camera: this.camera,
-      jitter: true,
       sunAzimuth: this.sunAzimuth,
       sunElevation: this.sunElevation,
       exposure: this.exposure,
@@ -95,12 +86,10 @@ export const loop = {
       toneMapWhitePoint: this.toneMapWhitePoint,
       contrast: this.contrast,
       haze: preview ? preview.haze : this.haze,
-      hazeHeightDependent: preview ? true : this.hazeHeightDependent,
       crystals: this.scene.hasIce ? (preview?.crystals ?? this.crystals) : null,
-      lightMarchLodDegrees: K.APP_LIGHT_MARCH_LOD_DEGREES * lodStrength,
-      viewStepLodDegrees: K.APP_VIEW_STEP_LOD_DEGREES * lodStrength,
       frameIndex: this.frameIndex,
       sceneTime: this.sceneTime,
+      cityLodDegrees,
       // The roofs' clutter follows the tier (its cityRoofDensity);
       // packed under CITY only.
       cityRoofDensity: cityRoofDensity(tier),
@@ -278,26 +267,6 @@ export const loop = {
       this.renderer.holdTick(this._lastMarchMs);
     }
 
-    // A few planes of the sun-tau bake per frame, ahead of the march so the
-    // frame that completes it is also the first to read it. The reads flip
-    // on inside drawFrame the moment the bake finishes, and a parked view's
-    // average restarts on the cached method there (drawFrame's methodKey);
-    // the explicit march-pending is for a parked view, which otherwise has
-    // no reason to march again. Inside the frame's failure path: a bake
-    // pipeline that failed to compile throws here, and that must stop the
-    // renderer loudly like any other pipeline failure, not end the loop
-    // without a word.
-    // glimpse's shadows made again under witness are stepped by what asked
-    // for them (viewer/witnessing.js _prepareGlimpse).
-    if (this.renderer.lightBakePending && !this._probe && !this._preparingGlimpse) {
-      try {
-        if (this.renderer.stepLightBake()) this._marchPending = true;
-      } catch (err) {
-        this._failRendering(err);
-        return;
-      }
-    }
-
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const outW = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
     const outH = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
@@ -383,9 +352,9 @@ export const loop = {
             lens: this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
             liveSteam: true });
         if (!marched) {
-          // The shader variant this frame needs is still compiling (a tier,
-          // bake or toggle moved the lighting specialization; see
-          // Renderer._rayPipeline). Nothing was drawn and the canvas keeps
+          // The shader variant this frame needs is still compiling (a toggle
+          // moved the specialization; see Renderer._samplePipelines). Nothing
+          // was drawn and the canvas keeps
           // its last picture. Asking again next frame rather than waiting
           // inside the draw is what keeps a compile from holding a frame
           // open while the field or a capture changes underneath it. The
@@ -527,7 +496,7 @@ export const loop = {
     // throttling, so a parked picture is not merely wasteful, it makes the
     // NEXT flight slower.
     const animating = this._overlaysAnimate() || this.recorder.recording
-      || this._capturing || probing || this.renderer.lightBakePending
+      || this._capturing || probing
       // A lens still wetting or drying is motion too.
       || (this.lensWater && !this.renderer.lensSettled)
       // And the city's live steam, which keeps the live clock, wherever any

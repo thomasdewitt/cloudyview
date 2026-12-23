@@ -21,7 +21,11 @@ fn lm_tau_toward(p: vec3<f32>, d: vec3<f32>) -> f32 {
 // degrees up. On the four demos no cloud pixel moves by more than 0.3 %.
 // The view ray keeps lm_step_near: there what occludes what is exact, and
 // this step moves its optical depth by more than lm_step_near's own error.
+// In the nest the step is lm_step_near's.
 fn lm_step_along(p: vec3<f32>, d: vec3<f32>) -> f32 {
+    if (NESTED && in_nest_box(wrap_to_domain(p))) {
+        return lm.step * level_step_share(p);
+    }
     let voxel = (u.bmax - u.bmin) / u.field_dims;
     var side = min(min(voxel.x, voxel.y), voxel.z);
     var tall = voxel.z;

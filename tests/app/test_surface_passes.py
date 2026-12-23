@@ -1,4 +1,4 @@
-"""The passes a traced surface is drawn in are one list, run by both hosts.
+"""The passes the night city is drawn in are one list, run by both hosts.
 
 shader/manifest.json lists the city's targets and passes; soar/passgraph.py
 and web/soar/passgraph.js build and encode them. What would go wrong silently
@@ -24,15 +24,14 @@ import textwrap
 import pytest
 
 from cloudyview.soar import shader
-from cloudyview.soar.passgraph import (PassGraph, surface_passes,
-                                       surface_targets)
+from cloudyview.soar.passgraph import PassGraph
 
 from tests.conftest import REPO
 
 SOURCE = shader.assemble("city")
-PASSES = surface_passes("city")
-TARGETS = surface_targets("city")
-# What the march composites (passes.wgsl, group 1's first bindings).
+PASSES = shader.manifest()["city"]["passes"]
+TARGETS = shader.manifest()["city"]["targets"]
+# What the picture is made of beside the clouds (city/cloudlayer.wgsl).
 PICTURE = ("surface", "veil")
 
 
@@ -106,7 +105,7 @@ _JS = textwrap.dedent("""
     import { PassGraph } from "%s";
     globalThis.GPUShaderStage = { FRAGMENT: 2 };
     globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 };
-    const city = JSON.parse(readFileSync("%s", "utf8")).surfaces.city;
+    const city = JSON.parse(readFileSync("%s", "utf8")).city;
     const device = {
       createBindGroupLayout: (d) => d, createPipelineLayout: (d) => d,
       createBindGroup: (d) => d,
@@ -204,7 +203,7 @@ class _Device:
 
 def test_both_hosts_run_the_same_passes(js):
     import wgpu
-    graph = PassGraph(_Device(), wgpu, "city", "scene", "table")
+    graph = PassGraph(_Device(), wgpu, "scene", "table")
     draws = [{
         "entry": s["entry"], "formats": list(s["formats"]),
         "depth": s["depth_stencil"] and [
@@ -223,12 +222,12 @@ def test_both_hosts_run_the_same_passes(js):
     assert js["textures"] == sum("over" not in t for t in TARGETS.values())
 
 
-def test_the_surface_passes_do_not_ask_whether_the_picture_is_tone_mapped():
+def test_the_citys_passes_do_not_ask_whether_the_picture_is_tone_mapped():
     """They are the city's longest compile, and one set of them serves the
     frame and the exposure meter: what differs between the two they read from
     the block (city_picture_shown). A TONE_MAP in any of their code would draw
-    the meter's picture as the frame's, with no error. fs_main's own cloud
-    layer is not one of these passes."""
+    the meter's picture as the frame's, with no error. The clouds over the city
+    are not one of these passes."""
     city = shader.SHADER_DIR / "city"
     asks = sorted(
         str(path.relative_to(city)) for path in city.rglob("*.wgsl")

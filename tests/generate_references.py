@@ -21,10 +21,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from conftest import (
+    SOAR_DATA_FILE,
     SOAR_REFERENCE_DIR,
     SOAR_RENDER_SETTINGS,
     SOAR_VIEWS,
-    build_soar_level,
     render_soar_view,
     soar_gpu_adapter,
 )
@@ -73,10 +73,10 @@ def generate_soar_references(only_view: str = None, overwrite: bool = False):
 
     if pending:
         SOAR_REFERENCE_DIR.mkdir(parents=True, exist_ok=True)
-        level = build_soar_level()
+        field = cv.load(str(SOAR_DATA_FILE))
         for name in pending:
             print(f"  Rendering soar/{name}...")
-            image = render_soar_view(level, SOAR_VIEWS[name])
+            image = render_soar_view(field, SOAR_VIEWS[name])
             output_path = SOAR_REFERENCE_DIR / f"{name}.png"
             cv.save_image(image, str(output_path))
             print(f"  SAVED: {output_path}")

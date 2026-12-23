@@ -69,14 +69,14 @@ export const witnessbands = {
    * band. Nothing is waited for: a live frame is drawn within its animation
    * frame (_submit).
    */
-  _marchWitnessNow(enc, targets, witness, pipeline, guide) {
+  _marchWitnessNow(enc, targets, witness, pipeline) {
     const bands = this._witnessBands(targets, witness);
     for (const band of bands.slice(0, -1)) {
       const own = this.device.createCommandEncoder();
-      this._encodeWitness(own, targets, witness, pipeline, guide, band);
+      this._encodeWitness(own, targets, witness, pipeline, band);
       this.device.queue.submit([own.finish()]);
     }
-    this._encodeWitness(enc, targets, witness, pipeline, guide, bands.at(-1));
+    this._encodeWitness(enc, targets, witness, pipeline, bands.at(-1));
   },
 
   /**
@@ -86,20 +86,20 @@ export const witnessbands = {
    * throws its reason before the next band, and the sample is then not
    * averaged in.
    */
-  async _marchWitnessWaited(enc, targets, witness, pipeline, guide,
+  async _marchWitnessWaited(enc, targets, witness, pipeline,
                             { onBand = null, signal = null } = {}) {
     const bands = this._witnessBands(targets, witness);
     let done = 0;
     for (const band of bands.slice(0, -1)) {
       signal?.throwIfAborted();
       const own = this.device.createCommandEncoder();
-      this._encodeWitness(own, targets, witness, pipeline, guide, band);
+      this._encodeWitness(own, targets, witness, pipeline, band);
       await this._submit(own.finish());
       for (const run of band.runs) done += run.rows;
       onBand?.({ done, total: targets.h });
     }
     signal?.throwIfAborted();
-    this._encodeWitness(enc, targets, witness, pipeline, guide, bands.at(-1));
+    this._encodeWitness(enc, targets, witness, pipeline, bands.at(-1));
   },
 
   /**
@@ -120,8 +120,7 @@ export const witnessbands = {
    */
   _probeWitnessCost(targets, witness, pipeline, view, outputSize) {
     if (this._witnessProbe) return this._witnessProbe;
-    const guide = this.reproject.on;
-    if (guide) this._ensureGuideTarget(targets);
+    if (this.reproject.on) this._ensureGuideTarget(targets);
     const { w, h } = targets;
     view = witness.under(view);
     witness.prepare({ ...view, renderSize: [w, h] });
@@ -147,7 +146,7 @@ export const witnessbands = {
         // same key and nothing written (the screen forgets its block at
         // any change): written again here, which is nothing where it is.
         witness.prepare({ ...view, renderSize: [w, h] });
-        this._encodeWitness(own, targets, witness, pipeline, guide, { runs });
+        this._encodeWitness(own, targets, witness, pipeline, { runs });
         const t0 = performance.now();
         this.device.queue.submit([own.finish()]);
         await this.device.queue.onSubmittedWorkDone();

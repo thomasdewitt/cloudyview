@@ -17,9 +17,9 @@ The `dev` extra carries pytest and what the tile bakers under `tools/` need
 ## What is here
 
 - `peek <file.nc>`: quick 2D visual-albedo top view (matplotlib).
-- `glimpse <file.nc>`: by day over the sea, witness's march in a light made
-  without photons (`soar/quicklight.py`). The night city and nested fields are
-  drawn by glimpse's own march (`soar/renderer.py`).
+- `glimpse <file.nc>`: witness's march in a light made without photons
+  (`soar/quicklight.py`), over the sea by day or, with `--surface city`, over the
+  night city (`soar/nightcity.py`). It alone draws the city and nested fields.
 - `witness <file.nc>`: bakes the light with photons from the sun
   (`soar/lightbake.py`), then marches each view through it
   (`soar/lightmarch.py`). One bake serves any number of views

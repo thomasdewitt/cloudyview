@@ -2,7 +2,7 @@
 // texture: the path tracer's bricks (pathtrace.wgsl) and the light bake's
 // cells (lightbake.wgsl) are the same grid.
 //
-// shader.assemble_program("bricks") joins this file after the ocean's module, whose `vol`
+// shader.assemble("bricks") joins this file after the shared ones, whose `vol`
 // (group 0, binding 1) is the field; group 2 is this file's. bricks.py and web/soar/bricks.js are its hosts, and pathtracer.py's
 // brick_majorant and empty_reach say the same in numpy, which is how the tests
 // hold it.
@@ -31,8 +31,10 @@
 // any side, behind the ray too, and up to twice as far again as by cubes a
 // quarter as wide (benchmarking/2026-12-21-overnight/march.md).
 //
-// The passes, one thread a brick: br_brick_max, then br_reach once per axis
-// (the host swaps the distance buffers between passes), then br_reach_finish.
+// The passes, one thread a brick: br_brick_max, br_nest_max for a field with a
+// nest in it (the only one that reads the rest of group 0), then br_reach once
+// per axis (the host swaps the distance buffers between passes), then
+// br_reach_finish.
 // A pass over a big field is several dispatches, each of the bricks from
 // br.first on and each a submit of its own (the hosts say why): every brick
 // of a pass is written before the next pass reads any. The hops' passes are
@@ -158,11 +160,59 @@ fn br_brick_max(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    br_keep(i, most);
+}
+
+fn br_keep(i: u32, most: f32) {
+    var bound = most;
     if (most > 0.0) {
-        most = bitcast<f32>(bitcast<u32>(most * 1.00001) + 1u);
+        bound = bitcast<f32>(bitcast<u32>(most * 1.00001) + 1u);
     }
-    br_majorant[i] = most;
+    br_majorant[i] = bound;
     br_dist_out[i] = select(BR_REACH_CAP + 1u, 0u, most > 0.0);
+}
+
+// The nest's part in each brick's majorant: its voxels in the brick, and the
+// ones just beyond the brick's faces.
+@compute @workgroup_size(64)
+fn br_nest_max(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = br.first + gid.x;
+    if (i >= br.bricks) {
+        return;
+    }
+    let c = br_unflat(i);
+    let n = vec3<i32>(br.field_dims);
+    let side = i32(br.brick_voxels);
+    let voxel = (u.bmax - u.bmin) / vec3<f32>(n);
+    var low = u.bmin + vec3<f32>(c * side) * voxel;
+    var high = u.bmin + vec3<f32>(min((c + vec3<i32>(1)) * side, n)) * voxel;
+    if (UNEVEN_LEVELS) {
+        low.z = level_height(f32(c.z * side) - 0.5);
+        high.z = level_height(f32(min((c.z + 1) * side, n.z)) - 0.5);
+    }
+    if (any(high < u.nest_bmin) || any(low > u.nest_bmax)) {
+        return;
+    }
+    let dims = level_data_dims(nest_vol);
+    let across = (u.nest_bmax - u.nest_bmin) / dims;
+    var lowest = (low - u.nest_bmin) / across - 0.5;
+    var highest = (high - u.nest_bmin) / across - 0.5;
+    lowest.z = nest_coord_z(max(low.z, u.nest_bmin.z)).x;
+    highest.z = nest_coord_z(min(high.z, u.nest_bmax.z)).x;
+    let last = vec3<i32>(dims) - vec3<i32>(1);
+    let a = clamp(vec3<i32>(floor(lowest)), vec3<i32>(0), last);
+    let b = clamp(vec3<i32>(ceil(highest)), vec3<i32>(0), last);
+    var most = 0.0;
+    for (var x = a.x; x <= b.x; x = x + 1) {
+        for (var y = a.y; y <= b.y; y = y + 1) {
+            for (var z = a.z; z <= b.z; z = z + 1) {
+                most = max(most, textureLoad(nest_vol, vec3<i32>(z, y, x), 0).r);
+            }
+        }
+    }
+    if (most > br_majorant[i]) {
+        br_keep(i, most);
+    }
 }
 
 // One axis (br.axis) of the distance to the nearest brick with cloud in the

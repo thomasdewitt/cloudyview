@@ -1,9 +1,9 @@
-"""The passes a surface is drawn in, as shader/manifest.json lists them.
+"""The passes the night city is drawn in, as shader/manifest.json lists them.
 
-A surface that is traced before the march (the night city) declares there its
-`targets` (textures of the picture's size) and its `passes`: what each reads
-at group 1, what it writes, and its draws, each a fragment entry of the
-surface's module over the whole picture. This module makes the textures and
+The city is traced before the clouds over it are marched. The manifest
+declares its `targets` (textures of the picture's size) and its `passes`: what
+each reads at group 1, what it writes, and its draws, each a fragment entry of
+the city's module over the whole picture. This module makes the textures and
 pipelines and encodes the passes; web/soar/passgraph.js is the browser's twin,
 over the same list.
 
@@ -32,26 +32,14 @@ _SAMPLE_TYPE = {"rgba32uint": "uint", "rgba32float": "unfilterable-float",
                 "rgba16float": "unfilterable-float"}
 
 
-def surface_passes(surface: str) -> list:
-    """The passes `surface` is drawn in, in order; none for one the march
-    draws itself (the sea)."""
-    return shader.manifest()["surfaces"][surface].get("passes", [])
-
-
-def surface_targets(surface: str) -> dict:
-    return shader.manifest()["surfaces"][surface].get("targets", {})
-
-
 class PassGraph:
-    """`surface`'s passes on `device`. `scene_layout` is group 0's, and
-    `table_layout` group 2's: what the surface has worked out once
-    (blocktable.py)."""
+    """The city's passes on `device`. `scene_layout` is group 0's, and
+    `table_layout` group 2's: what stands on its blocks (blocktable.py)."""
 
-    def __init__(self, device, wgpu, surface: str, scene_layout,
-                 table_layout):
+    def __init__(self, device, wgpu, scene_layout, table_layout):
         self.device, self.wgpu = device, wgpu
-        self.targets = surface_targets(surface)
-        self.passes = surface_passes(surface)
+        city = shader.manifest()["city"]
+        self.targets, self.passes = city["targets"], city["passes"]
         self._layouts = []
         self.pipeline_specs = {}
         for p in self.passes:
@@ -106,11 +94,9 @@ class PassGraph:
                 for p, layout in zip(self.passes, self._layouts)]
 
     def encode(self, encoder, scene_group, table_group, pipelines: dict,
-               textures: dict, groups: list, size, rows=None,
-               timestamps=None) -> None:
+               textures: dict, groups: list, size, rows=None) -> None:
         """Every pass, over the whole picture or the `rows` (y, count) of it.
-        `pipelines` by pipeline_specs' keys. `timestamps(name)`, when given,
-        gives a pass's timestamp_writes."""
+        `pipelines` by pipeline_specs' keys."""
         w, h = size
         y, count = rows or (0, h)
         for p, group in zip(self.passes, groups):
@@ -131,8 +117,6 @@ class PassGraph:
                     {"view": view, "depth_load_op": load,
                      "depth_store_op": "store",
                      "depth_clear_value": self.targets[p["depth"]]["clear"]})
-            if timestamps is not None:
-                desc["timestamp_writes"] = timestamps(p["name"])
             rp = encoder.begin_render_pass(**desc)
             rp.set_bind_group(0, scene_group)
             rp.set_bind_group(1, group)

@@ -19,9 +19,10 @@ import textwrap
 import pytest
 
 from cloudyview.soar.surfaces import SURFACE_DIRS, surface_clock_period_s
-from tests.conftest import REPO, ShaderModule
+from cloudyview.soar import shader
+from tests.conftest import REPO
 
-SHADER = ShaderModule("city")
+SHADER = shader.assemble("city")
 
 
 def _meta(surface):
@@ -30,7 +31,7 @@ def _meta(surface):
 
 def _wgsl_scalar(src, name):
     m = re.search(rf"const {name}: f32 = ([0-9.eE+-]+);", src)
-    assert m, f"{name} not found in raymarch.wgsl"
+    assert m, f"{name} not found in the city's shader"
     return float(m.group(1))
 
 
@@ -53,7 +54,7 @@ def test_the_city_clock_is_the_steams():
     (lattice scale) x RISE_RATE cells a second, wrapping at ZWRAP cells —
     is back on its own lattice point after a whole period."""
     period = surface_clock_period_s("city", _meta("city"))
-    src = SHADER.read_text()
+    src = SHADER
     assert _wgsl_scalar(src, "cc_manholesteam_CLOCK_PERIOD_S") == period
     scale = float(re.search(r"vec3<f32>\([^;]*, ([0-9.]+) \* zeta\)",
                             src).group(1))
@@ -63,19 +64,12 @@ def test_the_city_clock_is_the_steams():
     assert scale * rise * period == pytest.approx(zwrap, abs=1e-6)
 
 
-@pytest.mark.parametrize("surface", ["ocean"])
-def test_the_clock_is_refused_where_nothing_moves(surface):
-    """glimpse --time over a surface with no clock would be a silent
-    no-op, so it is refused; over the city it is taken (and this call then
-    fails for having no field, past the clock)."""
-    from cloudyview.glimpse import render_nested
-    kw = dict(azimuth=0.0, elevation=0.0, sun_azimuth=0.0, sun_elevation=45.0,
-              scene_time=5.0)
-    with pytest.raises(ValueError, match="has no clock"):
-        render_nested([], [0.0, 0.0, 100.0], surface=surface, **kw)
-    with pytest.raises(ValueError, match="needs at least one level"):
-        render_nested([], [0.0, 0.0, 100.0], surface="city",
-                      city_offset=(8100.0, -44190.0), **kw)
+def test_the_clock_is_refused_where_nothing_moves():
+    """glimpse --time over the sea would be a silent no-op, so it is
+    refused before anything is drawn."""
+    import cloudyview as cv
+    with pytest.raises(ValueError, match="no clock"):
+        cv.glimpse(None, scene_time=5.0)
 
 
 _JS = textwrap.dedent("""

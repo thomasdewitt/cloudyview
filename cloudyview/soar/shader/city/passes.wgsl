@@ -20,7 +20,10 @@
 //   5  sort       the same for the reflected hits
 //   6  reflected  their radiance, a draw per class
 //   7  shade      the picture: a draw per class, the ground adding pass 6
-//   8  veil       fs_city_veil: the steam, which the march composites
+//   8  veil       fs_city_veil: the steam
+//
+// The clouds are marched over that (cloudlayer.wgsl), and the picture drawn of
+// the two.
 //
 // A shading draw touches its own class's pixels only: the host draws it with
 // the viewport's depth range closed on the class's depth and the depth test
@@ -31,15 +34,13 @@
 // Every ray is walked over the blocks the same way, through a table of what
 // stands on each and a pyramid of how high (blocks.wgsl).
 //
-// THE CITY FRAME: world xy minus the row-24 surface offset, folded into the
+// THE CITY FRAME: world xy minus the surface offset, folded into the
 // primary tile (city_camera_origin, the one entry). The whole city (the DDA,
 // every cell index and pcg2d seed, plot slabs, street lines, component
 // routes, hit positions, the fog's glow probe) runs in this frame, and
 // because the city is a pure function of it, the frame's whole-tile
 // ambiguity is invisible. t values are translation-invariant, so depth
-// compositing against the cloud march needs no conversion; the one city
-// input that must STAY world is the uplight probe's cloud sampling (see the
-// city_glow_sample call in the march loop).
+// compositing against the cloud march needs no conversion.
 
 // Pass 1. The hit, and in its flag whether the ray entered a building's
 // relief envelope within the shell's reach before it: the only pixels the
@@ -580,7 +581,7 @@ fn fs_city_shade_furniture(@builtin(position) p: vec4<f32>)
 // The steam in front of whatever is there, or of nothing: over the sky the
 // veil is all that shows of it. The live view draws its steam after the
 // accumulation (fs_steam_live); the veil then only marks the depth it goes in
-// at, so the march notes the cloud's transmittance there.
+// at, so the picture notes the cloud's transmittance there.
 @fragment
 fn fs_city_veil(@builtin(position) frag_pos: vec4<f32>)
         -> @location(0) vec4<u32> {
@@ -618,9 +619,17 @@ fn city_inv_dir(dir: vec3<f32>) -> vec3<f32> {
                      select(1e30, 1.0 / dir.z, abs(dir.z) > 1e-9));
 }
 
-// The live view's steam (fs_steam_live), over `acc`, the accumulated image
-// (display values; alpha the cloud's transmittance T_f from the camera to
-// the veil's depth, as fs_main noted it), for the surface at t_surf. The
+// The live view's steam. A parked view converges by averaging frames of one
+// frozen scene, and steam in those frames would either freeze with them or,
+// with the clock running, smear the average. So the live view leaves the steam
+// out of them (city_steam_live: the veil then holds only its depth) and draws
+// it here, once per presented frame, at the scene clock, onto the accumulated
+// image, as the lens water is.
+//
+// Group 1: binding 0 is the final surface (t in w), binding 1 the accumulated
+// image `acc`: display values, since the one host that draws this pass always
+// tone-maps; alpha the cloud's transmittance T_f from the camera to the veil's
+// depth, as fs_over_clouds noted it. The
 // steam is marched at the live clock exactly as the veil's pass marches it
 // (cc_media, to the same surface, from the same depth), but once per
 // presented frame, so instead of the accumulation's many offsets of its
@@ -652,12 +661,20 @@ fn city_inv_dir(dir: vec3<f32>) -> vec3<f32> {
 //     a dark background just above the clip keeps its inverse;
 //   - the steam takes the LAST sample's ray and surface depth, so its edge
 //     along a silhouette is one sample's, not the average's.
-// A pixel with no steam returns acc untouched, bit for bit. That is against
-// the live accumulation, not the marched one: the live march adds a step at
-// the veil's depth for every near pixel (to note T_f there), so its cloud
-// samples there are not the marched view's.
+// A pixel with no steam returns acc untouched, bit for bit.
 const STEAM_LIVE_SAMPLES: u32 = 4u;
-fn steam_live_city(cr: CameraRay, acc: vec4<f32>, t_surf: f32) -> vec4<f32> {
+@fragment
+fn fs_steam_live(@builtin(position) frag_pos: vec4<f32>)
+        -> @location(0) vec4<f32> {
+    let acc = textureLoad(surface_plain, vec2<i32>(frag_pos.xy), 0);
+    // The image may be finer than the grid the surface was traced on (a
+    // host's reprojected history): the surface's depth is then read at the
+    // pixel under this one. With the two the same size that is this pixel,
+    // exactly.
+    let scale = vec2<f32>(textureDimensions(surface_buf, 0))
+        / vec2<f32>(textureDimensions(surface_plain, 0));
+    let t_surf = textureLoad(surface_buf, vec2<i32>(frag_pos.xy * scale), 0).w;
+    let cr = camera_ray(frag_pos);
     let dir = cr.dir;
     let city_o = city_camera_origin();
     let t_low = city_t_low(city_o, dir);
@@ -675,8 +692,6 @@ fn steam_live_city(cr: CameraRay, acc: vec4<f32>, t_surf: f32) -> vec4<f32> {
     if (med.a >= 1.0 && all(med.rgb == vec3<f32>(0.0))) {
         return acc;
     }
-    // fs_main's exposure and gamma, read as it reads them (the exposure
-    // slider and auto-exposure keep it >= 0.5).
     let exposure = u.exposure;
     let gamma = u.gamma;
     let t_front = acc.a;
@@ -702,19 +717,12 @@ fn steam_live_city(cr: CameraRay, acc: vec4<f32>, t_surf: f32) -> vec4<f32> {
 // independent of each other, which the estimator's 1/p weights need (two
 // draws on one 1-D lattice would not be). White noise (city_frame_rand)
 // drew them before; the sky probe's jitter still does.
-// Each dimension has a near neighbour among the strat streams the city
-// runs, and two Weyl sequences whose steps differ by d move nearly in step
-// for ~1/(2d) frames: x by the subpixel offset's y
-// (STRAT_ALPHA_2, d 0.020, ~25 frames), y by the moon cone's u (ALPHA_5,
-// 0.015, ~32), z by its v (ALPHA_6, 0.044, ~11), w by the pre-march jitter
-// (ALPHA_9, 0.013, ~37). With eight 1-D streams already on the circle no
-// four steps sit much farther (a search of the golden families and of
-// integer strides of this lattice found 0.02 at best), and none of these
-// pairs shares an integrand (a microfacet normal against a subpixel
-// position, the roulette against the cloud pre-march), so early in a
-// parked accumulation a pair samples near a diagonal of its square instead
-// of all of it and converges regardless — the first 8 frames' error is 8 %
-// lower than dev's white draws all the same.
+// x runs nearly in step with the subpixel offset's y for ~25 frames
+// (STRAT_ALPHA_2, a step 0.020 off), but the two share no integrand (a
+// microfacet normal against a subpixel position), so early in a parked
+// accumulation the pair samples near a diagonal of its square and converges
+// regardless: the first 8 frames' error is 8 % lower than white draws' all the
+// same.
 const CITY_REFL_R4: vec4<f32> = vec4<f32>(0.8566748838545029, 0.7338918566271260,
                                           0.6287067210378086, 0.5385972572236101);
 const STRAT_STREAM_CITY_REFLECT: u32 = 9u;

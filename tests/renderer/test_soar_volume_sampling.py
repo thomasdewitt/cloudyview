@@ -34,7 +34,8 @@ guarding instead is the arithmetic that took over.
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
+
+from cloudyview.soar import shader
 
 
 
@@ -272,7 +273,7 @@ def _extract_wgsl_function(source, name):
     start = source.find(f"fn {name}(")
     if start < 0:
         raise AssertionError(
-            f"raymarch.wgsl has no `fn {name}(` — the shader and this test "
+            f"the shader has no `fn {name}(` — it and this test "
             "have drifted apart.")
     depth = 0
     i = source.index("{", start)
@@ -331,7 +332,6 @@ AABB_BMIN = np.array([100.0, -40.0, 7.0])
 def gpu_sampler_probe():
     """sample_level, compiled from the real shader onto the real device."""
     wgpu = pytest.importorskip("wgpu")
-    from pathlib import Path
 
     from tests.conftest import soar_gpu_adapter
 
@@ -340,7 +340,7 @@ def gpu_sampler_probe():
         pytest.skip("no usable GPU adapter (a software rasterizer is not one)")
     device = adapter.request_device_sync()
 
-    source = ShaderModule("ocean").read_text()
+    source = shader.assemble("lightmarch")
     code = HARNESS % (_extract_wgsl_function(source, "edge_taper"),
                       _extract_wgsl_function(source, "table_coord_z"),
                       _extract_wgsl_function(source, "sample_level"))
@@ -363,7 +363,7 @@ def gpu_sampler_probe():
             size=(1, 1, 1), format="rgba32float",
             usage=wgpu.TextureUsage.TEXTURE_BINDING)
 
-        # The two samplers SoarRenderer builds, restated so a change
+        # The two samplers FieldOnDevice builds, restated so a change
         # to either address mode shows up here as a wrong number.
         clamp = device.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge",
@@ -473,7 +473,7 @@ def test_a_2048_cell_field_fits_a_2048_texel_limit():
     """
     wgpu = pytest.importorskip("wgpu")
     from tests.conftest import soar_gpu_adapter
-    from cloudyview.soar.renderer import SoarRenderer
+    from cloudyview.soar.fieldbricks import FieldStore
 
     adapter = soar_gpu_adapter()
     if adapter is None:
@@ -482,14 +482,12 @@ def test_a_2048_cell_field_fits_a_2048_texel_limit():
         required_limits={"max-texture-dimension-3d": 2048})
     assert device.limits.get("max-texture-dimension-3d") == 2048
 
-    renderer = SoarRenderer(device=device, periodic=True, nested=False)
     # Thin in z on purpose: this is about the lateral axes, and 2048x2048x4
     # fp16 is 33 MB rather than the gigabytes a realistic depth would cost.
     # Stored whole: as bricks (fieldbricks.py) an empty field is one brick.
-    renderer.upload_volume(np.zeros((2048, 2048, 4), np.float16),
-                           bricks=False)
-    assert renderer._vol_tex.size == (4, 2048, 2048)
+    store = FieldStore(device, np.zeros((2048, 2048, 4), np.float16),
+                       bricks=False)
+    assert store.vol.size == (4, 2048, 2048)
 
     with pytest.raises(ValueError, match="2049"):
-        renderer.upload_volume(np.zeros((2049, 16, 4), np.float16))
-
+        FieldStore(device, np.zeros((2049, 16, 4), np.float16))

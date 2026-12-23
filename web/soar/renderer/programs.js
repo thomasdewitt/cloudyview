@@ -1,6 +1,8 @@
-// What soar's own shader is drawn with on a graphics device: the layouts its
-// bind groups are made to, and its pipelines, each compiled once and kept for
-// the device, so the next field compiles only what no field before it needed.
+// What the renderer draws itself, beside witness's march (marchprograms.js),
+// on a graphics device: the night city, the clouds over it, and the water on
+// the lens. The layouts their bind groups are made to, and their pipelines,
+// each compiled once and kept for the device, so the next field compiles only
+// what no field before it needed.
 //
 // They come before the renderer, which is made for a field: over the night
 // city nearly all the compiling is of programs the clouds have no part in
@@ -9,24 +11,26 @@
 
 "use strict";
 
-import { declarationsOf, only, shaderVariantKey, specFor, specializeShader,
-         switchesRead } from "../shader.js";
+import { declarationsOf, formSwitches, only, shaderVariantKey, specFor,
+         specializeShader, switchesRead } from "../shader.js";
 import { PassGraph } from "../passgraph.js";
 import { TABLE_ENTRIES, tablePrograms } from "../blocktable.js";
+import { witnessLayouts } from "../lightbake.js";
+import { screenLayoutOf } from "../marchprograms.js";
+import { GUIDE_FORMAT } from "../reproject.js";
+import { ACCUM_FORMAT, CLOUD_LAYER_FORMAT, SAMPLE_FORMAT, SURFACE_FORMAT } from "./formats.js";
 
 const KEPT = new WeakMap();
 
-/** The programs of `device`, made at the first call. `shaders` is each
- *  surface's module source and `graphs` the passes of those that are traced
- *  before the march (shader.js loadShaders). */
-export function programsOf(device, shaders, graphs) {
-  if (!KEPT.has(device)) KEPT.set(device, new Programs(device, shaders, graphs));
+/** The programs of `device`, made at the first call from what loadShaders
+ *  (shader.js) gives. */
+export function programsOf(device, shaders) {
+  if (!KEPT.has(device)) KEPT.set(device, new Programs(device, shaders));
   return KEPT.get(device);
 }
 
 /** Every switch off: what a program that reads none of them is compiled as. */
-const PLAIN = { periodic: false, nested: false, toneMap: false, lightCache: false,
-                motionGuide: false, aheadMarch: false, fineGradient: false,
+const PLAIN = { periodic: false, nested: false, toneMap: false, motionGuide: false,
                 unevenLevels: false, fieldBricks: false };
 
 /** What the compiler has against `module`, a line each. WebGPU hands back a
@@ -44,67 +48,32 @@ async function failureOf(what, module, err) {
   return new Error(`${what} failed to build: ${said.join("\n")}`);
 }
 
+/** A 2D texture a fragment shader reads with textureLoad. */
+const texture = (binding, sampleType) => ({
+  binding, visibility: GPUShaderStage.FRAGMENT,
+  texture: { sampleType, viewDimension: "2d" } });
+
 class Programs {
-  constructor(device, shaders, graphs) {
+  constructor(device, { modules, graph }) {
     this.device = device;
-    this.shaders = shaders;
-    this.graphs = graphs;
-    this._declarations = new Map();   // by surface
+    this.modules = modules;
+    this._graph = graph;
+    this._declarations = new Map();   // by program
     this.ready = new Map();
     this.pending = new Map();
     this.failed = new Map();
     this._city = null;
-
-    const rayVis = GPUShaderStage.FRAGMENT;
-    this.rayLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: rayVis, buffer: {} },
-        { binding: 1, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 2, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 3, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "2d" } },
-        { binding: 4, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 5, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 6, visibility: rayVis,
-          sampler: { type: "filtering" } },
-        { binding: 7, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        { binding: 8, visibility: rayVis,
-          texture: { sampleType: "float", viewDimension: "3d" } },
-        // The levels' height tables (uniforms.wgsl), read with textureLoad.
-        { binding: 9, visibility: rayVis,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        { binding: 10, visibility: rayVis,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        // Where the field's bricks are, when it is stored as bricks.
-        { binding: 11, visibility: rayVis,
-          texture: { sampleType: "uint", viewDimension: "3d" } },
-      ],
-    });
-    // Group 1 of the march and of the passes that continue a picture: the
-    // traced surface and the veil, which the march reads, and between them
-    // the previous state of a pass that has one (lens water, live steam).
-    // They share this one layout, so every one sets group 1: stand-ins
-    // where it reads nothing.
+    // Group 0 is witness's march's: the uniform block, the field and what it
+    // stands on.
+    this.sceneLayout = witnessLayouts(device).scene;
+    // Group 1 of the passes that continue a picture, the lens's water and the
+    // live steam: how far the city is, and the picture or the state so far.
     this.surfaceLayout = device.createBindGroupLayout({
       label: "soar-surface-layout",
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
-        // The veil (uniforms.wgsl veil_buf), read by the march.
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: "uint", viewDimension: "2d" } },
-      ],
+      entries: [texture(0, "unfilterable-float"), texture(1, "unfilterable-float")],
     });
-    this.rayPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.rayLayout, this.surfaceLayout],
-    });
+    this.lensLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.sceneLayout, this.surfaceLayout] });
   }
 
   /** What the night city is drawn with beside the march: its passes, from the
@@ -112,50 +81,53 @@ class Programs {
    *  picture. */
   get city() {
     if (this._city) return this._city;
-    const { device } = this;
+    const { device, sceneLayout } = this;
     const buffer = (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT,
                                    buffer: { type: "read-only-storage" } });
     const tableLayout = device.createBindGroupLayout({
       label: "soar-city-table", entries: [buffer(0), buffer(1)] });
-    // The picture over a layer of clouds marched for some of its pixels
-    // (city/cloudlayer.wgsl) reads the surface, the veil and the layer.
-    const texture = (binding, sampleType) => ({
-      binding, visibility: GPUShaderStage.FRAGMENT,
-      texture: { sampleType, viewDimension: "2d" } });
+    // The march through the clouds reads how far the city is, and its light at
+    // group 2; the picture over them reads the city, its veil and what the
+    // march left (city/cloudlayer.wgsl), and no light, whose textures would be
+    // more with these than a stage may have.
+    const underCloudsLayout = device.createBindGroupLayout({
+      label: "soar-under-clouds", entries: [texture(0, "unfilterable-float")] });
     const overCloudsLayout = device.createBindGroupLayout({
       label: "soar-over-clouds",
       entries: [texture(0, "unfilterable-float"), texture(2, "uint"),
                 texture(7, "uint")] });
+    const pipelineLayout = (...bindGroupLayouts) =>
+      device.createPipelineLayout({ bindGroupLayouts });
     this._city = {
       tableLayout,
-      graph: new PassGraph(device, "city", this.graphs.city, this.rayLayout,
-                           tableLayout),
-      overCloudsLayout,
-      overCloudsPipelineLayout: device.createPipelineLayout({
-        bindGroupLayouts: [this.rayLayout, overCloudsLayout] }),
+      graph: new PassGraph(device, "city", this._graph, sceneLayout, tableLayout),
+      underCloudsLayout, overCloudsLayout,
+      cloudsPipelineLayout: pipelineLayout(
+        sceneLayout, underCloudsLayout, screenLayoutOf(device)),
+      picturePipelineLayout: pipelineLayout(sceneLayout, overCloudsLayout),
       // The live steam reads the picture so far and the table.
-      steamPipelineLayout: device.createPipelineLayout({
-        bindGroupLayouts: [this.rayLayout, this.surfaceLayout, tableLayout] }),
+      steamPipelineLayout: pipelineLayout(sceneLayout, this.surfaceLayout, tableLayout),
     };
     return this._city;
   }
 
-  /** A module of `spec` (specializeShader's argument, and the surface) that
+  /** A module of `spec` (specializeShader's argument, and the program) that
    *  holds these entry points alone. */
   _module(spec, entryPoints, label) {
-    const { surface } = spec;
-    if (!this._declarations.has(surface)) {
-      this._declarations.set(surface, declarationsOf(this.shaders[surface]));
+    const { program } = spec;
+    if (!this._declarations.has(program)) {
+      this._declarations.set(program, declarationsOf(this.modules[program]));
     }
     const code = specializeShader(
-      only(this._declarations.get(surface), entryPoints), spec);
+      only(this._declarations.get(program), entryPoints),
+      { ...spec, city: program !== "lensstate" });
     return this.device.createShaderModule({ label, code });
   }
 
   /** What fills the city's block table (blocktable.js), or a promise of it. */
   table() {
     if (!this._table) {
-      const module = this._module({ ...PLAIN, surface: "city" }, TABLE_ENTRIES,
+      const module = this._module({ ...PLAIN, program: "city" }, TABLE_ENTRIES,
                                   "soar-city-table");
       this._table = tablePrograms(this.device, module).catch(async (err) => {
         this._table = null;              // the next field's renderer asks afresh
@@ -165,64 +137,82 @@ class Programs {
     return this._table;
   }
 
-  /** The city's passes' pipelines, in the order they are drawn
-   *  (PassGraph.draws), for fields `spec` describes: each itself, or a promise
-   *  of it. No lighting method reaches these passes, and whether the picture
-   *  is tone mapped they read from the block (u.tone_mapped), so one set
-   *  serves every tier and the meter. */
-  cityPipelines(spec) {
-    return this.city.graph.draws.map((draw) => this._cityPipeline(draw, spec));
+  /**
+   * All that a picture of the night city takes for fields of `form`
+   * (lightbake.js fieldForm), each itself or a promise of it: its passes' in
+   * the order they are drawn (PassGraph.draws), then the march through the
+   * clouds, then the picture over them, `toneMap` or linear radiance (the
+   * exposure meter's), with the motion guide beside it where `guide`. Whether
+   * its passes light for a tone-mapped picture they read from the block
+   * (u.tone_mapped), so one set of those serves both.
+   */
+  cityPipelines(form, { toneMap = true, guide = false } = {}) {
+    const { graph, cloudsPipelineLayout, picturePipelineLayout } = this.city;
+    const spec = { ...PLAIN, ...formSwitches(form), toneMap, motionGuide: guide };
+    const over = { ...spec, program: "citymarch" };
+    return [
+      ...graph.draws.map((draw) => this._cityPass(draw, { ...spec, program: "city" })),
+      this.pipeline("fs_clouds", [CLOUD_LAYER_FORMAT], over,
+                    { layout: cloudsPipelineLayout }),
+      this.pipeline("fs_over_clouds",
+                    [toneMap ? SAMPLE_FORMAT : ACCUM_FORMAT, ...(guide ? [GUIDE_FORMAT] : [])],
+                    over, { layout: picturePipelineLayout }),
+    ];
   }
 
-  _cityPipeline({ entry, formats, layout, depthStencil }, spec) {
+  _cityPass({ entry, formats, layout, depthStencil }, spec) {
     return this.pipeline(entry, formats, spec, { layout, depthStencil });
   }
 
+  /** The city's steam drawn live over a finished picture (passes.wgsl
+   *  fs_steam_live). */
+  steamPipeline() {
+    return this.pipeline("fs_steam_live", [ACCUM_FORMAT], { ...PLAIN, program: "city" },
+                         { layout: this.city.steamPipelineLayout });
+  }
+
+  /** The step of the lens's water (lenswater.wgsl), in a field of `form`. */
+  lensPipeline(form) {
+    return this.pipeline("fs_lens_state", [SURFACE_FORMAT],
+                         { ...PLAIN, ...formSwitches(form), program: "lensstate" },
+                         { layout: this.lensLayout });
+  }
+
   /** Begin on what the night city draws with whatever the clouds over it are:
-   *  its passes but the ones that read the field, and its table's programs. */
-  warmCity() {
-    const plain = { ...PLAIN, surface: "city" };
-    const begun = this.city.graph.draws
-      .filter(({ entry }) => switchesRead(entry)?.length === 0)
-      .map((draw) => this._cityPipeline(draw, plain));
+   *  its passes but the ones that read the field, and its table's programs;
+   *  and once the field's `form` is known, on the rest. */
+  warmCity(form = null, pictures = []) {
+    const plain = { ...PLAIN, program: "city" };
+    const begun = form ? pictures.flatMap((p) => this.cityPipelines(form, p))
+      : this.city.graph.draws
+        .filter(({ entry }) => switchesRead(entry)?.length === 0)
+        .map((draw) => this._cityPass(draw, plain));
     // A failure is said by whoever needs the program (pipeline).
     for (const p of [...begun, this.table()]) Promise.resolve(p).catch(() => {});
   }
 
   /**
-   * A render pipeline of the shader — entry point `entryPoint` into
-   * `targetFormat`, for the specialization `spec` — as the pipeline itself
-   * once it is built, or a promise of it while it is compiling (isPending
-   * tells which). Every shader pipeline that can be compiled while
-   * flying goes through here, so they share one cache, one key and one
-   * failure rule. The key is what the entry point reads of `spec` (specFor):
-   * two specializations it cannot tell apart are one program.
+   * A render pipeline of entry point `entryPoint` into `formats`, for the
+   * specialization `spec` (specializeShader's argument, and its program), as
+   * the pipeline itself once it is built, or a promise of it while it is
+   * compiling (pipelines.js isPending tells which). Every one that can be
+   * compiled while flying goes through here, so they share one cache, one key
+   * and one failure rule. The key is what the entry point reads of `spec`
+   * (specFor): two specializations it cannot tell apart are one program.
    *
-   * Compiled with createRenderPipelineAsync, and asked for ahead of need
-   * (prefetchPipelines), because the lighting method is a specialization: a
-   * tier switch, a bake finishing, or a light-cache toggle can each need a
-   * shader this session has not compiled yet, and a synchronous compile of
-   * fs_main is a visible stall — long ones on Metal. The live loop never
-   * waits on one (see drawFrame's waitForPipeline).
+   * Compiled with createRenderPipelineAsync: the live loop never waits on one
+   * (see drawFrame's waitForPipeline).
    *
    * A pipeline that fails to build is kept, per key, and THROWN by every
    * later request for that key — synchronously, so the frame that needs it
    * stops loudly — and never replaced by another pipeline: none would render
-   * the same picture. The next field's renderer asks afresh (tryAgain). A
-   * failure in a prefetch the session never uses is logged when it happens
-   * and is otherwise harmless.
+   * the same picture. The next field's renderer asks afresh (tryAgain).
    *
    * Every compile is also a chance to meet a driver's compiler bugs: bug 22
    * (docs/soar-bugs.md) is Firefox+NVIDIA segfaulting on compiling a
-   * specialization, and the lighting method multiplies the specializations a
-   * session compiles. Prefetch is kept to the tiers a session can actually
-   * reach next for that reason, not only for time.
+   * specialization.
    */
-  pipeline(entryPoint, targetFormat, spec,
-           { layout = this.rayPipelineLayout, depthStencil } = {}) {
-    // One format, or an array of them (which may be empty) for an entry
-    // point with another number of outputs.
-    const formats = [].concat(targetFormat);
+  pipeline(entryPoint, formats, spec, { layout, depthStencil }) {
     const own = specFor(entryPoint, spec, PLAIN);
     const key = `${entryPoint}|${formats.join("+")}|${shaderVariantKey(own)}`;
     const ready = this.ready.get(key);
@@ -232,9 +222,9 @@ class Programs {
     let pending = this.pending.get(key);
     if (!pending) {
       const module = this._module(own, ["vs_main", entryPoint],
-                                  `raymarch(${key})`);
+                                  `soar(${key})`);
       pending = this.device.createRenderPipelineAsync({
-        label: `raymarch(${key})`,
+        label: `soar(${key})`,
         layout,
         vertex: { module, entryPoint: "vs_main" },
         fragment: { module, entryPoint,
@@ -246,7 +236,7 @@ class Programs {
         this.pending.delete(key);
         return pipeline;
       }, async (err) => {
-        const failure = await failureOf(`The raymarch shader (${key})`, module, err);
+        const failure = await failureOf(`The shader (${key})`, module, err);
         this.pending.delete(key);
         this.failed.set(key, failure);
         console.error(`soar: ${failure.message}`);

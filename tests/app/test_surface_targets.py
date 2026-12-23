@@ -1,10 +1,12 @@
-"""The textures a traced surface's passes need, made once a size and retired.
+"""The textures of a frame over the night city, made once a size and retired.
 
 Both hosts hold, per render size, the targets shader/manifest.json lists for
-the surface. What is pinned here, on a counting stand-in for the GPU device
-(no GPU needed):
+the city's passes and the layer of clouds. What is pinned here, on a counting
+stand-in for the GPU device (no GPU needed):
 
-- A second ensure of the same size allocates nothing, in either host.
+- A second ensure of the same size allocates nothing, in either host, and
+  another stride makes the layer of clouds anew and nothing else (in the
+  browser, where a flight at rest changes it).
 - A set made and then not kept (two ensures of one size racing in the
   browser, each allocating: the later finds the other's set already there) is
   retired, and its textures are destroyed only after the queue reports the
@@ -20,12 +22,13 @@ import textwrap
 
 import pytest
 
-from cloudyview.soar.passgraph import PassGraph, surface_targets
-from cloudyview.soar.renderer import SoarRenderer
+from cloudyview.soar import shader
+from cloudyview.soar.nightcity import NightCity
+from cloudyview.soar.passgraph import PassGraph
 
 from tests.conftest import REPO
 
-RENDERER_JS = REPO / "web" / "soar" / "renderer.js"
+TARGETS = shader.manifest()["city"]["targets"]
 
 
 class _Tex:
@@ -49,22 +52,20 @@ class _Device:
 
 def test_python_host_allocates_a_size_once():
     import wgpu
-    r = object.__new__(SoarRenderer)
+    r = object.__new__(NightCity)
     r.wgpu, r.device = wgpu, _Device()
-    r._targets = None
-    r._surface_dummy, r._veil_dummy = _Tex(), _Tex()
-    r._surface_layout = None
-    r._graph = PassGraph(r.device, wgpu, "city", None, None)
-    r._ensure_targets((8, 8))
-    first = r.device.made
-    assert first >= len(surface_targets("city"))
-    r._ensure_targets((8, 8))
-    assert r.device.made == first
+    r.targets = r.march_reads = r.over_reads = None
+    r.graph = PassGraph(r.device, wgpu, None, None)
+    first = r._targets((8, 8), 1)
+    # The passes', the layer of clouds, a sample and the two means.
+    assert r.device.made == len(TARGETS) + 4
+    assert r._targets((8, 8), 1) is first
+    assert r.device.made == len(TARGETS) + 4
 
 
 _JS = textwrap.dedent("""
     import { readFileSync } from "node:fs";
-    import { Renderer } from "%s";
+    import { nightcity } from "%s";
     import { PassGraph } from "%s";
 
     globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 };
@@ -86,33 +87,34 @@ _JS = textwrap.dedent("""
       queue: { onSubmittedWorkDone: () => new Promise((res) => {
         pendingDone.push(res); }) },
     };
-    const r = Object.create(Renderer.prototype);
-    r.device = device;
-    const { surfaces } = JSON.parse(readFileSync("%s", "utf8"));
-    r.surfaceGraph = new PassGraph(device, "city", surfaces.city, {}, {});
-    r._surfaceDummy = { createView: () => ({}) };
-    r.surfaceLayout = {};
+    const { city } = JSON.parse(readFileSync("%s", "utf8"));
+    const r = { ...nightcity, device,
+                surfaceGraph: new PassGraph(device, "city", city, {}, {}),
+                _programs: { city: { underCloudsLayout: {}, overCloudsLayout: {} } } };
     const out = {};
     const targets = { w: 8, h: 8 };
-    await r._ensureSurfaceTarget(targets);
+    await r._ensureCityTargets(targets, 1);
     out.first = made.length;
-    await r._ensureSurfaceTarget(targets);
+    await r._ensureCityTargets(targets, 1);
     out.again = made.length - out.first;
+    await r._ensureCityTargets(targets, 2);
+    out.stride = made.slice(out.first);
+    const layers = pendingDone.length;
     // Two ensures of one fresh size, racing: both allocate; the later keeps
     // the earlier's set and retires its own.
     const raced = { w: 16, h: 16 };
     const before = made.length;
-    await Promise.all([r._ensureSurfaceTarget(raced),
-                       r._ensureSurfaceTarget(raced)]);
+    await Promise.all([r._ensureCityTargets(raced, 1),
+                       r._ensureCityTargets(raced, 1)]);
     out.raced = { made: made.length - before, destroyedNow: destroyed,
-                  retirePending: pendingDone.length };
+                  retirePending: pendingDone.length - layers };
     // The GPU reports the submitted work done: only now are the retired
     // textures destroyed.
     for (const res of pendingDone) res();
     await new Promise((res) => setTimeout(res, 0));
     out.destroyedAfterDone = destroyed;
     console.log(JSON.stringify(out));
-""") % (RENDERER_JS.as_uri(),
+""") % ((REPO / "web" / "soar" / "renderer" / "nightcity.js").as_uri(),
        (REPO / "web" / "soar" / "passgraph.js").as_uri(),
        REPO / "web" / "soar" / "shader" / "manifest.json")
 
@@ -127,18 +129,22 @@ def js():
     return json.loads(out.stdout)
 
 
+PASSES_TEXTURES = sum("over" not in t for t in TARGETS.values())
+
+
 def test_browser_host_makes_a_size_once(js):
-    assert js["first"] == sum("over" not in t
-                              for t in surface_targets("city").values())
+    assert js["first"] == PASSES_TEXTURES + 1       # and the layer of clouds
     assert js["again"] == 0
+    assert js["stride"] == ["soar-clouds-4x4"]
 
 
 def test_retired_textures_wait_for_the_gpu(js):
-    per_set = js["first"]
-    # Both racers allocated a whole set; the one not kept is retired but
-    # destroyed nothing while the queue had not reported its work done ...
-    assert js["raced"]["made"] == 2 * per_set, js["raced"]
+    # Both racers allocated a whole set, and one of them the layer of clouds;
+    # the set not kept is retired but destroyed nothing while the queue had not
+    # reported its work done ...
+    assert js["raced"]["made"] == 2 * PASSES_TEXTURES + 1, js["raced"]
     assert js["raced"]["destroyedNow"] == 0, js["raced"]
     assert js["raced"]["retirePending"] >= 1, js["raced"]
-    # ... and destroyed that set's textures once it had.
-    assert js["destroyedAfterDone"] == per_set
+    # ... and destroyed that set's textures once it had, and the layer of
+    # clouds the change of stride left.
+    assert js["destroyedAfterDone"] == PASSES_TEXTURES + 1

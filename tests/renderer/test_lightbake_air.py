@@ -595,7 +595,7 @@ def test_the_air_tally_by_level_and_column(device, which):
     field.write_uniforms(*SUN)
     scene = field.scene_group()
     module = d.create_shader_module(code=shader.specialize(
-        shader.assemble_program("lightbake"), periodic=True,
+        shader.assemble("lightbake"), periodic=True,
         nested=False, uneven_levels=False,
         field_bricks=field.store.bricks) + WAY_KERNEL)
     pipeline = d.create_compute_pipeline(

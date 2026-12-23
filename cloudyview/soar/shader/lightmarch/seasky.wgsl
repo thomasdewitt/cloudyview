@@ -177,7 +177,7 @@ fn lm_sea_sky_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
                                u.surface_z);
         var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),
                             vec3<f32>(0.0), 1.0);
-        lm_ray(origin, dir, mc_rand(&rng), false, 0.0, &carry);
+        lm_ray(origin, dir, MC_FAR, mc_rand(&rng), false, 0.0, &carry);
         sum = sum + carry.radiance;
     }
     textureStore(lm_sea_sky_out, texel,

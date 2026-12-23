@@ -46,25 +46,22 @@ export const autotier = {
     this._armProbe(floor);
   },
 
-  /** What a tier costs over the one below it, for the march drawing:
-   *  witness's, which glimpse's by day is too, or glimpse's own, over the
-   *  night city or not (constants.js). */
+  /** What a tier costs over the one below it, over the night city or not
+   *  (constants.js). */
   _costRatios() {
-    if (this.renderer.screen) return K.WITNESS_COST_RATIO_TO_NEXT;
-    return this.scene.city ? K.CITY_COST_RATIO_TO_NEXT
-                           : K.AUTO_TIER_COST_RATIO_TO_NEXT;
+    return this.scene.city ? K.CITY_COST_RATIO_TO_NEXT : K.WITNESS_COST_RATIO_TO_NEXT;
   },
 
   /**
    * Whether a frame of `next` may be drawn at all, after one of `tier` took
-   * `measuredMs`. glimpse's own march always may: its adjacent tiers' costs
-   * keep it far from the limit. witness's may where the most it can cost is under
-   * WITNESS_TRY_MAX_MS. Asked of every climb the app makes by itself; what
-   * is worth flying is another question (escalateQualityTier, the beat).
+   * `measuredMs`: where the most it can cost is under WITNESS_TRY_MAX_MS.
+   * Asked of every climb the app makes by itself; what is worth flying is
+   * another question (escalateQualityTier, the beat).
    */
   _mayTry(next, tier, measuredMs) {
-    if (!this.renderer.screen) return true;
-    return measuredMs * K.witnessTierCostAtMost(tier, next) <= K.WITNESS_TRY_MAX_MS;
+    const most = this.scene.city ? this._costRatios()[tier]
+                                 : K.witnessTierCostAtMost(tier, next);
+    return measuredMs * most <= K.WITNESS_TRY_MAX_MS;
   },
 
   /**
@@ -74,8 +71,8 @@ export const autotier = {
    * and two lines on the screen. Every frame of witness is timed on the card,
    * for its bands (renderer.witnessFrameMs), so the climb is made where that
    * time and the tier's ratio put the next one inside the rate. Where the
-   * queue is no clock (_chooseProbeClock), or the renderer times nothing, the
-   * beat is all there is, and the trial decides.
+   * queue is no clock (_chooseProbeClock), or the renderer times nothing, as
+   * over the night city, the beat is all there is, and the trial decides.
    */
   _worthATrial(tier) {
     if (this._probeClockVerdict?.clock !== "queue") return true;
@@ -185,7 +182,6 @@ export const autotier = {
     if (!probe) return;
     probe.frame += 1;
     const warmup = probe.clock !== "cadence" ? K.AUTO_TIER_WARMUP_FRAMES
-      : this.renderer.screen ? K.WITNESS_WARMUP_FRAMES_CADENCE
       : K.AUTO_TIER_WARMUP_FRAMES_CADENCE;
     if (probe.frame <= warmup) return;
     probe.samples.push(ms);
@@ -394,7 +390,7 @@ export const autotier = {
     // The rAF delta describes the PREVIOUS frame, and the first frames after
     // a reset may describe a hold rung or a render-target reallocation —
     // the same lag the cadence probe warms up over.
-    if (g.frame <= K.AUTO_TIER_WARMUP_FRAMES_CADENCE) return;
+    if (g.frame <= K.GOVERNOR_WARMUP_FRAMES) return;
     if (g.samples.length === 0) g.startedAt = performance.now();
     g.samples.push(ms);
     g.badFrames = ms > K.GOVERNOR_BAD_MISS * K.AUTO_TIER_CADENCE_HOLD_MS
@@ -423,7 +419,7 @@ export const autotier = {
     } else if (holds) {
       const wasTrial = g.trialFrom !== null;
       g.trialFrom = null;   // this tier is proven now, trial or not
-      if (this.renderer.screen) g.held[this.qualityTier] = true;
+      g.held[this.qualityTier] = true;
       const next = at >= 0 && at < order.length - 1 ? order[at + 1] : null;
       if (next && (g.refusedUntil[next] ?? 0) <= performance.now()
           && this._mayTry(next, this.qualityTier, median)
@@ -448,9 +444,9 @@ export const autotier = {
   /**
    * How long a tier that has just failed a trial is left alone, ms, by the
    * trials it has failed (g.refusals): the cooldown, and after the second
-   * for the rest of the field. Under witness a tier that has held the rate
-   * here is left for longer each time instead, and never for good: a heavy
-   * view refutes it there, and it is wanted back where the view is light.
+   * for the rest of the field. A tier that has held the rate here is left
+   * for longer each time instead, and never for good: a heavy view refutes
+   * it there, and it is wanted back where the view is light.
    * The wait doubles, to WITNESS_RETRY_MAX_MS, because each trial is slow
    * flight and two lines on the screen; a climb that lasts starts it over
    * (_witnessMisses).
@@ -466,12 +462,12 @@ export const autotier = {
   },
 
   /**
-   * Where witness's march draws, leave a tier that has missed the rate for
-   * WITNESS_MISSES_RATE_SECONDS of flight: for the tier below, the one left
-   * not tried again before the cooldown has passed; and at witness's cheapest
-   * tier, where the other renderer is the one way down, by refusing witness
-   * on this field (refuseWitness). Above the cheapest a miss is
-   * WITNESS_STEP_DOWN_MISS times the limit a trial must hold. True where the
+   * Leave a tier that has missed the rate for WITNESS_MISSES_RATE_SECONDS
+   * of flight: for the tier below, the one left not tried again before the
+   * cooldown has passed; and at the cheapest tier under witness, where the
+   * other renderer is the one way down, by refusing witness on this field
+   * (refuseWitness). Above the cheapest a miss is WITNESS_STEP_DOWN_MISS
+   * times the limit a trial must hold. True where the
    * tier was left.
    *
    * A step down is a strike, as a failed trial is, where the climb onto the
@@ -488,7 +484,6 @@ export const autotier = {
    * counted before it stays.
    */
   _witnessMisses(median, full) {
-    if (!this.renderer.screen) return false;
     const g = this._governor;
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
     const tier = this.qualityTier;

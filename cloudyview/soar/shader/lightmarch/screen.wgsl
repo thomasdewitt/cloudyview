@@ -33,7 +33,8 @@ fn lm_sample(dir: vec3<f32>, draws: LmDraws) -> LmSample {
         // apart.
         let jitter = lm_lattice(lm_draws_place(draws).x + leg * 0x80000000u,
                                 draws.index, LM_LATTICE_1);
-        let t_sea = lm_ray(origin, d, jitter, leg == 0u, before, &carry);
+        let t_sea = lm_ray(origin, d, MC_FAR, jitter, leg == 0u, before,
+                           &carry);
         if (leg == 0u) {
             depth = carry.cloud.x + carry.cloud.y;
         }
@@ -73,13 +74,13 @@ fn lm_pixel(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
-// The sample of soar's frame (web/soar/witnessscreen.js), in place of
-// glimpse's march (march.wgsl fs_main) and into the same targets: one ray
-// through the pixel as camera_ray aims it, sub-pixel jitter included, drawn
-// from a stream of its own for each frame of the accumulation. The colour is
+// The sample of soar's frame by day (web/soar/witnessscreen.js,
+// quickscreen.js): one ray through the pixel as camera_ray aims it, sub-pixel
+// jitter included, drawn from a stream of its own for each frame of the
+// accumulation. The colour is
 // the radiance relative to the sun's, radiance x pi over the sun's
-// irradiance per channel, as cloudyview/image.py shows a picture; tone-mapped
-// as glimpse's is, or linear without TONE_MAP (the exposure meter). The
+// irradiance per channel, as cloudyview/image.py shows a picture; tone-mapped,
+// or linear without TONE_MAP (the exposure meter). The
 // guide (MOTION_GUIDE) is the camera leg's (LmCarry).
 @fragment
 fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
@@ -88,7 +89,10 @@ fn lm_screen(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     let pixel = px.y * u32(u.image_width) + px.x;
     let s = lm_sample(cr.dir,
                       LmDraws(pixel, cr.frame_index, cr.frame_index));
-    let relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
+    var relative = s.carry.radiance * MC_PI / lm.sun_irradiance;
+    if (u.ice_mode > 0.5) {
+        relative = ice_picture(relative);
+    }
     var out: MarchOut;
     out.guide = vec4<f32>(0.0);
     if (MOTION_GUIDE) {

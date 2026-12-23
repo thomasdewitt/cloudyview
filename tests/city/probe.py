@@ -11,18 +11,19 @@ every pixel of a view. In scope:
 It reads the city as the renderer's own passes do, through the block table.
 """
 
+import functools
 import re
 
 import numpy as np
 import pytest
-from tests.conftest import (
-    SOAR_DATA_FILE,
-    ShaderModule,
-    build_soar_level,
-    soar_gpu_adapter,
-)
 
-SHADER = ShaderModule("city")
+from cloudyview.soar import shader
+from cloudyview.soar.uniforms import SceneState, ViewState
+from tests.conftest import SOAR_DATA_FILE, soar_gpu_adapter
+
+SHADER = shader.assemble("city")
+# Where the city's tile sits in every test (world = tile + this).
+OFFSET = SceneState.city_tile_offset_m
 
 _TRACE = """
 fn probe_trace(o: vec3<f32>, dir: vec3<f32>) -> CityHit {
@@ -71,24 +72,9 @@ def _probe_wgsl(bodies, helpers):
     return "\n".join(out)
 
 
-def read_texture(r, tex, size, dtype=np.float32):
-    """A four-channel, 32-bit texture of renderer `r` as (h, w, 4)."""
-    import wgpu
-    w, h = size
-    row = -(-w * 16 // 256) * 256
-    buf = r.device.create_buffer(
-        size=row * h,
-        usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ)
-    enc = r.device.create_command_encoder()
-    enc.copy_texture_to_buffer(
-        {"texture": tex, "mip_level": 0, "origin": (0, 0, 0)},
-        {"buffer": buf, "offset": 0, "bytes_per_row": row,
-         "rows_per_image": h}, (w, h, 1))
-    r.device.queue.submit([enc.finish()])
-    buf.map_sync(wgpu.MapMode.READ)
-    a = np.frombuffer(bytearray(buf.read_mapped()), dtype)
-    buf.unmap()
-    return a.reshape(h, row // 4)[:, :w * 4].reshape(h, w, 4).copy()
+def read_texture(probe, tex, dtype=np.float32):
+    """A four-channel, 32-bit texture of `probe`'s as (h, w, 4)."""
+    return probe.held.device.read_texture(tex, dtype, 4)[0]
 
 
 def require_city():
@@ -100,52 +86,55 @@ def require_city():
         pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
 
 
-def city_renderer(source=None, level=None):
-    """(renderer, state) of the city under the test field; `source` is the
-    city's shader text where a test changes it."""
-    from cloudyview.soar.renderer import SoarRenderer
-    from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE, SceneState
+@functools.cache
+def field():
+    """The test field on the card, tiled (held.Held)."""
+    import cloudyview as cv
+    from cloudyview.held import Held
+    return Held(cv.load(str(SOAR_DATA_FILE)), True, False)
 
-    level = level or build_soar_level()
-    r = SoarRenderer(periodic=True, surface="city",
-                     shader_source=source or SHADER.read_text())
-    r.upload_volume(level.sigma)
-    meta = r.surface_meta
-    dx = float(min(level.dx))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin],
-        bmax=[float(v) for v in level.bmax],
-        dt_view=dx * 2.0, dt_light=dx * 2.0, periodic=True,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
-        ocean_fif_dx=float(meta["cell_m"]),
-        ocean_tile_extent=float(meta["tile_extent_m"]),
-        ocean_max_lod=int(meta["mips"]) - 1, ocean_enabled=True,
-        surface="city")
-    return r, state
+
+def clear_sky():
+    """The test field's box with nothing in it."""
+    from cloudyview.held import Held
+    full = field()
+    return Held(None, True, False, volume=(
+        np.zeros(full.shape, np.float32), None, full.bmin, full.bmax, None))
 
 
 class CityProbe:
-    """Probes over one city: every probe of a source shares its renderer."""
+    """The city under the test field, or under `held`: its pictures, and
+    probes of it. `source` is the city's shader text where a test changes
+    it."""
 
-    def __init__(self, source=None, level=None):
-        self.source = source or SHADER.read_text()
-        self.renderer, self.state = city_renderer(self.source, level)
+    def __init__(self, source=None, held=None):
+        from cloudyview.soar.nightcity import NightCity
+        self.source = source or SHADER
+        self.held = held or field()
+        self.city = NightCity(self.held.device, self.source)
         self._pipelines = {}
 
+    def render(self, view, frames, **options):
+        """What glimpse shows of `view` (NightCity.render)."""
+        from cloudyview.glimpse import DEFAULT_ICE
+        march = self.held.night_march(moon_azimuth=view.sun_azimuth,
+                                      moon_elevation=view.sun_elevation,
+                                      ice=DEFAULT_ICE)
+        return self.city.render(march, view, frames=frames,
+                                surface_offset=OFFSET, **options)
+
     def _pipeline(self, bodies, helpers):
-        from cloudyview.soar import shader
         key = (tuple(bodies), helpers)
         if key not in self._pipelines:
-            r = self.renderer
-            d = r.device
+            f, d = self.held.device, self.held.device.device
             module = d.create_shader_module(code=shader.specialize(
-                self.source + _probe_wgsl(bodies, helpers),
-                **r._spec(light_cache=False)))
+                self.source + _probe_wgsl(bodies, helpers), city=True,
+                **f.switches()))
             none = d.create_bind_group_layout(entries=[])
             self._none = d.create_bind_group(layout=none, entries=[])
             self._pipelines[key] = d.create_render_pipeline(
                 layout=d.create_pipeline_layout(bind_group_layouts=[
-                    r._ray_layout, none, r._table.layout]),
+                    f.scene_layout, none, self.city.table.layout]),
                 vertex={"module": module, "entry_point": "vs_main"},
                 fragment={"module": module, "entry_point": "fs_probe",
                           "targets": [{"format": "rgba32float"}
@@ -157,38 +146,38 @@ class CityProbe:
         """What each body returned, side by side: (h, w, 4 * len(bodies))."""
         import wgpu
         from cloudyview.soar.uniforms import pack_uniforms
-        r = self.renderer
-        r._check_scene(self.state)
-        r.device.queue.write_buffer(r._uniform_buf, 0, pack_uniforms(
-            self.state, view, field=r._store.shape).tobytes())
+        f, d = self.held.device, self.held.device.device
+        d.queue.write_buffer(f.uniform_buf, 0, pack_uniforms(
+            f.scene_state(OFFSET, surface="city"), view,
+            field=f.store.shape).tobytes())
         w, h = view.render_size
-        textures = [r.device.create_texture(
+        textures = [d.create_texture(
             size=(w, h, 1), format="rgba32float",
             usage=wgpu.TextureUsage.RENDER_ATTACHMENT
             | wgpu.TextureUsage.COPY_SRC) for _ in bodies]
-        enc = r.device.create_command_encoder()
+        pipeline = self._pipeline(bodies, helpers)
+        scene = self.city.scene_group()
+        enc = d.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[
             {"view": t.create_view(), "load_op": "clear", "store_op": "store",
              "clear_value": (0.0, 0.0, 0.0, 0.0)} for t in textures])
-        rp.set_pipeline(self._pipeline(bodies, helpers))
-        rp.set_bind_group(0, r._ensure_bind_group())
+        rp.set_pipeline(pipeline)
+        rp.set_bind_group(0, scene)
         rp.set_bind_group(1, self._none)
-        rp.set_bind_group(2, r._table_group())
+        rp.set_bind_group(2, self.city.table.group)
         rp.draw(3)
         rp.end()
-        r.device.queue.submit([enc.finish()])
-        return np.concatenate(
-            [read_texture(r, t, (w, h)) for t in textures], axis=-1)
+        d.queue.submit([enc.finish()])
+        return np.concatenate([read_texture(self, t) for t in textures],
+                              axis=-1)
 
 
 # Every pixel's ray leaves the same point with a direction of its own, so its
 # coordinates across the frame can stand for whatever a probe sweeps.
 def sweep_view(size, **options):
     """The view the analytic probes run over: level, 90 degrees wide."""
-    from cloudyview.soar.uniforms import ViewState
     return ViewState(**{**dict(
         camera_position=[80000.0, 55000.0, 300.0], azimuth=0.0,
         elevation=0.0, fov=90.0, output_size=size, render_size=size,
-        jitter=False, subpixel=False, exposure=4.0,
-        sun_azimuth=310.0, sun_elevation=22.0,
-        view_step_lod_degrees=0.0), **options})
+        exposure=4.0, sun_azimuth=310.0, sun_elevation=22.0,
+        city_lod_degrees=0.0), **options})

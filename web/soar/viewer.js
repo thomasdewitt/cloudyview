@@ -38,7 +38,7 @@ import { capturing } from "./viewer/capturing.js";
 import { developing, unsetCamera } from "./viewer/developing.js";
 import { beholding } from "./viewer/beholding.js";
 import {
-  DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
+  DEFAULT_HAZE, DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
 } from "./behold.js";
 import { commands } from "./viewer/commands.js";
 import { witnessing } from "./viewer/witnessing.js";
@@ -72,11 +72,10 @@ export class Viewer {
     this.toneMapGamma = K.DEFAULT_TONE_MAP_GAMMA;
     this.toneMapWhitePoint = K.DEFAULT_TONE_MAP_WHITE_POINT;
     this.contrast = K.DEFAULT_CONTRAST;
-    this.haze = K.DEFAULT_HAZE;
+    this.haze = DEFAULT_HAZE;             // dry, m^-1 at the ground (settings.js)
     // The ice crystals (crystals.js): glimpse's, and while witness draws its
     // lighting's.
     this.crystals = DEFAULT_CRYSTALS;
-    this.hazeHeightDependent = K.DEFAULT_HAZE_HEIGHT_DEPENDENT;
     this._holdMode = K.DEFAULT_HOLD_MODE;
     // The video-camera loop: exposure glides toward what the linear meter
     // asks for (see constants.js, AUTO_EXPOSURE_*). `exposure` is the live
@@ -89,9 +88,8 @@ export class Viewer {
       K.QUALITY_PRESETS[K.DEFAULT_QUALITY_TIER].autoExposure ?? false;
     this._aeLastMeterMs = 0;
     this._aeSettled = false;
-    this.lodStrength = K.QUALITY_PRESETS[K.DEFAULT_QUALITY_TIER].lodStrength;
-    // Three settings carry a per-tier default (haze, motion smoothing, LOD
-    // strength) and the tier is chosen by measurement, so it can change under
+    // Two settings carry a per-tier default (automatic exposure, motion
+    // smoothing) and the tier is chosen by measurement, so it can change under
     // the user twice in the first second. A setting the user has touched is
     // theirs from then on and no tier change moves it again.
     this._byHand = new Set();
@@ -124,11 +122,10 @@ export class Viewer {
     // Captures pick their own tier — a still leans expensive, a video has
     // hundreds of frames to pay for. A capture at a
     // named tier is what a PARKED view at that tier converges to, at the
-    // capture size: the tier's lighting method, parked spp and
-    // look defaults, sampled like the top hold rung. Stored null = "not
+    // capture size: the tier's march, parked spp and look defaults, sampled like the top hold rung. Stored null = "not
     // explicitly picked", which the captureStillTier/-VideoTier getters
     // resolve to the usual defaults — or to "custom" (the session's hand-set
-    // look, verbatim) the moment any of haze/lod/autoExposure is by hand.
+    // look, verbatim) the moment the haze or autoExposure is by hand.
     this._captureStillTier = null;
     this._captureVideoTier = null;
     // Whether a capture — still or video — draws the flyer and the minimap
@@ -147,8 +144,6 @@ export class Viewer {
     // dart-tip condensate readout. Off on every load, and its volume is not
     // read until the first activation — see toggleIceMode.
     this.iceModeOn = false;
-    // Whether witness drew when ice detection came on: glimpse draws the
-    // false colour, and witness comes back when it goes off (viewer/ice.js).
     // The scene whose ice read is in flight, or null. A scene rather than a
     // flag: the read outlives the field it was started for, and a bare
     // boolean cleared by whichever of the two finished first let a second
@@ -251,11 +246,9 @@ export class Viewer {
     // By boot():
     this.onFailure = null;
     this.setLoadingVisible = null;
-    // By start(): the shader sources, the UI, the canvas context.
+    // By start(): the shader sources (shader.js loadShaders), the UI, the
+    // canvas context.
     this.shaders = null;
-    this.lensSource = null;
-    this.mathSource = null;
-    this.toneSource = null;
     this.negativeSource = null;
     this.hudSource = null;
     this.birdSource = null;
@@ -312,11 +305,7 @@ export class Viewer {
 
   async start(source, progress) {
     const shaders = await loadShaders(new URL("./shader/", import.meta.url));
-    this.shaders = shaders.modules;
-    this.surfaceGraphs = shaders.graphs;
-    this.lensSource = shaders.lens;
-    this.mathSource = shaders.math;
-    this.toneSource = shaders.tone;
+    this.shaders = shaders;
     this.negativeSource = await (await fetch("negative.wgsl")).text();
     this.hudSource = await (await fetch("hud.wgsl")).text();
     this.birdSource = flyerShader(await (await fetch("bird.wgsl")).text(), shaders);

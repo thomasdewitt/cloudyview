@@ -1,16 +1,17 @@
 """What the world stands on: the surfaces and their tiles.
 
 A surface is "ocean" (the day scene) or "city" (the night city). Each has its
-own shader module (shader.py) and its own tile: a periodic rgba16float mip
+own tile: a periodic rgba16float mip
 chain in soar/ocean/ or soar/city/, described by a meta.json. The ocean's tile
 is a field of water normals, the city's a building-density field with the
-lots and streets packed into two channels. Both bind at binding 3, so exactly
-one is loaded per renderer.
+lots and streets packed into two channels. Both bind at binding 3.
 
 web/soar/constants.js and web/soar/scene.js hold the browser's copies of
 these tables and decoders, and tests pin the two together.
 """
 
+import gzip
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -133,19 +134,21 @@ def decode_surface_level(raw: bytes, side: int, meta: dict) -> bytes:
     return np.ascontiguousarray(b.transpose(2, 0, 1)).tobytes()
 
 
-def ocean_tile_texture(device, wgpu):
-    """The ocean's wave normals as a texture on `device`, mips and all, as
-    SoarRenderer loads them (its _load_surface_tile): for the Monte Carlo
-    programs, the path tracer and witness's march, which bind it at binding 3
-    when the scene has the sea."""
-    import gzip
-    import json
-    tile_dir = SURFACE_DIRS["ocean"]
-    meta = json.loads((tile_dir / "meta.json").read_text())
-    if meta.get("schema") != SURFACE_TILE_SCHEMAS["ocean"]:
-        raise RuntimeError(
-            f"{tile_dir}/meta.json is schema {meta.get('schema')!r}, not "
-            f"{SURFACE_TILE_SCHEMAS['ocean']!r}")
+def surface_meta(surface: str) -> dict:
+    """What a surface's installed tile says of itself (its meta.json)."""
+    path = SURFACE_DIRS[check_surface(surface)] / "meta.json"
+    meta = json.loads(path.read_text())
+    if meta.get("schema") != SURFACE_TILE_SCHEMAS[surface]:
+        raise RuntimeError(f"{path} is schema {meta.get('schema')!r}, not "
+                           f"{SURFACE_TILE_SCHEMAS[surface]!r}")
+    return meta
+
+
+def surface_tile_texture(device, wgpu, surface: str):
+    """A surface's tile as a texture on `device`, mips and all, for binding 3:
+    the ocean's wave normals, or the night city's blocks."""
+    tile_dir = SURFACE_DIRS[surface]
+    meta = surface_meta(surface)
     n, mips = int(meta["n"]), int(meta["mips"])
     fmt = meta.get("format", "rgba16float")
     texel_bytes = SURFACE_FORMAT_CHANNELS[fmt] * 2

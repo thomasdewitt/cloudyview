@@ -22,4 +22,5 @@ export function once(device, key, make) {
 }
 
 /** A form of field as a key. */
-export const formKey = ({ periodic, uneven, bricks }) => `${periodic}|${uneven}|${bricks}`;
+export const formKey = ({ periodic, nested, uneven, bricks }) =>
+  `${periodic}|${nested}|${uneven}|${bricks}`;

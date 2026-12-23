@@ -6,7 +6,7 @@
 
 import { once } from "./programcache.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { specializeShader } from "./shader.js";
+import { formSwitches, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 
 const WORKGROUP = 64;
@@ -35,20 +35,20 @@ export function brickDims(shape, brickVoxels) {
 }
 
 export class BrickBuilder {
-  /** bricks.wgsl's pipelines on `device`, for a tiled field or not.
-   *  `source` is the "bricks" program's text (shader.js loadPrograms). */
-  static async create(device, source, { periodic }) {
+  /** bricks.wgsl's pipelines on `device`, for fields of `form` (lightbake.js
+   *  fieldForm). `source` is the "bricks" program's text (shader.js
+   *  loadPrograms), and `sceneLayout` the scene group's layout (witnessLayouts),
+   *  which a field with a nest is read by. */
+  static async create(device, source, form, sceneLayout) {
     const b = new BrickBuilder();
     b.device = device;
-    b.periodic = Boolean(periodic);
+    b.periodic = form.periodic;
+    b.nested = form.nested;
     b.paramsLayout = structLayout(source, "BrParams");
     const module = device.createShaderModule({
       label: "bricks",
-      code: specializeShader(source, { periodic: b.periodic, nested: false,
-                                       lightCache: false,
-                                       // For either form of field: BrParams
-                                       // says which, build by build.
-                                       fieldBricks: false }),
+      // For either way a field is stored: BrParams says which, build by build.
+      code: specializeShader(source, { ...formSwitches(form), fieldBricks: false }),
     });
     const vis = GPUShaderStage.COMPUTE;
     b.fieldLayout = device.createBindGroupLayout({
@@ -76,13 +76,15 @@ export class BrickBuilder {
       br_hop_out: layout([0, uni], [5, rw], [4, { storageTexture: {
         access: "write-only", format: "r32uint", viewDimension: "3d" } }]),
     };
+    if (b.nested) b.layouts.br_nest_max = b.layouts.br_brick_max;
+    const group0 = (name) => (name === "br_nest_max" ? sceneLayout
+      : name.startsWith("br_hop_") ? empty : b.fieldLayout);
     b.pipelines = {};
     await Promise.all(Object.entries(b.layouts).map(async ([name, lay]) => {
       b.pipelines[name] = await device.createComputePipelineAsync({
         label: name,
         layout: device.createPipelineLayout({
-          bindGroupLayouts: [name.startsWith("br_hop_") ? empty : b.fieldLayout,
-                             empty, lay] }),
+          bindGroupLayouts: [group0(name), empty, lay] }),
         compute: { module, entryPoint: name },
       });
     }));
@@ -93,17 +95,22 @@ export class BrickBuilder {
    * The grid of the field in `store` (a fieldbricks.js FieldStore: every
    * voxel in one texture, or the field's own bricks, which are not this
    * grid's), in a storage buffer of float32 per brick: `majorantBuf` if
-   * given, else a new one (STORAGE, COPY_SRC, COPY_DST). Submitted, not
+   * given, else a new one (STORAGE, COPY_SRC, COPY_DST). Of a field with a nest
+   * the majorants are of both, read by `scene`, the FieldOnDevice, whose
+   * uniforms must have been written. Submitted, not
    * waited for: the queue orders what reads it after. Each pass goes in
    * submits of at most `submitReads` reads (SUBMIT_READS); the grid is the
    * same however it is cut.
    */
   build(store, brickVoxels, majorantBuf = null,
-        { submitReads = SUBMIT_READS } = {}) {
+        { submitReads = SUBMIT_READS, scene = null } = {}) {
     const d = this.device;
     const c = brickVoxels;
     if (!(Number.isInteger(c) && c >= 1)) {
       throw new Error(`a brick is a whole number of voxels, 1 or more; got ${c}`);
+    }
+    if (this.nested && scene === null) {
+      throw new Error("the majorants of a field with a nest need its scene");
     }
     const { shape } = store;
     const [nx, ny, nz] = shape;
@@ -136,12 +143,17 @@ export class BrickBuilder {
                 { binding: 11, resource: store.indexView }] });
     const group = (name, resources) => this._group(name, resources);
     const perBrick = this._passes(params, block, count, submitReads, fieldGroup);
-    // What a thread reads: a brick's voxels and one beyond each face; the
-    // bricks along an axis out to the cap and one more, both ways; its own
-    // distance.
-    perBrick("br_brick_max",
-             group("br_brick_max", { 0: params, 1: majorantBuf, 3: dist[0] }),
-             (c + 2) ** 3);
+    // What a thread reads: a brick's voxels and one beyond each face; as much of
+    // the nest; the bricks along an axis out to the cap and one more, both ways;
+    // its own distance.
+    const first = { 0: params, 1: majorantBuf, 3: dist[0] };
+    perBrick("br_brick_max", group("br_brick_max", first), (c + 2) ** 3);
+    if (this.nested) {
+      perBrick("br_nest_max", group("br_nest_max", first),
+               scene.voxel.reduce((n, v, k) =>
+                 n * (Math.ceil(c * v / scene.nestVoxel[k]) + 2), 1),
+               { group0: scene.sceneGroup() });
+    }
     let [src, dst] = dist;
     for (let axis = 0; axis < 3; axis++) {
       perBrick("br_reach", group("br_reach", { 0: params, 2: src, 3: dst }),
@@ -169,7 +181,7 @@ export class BrickBuilder {
    *  of BrParams set. */
   _passes(params, block, count, submitReads, fieldGroup = this.emptyGroup) {
     const d = this.device;
-    return (name, grp, reads, { axis = 0, code = 0 } = {}) => {
+    return (name, grp, reads, { axis = 0, code = 0, group0 = fieldGroup } = {}) => {
       const per = submitBricks(reads, submitReads);
       for (let first = 0; first < count; first += per) {
         this.paramsLayout.write(block, { axis, first, code });
@@ -177,7 +189,7 @@ export class BrickBuilder {
         const enc = d.createCommandEncoder({ label: "bricks" });
         const cp = enc.beginComputePass();
         cp.setPipeline(this.pipelines[name]);
-        cp.setBindGroup(0, fieldGroup);
+        cp.setBindGroup(0, group0);
         cp.setBindGroup(1, this.emptyGroup);
         cp.setBindGroup(2, grp);
         cp.dispatchWorkgroups(
@@ -227,7 +239,10 @@ export class BrickBuilder {
 
 /** BrickBuilder.create's builder, kept for the device (programcache.js): it
  *  holds programs and nothing of a field. */
-export function brickBuilder(device, source, { periodic }) {
-  return once(device, `bricks|${Boolean(periodic)}`,
-              () => BrickBuilder.create(device, source, { periodic }));
+export function brickBuilder(device, source, form, sceneLayout) {
+  // How the field is stored is told build by build, and its levels are read
+  // only for a nest's place among them.
+  const key = `${form.periodic}|${form.nested ? `nested|${form.uneven}` : ""}`;
+  return once(device, `bricks|${key}`,
+              () => BrickBuilder.create(device, source, form, sceneLayout));
 }

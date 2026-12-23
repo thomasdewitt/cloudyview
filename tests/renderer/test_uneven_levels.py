@@ -9,9 +9,9 @@ grid read as if its levels were even, which is a different cloud, and what
 every renderer drew before uneven levels were read.
 
 The path tracer is exact for any field it reads, so there the two grids
-must agree within noise. glimpse's march is not: its lighting is tuned, and
-its light and gradient stencils follow each grid's own levels. There the
-stretched grid must be far closer to the fine one than the control is.
+must agree within noise. glimpse is not: its light is made on blocks of each
+grid's own cells. There the stretched grid must be far closer to the fine one
+than the control is.
 """
 
 import numpy as np
@@ -20,7 +20,8 @@ import pytest
 from cloudyview import levels
 from cloudyview.atmosphere import Air
 from cloudyview.soar.uniforms import SceneState, ViewState
-from cloudyview.glimpse import NestedLevel, render_nested
+from cloudyview.glimpse import render_day
+from cloudyview.held import Held
 from tests.conftest import soar_gpu_adapter
 
 pytestmark = pytest.mark.skipif(soar_gpu_adapter() is None,
@@ -96,11 +97,10 @@ def test_the_path_tracer_sees_the_stretched_grid_as_the_fine_one():
 
     def traces(sigma, z, first_seed):
         """Each block's mean over SEEDS renders, and its error."""
-        state = SceneState(bmin=list(BMIN), bmax=list(BMAX), dt_view=DX,
-                           dt_light=DX, periodic=False, ocean_enabled=False,
-                           z_levels=None if z is None else list(z))
-        pt = PathTracer(periodic=False, uneven_levels=levels.uneven(z))
-        pt.upload_volume(sigma, brick=4)
+        state = SceneState(bmin=list(BMIN), bmax=list(BMAX), periodic=False,
+                           ocean_enabled=False)
+        pt = PathTracer(periodic=False)
+        pt.upload_volume(sigma, brick=4, z_levels=z)
         pt.set_phase(scattering.liquid(), peak_share=scattering.PEAK_SHARE)
         runs = []
         for seed in range(first_seed, first_seed + SEEDS):
@@ -129,15 +129,14 @@ def test_the_path_tracer_sees_the_stretched_grid_as_the_fine_one():
 def test_glimpse_sees_the_stretched_grid_as_the_fine_one():
     fine, stretched = clouds()
 
+    view = ViewState(camera_position=[-1500.0, 300.0, 1200.0], azimuth=75.0,
+                     elevation=12.0, fov=60.0, output_size=(96, 64),
+                     render_size=(96, 64), sun_azimuth=200.0,
+                     sun_elevation=40.0)
+
     def render(sigma, z):
-        level = NestedLevel(sigma=sigma, bmin=np.array(BMIN),
-                            bmax=np.array(BMAX), name="uneven-test",
-                            z=None if z is None else np.asarray(z))
-        return render_nested(
-            [level], [-1500.0, 300.0, 1200.0], azimuth=75.0, elevation=12.0,
-            sun_azimuth=200.0, sun_elevation=40.0, image_size=(96, 64),
-            fov_degrees=60.0, accumulate=4, return_linear=True,
-            verbose=False)
+        return render_day(Held(None, False, False, volume=(
+            sigma, None, BMIN, BMAX, z)), view)
 
     a = render(fine, FINE)
     b = render(stretched, STRETCHED)

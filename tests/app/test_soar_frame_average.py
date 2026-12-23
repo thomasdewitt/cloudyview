@@ -35,12 +35,7 @@ _JS = textwrap.dedent("""
       limits: { maxTextureDimension2D: 8192 },
       queue: {
         writeBuffer(buf, offset, data) {
-          // Row 4.w is the frame index (jitter and dither seed); row 10.x/y
-          // are the sampling flags. Those three are what a sample changes.
-          log.push(buf.label === "uniform"
-            ? { write: "uniform", frameIndex: data[19],
-                subpixel: data[40], jitterScale: data[41] }
-            : { write: buf.label, data: Array.from(data.slice(0, 4)) });
+          log.push({ write: buf.label, data: Array.from(data.slice(0, 4)) });
         },
         submit(buffers) { log.push({ submit: buffers.length }); },
       },
@@ -62,43 +57,54 @@ _JS = textwrap.dedent("""
       accumBindGroups: [{}, {}],
     };
 
+    // The light a renderer draws in, as far as a frame asks (WitnessScreen).
+    const screen = {
+      frames: 0, seaRevision: 0, field: { iceView: null },
+      frameUniformBuf: { label: "uniform" },
+      setSettings: () => false,
+      litFor: () => true,
+      under: (view) => view,
+      prepare() {},
+      sceneState: () => ({
+        bmin: [0, 0, 0], bmax: [1000, 1000, 1000], periodic: false,
+        oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
+        oceanFifDx: 1, oceanTileExtent: 1, oceanEnabled: false, oceanMaxLod: 0,
+        fieldShape: [10, 10, 10],
+      }),
+    };
+
     function stubRenderer(tier) {
       const r = Object.create(Renderer.prototype);
       r.device = device;
-      r.scene = { bmin: [0, 0, 0], bmax: [1000, 1000, 1000], minVoxelM: 100,
-                  store: { bricks: false } };
+      r.scene = { city: null };
       r.periodic = false;
+      r.witness = null;
+      r.quick = screen;
+      r._rendererKind = "glimpse";
+      r.reproject = { on: false };   // the in-place average is what is pinned
       r.qualityTier = tier;
-      r._flightRenderScale = K.QUALITY_PRESETS[tier].renderScale;
+      r._flightRenderScale = r._tierFlightScale(tier);
+      r._holdRenderScale = r._tierHoldScale(tier);
       r._cameraMoving = false;
       r._holdLadder = null;
       r._holdRung = 0;
       r._holdCapped = false;
       r._holdMode = K.DEFAULT_HOLD_MODE;
-      r.renderScale = null; r.stepFactor = null;
-      r.lightStepFactor = null;
       r._resetAccumulation();
       r._applyEffectiveQuality();
       r.motionBlendAlpha = K.DEFAULT_MOTION_BLEND_ALPHA;
       r.motionResetTranslationM = 50.0;
-      r.reproject = { on: false };   // the in-place average is what is pinned
       r._history = null;
       r._accumWeights = new Float32Array(4);
-      r.uniformBuf = { label: "uniform" };
       r.accumUniformBuf = { label: "accum" };
-      r.rayBindGroup = {};
       r.accumPipeline = {};
       // The GPU half, stubbed at the seams drawFrame uses.
       r._targetsFor = async () => targets;
-      r._rayPipeline = () => ({});
-      r._blitPipeline = () => ({});
-      r._sceneState = () => ({
-        bmin: r.scene.bmin, bmax: r.scene.bmax,
-        dtView: r.dtView, dtLight: r.dtLight, periodic: false,
-        oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
-        oceanFifDx: 1, oceanTileExtent: 1, oceanEnabled: false, oceanMaxLod: 0,
-        fieldShape: [10, 10, 10],
-      });
+      r._samplePipelines = () => [{}];
+      r._witnessMarchKey = () => "the march";
+      r._witnessPixelCost = () => 1;
+      r._timeWitnessMarch = () => null;
+      r._marchWitnessNow = (enc, into) => log.push({ march: into.sample.label });
       r._encodeBlit = (enc, src, view, fmt, exact) => {
         log.push({ blit: src.label });
       };
@@ -141,8 +147,9 @@ def runs():
     return json.loads(proc.stdout)
 
 
-def test_a_frame_is_one_submission_and_one_blit(runs):
+def test_a_frame_is_one_march_one_submission_and_one_blit(runs):
     for entries in (runs["first"], runs["second"]):
+        assert [e["march"] for e in entries if "march" in e] == ["sample"]
         assert [e["submit"] for e in entries if "submit" in e] == [1]
         assert len([e for e in entries if "blit" in e]) == 1
 

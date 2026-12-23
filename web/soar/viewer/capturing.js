@@ -4,6 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { DEFAULT_HAZE } from "../behold.js";
 import { cameraWorldOrigin, worldToRelative } from "../camera.js";
 import {
   trackPayload, resampleTrack, resampledFrameCount, knocksDue,
@@ -117,7 +118,7 @@ export const capturing = {
         }
         // glimpse drawn from witness made its light again, finished or not:
         // witness lets it go.
-        if (flown === "witness") this.renderer.releaseGlimpse();
+        if (flown === "witness") this.renderer.setQuick(null);
         if (lit && this.renderer.witness !== lit && this.scene === scene) {
           await this._holdAgain(lit);
         }
@@ -214,8 +215,7 @@ export const capturing = {
   },
 
   /** A witness still's look: High's parked look, metered (witness reads
-   *  its exposure; the haze and LOD are glimpse's and ride along unread),
-   *  marched with witnessStillSettings at `rays` per pixel. */
+   *  its exposure; the haze is glimpse's and rides along unread), marched with witnessStillSettings at `rays` per pixel. */
   _witnessStillLook(rays) {
     if (!(Number.isInteger(rays) && rays >= 1 && rays <= K.WITNESS_STILL_RAYS_MOST)) {
       throw new Error(`a witness still takes 1 to ${K.WITNESS_STILL_RAYS_MOST} ` +
@@ -224,14 +224,13 @@ export const capturing = {
     return { ...this._captureLook("high"), tier: "witness", rays, meter: true };
   },
   /**
-   * Whether any of the three look settings a capture tier owns is hand-set.
+   * Whether either of the look settings a capture tier owns is hand-set.
    * When it is, the capture panels select "Custom" by default: the session's
    * values verbatim, because a named tier is the PURE preset and would
    * silently discard exactly what the user just set.
    */
   get _lookIsCustom() {
-    return this._byHand.has("haze") || this._byHand.has("lod")
-      || this._byHand.has("autoExposure");
+    return this._byHand.has("haze") || this._byHand.has("autoExposure");
   },
 
   /** The still panel's tier. Stored null = not explicitly picked. */
@@ -250,7 +249,7 @@ export const capturing = {
 
   /**
    * The QUALITY_PRESETS tier a capture at `tier` renders with. "Custom" is
-   * the session's look on the LIVE tier's lighting method and parked spp —
+   * the session's look on the LIVE tier's march and parked spp —
    * there is no custom row in the preset table, deliberately.
    */
   capturePresetTier(tier) {
@@ -263,21 +262,19 @@ export const capturing = {
 
   /**
    * Everything a capture at `tier` marches that is not the camera: the tier
-   * name it will be recorded under, the preset that supplies lighting method
-   * and spp, and the look — haze, LOD, exposure.
+   * name it will be recorded under, the preset that supplies its march and
+   * spp, and the look — haze and exposure.
    *
-   * A NAMED tier is the pure parked preset, full stop:
-   * the tier's haze default and its parked LOD — the tier table over clouds,
-   * CITY_PARKED_LOD_STRENGTH over the city — with the session's hand-set
-   * values deliberately NOT mixed in. A hand-set look selects the Custom
+   * A NAMED tier is the pure parked preset, full stop: the one default haze
+   * and the tier's own exposure, with the session's hand-set values
+   * deliberately NOT mixed in. A hand-set look selects the Custom
    * tier instead, which carries it verbatim, and a named tier means the
    * same picture on every machine and every session.
    *
    * `meter` says the exposure is still to be measured: automatic exposure is
    * the tier's default, or for Custom is on in the session, so
    * _meterCaptureExposure replaces `exposure` with the converged target before
-   * the march. hazeHeightDependent is
-   * not tier-varying, so the session value rides through either way.
+   * the march.
    */
   _captureLook(tier) {
     const shared = { whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
@@ -287,20 +284,13 @@ export const capturing = {
       return {
         ...shared,
         tier: "custom", preset: this.capturePresetTier(tier),
-        haze: this.haze, hazeHeightDependent: this.hazeHeightDependent,
-        lodStrength: this.lodStrength,
-        exposure: this.exposure, meter: this.autoExposure,
+        haze: this.haze, exposure: this.exposure, meter: this.autoExposure,
       };
     }
     this.capturePresetTier(tier);   // validates the name
     return {
       ...shared,
-      tier, preset: tier,
-      haze: this.tierHaze(tier),
-      hazeHeightDependent: this.hazeHeightDependent,
-      lodStrength: this.scene?.city
-        ? K.CITY_PARKED_LOD_STRENGTH : K.QUALITY_PRESETS[tier].lodStrength,
-      exposure: K.DEFAULT_EXPOSURE,
+      tier, preset: tier, haze: DEFAULT_HAZE, exposure: K.DEFAULT_EXPOSURE,
       meter: Boolean(K.QUALITY_PRESETS[tier].autoExposure),
     };
   },
@@ -308,10 +298,9 @@ export const capturing = {
   /** The per-frame view kwargs a capture at `look` marches. */
   _captureViewKwargs(look) {
     return {
-      ...this._viewKwargs({ lodStrength: look.lodStrength,
+      ...this._viewKwargs({ cityLodDegrees: K.CITY_STILL_LOD_DEGREES,
                             tier: look.preset }),
       haze: look.haze,
-      hazeHeightDependent: look.hazeHeightDependent,
       crystals: look.crystals,
       exposure: look.exposure,
       toneMapWhitePoint: look.whitePoint,
@@ -324,8 +313,8 @@ export const capturing = {
    * The exposure a capture applies, decided ONCE at capture start — no
    * glide, no deadband: nobody watches a capture converge, and for a video a
    * per-frame meter would flicker, so one metered still exposure holds for
-   * the whole file. Metered with the CAPTURE's view kwargs (its haze and
-   * LOD change the luminance), against the live renderer state. A live
+   * the whole file. Metered with the CAPTURE's view kwargs (its haze
+   * changes the luminance), against the live renderer state. A live
    * meter's readback may still be in
    * flight (one is ever allowed; that is the only null); it always resolves,
    * so wait it out rather than skipping the metering. A meter that fails

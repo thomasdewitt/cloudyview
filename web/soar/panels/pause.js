@@ -83,7 +83,7 @@ export const pausePanels = {
     // field carries: a row that vanishes for most fields reads as a bug,
     // where one that states the field has no ice data answers the question
     // it was going to raise.
-    const iceNote = app.iceWhyNot;
+    const { iceNote } = app.scene;
     add(appearance, "ice", switchRow(
       "Ice detection", iceNote ?? "False color to show ice phase fraction",
       () => app.iceModeOn,
@@ -123,7 +123,7 @@ export const pausePanels = {
     if (app.scene.nested) {
       const coverage = app.scene.nestCoverageFraction();
       open.append(el("span", "note",
-        `+ nest, ${(app.renderer.dtView / app.renderer.dtViewNest).toFixed(0)}` +
+        `+ nest, ${app.scene.nestFinerBy().toFixed(0)}` +
         `× finer, covering ${(coverage * 100).toFixed(0)}% of the domain` +
         (coverage > 0.75 ? " — little of the outer field is visible" : "")));
     }

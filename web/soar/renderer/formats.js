@@ -29,15 +29,6 @@ export const ACCUM_FORMAT = "rgba32float";
 // lens-water state has the format too.
 export const SURFACE_FORMAT = "rgba32float";
 
-// The veil the city's passes write beside the surface
-// (passes.wgsl veil_pack): half-float radiance and opacity and an f32
-// depth, packed as uints so no float path touches the bits.
-export const VEIL_FORMAT = "rgba32uint";
-
 /** The night city's cloud layer (city/cloudlayer.wgsl): half floats packed as
  *  uints, and a distance. */
 export const CLOUD_LAYER_FORMAT = "rgba32uint";
-
-/** The light cache's texture format: red is the optical depth to the sun,
- *  green the optical depth of the cloud overhead. */
-export const LIGHT_CACHE_FORMAT = "rg16float";

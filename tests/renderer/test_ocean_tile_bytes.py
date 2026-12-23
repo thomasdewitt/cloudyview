@@ -21,11 +21,12 @@ from cloudyview.soar.surfaces import (SURFACE_DIRS, decode_surface_level,
                                       surface_level_files)
 from cloudyview.soar.uniforms import SceneState
 
-from tests.conftest import ShaderModule
+from cloudyview.soar import shader
+
 
 OCEAN_DIR = SURFACE_DIRS["ocean"]
 
-SHADER = ShaderModule("ocean")
+SHADER = shader.assemble("lightmarch")
 Z_BOUND = 0.923
 
 
@@ -48,7 +49,7 @@ def _mean_square_slope(level):
 
 def _shader_table():
     body = re.search(r"fn fif_slope_variance\(k: i32\) -> f32 \{(.*?)\n\}",
-                     SHADER.read_text(), re.S).group(1)
+                     SHADER, re.S).group(1)
     cases = {int(k): float(v) for k, v in
              re.findall(r"case (\d+): \{ return ([0-9.]+); \}", body)}
     default = float(re.search(r"default: \{ return ([0-9.]+); \}",
@@ -67,7 +68,7 @@ def test_the_slope_variance_table_is_the_tiles():
     # And fif_slope_variance_removed clamps its lod at the table's top.
     clamps = re.findall(r"fn fif_slope_variance_removed.*?clamp\(floor\(lod\), "
                         r"0\.0, ([0-9.]+)\);\s*let l1 = min\(l0 \+ 1\.0, ([0-9.]+)\)",
-                        SHADER.read_text(), re.S)
+                        SHADER, re.S)
     assert clamps and all(float(v) == len(levels) - 1 for v in clamps[0])
 
 
@@ -75,7 +76,7 @@ def test_the_scene_defaults_are_the_tiles():
     """SceneState's row 9 defaults are the sea tile's numbers (glimpse and
     the parity tests lean on it), so a new tile must move them too."""
     meta = json.loads((OCEAN_DIR / "meta.json").read_text())
-    state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1), dt_view=1, dt_light=1)
+    state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1))
     assert (state.ocean_fif_dx, state.ocean_tile_extent, state.ocean_max_lod) \
         == (meta["dx_m"], meta["tile_extent_m"], meta["mips"] - 1)
 
@@ -85,7 +86,7 @@ def test_the_normalize_bound_is_the_tiles():
     z is at least the smallest texel's — the @domain notes' bound."""
     assert min(float(lv[..., 2].min()) for lv in _levels()) >= Z_BOUND
     notes = re.findall(r"// @domain: every texel of every mip has z >= "
-                       r"([0-9.]+)", SHADER.read_text())
+                       r"([0-9.]+)", SHADER)
     # On the normalize() of the tile's mipped normals.
     assert len(notes) == 1
     assert all(float(v) == pytest.approx(Z_BOUND) for v in notes)

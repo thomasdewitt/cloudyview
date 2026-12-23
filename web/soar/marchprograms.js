@@ -7,7 +7,7 @@
 
 import { witnessLayouts } from "./lightbake.js";
 import { formKey, once } from "./programcache.js";
-import { specializeShader } from "./shader.js";
+import { formSwitches, specializeShader } from "./shader.js";
 
 /**
  * The march's programs and their layouts for fields of `form` (fieldForm), kept
@@ -24,9 +24,7 @@ async function compile(d, form, source) {
   const layouts = witnessLayouts(d);
   const moduleOf = (directTau) => d.createShaderModule({
     label: "lightmarch",
-    code: specializeShader(source, {
-      periodic: form.periodic, nested: false, lightCache: false,
-      unevenLevels: form.uneven, fieldBricks: form.bricks, directTau }),
+    code: specializeShader(source, { ...formSwitches(form), directTau }),
   });
   const module = moduleOf(false);
   const vis = GPUShaderStage.COMPUTE;
@@ -78,8 +76,8 @@ async function compile(d, form, source) {
 }
 
 /** lm_screen's group 2: lm_pixel's, seen from the fragment stage, without its
- *  output (binding 7). */
-function screenLayoutOf(device) {
+ *  output (binding 7). The march over the night city reads the same. */
+export function screenLayoutOf(device) {
   const vis = GPUShaderStage.FRAGMENT;
   const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
   const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
@@ -108,10 +106,7 @@ export function screenPipeline({ _screens, screenLayout }, { toneMap, guide, for
   const layouts = witnessLayouts(device);
   const module = device.createShaderModule({
     label: `lm_screen(${key})`,
-    code: specializeShader(source, {
-      periodic: form.periodic, nested: false, lightCache: false,
-      unevenLevels: form.uneven, fieldBricks: form.bricks,
-      toneMap, motionGuide: guide }),
+    code: specializeShader(source, { ...formSwitches(form), toneMap, motionGuide: guide }),
   });
   const entry = { pipeline: null, promise: null, error: null };
   entry.promise = device.createRenderPipelineAsync({

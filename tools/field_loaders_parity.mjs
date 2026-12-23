@@ -73,7 +73,7 @@ async (input) => {
         shape: [t.depthOrArrayLayers, t.height, t.width],
         data: toB64(new Uint8Array(s.index.buffer, s.index.byteOffset, s.index.byteLength)) },
       zCrop: scene.iceSource?.zCrop ?? null,
-      nest: scene._nest && { shape: scene._nest.shape, ...{ texture: await read(scene._nest.texture) } },
+      nest: scene.nest && { shape: scene.nest.shape, texture: await read(scene.nest.texture) },
       trailer: scene.demoTrailers?.volume ?? null,
     };
   };

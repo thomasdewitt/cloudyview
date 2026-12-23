@@ -10,7 +10,7 @@ from cloudyview import scattering
 from cloudyview.soar import fieldbricks as fb
 from cloudyview.soar import lightbake as lbk
 from cloudyview.soar import lightmarch as lmh
-from cloudyview.soar.uniforms import SceneState, ViewState
+from cloudyview.soar.uniforms import ViewState
 from tests.conftest import soar_gpu_adapter
 
 gpu = pytest.mark.skipif(soar_gpu_adapter() is None,
@@ -115,38 +115,20 @@ def test_witness_through_bricks_is_witness(device, shape, periodic):
 
 @gpu
 @pytest.mark.parametrize("periodic", [True, False])
-def test_glimpse_through_bricks_is_glimpse(device, periodic):
-    from cloudyview.soar.renderer import SoarRenderer
+def test_glimpse_through_bricks_is_glimpse(monkeypatch, periodic):
+    from cloudyview.glimpse import render_day
+    from cloudyview.held import Held
     shape = (64, 48, 32)
-    sigma = clouds(shape)
-    state = SceneState(bmin=list(BMIN), bmax=list(bmax(shape)), dt_view=12.5,
-                       dt_light=25.0, periodic=periodic)
-    r = SoarRenderer(periodic=periodic, tone_map=False, device=device)
     pictures = {}
     for bricks in (False, True):
-        r.upload_volume(sigma, bricks=bricks)
-        pictures[bricks] = [r.render(state, v, frames=4)
-                            for v in views(shape, 60.0, 40.0)]
+        monkeypatch.setattr(fb, "store_as_bricks", lambda used: bricks)
+        held = Held(None, periodic, False, volume=(
+            clouds(shape), None, BMIN, bmax(shape), None))
+        assert held.device.store.bricks is bricks
+        pictures[bricks] = [render_day(held, v) for v in views(shape, 60.0, 40.0)]
     for k, (a, b) in enumerate(zip(pictures[False], pictures[True])):
-        close(a[..., :3], b[..., :3], f"view {k}")
-    # The modules of both forms are kept: back to a field stored whole, the
-    # same renderer draws its own pictures again, to the bit.
-    r.upload_volume(sigma, bricks=False)
-    for v, a in zip(views(shape, 60.0, 40.0), pictures[False]):
-        assert np.array_equal(r.render(state, v, frames=4), a)
-
-
-@gpu
-def test_a_renderer_with_no_field_says_so(device):
-    """The form of the field is a switch of every module, so there is none
-    to draw with before a field is uploaded."""
-    from cloudyview.soar.renderer import SoarRenderer
-    shape = (64, 48, 32)
-    state = SceneState(bmin=list(BMIN), bmax=list(bmax(shape)), dt_view=12.5,
-                       dt_light=25.0, periodic=True)
-    r = SoarRenderer(periodic=True, device=device)
-    with pytest.raises(RuntimeError, match="upload_volume"):
-        r.render(state, views(shape, 60.0, 40.0)[0], frames=1)
+        assert a.max() > 0
+        close(a, b, f"view {k}")
 
 
 @gpu

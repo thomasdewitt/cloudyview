@@ -19,13 +19,14 @@
 // speed; or black, for tests (WITNESS_FLOORS). A lighting is drawn only over
 // the floor it was made over, since the sea's light is in its cloud and its
 // air: one made over a black floor is refused where the sea is drawn, and
-// the sun screen computes over the floor drawn. There is no land: the night
-// city stays glimpse's.
+// the sun screen computes over the floor drawn. There is no land: under the
+// night city the clouds are glimpse's alone (quickscreen.js), and so is a
+// field with a nest.
 
 "use strict";
 
 import * as K from "./constants.js";
-import { DEFAULT_PHOTONS, DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
+import { DEFAULT_ROUNDS, FieldOnDevice, LEVELS, LEVEL_DZ,
          LightBaker, loadWitnessSources, requireFloor, sameAir,
          witnessAir } from "./lightbake.js";
 import { CAPPED, GRID_FILL_SLAB_S, LightMarcher, MARCH_SETTINGS, encodeScreen,
@@ -35,7 +36,6 @@ import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
 import { crystalsOf } from "./crystals.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
-import { HAZE_MIN, hazeFromEFoldingKm } from "./spectral.js";
 
 /** In flight, the loops that reached their caps are read every this many
  *  frames (and on every still). */
@@ -101,22 +101,6 @@ export const PHOTON_CHOICES = Object.freeze([1_000_000, 10_000_000, 100_000_000]
  */
 export function lightingHumidity(like = null) {
   return like ? like.air.relative_humidity : DEFAULT_RELATIVE_HUMIDITY;
-}
-
-/**
- * glimpse's haze for the sun screen's preview of witness's air `air`
- * (witnessAir's): the haze setting whose e-folding length at the ground
- * (spectral.js hazeEFoldingKm) is that of the air's green extinction there,
- * the molecules' and the humid haze's. The preview draws it thinning with
- * height (hazeHeightDependent), on AERIAL_SCALE_HEIGHT_M, witness's 1.5 km.
- * Held to glimpse's range, HAZE_MIN to HAZE_MAX, which the screen's slider
- * keeps to. { haze, eFoldingKm: the air's }.
- */
-export function glimpsePreviewHaze(air) {
-  const beta = air.rayleigh[1] + air.haze;   // m^-1, green, at the ground
-  const eFoldingKm = 1e-3 / beta;
-  const haze = hazeFromEFoldingKm(eFoldingKm);
-  return { haze: Math.min(K.HAZE_MAX, Math.max(HAZE_MIN, haze)), eFoldingKm };
 }
 
 /**
@@ -264,7 +248,7 @@ export async function computeLighting(device, scene, recipe,
   const field = new FieldOnDevice(device, {
     store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
     zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null });
-  if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
+  if (recipe.windSpeed !== null) field.setSurface(scene.oceanView);
   let baker = null;
   try {
     const { crystals, ...how } = recipe;
@@ -334,12 +318,14 @@ export class WitnessScreen {
   }
 
   /** The field this screen draws, on the graphics card: `scene`'s, tiled as
-   *  `periodic`, over `floor`, with its ice where `hasIce`. */
+   *  `periodic`, over `floor`, or over the city where that is what the scene
+   *  stands on, with its ice where `hasIce`. */
   _stand(device, scene, { periodic, floor, hasIce }) {
     const w = this;
-    const windSpeed = witnessWind(floor);
-    if (floor === "sea" && !scene.oceanView) {
-      throw new Error("the floor is the sea, and the scene holds no wave tile");
+    if (scene.city) floor = "city";
+    const windSpeed = scene.city ? null : witnessWind(floor);
+    if (floor !== "black" && !scene.oceanView) {
+      throw new Error(`the floor is the ${floor}, and the scene holds no tile of it`);
     }
     if (hasIce && !scene.iceTexture) {
       throw new Error("this lighting has ice, and the scene's ice fraction " +
@@ -350,10 +336,12 @@ export class WitnessScreen {
     w.voxels = scene.shape.reduce((a, n) => a * n, 1);
     w.field = new FieldOnDevice(device, {
       store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
-      zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null });
+      zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null,
+      nest: scene.nest });
     w.floor = floor;
     w.windSpeed = windSpeed;
-    if (floor === "sea") w.field.setSea(scene.oceanView);
+    if (floor === "sea") w.field.setSurface(scene.oceanView);
+    if (floor === "city") w.field.setSurface(scene.oceanView, scene.surfaceState());
   }
 
   /** What the sea reflects under `marcher`'s light, small: the full table
@@ -400,9 +388,9 @@ export class WitnessScreen {
    *  encode. */
   _bindGrid() {
     const tau = this.marcher.tauTex.createView();
-    const sea = { sea: this.floor === "sea" };
-    this.frameScene = this.field.sceneGroup(tau, this.frameUniformBuf, sea);
-    this.meterScene = this.field.sceneGroup(tau, this.meterUniformBuf, sea);
+    const on = { surface: this.floor !== "black" };
+    this.frameScene = this.field.sceneGroup(tau, this.frameUniformBuf, on);
+    this.meterScene = this.field.sceneGroup(tau, this.meterUniformBuf, on);
     this.group = this.marcher.screenGroup(this.paramsBuf);
     this.meterGroup = this.marcher.screenGroup(this.meterParamsBuf);
     this._written = { frame: null, meter: null };
@@ -498,8 +486,9 @@ export class WitnessScreen {
   get sunElevation() { return this.light.sunElevation; }
   get periodic() { return this.field.periodic; }
 
-  /** The uniform block's field rows: the floor at z = 0, and none of
-   *  glimpse's surfaces (the march's sea is its own, LmParams sea_on). */
+  /** The uniform block's scene: the field, the floor at z = 0, and over the
+   *  city what the city's passes read (the march's sea is its own, LmParams
+   *  sea_on). */
   sceneState() { return this.field.sceneState(); }
 
   /**
@@ -548,16 +537,19 @@ export class WitnessScreen {
       meter ? this.meterParamsBuf : this.paramsBuf, 0,
       this.marcher.screenParams(width, {
         ...Object.fromEntries(MARCH_SETTINGS.map((k) => [k, this.settings[k]])),
-        windSpeed: this.windSpeed, fov: sea ? fov : null }));
+        windSpeed: this.windSpeed, fov: sea ? fov : null,
+        // The city's sky has the moon in it (city/nightsky.wgsl).
+        sunDisc: this.floor !== "city" }));
     this._written[which] = key;
   }
 
   /** `view` as this screen draws it, and whether its light is the view's
    *  own: a lighting is drawn in views of its own sun and no other, so
-   *  both hold or throw. (QuickScreen's light follows the view instead.) */
+   *  both hold or throw. (QuickScreen's light follows the view instead.) Its
+   *  haze is the light's: the uniform block's is the night's. */
   under(view) {
     this.requireSun(view);
-    return view;
+    return { ...view, haze: 0.0 };
   }
   litFor(view) {
     this.requireSun(view);
@@ -591,14 +583,15 @@ export class WitnessScreen {
    *  frame's uniform block, or the meter's when `meter`. `band`, { width,
    *  runs }, draws those rows of a picture `width` wide and no others
    *  (lightmarch.js encodeScreen): the caller clears the attachments with
-   *  the first band and loads them with the rest. */
-  encode(encoder, colorAttachments, pipeline, { meter = false, band = null } = {}) {
+   *  the first band and loads them with the rest. `reads` is group 1, which
+   *  the night city's clouds have (renderer/nightcity.js). */
+  encode(encoder, colorAttachments, pipeline,
+         { meter = false, band = null, reads = this.field.layouts.emptyGroup } = {}) {
     if (!this._written[meter ? "meter" : "frame"]) {
       throw new Error("witness's parameters are not written: prepare first");
     }
     encodeScreen(encoder, colorAttachments, pipeline,
-                 [meter ? this.meterScene : this.frameScene,
-                  this.field.layouts.emptyGroup,
+                 [meter ? this.meterScene : this.frameScene, reads,
                   meter ? this.meterGroup : this.group], band);
   }
 

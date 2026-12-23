@@ -6,12 +6,7 @@ size (row 1.w) and its pixel angle from the grid's width, so a meter grid
 of any other shape than the window's has oblong pixels: the fixed 64x36 did
 everywhere but 16:9, and in a portrait window each meter pixel was ~3x
 taller than wide. meterSize (uniforms.js) now
-gives the grid the output's shape at about AUTO_EXPOSURE_METER_RAYS rays,
-and tools/prebake_demos.py's meter (which metered 96 wide) uses the same
-rule, pinned here to the browser's.
-
-The same fixture also pins prebake's HIGH_TIER_HAZE, its restatement of
-constants.js QUALITY_PRESETS.high.haze, which every demo still is baked at.
+gives the grid the output's shape at about AUTO_EXPOSURE_METER_RAYS rays.
 
 Needs node, not a GPU.
 """
@@ -19,7 +14,6 @@ Needs node, not a GPU.
 import json
 import shutil
 import subprocess
-import sys
 import textwrap
 
 import pytest
@@ -40,7 +34,6 @@ _JS = textwrap.dedent("""
     import { meterSize } from "%s";
     const sizes = JSON.parse(process.argv[1]);
     console.log(JSON.stringify({ rays: K.AUTO_EXPOSURE_METER_RAYS,
-                                 maxHaze: K.QUALITY_PRESETS.high.haze,
                                  grids: sizes.map((s) => meterSize(s)) }));
 """) % (CONSTANTS_JS.as_uri(), UNIFORMS_JS.as_uri())
 
@@ -80,16 +73,3 @@ def test_the_meter_is_sized_by_meter_size():
     assert "const [mw, mh] = meterSize(outputSize);" in src
     assert "AUTO_EXPOSURE_METER_SIZE" not in src
     assert "bytesPerRow: this._meterRowBytes" in src
-
-
-def test_the_demo_bake_meters_on_the_browsers_grid(grids):
-    sys.path.insert(0, str(REPO / "tools"))
-    import prebake_demos as pb
-    assert pb.AE_METER_RAYS == grids["rays"]
-    assert [list(pb.meter_size(s)) for s in OUTPUTS] == grids["grids"]
-
-
-def test_the_demo_bake_restates_the_max_tiers_haze(grids):
-    sys.path.insert(0, str(REPO / "tools"))
-    import prebake_demos as pb
-    assert pb.HIGH_TIER_HAZE == grids["maxHaze"]

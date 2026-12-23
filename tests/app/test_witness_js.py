@@ -258,7 +258,7 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
           sea: { ...args.sea, down: args.air ? null : [1, 2, 3] } };
         console.log(JSON.stringify({ p: out(LM.marchParams(layout, args)),
                                      wrong: wrong ? tried(wrong) : null }));
-    """, {**js, "source": shader.assemble_program("lightmarch")})
+    """, {**js, "source": shader.assemble("lightmarch")})
     np.testing.assert_array_equal(unb64(got["p"], np.uint32),
                                   want.view(np.uint32))
     if sea:
@@ -311,7 +311,7 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         "sources": list(range(len(lb.SOURCES))),
         "round": {"perRound": 1 << 20, "first": 3 << 20, "unit": 3.5e-6,
                   "levelUnit": 1.25e-7, "gridUnit": 6.0e-8, "steps": 7},
-        "source": shader.assemble_program("lightbake")})
+        "source": shader.assemble("lightbake")})
     for k, words in zip(lb.SOURCES, got["rounds"]):
         np.testing.assert_array_equal(unb64(words, np.uint32),
                                       rounds[k].view(np.uint32), err_msg=k)
@@ -352,6 +352,10 @@ def fake_baker(shape, bmin, bmax, z_levels=None, periodic=False,
     if z_levels is not None:
         field.z_levels = np.asarray(z_levels, np.float64)
         field.uneven = True
+    # The march's step and the least of it, as lightbake.py has them.
+    field.step_voxel = min(voxel[:2] if field.uneven else voxel)
+    field.finest = (min(1.0, lm.levels.thinnest(field.z_levels) / field.step_voxel)
+                    if field.uneven else 1.0)
     field.cell_faces_z = lambda per, count: lb.FieldOnDevice.cell_faces_z(
         field, per, count)
     c = lb.CELL_VOXELS
@@ -484,16 +488,15 @@ def test_the_cap_toward_the_sun_is_pythons(name, periodic):
     f = FIELDS[name]
     fake = fake_baker(f["shape"], f["bmin"], f["bmax"], f["z_levels"],
                       periodic=periodic)
-    fake.field.step_voxel = min(fake.field.voxel[:2] if fake.field.uneven
-                                else fake.field.voxel)
     got = run_node("""
         const f = INPUT.field;
         console.log(JSON.stringify(INPUT.steps.map((s) => LM.tauSteps({
           bmin: f.bmin, bmax: f.bmax, periodic: INPUT.periodic,
-          sunElevation: 3.0, stepVoxel: INPUT.stepVoxel, stepVoxels: s,
+          sunElevation: 3.0, stepVoxel: INPUT.stepVoxel, finest: INPUT.finest, stepVoxels: s,
           cellSize: INPUT.cellSize, cellVoxels: 4, zLevels: f.z_levels }))));
     """, {"field": f, "periodic": periodic, "steps": [0.5, 0.25, 1.0],
-          "stepVoxel": fake.field.step_voxel, "cellSize": fake.cell_size})
+          "stepVoxel": fake.field.step_voxel, "finest": fake.field.finest,
+          "cellSize": fake.cell_size})
     marcher = SimpleNamespace(field=fake.field, baker=fake,
                               light=SimpleNamespace(sun_elevation=3.0))
     assert got == [lm.LightMarcher._tau_steps(marcher, s)
@@ -512,15 +515,13 @@ def test_the_longest_path_toward_the_sun_is_pythons(name, periodic):
     f = FIELDS[name]
     fake = fake_baker(f["shape"], f["bmin"], f["bmax"], f["z_levels"],
                       periodic=periodic)
-    fake.field.step_voxel = min(fake.field.voxel[:2] if fake.field.uneven
-                                else fake.field.voxel)
     got = run_node("""
         const f = INPUT.field;
         console.log(JSON.stringify(INPUT.suns.map(([az, el]) => LM.sunPathVoxels({
           bmin: f.bmin, bmax: f.bmax, periodic: INPUT.periodic, sunAzimuth: az,
-          sunElevation: el, stepVoxel: INPUT.stepVoxel, zLevels: f.z_levels }))));
+          sunElevation: el, stepVoxel: INPUT.stepVoxel, finest: INPUT.finest }))));
     """, {"field": f, "periodic": periodic, "suns": SUNS,
-          "stepVoxel": fake.field.step_voxel})
+          "stepVoxel": fake.field.step_voxel, "finest": fake.field.finest})
     want = [lm.LightMarcher.sun_path_voxels(SimpleNamespace(
         field=fake.field, light=SimpleNamespace(sun_azimuth=az, sun_elevation=el)))
         for az, el in SUNS]
@@ -549,7 +550,7 @@ def test_no_march_toward_the_sun_past_its_bound_in_the_browser():
     under a sun 2 degrees up, 25 m voxels, is 3,668 voxels."""
     got = run_node("""
         const reach = LM.sunPathVoxels({ bmin: [0, 0, 0], bmax: [400, 400, 3200],
-          periodic: true, sunAzimuth: 277, sunElevation: 2, stepVoxel: 25 });
+          periodic: true, sunAzimuth: 277, sunElevation: 2, stepVoxel: 25, finest: 1 });
         const tries = [{ directTau: true }, { nearVoxels: LM.SUN_MARCH_MAX_VOXELS + 1 },
                        { nearVoxels: 16 }, { directTau: true, short: true },
                        { nearVoxels: 1e6, short: true }];

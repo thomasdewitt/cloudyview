@@ -36,17 +36,15 @@ fn filter_pixel_angle() -> f32 {
 }
 
 // The angle a surface's level of detail resolves at: the true pixel's, or
-// the view-step LOD angle (u.view_lod_tan) where that is coarser. It is the
-// same angle that sets the cloud march's step, so one setting coarsens the
-// march and cuts the surfaces' work together.
+// the host's (u.city_lod_tan) where that is coarser.
 fn lod_pixel_angle() -> f32 {
-    return max(true_pixel_angle(), u.view_lod_tan);
+    return max(true_pixel_angle(), u.city_lod_tan);
 }
 
-// fs_main and the surface passes all take their ray from here, so a surface
-// pass traces exactly the ray the march composites: the same pixel, the same
-// sub-pixel draw, the same frame index. That is what lets sub-pixel surface
-// detail accumulate.
+// Every pass of a picture takes its ray from here, so a surface pass traces
+// exactly the ray the clouds over it are marched along: the same pixel, the
+// same sub-pixel draw, the same frame index. That is what lets sub-pixel
+// surface detail accumulate.
 fn camera_ray(frag_pos: vec4<f32>) -> CameraRay {
     var cr: CameraRay;
     let img_w = u.image_width;

@@ -21,9 +21,10 @@ import re
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
-WGSL = ShaderModule("city").read_text()
+from cloudyview.soar import shader
+
+WGSL = shader.assemble("city")
 
 # city_erf's coefficients, as the WGSL states them.
 P = 0.3275911

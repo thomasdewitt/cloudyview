@@ -43,7 +43,7 @@ import pytest
 
 pytest.importorskip("wgpu")
 
-from tests.city.probe import SHADER, CityProbe, require_city
+from tests.city.probe import OFFSET, SHADER, CityProbe, require_city
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -127,24 +127,21 @@ TOL_REL = 2e-7
 
 def _probe_renders(view_names):
     """{view: (dirs, t, kind, origin)} of the probe."""
-    from cloudyview.soar.uniforms import APP_LIGHT_MARCH_LOD_DEGREES, ViewState
+    from cloudyview.soar.uniforms import ViewState
 
-    source = SHADER.read_text()
+    source = SHADER
     for old, new in ECONOMY:
         assert source.count(old) == 1, f"moved: {old!r}"
         source = source.replace(old, new)
     city = CityProbe(source)
-    off = city.state.city_tile_offset_m
     out = {}
     for name in view_names:
         x, y, z, az, el, fov = VIEWS[name]
         view = ViewState(
-            camera_position=[x + off[0], y + off[1], z],
+            camera_position=[x + OFFSET[0], y + OFFSET[1], z],
             azimuth=az, elevation=el, fov=fov,
             output_size=SIZE, render_size=SIZE,
-            jitter=False, subpixel=False,
-            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-            light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES)
+            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0)
         a = city.run(view, *PROBES).reshape(-1, 8)
         out[name] = (a[:, :4], a[:, 4:])
     res = {}
@@ -163,9 +160,9 @@ def _probe_renders(view_names):
 # at every range.
 def _shader_const(name):
     import re
-    m = re.search(rf"^const {name}: f32 = ([-\d.eE+]+);", SHADER.read_text(),
+    m = re.search(rf"^const {name}: f32 = ([-\d.eE+]+);", SHADER,
                   re.M)
-    assert m, f"{name} is gone from raymarch.wgsl"
+    assert m, f"{name} is gone from the city's shader"
     return float(m.group(1))
 
 
@@ -182,11 +179,11 @@ def _drawn(source, t, pixel_angle):
 
 def _pixel_angle(view):
     """The LOD pixel angle the props' cutoffs read (lod_pixel_angle): the
-    larger of the true pixel angle and the view-step LOD angle the probe
+    larger of the true pixel angle and the city's LOD angle the probe
     renders at (ViewState's default)."""
     import math
     from cloudyview.soar.uniforms import ViewState
-    step = math.tan(math.radians(ViewState.view_step_lod_degrees))
+    step = math.tan(math.radians(ViewState.city_lod_degrees))
     return max(2.0 * math.tan(math.radians(0.5 * VIEWS[view][5])) / SIZE[0],
                step)
 
@@ -308,7 +305,7 @@ def test_every_mirrored_constant_is_the_shaders():
     import re
     pat = r"^const\s+((?:CITY|cc)_\w+)\s*:\s*(?:f32|i32)\s*=\s*([-\d.eE+]+)\s*;"
     wgsl = {m.group(1): float(m.group(2))
-            for m in re.finditer(pat, SHADER.read_text(), re.M)}
+            for m in re.finditer(pat, SHADER, re.M)}
     js = {m.group(1): float(m.group(2)) for m in re.finditer(
         r"^export\s+const\s+((?:CITY|cc)_\w+)\s*=\s*([-\d.eE+]+)\s*;",
         (SOAR / "cityprops.js").read_text(), re.M)}
@@ -316,7 +313,7 @@ def test_every_mirrored_constant_is_the_shaders():
     missing = sorted(set(js) - set(wgsl))
     assert not missing, f"cityprops.js mirrors constants the shader lacks: {missing}"
     differ = {k: (js[k], wgsl[k]) for k in js if js[k] != wgsl[k]}
-    assert not differ, f"cityprops.js disagrees with raymarch.wgsl: {differ}"
+    assert not differ, f"cityprops.js disagrees with the city's shader: {differ}"
 
 
 FOLD_JS = textwrap.dedent("""

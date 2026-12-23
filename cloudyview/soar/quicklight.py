@@ -11,6 +11,10 @@ tests/renderer/test_quicklight_browser.py the light they make.
     ask = quick.outline(sun_azimuth=..., ...)   # the light, with nothing in it
     march = LightMarcher(baker, ask, ...)       # makes the depth toward the sun
     march.take(quick.fill(ask, march, ...))
+
+QuickLight(baker, night=True) makes the night's, over the city: what a moon, a
+sky and a floor of unit strength each put in the cloud, in a colour channel
+each, for the march to give their colours (shader/city/nightsky.wgsl).
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import time
 
 import numpy as np
 
-from .. import scattering
+from .. import atmosphere, scattering
 from . import shader
 from .lightbake import (GRID_HEADROOM_M, GRID_M, LEVEL_DZ, LEVELS, LUM, MU_BINS,
                         PHI_BINS, BakedLight, LightBaker,
@@ -59,6 +63,13 @@ COPIES = 4
 BLOCK = 2
 # The most columns of the air's grid a side, GRID_M wide where that is fewer.
 COLUMNS_MOST = 128
+
+# The night's lights, as the light of a day's scene: the moon is a white surface's
+# radiance of 1 in the red alone. The sky's and the floor's are the shader's.
+NIGHT_IRRADIANCE = (math.pi, 0.0, 0.0)
+# Its air: none, but for what the column's sums are divided by (m^-1).
+NIGHT_AIR = atmosphere.Air(haze_dry=0.0, relative_humidity=0.0,
+                           rayleigh=(1e-9,) * 3)
 
 # The time a job may take on the card (s): a driver ends one at 2 s, and the
 # screen waits for it.
@@ -174,8 +185,11 @@ def _groups(cells, size) -> tuple:
     return tuple(-(-int(n) // s) for n, s in zip(cells, size))
 
 
-def _passes(dims, cell_dims, grid_dims, sectors) -> list:
-    """Every pass of a light that looks in `sectors` directions, in order."""
+def _passes(dims, cell_dims, grid_dims, sectors, night: bool = False) -> list:
+    """Every pass of a light that looks in `sectors` directions, in order.
+    Without air to scatter it the column's light is summed at once, and none
+    is wanted of the air's grid."""
+    orders = 1 if night else ORDERS
     bins = MU_BINS * PHI_BINS
     levels = multigrid_levels(dims)
     cells = [math.prod(d) / 1e6 for d in levels]              # millions
@@ -224,7 +238,7 @@ def _passes(dims, cell_dims, grid_dims, sectors) -> list:
              for i in range(box[0])]
     todo.append(_Pass("ql_depth", _groups(dims[:2], (8, 8)), 5.0 * cells[0]))
     for r in range(ROUNDS):
-        todo += column(ORDERS if r == 0 else ORDERS // 2)
+        todo += column(orders if r == 0 else -(-orders // 2))
         todo.append(_Pass("ql_setup", box, 25.0 * cells[0]))
         if r == 0:
             todo += [_Pass("ql_coarsen", _groups(levels[l], (4, 4, 4)),
@@ -233,7 +247,7 @@ def _passes(dims, cell_dims, grid_dims, sectors) -> list:
         for _ in range(CYCLES if r == 0 else 1):
             todo += cycle()
         todo += emission()
-    todo += column(ORDERS // 2)
+    todo += column(-(-orders // 2))
     bx, by, cz = block_dims(cell_dims)
     todo += [_Pass("ql_gather", _groups((cz, by, 1), (4, 4, 1)),
                    cz * by * sectors * 6e-5, {"first": x})
@@ -242,6 +256,8 @@ def _passes(dims, cell_dims, grid_dims, sectors) -> list:
     todo += [_Pass("ql_flux", _groups((cz, cy, 4), (4, 4, 4)),
                    4 * cz * cy * 2e-5, {"first": x})
              for x in range(0, cx, 4)]
+    if night:
+        return todo
     gx, gy, gz = grid_dims
     todo += [_Pass("ql_grid", (1, -(-gy // 4), -(-gz // 4)),
                    4 * gy * gz * sectors * 3e-4, {"first": x})
@@ -251,15 +267,15 @@ def _passes(dims, cell_dims, grid_dims, sectors) -> list:
 
 class QuickLight:
     """The quick light's pipelines for the field of a LightBaker, whose
-    cells and majorants it shares."""
+    cells and majorants it shares: the day's, or the `night`'s over the
+    city."""
 
-    def __init__(self, baker: LightBaker):
-        self.baker = baker
+    def __init__(self, baker: LightBaker, night: bool = False):
+        self.baker, self.night = baker, bool(night)
         self.field = f = baker.field
         self.wgpu, self.device = wgpu, d = f.wgpu, f.device
         module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("quicklight"), periodic=f.periodic,
-            nested=False, uneven_levels=f.uneven, field_bricks=f.store.bricks))
+            shader.assemble("quicklight"), city=self.night, **f.switches()))
         volume = {"storage_texture": {
             "access": "write-only", "format": VOLUME_FORMAT,
             "view_dimension": "3d"}}
@@ -323,12 +339,22 @@ class QuickLight:
             air_grid_lo=tuple(float(v) - margin for v in f.bmin[:2]),
             wind_speed=wind_speed, made_by="quick")
 
+    def night_outline(self, *, moon_azimuth: float, moon_elevation: float,
+                      liquid: "scattering.PhaseFunction", ice) -> BakedLight:
+        """What fill() is to make of the night's three lights."""
+        return self.outline(
+            sun_azimuth=moon_azimuth, sun_elevation=moon_elevation,
+            sun_irradiance=NIGHT_IRRADIANCE, liquid=liquid, ice=ice,
+            air=NIGHT_AIR, wind_speed=None, margin=0.0)
+
     def fill(self, light: BakedLight, march, *,
              liquid: "scattering.PhaseFunction", ice,
              directions=DIRECTIONS) -> BakedLight:
         """The outline `light` with its light in it. `march` is the outline's
         LightMarcher, whose grid of the optical depth toward the sun this
-        reads; `directions` are DIRECTIONS or fewer."""
+        reads; `directions` are DIRECTIONS or fewer. The night's is without
+        air: what there is between a cloud and the eye is the city's
+        (shader/city/nightsky.wgsl)."""
         t0 = time.perf_counter()
         f, d, wgpu = self.field, self.device, self.wgpu
         dims = volume_dims(f.shape, np.subtract(f.bmax, f.bmin))
@@ -378,9 +404,10 @@ class QuickLight:
         copies = [emission.create_view(base_mip_level=m, mip_level_count=1)
                   for m in range(COPIES)]
         f.write_uniforms(light.sun_azimuth, light.sun_elevation)
-        self._run(_passes(dims, cell_dims, grid_dims, sectors), params, shared,
-                  copies, f.scene_group(light_tau=march.tau_tex,
-                                        sea=light.wind_speed is not None))
+        self._run(_passes(dims, cell_dims, grid_dims, sectors, self.night),
+                  params, shared, copies, f.scene_group(
+                      light_tau=march.tau_tex,
+                      surface=None if light.wind_speed is None else "ocean"))
 
         def read(binding, *shape):
             data = d.queue.read_buffer(shared[binding]["buffer"])
@@ -398,7 +425,7 @@ class QuickLight:
         for resource in (*held, emission, around, flux, air):
             resource.destroy()
         made.stats["sun"] = {"seconds": time.perf_counter() - t0}
-        return made
+        return dataclasses.replace(made, air=None) if self.night else made
 
     def _run(self, passes, params, shared, copies, scene) -> None:
         """Run `passes` in jobs of about BUDGET_S, each sized by what the

@@ -1,13 +1,17 @@
-// glimpse by day: witness's screen (witnessscreen.js), drawn by the same march
+// glimpse: witness's screen (witnessscreen.js), drawn by the same march
 // in the same frame, but lit by a light made in a moment without photons
 // (quicklight.js) in place of a photon density. So its sky, haze, sea and
 // cloud are witness's but for what the quick light is out by, and there is no
-// lighting to choose first: the light is the view's, and follows it.
+// lighting to choose first: the light is the view's, and follows it. It draws
+// what witness does not, too: a field with a nest, and the clouds over the
+// night city, in the light of the moon, the sky and the streets.
 //
-// A view asks for a sun, a haze and the kind of its ice crystals (under). Where the light in hand is of
-// another, the frames go on with it while the asked-for one is made beside
-// it, in jobs small enough to share the card with them, and it is swapped in
-// whole. One is made at a time and each to its end, so that a sun being
+// A view asks for a sun (at night the moon), a haze and the kind of its ice
+// crystals (under). Where the light in hand is of another, the frames go on
+// with it while the asked-for one is made beside it, in jobs small enough to
+// share the card with them, and it is swapped in whole. The night's haze lies
+// between the clouds and the eye alone, so it is the frame's and asks for no
+// other light. One is made at a time and each to its end, so that a sun being
 // dragged is seen moving; then the newest one asked for. A still or a video
 // waits for its own (lightFor).
 //
@@ -22,29 +26,23 @@
 //
 // Another tiling is another field for the march, and so another screen
 // (renderer/quick.js).
-//
-// Which scenes: those witness can draw (witnessProblem). The night city and a
-// field with a nest have glimpse's own march (raymarch.wgsl), as does ice
-// detection's false colour.
 
 "use strict";
 
 import { DEFAULT_RELATIVE_HUMIDITY } from "./behold.js";
 import { requireCrystals, sameCrystals } from "./crystals.js";
-import { dryOfHaze } from "./hazescale.js";
+import { kmOfHaze } from "./hazescale.js";
 import { witnessAir } from "./lightbake.js";
 import { GRID_FILL_PLAN_S, GRID_FILL_SLAB_S, LightMarcher } from "./lightmarch.js";
 import { DIRECTIONS, QuickLight } from "./quicklight.js";
-import { NOT_WANTED, WitnessScreen, loadPhase, loadMarchShaders,
-         witnessProblem } from "./witnessscreen.js";
+import { NOT_WANTED, WitnessScreen, loadPhase, loadMarchShaders } from "./witnessscreen.js";
 
 /** The bands and azimuths a draft's cells look in (quicklight.js DIRECTIONS). */
 export const DRAFT_DIRECTIONS = [4, 4];
 
-/** What of a view its light is made for: the sun, glimpse's haze, and the ice
- *  crystals (null for a field with none). */
-const askedBy = ({ sunAzimuth, sunElevation, haze, crystals }) =>
-  ({ sunAzimuth, sunElevation, haze, crystals });
+/** The extinction (m^-1) of the night's haze as thick as the day's `hazeDry`:
+ *  of one colour, and the same at every height the city's lights reach. */
+export const nightHaze = (hazeDry) => 1e-3 / kmOfHaze(hazeDry);
 const sameSun = (a, b) => a.sunAzimuth === b.sunAzimuth
   && a.sunElevation === b.sunElevation;
 const same = (a, b) => sameSun(a, b) && a.haze === b.haze
@@ -52,22 +50,20 @@ const same = (a, b) => sameSun(a, b) && a.haze === b.haze
 
 export class QuickScreen extends WitnessScreen {
   /**
-   * glimpse's march on `scene`, tiled as `periodic`, over `floor`, lit for
-   * `view`'s sun, haze and crystals (askedBy); `sharing` where frames are
-   * drawn meanwhile. The ice fraction must be on the scene already where it
-   * has one.
+   * glimpse's march on `scene`, tiled as `periodic`, over `floor` (or the
+   * city, where the scene has one), lit for `view`'s sun, haze and crystals
+   * (_askedBy); `sharing` where frames are drawn meanwhile. The ice fraction
+   * must be on the scene already where it has one.
    */
   static async create(device, scene, view, { periodic, floor = "sea", sharing = false,
                                              onProgress = null }) {
-    const problem = witnessProblem(scene);
-    if (problem) throw new Error(problem);
     const w = new QuickScreen();
     w._stand(device, scene, { periodic, floor, hasIce: scene.hasIce });
     const progress = (share) => onProgress?.(share);
     try {
       const sources = await loadMarchShaders();
-      w.quick = await QuickLight.create(w.field, sources);
-      const asked = askedBy(view);
+      w.quick = await QuickLight.create(w.field, sources, { night: w.night });
+      const asked = w._askedBy(view);
       const { light, phase } = await w._outline(asked);
       const marcher = await LightMarcher.create(w.field, light, sources, phase, {
         tauDivisor: light.cellVoxels, lit: false, majorantBuf: w.quick.majorantBuf,
@@ -88,6 +84,15 @@ export class QuickScreen extends WitnessScreen {
     return w;
   }
 
+  /** Whether it is the night city's light. */
+  get night() { return this.floor === "city"; }
+
+  /** What of a view its light is made for: the sun, the dry haze (null by
+   *  night), and the ice crystals (null for a field with none). */
+  _askedBy({ sunAzimuth, sunElevation, haze, crystals }) {
+    return { sunAzimuth, sunElevation, haze: this.night ? null : haze, crystals };
+  }
+
   /** The light to make for `asked`, and the phase package it is made with:
    *  over the floor drawn, and about an open field as much clear air as the
    *  box's top casts its shadow over, as a baked one's (witnessscreen.js
@@ -95,10 +100,14 @@ export class QuickScreen extends WitnessScreen {
   async _outline({ sunAzimuth, sunElevation, haze, crystals }) {
     const f = this.field;
     const phase = await loadPhase(f.iceView === null ? null : requireCrystals(crystals));
+    if (this.night) {
+      const light = await this.quick.nightOutline({
+        moonAzimuth: sunAzimuth, moonElevation: sunElevation, phase });
+      return { light, phase };
+    }
     const light = await this.quick.outline({
       sunAzimuth, sunElevation, windSpeed: this.windSpeed, phase,
-      air: witnessAir({ hazeDry: dryOfHaze(haze),
-                        relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }),
+      air: witnessAir({ hazeDry: haze, relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }),
       margin: f.periodic ? 0.0 : f.bmax[2] / Math.tan(sunElevation * Math.PI / 180) });
     return { light, phase };
   }
@@ -127,22 +136,22 @@ export class QuickScreen extends WitnessScreen {
     return `${sunAzimuth}|${sunElevation}|${haze}|${crystals?.habit}|${crystals?.roughness}`;
   }
 
-  /** What the last view asked for (askedBy). */
+  /** What the last view asked for (_askedBy). */
   get asked() { return this._asked; }
 
   under(view) {
     this._ask(view);
-    return { ...view, ...this._lit };
+    return { ...view, ...this._lit, haze: this.night ? nightHaze(view.haze) : 0.0 };
   }
 
   /** Whether the light drawn with is `view`'s, and no draft. */
   litFor(view) {
     this._ask(view);
-    return same(this._lit, askedBy(view)) && !this._betterDue;
+    return same(this._lit, this._askedBy(view)) && !this._betterDue;
   }
 
   async lightFor(view) {
-    const asked = askedBy(view);
+    const asked = this._askedBy(view);
     while (!this.litFor(view)) {
       if (this._failed && same(this._failed, asked)) {
         throw new Error("the light for this view could not be made");
@@ -153,7 +162,7 @@ export class QuickScreen extends WitnessScreen {
   }
 
   _ask(view) {
-    const asked = askedBy(view);
+    const asked = this._askedBy(view);
     if (same(asked, this._asked)) return;
     this._asked = asked;
     this._work();

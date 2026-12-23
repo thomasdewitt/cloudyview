@@ -1,27 +1,17 @@
-// soar's shader: a volume ray marcher for cloud fields.
+// What every module of the renderers shares: the scene as the host hands it over.
 //
-// The module a host compiles is these files joined in manifest.json's order
-// (the shared files, the files of the surface the world stands on, and the
-// `absent` stand-ins of every other surface), behind a header of compile-time
-// switches the host writes:
+// A module a host compiles is one of manifest.json's programs: the shared files
+// (its `core`, this one first), then the program's own, behind a header of
+// compile-time switches the host writes:
 //
 //     const PERIODIC_DOMAIN: bool   the field tiles in x and y
 //     const NESTED: bool            a second, finer field sits inside the first
+//     const CITY: bool              it is night, and the city stands under the
+//                                   clouds, not the sea
 //     const TONE_MAP: bool          false returns linear radiance, not an image
-//     const LIGHT_CACHE: bool       cloud samples read the baked sun optical
-//                                   depth instead of marching to the sun
 //     const MOTION_GUIDE: bool      the march also returns where along the ray
-//                                   its picture came from (march.wgsl
-//                                   MarchOut.guide), for a host that
-//                                   reprojects its history
-//     const AHEAD_MARCH: bool       the forward pre-march runs (clouds.wgsl
-//                                   premarch_tau_ahead); without it a sample
-//                                   is lit as if nothing lay ahead of it on
-//                                   the sightline
-//     const FINE_GRADIENT: bool     the shading normal blends a one-voxel
-//                                   stencil with the distance-sized one
-//                                   (volume.wgsl sigma_gradient); without it
-//                                   the distance-sized one alone
+//                                   its picture came from (guide.wgsl), for a
+//                                   host that reprojects its history
 //     const UNEVEN_LEVELS: bool     a level's heights are uneven: heights
 //                                   become data coordinates through its
 //                                   height table (bindings 9 and 10;
@@ -32,14 +22,10 @@
 //                                   atlas and binding 11 says where each is
 //                                   (fieldbricks.wgsl). Without it binding 1
 //                                   holds every voxel
-//     const DIRECT_TAU: bool        witness's march marches to the sun from
+//     const DIRECT_TAU: bool        the march marches to the sun from
 //                                   every point, for a picture to hold the
 //                                   grid of that depth to
 //                                   (lightmarch/sun.wgsl lm_tau_sun)
-//
-// An eleventh switch, CITY (the surface under the clouds is the night city, not
-// the sea), comes with the surface: city/layout.wgsl declares it true and
-// the stand-in city/absent.wgsl declares it false.
 //
 // They are constants rather than uniforms so that the branch not taken costs
 // nothing: every `if` on one folds away when the module is compiled.
@@ -56,16 +42,15 @@
 //   so an (nx, ny, nz) C-order array uploads as it lies in memory. Normalized
 //   sample coordinates are therefore (z, y, x); see sample_level.
 //
-// This file: what the host hands the shader. One uniform block and the
-// textures of group 0, shared by every pass; group 1 holds the per-frame
-// targets of the surface passes, which are sized to the frame.
+// This file: one uniform block and the textures of group 0, shared by every
+// pass; group 1 holds the per-frame targets of the city's passes, which are
+// sized to the frame.
 //
 // The hosts fill the block as rows of four floats, numbered from 0, and the
-// JavaScript and Python hosts must fill it identically. Each row is declared here as the fields it holds: a vec3 and
-// a scalar, four scalars, or one vec4. The whole block is also the hosts'
-// scene key: a change in any row restarts the accumulation, except the
-// sampling state (frame_index, subpixel_jitter, jitter_scale). That is why a
-// few slots the shader never reads are packed.
+// JavaScript and Python hosts must fill it identically. The whole block is also
+// the browser's scene key: a change in any row restarts the accumulation, except
+// the sampling state (frame_index, subpixel_jitter, jitter_scale). That is why
+// a slot the shader never reads is packed.
 
 struct Uniforms {
     // Row 0. The camera's position (m) and tan(horizontal field of view / 2).
@@ -78,72 +63,41 @@ struct Uniforms {
     // the tone curve.
     cam_right: vec3<f32>,
     exposure: f32,
-    // Row 3. Unit up, and the march jitter enable (0.0 or 1.0): the entry
-    // phase of the view march, the quadrature phases of the sun march and
-    // the forward pre-march, and the draw on the solar disc.
+    // Row 3. Unit up, and the extinction (m^-1) of the night's air, the same
+    // at every height (city/nightsky.wgsl). Zero by day, whose air is the
+    // light's own (lightmarch/params.wgsl).
     cam_up: vec3<f32>,
-    march_jitter: f32,
+    haze: f32,
     // Row 4. Unit direction toward the sun (the moon under CITY), and this
     // frame's index in the accumulation, which every stratified stream is
     // indexed by (math.wgsl).
     sun_dir: vec3<f32>,
     frame_index: f32,
-    // Rows 5-6. The volume's box (m), and the step of the view march and of
-    // the light march in it (m).
+    // Rows 5-6. The volume's box (m). Then the slot the shader does not read:
+    // 1.0 when the domain is periodic, the host's copy of the PERIODIC_DOMAIN
+    // switch, so that changing one changes the scene key. And 1.0 when the
+    // picture this draw goes into is tone mapped, 0.0 when it is linear
+    // radiance: the host's copy of the TONE_MAP switch, for the passes
+    // compiled once for both (the city's surfaces; city_picture_shown).
     bmin: vec3<f32>,
-    dt_view: f32,
+    periodic_flag: f32,
     bmax: vec3<f32>,
-    dt_light: f32,
-    // Rows 7-8. The nest (NESTED), as rows 5-6 are for the outer level: its
-    // box (m) and its own view-march and light-march steps (m). Zero when
-    // NESTED is false.
+    tone_mapped: f32,
+    // Rows 7-8. The nest's box (m; NESTED), and two slots left over.
     nest_bmin: vec3<f32>,
-    nest_dt_view: f32,
     nest_bmax: vec3<f32>,
-    nest_dt_light: f32,
-    // Rows 9-13: the lighting spectra, computed by the host each frame from
-    // the sun's elevation (fixed night values under CITY), each with one
-    // scalar of the atmosphere beside it.
-    // Row 9. The colour of the direct beam on cloud, and the light-transfer
-    // split strength, which the host fades out as the sun rises (always 0
-    // under CITY).
-    cloud_sun: vec3<f32>,
-    light_split: f32,
-    // Row 10. The colour of the ambient (skylight) fill, and the haze, the
-    // one aerosol amount, from which the host derives haze_beta0 and
-    // ocean_haze_beta. It is negative at the clear end of its range, and the
-    // sky terms clamp it at 0.
-    ambient_tint: vec3<f32>,
-    haze: f32,
-    // Row 11. The sky colour at the horizon (the night haze colour under
-    // CITY), and the haze extinction at sea level, beta0 (m^-1).
-    sky_horizon: vec3<f32>,
-    haze_beta0: f32,
-    // Row 12. The circumsolar bloom colour, and the haze scale height H (m):
-    // extinction is beta0 exp(-z / H). H <= 0 selects a uniform haze, beta0
-    // at every altitude. That is unphysical but bounds the periodic march:
-    // in an exponential atmosphere an upward ray can leave the haze without
-    // reaching the cutoff optical depth and so runs to the range ceiling,
-    // while in a uniform one every ray ends at the same distance
-    // (periodic_march_cap).
-    sky_bloom: vec3<f32>,
-    haze_scale_height: f32,
-    // Row 13. The solar disc colour, and the haze extinction along the
-    // sightline to the water (m^-1).
-    sky_disc: vec3<f32>,
-    ocean_haze_beta: f32,
-    // Row 14. The RGB reflectance of the water body (zero under CITY), and
+    // Row 9. The RGB reflectance of the water body (zero under CITY), and
     // the surface's z (m): sea level, or the city's ground.
     water_reflectance: vec3<f32>,
     surface_z: f32,
-    // Row 15. The surface tile (the sea's wave normals, or the city's tile):
+    // Row 10. The surface tile (the sea's wave normals, or the city's tile):
     // its cell size (m), its extent (m), whether the surface is drawn (0.0
     // or 1.0), and its highest mip level.
     tile_cell: f32,
     tile_extent: f32,
     surface_enabled: f32,
     tile_max_lod: f32,
-    // Row 16. surface_offset (m) is where the surface tile's origin sits in
+    // Row 11. surface_offset (m) is where the surface tile's origin sits in
     // the world in this frame, folded into [0, tile extent). The
     // water-normal lookups read the tile at (world - offset), and the city
     // builds its whole frame from it (city_camera_origin). The hosts write
@@ -158,64 +112,41 @@ struct Uniforms {
     surface_offset: vec2<f32>,
     scene_clock: f32,
     lens_dt: f32,
-    // Row 17. The image size (px); the sub-pixel camera-ray jitter enable
-    // (0.0 or 1.0); and the jitter amplitude in [0, 1], a scale on every
-    // jittered quantity.
+    // Row 12. The image size (px); the sub-pixel camera-ray jitter enable
+    // (0.0 or 1.0); and the jitter amplitude in [0, 1], a scale on it.
     image_width: f32,
     image_height: f32,
     subpixel_jitter: f32,
     jitter_scale: f32,
-    // Row 18. The tone map: the white point (the exposed radiance that
+    // Row 13. The tone map: the white point (the exposed radiance that
     // displays as 1.0), the gamma (the display value is the tone curve
     // raised to 1 / gamma), and the contrast about mid-grey (1.0 =
-    // identity). Then ice_mode (0.0 or 1.0), the ice-detection view: cloud
-    // source terms are recoloured by the per-voxel ice fraction (binding 8)
-    // and the sky is drawn green (ice.wgsl).
+    // identity). Then ice_mode (0.0 or 1.0), the ice-detection view
+    // (ice.wgsl).
     white_point: f32,
     gamma: f32,
     contrast: f32,
     ice_mode: f32,
-    // Row 19. Distance level of detail, as tan(theta). The sun march's step
-    // is at least view distance * light_lod_tan, so distant cloud gets a
-    // coarser (never a truncated) tau quadrature. The view march's step is
-    // at least t * view_lod_tan, a step of fixed angle rather than fixed
-    // length; it is also the angle the surfaces resolve detail at
-    // (lod_pixel_angle). 0 in either = fixed dt. Then the city's two:
-    // roof_density, a factor on the rooftop clutter probabilities (1 = as
-    // tuned), and steam_live, 1.0 when the steam is drawn after the
-    // accumulation rather than marched into it (city_steam_live). Both are
-    // zero on a day scene.
-    light_lod_tan: f32,
-    view_lod_tan: f32,
-    roof_density: f32,
-    steam_live: f32,
-    // Row 20. Two slots the shader does not read: 1.0 when the domain is
-    // periodic, and 1.0 when cloud samples read tau_sun from the light_tau
-    // texture. They are the host's copies of the PERIODIC_DOMAIN and
-    // LIGHT_CACHE switches, packed so that changing one changes the scene
-    // key. Then filter_footprint, the width of the footprint a surface
+    // Row 14. filter_footprint, the width of the footprint a surface
     // filters its texture over, in march pixels (filter_pixel_angle): 1.0,
     // or the size of a history pixel in march pixels where a host
-    // reconstructs the picture on a finer grid than it marches. Then
-    // bake_slice, the field-x plane of the cache being rendered, read by
-    // fs_bake_light only.
-    periodic_flag: f32,
-    light_cache_flag: f32,
+    // reconstructs the picture on a finer grid than it marches. Then the
+    // city's three, zero by day: city_lod_tan, the tangent of the angle its
+    // detail is resolved at where a pixel's is less (lod_pixel_angle);
+    // roof_density, a factor on the rooftop clutter probabilities (1 = as
+    // tuned); and steam_live, 1.0 when the steam is drawn after the
+    // accumulation rather than into it (city_steam_live).
     filter_footprint: f32,
-    bake_slice: f32,
-    // Row 21. The outer field's size in voxels, (nx, ny, nz), as floats,
+    city_lod_tan: f32,
+    roof_density: f32,
+    steam_live: f32,
+    // Row 15. The outer field's size in voxels, (nx, ny, nz), as floats,
     // from the host that holds the field's textures. The shader reads the
     // field's size here and never from binding 1, whose size under
     // FIELD_BRICKS is the atlas's. Then how many pixels apart, each way, the
-    // rays of the city's cloud layer are (city/cloudlayer.wgsl); 0 where the
-    // march draws the picture itself.
+    // rays of the city's cloud layer are (city/cloudlayer.wgsl); 0 by day.
     field_dims: vec3<f32>,
     cloud_stride: f32,
-    // Row 22. 1.0 when the picture this draw goes into is tone mapped, 0.0
-    // when it is linear radiance: the host's copy of the TONE_MAP switch, for
-    // the passes compiled once for both (the city's surfaces;
-    // city_picture_shown). Three slots are left over.
-    tone_mapped: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -239,10 +170,9 @@ struct Uniforms {
 // texture axes (depth indexes field x, height indexes field y), clamp on the
 // vertical (width). See sample_level.
 @group(0) @binding(6) var vol_wrap_samp: sampler;
-// The light cache over the outer box (sample_light_cache, fs_bake_light):
-// red is the optical depth to the sun, green the optical depth of the cloud
-// overhead. Always bound: a 1x1x1 zero texture while there is no finished
-// bake.
+// The grid of the optical depth toward the sun over the outer box
+// (sample_sun_grid). Always bound: a 1x1x1 zero texture while it is being
+// filled.
 @group(0) @binding(7) var light_tau: texture_3d<f32>;
 // The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), one
 // value per block of the outer level's voxels, laid out as a field is (z
@@ -262,22 +192,19 @@ struct Uniforms {
 @group(0) @binding(11) var field_brick_index: texture_3d<u32>;
 
 // Group 1 holds what is sized to the frame, apart from the scene resources
-// of group 0: these three for the march and the passes after it, each of
-// which is given a 1x1 stand-in for one it does not use. (The city's own
-// passes read each other's targets at the bindings from 3 on, city/hits.wgsl.)
+// of group 0. These three are the city's picture's, each pass being given a 1x1
+// stand-in for one it does not use; its own passes read each other's targets at
+// the bindings from 3 on (city/hits.wgsl).
 //
-// Binding 0, for fs_main: the opaque surface under the clouds (the traced
-// city) as the surface passes left it for this frame, (radiance, t) per
-// render pixel, with t = 1e30 on a miss. Read only under CITY.
+// Binding 0: the opaque surface under the clouds as the surface passes left it
+// for this frame, (radiance, t) per render pixel, with t = 1e30 on a miss.
 @group(1) @binding(0) var surface_buf: texture_2d<f32>;
 // Binding 1: what a pass continues: the previous lens state (fs_lens_state),
 // the accumulated image (fs_steam_live).
 @group(1) @binding(1) var surface_plain: texture_2d<f32>;
 // Binding 2, the veil: one semi-transparent layer per pixel in front of the
-// surface (the city's steam), as its own pass left it:
-// premultiplied in-scattered radiance, opacity, and the depth the march
-// composites it at (veil_pack / veil_unpack). Read by fs_main only under
-// CITY.
+// surface (the steam), as its own pass left it: premultiplied in-scattered
+// radiance, opacity, and the depth it is composited at (city/veil.wgsl).
 @group(1) @binding(2) var veil_buf: texture_2d<u32>;
 
 // The scene clock (s, u.scene_clock). Anything in the scene that moves reads the

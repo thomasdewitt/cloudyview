@@ -1,9 +1,9 @@
 """The automatic quality tier where a tier turns out slower than expected
 (viewer/autotier.js): the start-up probe leaves one it climbed to that misses
 the rate, the governor ends a trial that misses it badly within a few frames,
-and under witness it leaves a tier that misses it in flight: for the one below,
-or at the cheapest by saying so, which in a mode that picks the renderer gives
-the field to glimpse (viewer/witnessing.js refuseWitness)."""
+and it leaves a tier that misses it in flight: for the one below, or under
+witness at the cheapest by saying so, which in a mode that picks the renderer
+gives the field to glimpse (viewer/witnessing.js refuseWitness)."""
 
 import json
 import shutil
@@ -31,16 +31,14 @@ _JS = """
     let now = 0;
     performance.now = () => now;
 
-    // A viewer drawing with `kind`, its tiers settled or not: "day" is
-    // glimpse by day, which draws with witness's march.
+    // A viewer drawing with `kind`, its tiers settled or not.
     const viewer = (kind, tier = "minimal") => ({
       ...autotier, _autoTier: true, qualityTier: tier, tierMeasured: {},
       canvas: {}, _disposed: false, scene: { city: false },
       ui: { notice() {}, allows: () => true },
       _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {},
       renderer: { witnessActive: kind === "witness", qualityTier: tier,
-                  rendererKind: kind === "day" ? "glimpse" : kind,
-                  screen: kind === "glimpse" ? null : {}, cardShared: false,
+                  rendererKind: kind, screen: {}, cardShared: false,
                   witnessFrameMs: () => null,
                   setQualityTier(t) { this.qualityTier = t; } } });
 
@@ -127,10 +125,7 @@ _JS = """
       // Not the governor's to say.
       glimpse: flight([{ ms: SLOW, seconds: 60 }], { kind: "glimpse" }),
       above: flight([{ ms: 0.98 * RATE, seconds: 60 }], { tier: "low" }),
-      far: flight([{ ms: 1.1 * K.GOVERNOR_BAD_MISS * RATE, seconds: 60 }],
-                  { kind: "glimpse", tier: "low" }),
       byHand: flight([{ ms: SLOW, seconds: 60 }], { auto: false }),
-      day: flight([{ ms: SLOW, seconds: 60 }], { kind: "day" }),
     };
 
     // Low on a card that holds it in one view and is far from it in another,
@@ -156,8 +151,8 @@ _JS = """
                                { ms: LIGHT, seconds: 600 }], low),
       heldThenHours: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 3600 }], low),
       // Back for a while between two such views.
-      day: flight([{ ms: { minimal: SLOW, low: 2 * SLOW }, seconds: 20 }],
-                  { ...low, kind: "day" }),
+      glimpse: flight([{ ms: { minimal: SLOW, low: 2 * SLOW }, seconds: 20 }],
+                      { ...low, kind: "glimpse" }),
       heldAgain: flight([{ ms: LIGHT, seconds: 20 }, { ms: HEAVY, seconds: 300 },
                          { ms: LIGHT, seconds: 300 }, { ms: HEAVY, seconds: 200 }], low),
     };
@@ -167,7 +162,7 @@ _JS = """
       ms: { minimal: 17, low: (since) => since < seconds ? 35 : 1.05 * RATE } }], low);
     out.line = { on: goodFor(8), lasting: goodFor(20) };
     // What a tier that has held is marked by, which lifts its refusal.
-    out.held = Object.fromEntries(["glimpse", "witness", "day"].map((kind) => {
+    out.held = Object.fromEntries(["glimpse", "witness"].map((kind) => {
       const v = viewer(kind, "low");
       v._armGovernor();
       for (let i = 0; i < 400; i++) { now += 30; v._governorFrame(30); }
@@ -192,9 +187,8 @@ _JS = """
       v.ui.drawStats = () => {};
       Object.assign(v.renderer, { witness: {}, setCameraMoving() {}, holdTick() {},
                                   presentLast() {},
-                                  stepLightBake() { out.shadows.stepped += 1; },
                                   drawFrame: async () => {
-                                    if (v._preparingGlimpse) out.shadows.drawn += 1;
+                                    if (v._preparingGlimpse) out.preparing.drawn += 1;
                                     return true; } });
       return v;
     };
@@ -208,10 +202,9 @@ _JS = """
       v._startLoop();
       const drawn = ["low"];
       for (const { ms, seconds = 0, still = false, capturing = false, filling = false,
-                   shadows = false } of stretches) {
-        Object.assign(v, { still, _capturing: capturing, _preparingGlimpse: shadows ? {} : null });
+                   preparing = false } of stretches) {
+        Object.assign(v, { still, _capturing: capturing, _preparingGlimpse: preparing ? {} : null });
         v.renderer.cardShared = filling;
-        v.renderer.lightBakePending = shadows;
         const until = now + seconds * 1000;
         do {
           now += ms[v.qualityTier] ?? ms;
@@ -221,12 +214,12 @@ _JS = """
       }
       return drawn;
     };
-    out.shadows = { drawn: 0, stepped: 0 };
+    out.preparing = { drawn: 0 };
     out.looped = {
       flown: await looped([{ ms: HEAVY, seconds: 20 }]),
       held: await looped(many(5, { ms: LIGHT, seconds: 2 }, { ms: HEAVY, seconds: 12, still: true })),
       filling: await looped([{ ms: HEAVY, seconds: 20, filling: true }]),
-      shadows: await looped([{ ms: HEAVY, seconds: 20, shadows: true }]),
+      preparing: await looped([{ ms: HEAVY, seconds: 20, preparing: true }]),
       capture: await looped([{ ms: LIGHT, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
                              { ms: LIGHT, seconds: 4 }]),
       captureInHeavy: await looped([{ ms: HEAVY, seconds: 4 }, { ms: HEAVY, seconds: 60, capturing: true },
@@ -287,7 +280,7 @@ _JS = """
       return { n, flown: v.qualityTier, strikes: v._governor.refusals.low ?? 0 };
     };
     const BAD = K.GOVERNOR_BAD_MISS * RATE;
-    out.bad = { frames: K.GOVERNOR_BAD_MISS_FRAMES, warmup: K.AUTO_TIER_WARMUP_FRAMES_CADENCE,
+    out.bad = { frames: K.GOVERNOR_BAD_MISS_FRAMES, warmup: K.GOVERNOR_WARMUP_FRAMES,
                 full: K.GOVERNOR_MIN_FRAMES };
     out.trial = {};
     for (const kind of ["glimpse", "witness"]) {
@@ -377,11 +370,10 @@ def test_what_is_no_slow_flight_refuses_nothing(js, flown):
     assert js["miss"][flown]["refused"] == []
 
 
-@pytest.mark.parametrize("flown", ["glimpse", "above", "far", "byHand"])
+@pytest.mark.parametrize("flown", ["glimpse", "above", "byHand"])
 def test_nothing_else_is_refused_or_left(js, flown):
-    """glimpse keeps its tier whatever the view costs, and has nothing below
-    the cheapest. Above it witness's keeps one that is just inside the rate,
-    and a tier picked by hand has no governor."""
+    """glimpse has nothing below the cheapest. Above it a tier just inside the
+    rate is kept, and one picked by hand has no governor."""
     assert js["miss"][flown]["refused"] == []
     assert len(js["miss"][flown]["tiers"]) == 1
 
@@ -464,20 +456,16 @@ def test_a_tier_up_for_longer_than_that_comes_back_each_minute(js):
     assert waits(got) == pytest.approx([js["cooldown"]] * len(waits(got)), abs=3)
 
 
-def test_only_witness_s_march_marks_a_tier_as_held(js):
-    """glimpse's own march never steps down, and refuses a tier by two failed
-    trials; by day glimpse draws with witness's, and is judged as it is."""
-    assert js["held"]["glimpse"] == [] and "low" in js["held"]["witness"]
-    assert "low" in js["held"]["day"]
+def test_a_tier_that_has_held_the_rate_is_marked(js):
+    assert "low" in js["held"]["glimpse"] and "low" in js["held"]["witness"]
 
 
-def test_glimpse_by_day_steps_down_but_refuses_no_renderer(js):
+def test_glimpse_steps_down_but_refuses_no_renderer(js):
     """At a tier too slow it leaves for the one below, and at the cheapest it
     flies on: there is no other renderer to leave for."""
-    got = js["down"]["day"]
+    got = js["down"]["glimpse"]
     assert got["tiers"][1][1] == "minimal"
     assert got["flown"] == "minimal" and got["refused"] == []
-    assert js["miss"]["day"]["refused"] == []
 
 
 def test_a_heavy_view_that_lasts_ends_by_the_trials(js):
@@ -504,17 +492,15 @@ def test_a_heavy_view_flown_through_leaves_no_tier(js):
     assert js["down"]["passing"]["tiers"] == [[0, "low"]]
 
 
-def test_witness_draws_while_glimpse_s_shadows_are_made(js):
-    """Every frame of the 20 s, at 150 ms each. The loop steps no planes of
-    them itself: what asked for them does, by the card's time."""
-    assert js["shadows"]["drawn"] >= 100
-    assert js["shadows"]["stepped"] == 0
+def test_witness_draws_while_glimpse_s_light_is_made(js):
+    """Every frame of the 20 s, at 150 ms each."""
+    assert js["preparing"]["drawn"] >= 100
 
 
-@pytest.mark.parametrize("what", ["held", "filling", "shadows", "capture", "captureInHeavy", "away"])
+@pytest.mark.parametrize("what", ["held", "filling", "preparing", "capture", "captureInHeavy", "away"])
 def test_what_is_no_flight_leaves_no_tier(js, what):
     """A held view, whose ladder's frames are long on purpose; frames that
-    share the card with witness's grid being filled, or with glimpse's shadows
+    share the card with witness's grid being filled, or with glimpse's light
     being made for the change to it; a capture a minute long,
     from a light view and in the middle of a heavy one; and an hour away from
     the tab in a heavy view. The same frames flown are left."""

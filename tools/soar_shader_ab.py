@@ -1,43 +1,32 @@
 #!/usr/bin/env python
-"""Hold two versions of the soar shader against each other, in raw float.
+"""Hold glimpse against itself over a change that should not move its pixels.
 
-The golden images (tests/renderer/test_soar_glimpse_renders.py) compare 8-bit PNGs
-with a tolerance, so they cannot tell a 3 percent exposure nudge from a
-sampling difference. This renders a fixed set of views to the float32
-accumulator and compares them exactly. It is the check for a change that
-claims not to move pixels.
-
-Before a change, save the views; after it, hold the tree against them:
+The golden images (tests/renderer/test_soar_glimpse_renders.py) compare 8-bit
+PNGs with a tolerance, so they cannot tell a 3 percent exposure nudge from a
+sampling difference. This keeps a fixed set of views as raw radiance and
+compares them exactly. Save the views before the change, in this checkout or
+another, and hold the tree against them after it:
 
     uv run python tools/soar_shader_ab.py --save /tmp/ab
     uv run python tools/soar_shader_ab.py --against /tmp/ab
 
-or compare with the shader of a second checkout, both under this tree's host
-(only possible while the two shaders take the same uniform block and
-bindings):
+The settings of a --save run are written beside its views (run.json), and an
+--against run under others is refused.
 
-    uv run python tools/soar_shader_ab.py --a ../other/cloudyview/soar/shader
+What to cover. `--scene city` renders the night city's views under its moon,
+`--scene nested` puts a finer field inside the outer one, `--tier` takes the
+steps of a quality tier, and `--periodic off` covers a field that does not
+repeat. A claim that nothing moved should hold over all of them.
 
-The settings of a --save run are written beside the renders (run.json), and
-an --against run under other settings is refused.
-
-What to cover. `--tier` renders with a quality tier's flight sampling and
-lighting method instead of the judge views' live sun march; every tier
-reads the light cache, and a change that is neutral on one path can move
-the other. `--scene city` renders the night city's views under its moon;
-`--scene nested` binds a synthetic nest so the NESTED paths run; `--periodic
-off` covers the bounded domain. A claim of identity should hold over all of
-them.
-
-Reading a result. Zero is zero. A difference near 1e-4 on a handful of
-channels is one half-float step, and does not have to mean the two shaders
-compute different things: they are two compilations, and the driver may
-contract `a + b * c` into a fused multiply-add in one and not the other.
-Folding a uniform into a constant does this. Anything larger is a real
-difference and should be explained.
+Reading a result. Zero is zero. A difference near 1e-4 of the radiance on a
+handful of channels is one half-float step, and does not have to mean the two
+shaders compute different things: they are two compilations, and the driver
+may contract `a + b * c` into a fused multiply-add in one and not the other.
+Anything larger is a real difference and should be explained.
 """
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -45,239 +34,133 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tests"))
+sys.path[:0] = [str(REPO), str(REPO / "tools")]
 
-from conftest import SOAR_VIEWS, build_soar_level          # noqa: E402
-from cloudyview.soar.renderer import SoarRenderer  # noqa: E402
-from cloudyview.soar.surfaces import (surface_cell_m, surface_clock_period_s,
-                                      surface_period_m)  # noqa: E402
-from cloudyview.soar.uniforms import SceneState, ViewState, camera_world_origin  # noqa: E402
-from cloudyview.soar.uniforms import DEFAULT_OCEAN_REFLECTANCE   # noqa: E402
-
-sys.path.insert(0, str(REPO / "tools"))
+import cloudyview as cv                                     # noqa: E402
+from cloudyview.glimpse import render_day, render_night     # noqa: E402
+from cloudyview.held import held_for                        # noqa: E402
+from cloudyview.scene import view_of                        # noqa: E402
+from cloudyview.soar.tiers import QUALITY_PRESETS           # noqa: E402
+from cloudyview.soar.uniforms import SceneState             # noqa: E402
 from night_city_harness import (                            # noqa: E402
-    CITY_VIEWS, MOON_AZIMUTH, MOON_ELEVATION, NIGHT_EXPOSURE,
-)
+    CITY_VIEWS, DEFAULT_FIELD, MOON_AZIMUTH, MOON_ELEVATION, view_at)
+from tests.conftest import SOAR_VIEWS                       # noqa: E402
 
-# Views the judge set does not cover, for the failure modes that live off it.
+# Views the reference set does not cover, for the failures that live off it.
 EXTRA_VIEWS = {
     # Down a wrap axis from just inside the east face: crosses the periodic
     # seam every domain width.
     "wrap_seam": {"camera_position": [0.95, 0.0, -0.9], "azimuth": 90,
                   "elevation": 0, "fov": 90},
-    # Outside the domain, looking down, periodicity off.
-    # Most of these rays MISS the box, which is its own code path.
+    # Outside the domain, looking down: with --periodic off most of its rays
+    # miss the box, which is its own path.
     "repro": {"camera_position": [1.25, 1.25, 1.2], "azimuth": 225,
               "elevation": -35, "fov": 95},
 }
-ALL_VIEWS = {**SOAR_VIEWS, **EXTRA_VIEWS}
-
-# The flight sampling of each tier (web/soar/constants.js QUALITY_PRESETS):
-# (view step factor, light step factor, light cache, forward pre-march,
-#  fine gradient stencil)
-TIERS = {
-    "high":    (2.0, 2.0, True, True, True),
-    "medium":  (2.5, 4.0, True, True, True),
-    "low":     (3.0, 8.0, True, False, True),
-    "minimal": (4.0, 12.0, True, False, False),
-    # Not a preset: what a cache tier flies with while its bake for a new sun
-    # is in flight (the renderer marches to the sun until the cache is
-    # ready). Low's sampling with the live march.
-    "baking":  (3.0, 8.0, False, False, True),
-}
 
 
-def synthetic_nest(level):
-    """The outer field's central box, refined 2x by trilinear resampling and
-    given a mild multiplicative texture so it is not the parent's own values.
-    Only its code paths are under test, not its look."""
-    from scipy.ndimage import zoom
-    from cloudyview.glimpse import NestedLevel
+def nest_in(field):
+    """(outer, nest): `field` at a quarter of its resolution, and its middle
+    as it is."""
+    def part(xs, ys, coarsen):
+        def crop(a):
+            if np.ndim(a) != 3:
+                return a
+            a = np.asarray(a)[xs, ys]
+            nx, ny = (n // coarsen * coarsen for n in a.shape[:2])
+            return a[:nx, :ny].reshape(nx // coarsen, coarsen, ny // coarsen,
+                                       coarsen, -1).mean((1, 3))
 
-    sigma = np.asarray(level.sigma, dtype=np.float64)
-    n = np.array(sigma.shape)
-    lo = n * np.array([0.3, 0.3, 0.2])
-    hi = n * np.array([0.7, 0.7, 0.8])
-    lo, hi = lo.astype(int), hi.astype(int)
-    sub = sigma[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
-    fine = zoom(sub, 2, order=1)
-    i, j, k = np.meshgrid(*[np.arange(m) for m in fine.shape], indexing="ij")
-    fine = fine * (1.0 + 0.3 * np.sin(0.7 * i) * np.cos(0.5 * j + 0.3 * k))
-    dx = (np.asarray(level.bmax) - np.asarray(level.bmin)) / n
-    bmin = np.asarray(level.bmin) + lo * dx
-    bmax = np.asarray(level.bmin) + hi * dx
-    return NestedLevel(sigma=np.ascontiguousarray(fine), bmin=bmin, bmax=bmax,
-                       name="synthetic_nest")
+        def axis(v, s):
+            v = np.asarray(v)[s]
+            return v[:len(v) // coarsen * coarsen].reshape(-1, coarsen).mean(1)
+        values = {f.name: crop(getattr(field, f.name))
+                  for f in dataclasses.fields(field)}
+        values.update(x=axis(field.x, xs), y=axis(field.y, ys))
+        return cv.CloudField(**values)
+    nx, ny = field.lwc.shape[:2]
+    return (part(slice(None), slice(None), 4),
+            part(slice(nx // 4, 3 * nx // 4), slice(ny // 4, 3 * ny // 4), 1))
 
 
-def source_for(spec: str, surface: str):
-    """'tree' (this checkout's shader), or another shader directory — a
-    cloudyview/soar/shader with its manifest.json, as in a second worktree."""
-    if spec == "tree":
-        return None
-    root = Path(spec)
-    m = json.loads((root / "manifest.json").read_text())
-    files = list(m["core"]) + list(m["surfaces"][surface]["files"])
-    for other, entry in m["surfaces"].items():
-        if other != surface:
-            files += entry["absent"]
-    return "\n".join((root / f).read_text() for f in files)
+def views_of(scene, held, size):
+    """{name: ViewState} of a scene."""
+    if scene == "city":
+        return {name: view_at(v, held, size, MOON_AZIMUTH, MOON_ELEVATION)
+                for name, v in CITY_VIEWS.items()}
+    return {name: view_of(
+        cv.Camera(position=v["camera_position"], azimuth=v["azimuth"],
+                  elevation=v["elevation"], fov=v.get("fov", 70)),
+        held.bmin, held.bmax, size, v.get("sun_azimuth", 20.0),
+        v.get("sun_elevation", 55.0))
+        for name, v in {**SOAR_VIEWS, **EXTRA_VIEWS}.items()}
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--a", default=None,
-                    help="baseline: another shader directory (a second "
-                         "worktree's cloudyview/soar/shader)")
-    ap.add_argument("--b", default="tree",
-                    help="candidate: 'tree' or a shader directory")
-    ap.add_argument("--size", type=int, nargs=2, default=(400, 225))
-    ap.add_argument("--frames", type=int, default=1,
-                    help="accumulated passes (1 = one deterministic frame)")
-    ap.add_argument("--jitter", action="store_true",
-                    help="enable the stochastic streams (needs --frames > 1 "
-                         "to mean anything)")
-    ap.add_argument("--periodic", default="on", choices=("on", "off"))
-    ap.add_argument("--views", default="",
-                    help="comma-separated names, default all")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument("--save", type=Path, metavar="DIR",
+                      help="write each view's radiance (float32 .npy) here")
+    what.add_argument("--against", type=Path, metavar="DIR",
+                      help="hold this tree against a saved set")
     ap.add_argument("--scene", default="day", choices=("day", "city", "nested"))
-    ap.add_argument("--field", type=Path, default=None,
-                    help="netCDF field (default: the judge views' TWP-ICE "
-                         "subvolume). An optimization that gates on the cloud "
-                         "should be proven on the fields where it fires.")
-    ap.add_argument("--demo", type=Path, default=None,
-                    help="a prebaked demo directory (meta.json + "
-                         "volume.bin.gz) instead of a netCDF field: the "
-                         "exact bytes the browser ships")
-    ap.add_argument("--tier", default=None, choices=sorted(TIERS),
-                    help="a quality preset's flight sampling and lighting "
-                         "methods (default: the judge views' 2-voxel live "
-                         "march)")
-    ap.add_argument("--save", type=Path, default=None,
-                    help="write each view's A render (float32 .npy) here, "
-                         "for an --against run in another tree")
-    ap.add_argument("--against", type=Path, default=None,
-                    help="hold B against the renders a --save run wrote "
-                         "(another tree, under its own host) instead of "
-                         "rendering A here")
+    ap.add_argument("--tier", default="high", choices=sorted(QUALITY_PRESETS))
+    ap.add_argument("--periodic", default="on", choices=("on", "off"))
+    ap.add_argument("--field", type=Path, default=REPO / DEFAULT_FIELD,
+                    help="NetCDF field (default: %(default)s). A change that "
+                         "depends on the cloud should be tried on the fields "
+                         "where it does.")
+    ap.add_argument("--size", type=int, nargs=2, default=(400, 225))
+    ap.add_argument("--samples", type=int, default=1,
+                    help="samples a pixel (default: %(default)s)")
+    ap.add_argument("--views", nargs="+", default=None, metavar="NAME")
     args = ap.parse_args()
-    # What a saved set was rendered under: an --against run under any other
-    # settings would compare different pictures.
-    run = {"size": list(args.size), "frames": args.frames,
-           "jitter": bool(args.jitter), "periodic": args.periodic,
-           "scene": args.scene, "tier": args.tier,
-           "field": str(args.field) if args.field else None,
-           "demo": str(args.demo) if args.demo else None,
-           "views": args.views}
-    if args.save is not None and args.against is not None:
-        ap.error("--save and --against: save in one tree, compare in the other")
-    if args.save is not None:
+
+    run = {"scene": args.scene, "tier": args.tier, "periodic": args.periodic,
+           "field": args.field.name, "size": list(args.size),
+           "samples": args.samples}
+    if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
         (args.save / "run.json").write_text(json.dumps(run, indent=1))
-    if args.against is not None:
+    else:
         saved = json.loads((args.against / "run.json").read_text())
         if saved != run:
             ap.error(f"{args.against} was rendered under {saved}; this run is "
                      f"{run}.")
-        if args.a is not None:
-            ap.error("--a and --against: A is the saved set")
-    elif args.a is None and args.save is None:
-        ap.error("name a baseline: --a SHADER_DIR, or --against a saved set")
-    elif args.a is None:
-        args.a = "tree"
 
-    import wgpu
-    device = wgpu.gpu.request_adapter_sync(
-        power_preference="high-performance").request_device_sync()
+    field, nest = cv.load(str(args.field)), None
+    if args.scene == "nested":
+        field, nest = nest_in(field)
+    held = held_for(field, args.periodic == "on", False, nest)
+    views = views_of(args.scene, held, args.size)
+    unknown = set(args.views or ()) - set(views)
+    if unknown:
+        ap.error(f"unknown views {sorted(unknown)}; have {sorted(views)}")
 
-    if args.demo is not None:
-        from soar_bench import level_from_demo
-        level = level_from_demo(args.demo)
-    else:
-        level = build_soar_level(args.field)
-    periodic = args.periodic == "on"
-    city = args.scene == "city"
-    nested = args.scene == "nested"
-    surface = {"day": "ocean", "nested": "ocean", "city": "city"}[args.scene]
-    step_factor, light_factor, light_cache, ahead_march, fine_gradient = (
-        TIERS[args.tier] if args.tier else (2.0, 2.0, False, True, True))
-    state = SceneState(
-        bmin=[float(v) for v in level.bmin], bmax=[float(v) for v in level.bmax],
-        dt_view=min(level.dx) * step_factor,
-        dt_light=min(level.dx) * light_factor, periodic=periodic,
-        ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE, surface=surface, nested=nested)
-    nest = synthetic_nest(level) if nested else None
-    if nested:
-        state.nest_bmin = [float(v) for v in nest.bmin]
-        state.nest_bmax = [float(v) for v in nest.bmax]
-        state.dt_view_nest = min(nest.dx) * step_factor
-        state.dt_light_nest = min(nest.dx) * light_factor
-
-    renderers = []
-    # Against a saved set, A is not rendered here: B alone is built.
-    for side, spec in ((("b", args.b),) if args.against is not None
-                       else (("a", args.a), ("b", args.b))):
-        r = SoarRenderer(device=device, periodic=periodic, nested=nested,
-                         surface=surface,
-                         shader_source=source_for(spec, surface))
-        r.upload_volume(level.sigma)
-        if nested:
-            r.upload_nest(nest.sigma)
-        renderers.append(r)
-    meta = renderers[-1].surface_meta
-    state.ocean_fif_dx = surface_cell_m(surface, meta)
-    state.ocean_tile_extent = float(meta["tile_extent_m"])
-    state.ocean_max_lod = int(meta["mips"]) - 1
-    state.surface_period_m = surface_period_m(surface, meta)
-    state.clock_period_s = surface_clock_period_s(surface, meta)
-
-    views = ALL_VIEWS
-    if city:
-        bmin, bmax = level.bmin, level.bmax
-        views = {
-            name: {"world": [float(bmin[0] + v["xy"][0] * (bmax[0] - bmin[0])),
-                             float(bmin[1] + v["xy"][1] * (bmax[1] - bmin[1])),
-                             float(v["z"])],
-                   "azimuth": v["azimuth"], "elevation": v["elevation"],
-                   "fov": v["fov"], "sun_azimuth": MOON_AZIMUTH,
-                   "sun_elevation": MOON_ELEVATION,
-                   "exposure": NIGHT_EXPOSURE}
-            for name, v in CITY_VIEWS.items()}
-    wanted = args.views.split(",") if args.views else list(views)
-    w, h = args.size
-    print(f"A = {args.against or args.a}\nB = {args.b}")
-    print(f"{w}x{h}, {args.frames} frame(s), jitter "
-          f"{'on' if args.jitter else 'off'}, periodic {args.periodic}, "
-          f"scene {args.scene}, tier {args.tier or 'judge (live march)'}\n")
-    print(f"{'view':22s} {'max |diff|':>12s} {'channels':>10s} {'fraction':>10s}")
+    print(f"{'view':22s} {'max |diff|':>12s} {'channels':>10s} {'fraction':>10s}"
+          if args.against else f"saved to {args.save}:")
     worst = 0.0
-    for name in wanted:
-        v = views[name]
-        pos = v["world"] if "world" in v else camera_world_origin(
-            v["camera_position"], level.bmin, level.bmax)
-        extra = {"exposure": v["exposure"]} if "exposure" in v else {}
-        view = ViewState(
-            camera_position=[float(p) for p in pos],
-            azimuth=v["azimuth"], elevation=v["elevation"],
-            fov=v.get("fov", 70), output_size=(w, h), render_size=(w, h),
-            sun_azimuth=v.get("sun_azimuth", 20.0),
-            sun_elevation=v.get("sun_elevation", 55.0),
-            jitter=args.jitter, light_cache=light_cache,
-            ahead_march=ahead_march, fine_gradient=fine_gradient, **extra)
-        if args.against is not None:
-            a = np.load(args.against / f"{name}.npy")
+    for name in args.views or views:
+        if args.scene == "city":
+            got = render_night(held, views[name], quality=args.tier,
+                               city_offset=SceneState.city_tile_offset_m,
+                               frames=args.samples, linear=True)
         else:
-            a = renderers[0].render(state, view, frames=args.frames)
-        if args.save is not None:
-            np.save(args.save / f"{name}.npy", a)
-        b = renderers[-1].render(state, view, frames=args.frames)
-        d = np.abs(a - b)
+            got = render_day(held, views[name], quality=args.tier,
+                             rays=args.samples)
+        got = got.astype(np.float32)
+        if args.save:
+            np.save(args.save / f"{name}.npy", got)
+            print(f"  {name}")
+            continue
+        d = np.abs(got - np.load(args.against / f"{name}.npy"))
         n = int((d > 0).sum())
         worst = max(worst, float(d.max()))
         print(f"{name:22s} {d.max():12.4g} {n:10d} {n / d.size:10.6f}")
-    print(f"\nworst = {worst:.6g}"
-          + ("   (exactly identical)" if worst == 0.0 else ""))
+    if args.against:
+        print(f"\nworst = {worst:.6g}"
+              + ("   (exactly identical)" if worst == 0.0 else ""))
 
 
 if __name__ == "__main__":

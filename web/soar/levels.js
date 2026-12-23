@@ -151,16 +151,6 @@ export function brickHeights(z, brick, count) {
 }
 
 /**
- * The voxel the march's steps are sized by (renderer.step_voxel): the
- * smallest side, or on uneven levels the smaller horizontal one, which the
- * shader shortens where a layer is thinner (volume.wgsl sample_level_at).
- */
-export function stepVoxel(shape, bmin, bmax, isUneven) {
-  const voxel = [0, 1, 2].map((i) => (bmax[i] - bmin[i]) / shape[i]);
-  return isUneven ? Math.min(voxel[0], voxel[1]) : Math.min(...voxel);
-}
-
-/**
  * The height table for levels at heights `z`: { data: Float32Array of
  * rows * width * 4, width, rows }, an rgba32float texture of size
  * (width, rows). levels.height_table says what each texel holds.

@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 
 from cloudyview import levels
-from cloudyview.soar import renderer
 
 from tests.conftest import REPO
 from tests.library.test_levels import grids
@@ -98,20 +97,6 @@ def test_the_level_arithmetic_is_pythons():
     assert got["coordZ"] == levels.coord_z(z, h).tolist()
     assert got["bricks"] == levels.brick_heights(z, 4, 23).tolist()
     assert got["even"] == levels.even_levels(16, 100.0, 900.0).tolist()
-
-
-def test_the_step_voxel_is_the_renderers():
-    cases = [((64, 48, 40), (0.0, 0.0, 35.0), (6400.0, 4800.0, 4035.0)),
-             ((64, 64, 400), (0.0, 0.0, 0.0), (3200.0, 3200.0, 4000.0)),
-             ((10, 30, 7), (-5.0, 3.0, 1.0), (95.0, 33.0, 3001.0))]
-    got = run_node("""
-        console.log(JSON.stringify(INPUT.map(([s, lo, hi]) =>
-          [L.stepVoxel(s, lo, hi, false), L.stepVoxel(s, lo, hi, true)])));
-    """, cases)
-    for (shape, lo, hi), (even, uneven) in zip(cases, got):
-        box = np.subtract(hi, lo)
-        assert even == renderer.step_voxel(box, shape, False)
-        assert uneven == renderer.step_voxel(box, shape, True)
 
 
 def test_evenness_and_the_box_are_judged_as_in_python():

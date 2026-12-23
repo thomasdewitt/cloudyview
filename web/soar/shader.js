@@ -1,12 +1,9 @@
-// The soar shader's source: WGSL files under shader/, joined per surface.
+// The shader's source: WGSL files under shader/, joined per program.
 //
-// shader/manifest.json lists the files every module shares and, for each
-// surface the world can stand on, the files that draw it and the `absent`
-// stand-ins that take their place in a module compiled for another surface.
-// A module therefore holds the code of exactly one surface. It lists too the
-// files of each Monte Carlo program (the light bake, witness's march, the path
-// tracer, the majorant grid), which follow the ocean's module. The Python host
-// builds the same texts (cloudyview/soar/shader.py); a test pins the two.
+// shader/manifest.json lists the files every module shares (`core`) and, for
+// each program (witness's march, the lights it reads, the path tracer, the
+// night city), the files of its own that follow them. The Python host builds
+// the same texts (cloudyview/soar/shader.py); a test pins the two.
 
 "use strict";
 
@@ -18,31 +15,18 @@ const TONE_FILE = "tonemap.wgsl";
 /** And the one the flyers' shaders include (flyer.js flyerShader): the read
  *  of a field stored as bricks. */
 const FIELD_BRICKS_FILE = "fieldbricks.wgsl";
+/** The programs whose passes the renderer draws itself: the night city's, its
+ *  clouds', and the lens's. */
+const DRAWN = ["city", "citymarch", "lensstate"];
 
-/** The files of Monte Carlo program `program` (the manifest's `programs`),
- *  in the order they are joined after the ocean's module. */
+/** The files of a program's module, in the order they are joined. */
 export function programFiles(manifest, program) {
   const files = manifest.programs[program];
   if (!files) {
     throw new Error(`unknown program "${program}"; the shader has ` +
                     `${Object.keys(manifest.programs).join(", ")}.`);
   }
-  return files;
-}
-
-/** The files of `surface`'s module, in the order they are joined. */
-export function shaderFiles(manifest, surface) {
-  const entry = manifest.surfaces[surface];
-  if (!entry) {
-    throw new Error(
-      `unknown surface "${surface}"; the shader has ` +
-      `${Object.keys(manifest.surfaces).join(", ")}.`);
-  }
-  const files = [...manifest.core, ...entry.files];
-  for (const [other, e] of Object.entries(manifest.surfaces)) {
-    if (other !== surface) files.push(...e.absent);
-  }
-  return files;
+  return [...manifest.core, ...files];
 }
 
 function joined(texts, files) {
@@ -54,17 +38,9 @@ function joined(texts, files) {
   }).join("\n");
 }
 
-/** `surface`'s module, without the switch header, from `texts[file]`. */
-export function assembleShader(manifest, texts, surface) {
-  return joined(texts, shaderFiles(manifest, surface));
-}
-
-/** A Monte Carlo program's module, without the switch header, from
- *  `texts[file]`: the ocean's module (whose uniform block, field reads and
- *  box test it uses), then the program's own files. */
+/** A program's module, without the switch header, from `texts[file]`. */
 export function assembleProgram(manifest, texts, program) {
-  return joined(texts, [...shaderFiles(manifest, "ocean"),
-                        ...programFiles(manifest, program)]);
+  return joined(texts, programFiles(manifest, program));
 }
 
 /** The manifest under `baseUrl`, and a function that fetches the files of a
@@ -87,27 +63,23 @@ async function openShaders(baseUrl) {
            } };
 }
 
-/** The modules of Monte Carlo `programs`, without the switch header, from
- *  the files under `baseUrl` (soar's shader/ folder, deployed or not):
- *  { program: text }. */
+/** The modules of `programs`, without the switch header, from the files under
+ *  `baseUrl` (soar's shader/ folder, deployed or not): { program: text }. */
 export async function loadPrograms(baseUrl, programs) {
   const { manifest, fetchFiles } = await openShaders(baseUrl);
-  const texts = await fetchFiles([
-    ...shaderFiles(manifest, "ocean"),
-    ...programs.flatMap((p) => programFiles(manifest, p))]);
+  const texts = await fetchFiles(programs.flatMap((p) => programFiles(manifest, p)));
   return Object.fromEntries(
     programs.map((p) => [p, assembleProgram(manifest, texts, p)]));
 }
 
 /**
- * Fetch the manifest under `baseUrl` and every file it names. Returns each
- * surface's module source, the lens-water source the present pass includes,
- * math.wgsl for the reprojection pass, tonemap.wgsl for the pictures developed
- * from a negative (negative.js) and fieldbricks.wgsl for the flyers:
- * `{ modules: { ocean: "...", city: "..." }, graphs: { city: { targets,
- * passes } }, lens: "...", math: "...", fieldBricks: "..." }`, the graphs
- * being the passes of a surface that is traced before the march
- * (passgraph.js).
+ * What the renderer draws with, from the manifest under `baseUrl`: the modules
+ * of DRAWN, the passes that trace the city (passgraph.js), the lens-water
+ * source the present pass includes, math.wgsl for the reprojection pass,
+ * tonemap.wgsl for the pictures developed from a negative (negative.js) and
+ * fieldbricks.wgsl for the flyers: `{ modules: { city: "...", citymarch:
+ * "...", lensstate: "..." }, graph: { targets, passes }, lens, tone, math,
+ * fieldBricks }`.
  *
  * A deployed manifest carries a `root`: tools/stage_deploy.py stages the
  * files under a folder named by a hash of all of them. The manifest itself
@@ -117,9 +89,7 @@ export async function loadPrograms(baseUrl, programs) {
  */
 export async function loadShaders(baseUrl) {
   const { manifest, fetchFiles } = await openShaders(baseUrl);
-  const surfaces = Object.keys(manifest.surfaces);
-  const names = [...surfaces.flatMap((s) => shaderFiles(manifest, s)),
-                 manifest.lens];
+  const names = [...DRAWN.flatMap((p) => programFiles(manifest, p)), manifest.lens];
   for (const file of [MATH_FILE, TONE_FILE, FIELD_BRICKS_FILE]) {
     if (!names.includes(file)) {
       throw new Error(`the shader manifest does not list ${file}.`);
@@ -128,12 +98,8 @@ export async function loadShaders(baseUrl) {
   const texts = await fetchFiles(names);
   return {
     modules: Object.fromEntries(
-      surfaces.map((s) => [s, assembleShader(manifest, texts, s)])),
-    graphs: Object.fromEntries(
-      surfaces.filter((s) => manifest.surfaces[s].passes).map((s) => {
-        const { targets, passes } = manifest.surfaces[s];
-        return [s, { targets, passes }];
-      })),
+      DRAWN.map((p) => [p, assembleProgram(manifest, texts, p)])),
+    graph: manifest.city,
     lens: texts[manifest.lens],
     tone: texts[TONE_FILE],
     math: texts[MATH_FILE],
@@ -145,34 +111,23 @@ export async function loadShaders(baseUrl) {
  * A compilable module: the compile-time switch header uniforms.wgsl
  * describes, then `source`.
  *
- * The lighting method has no default on purpose: it is the same flag
- * packUniforms writes into the uniform block, and a caller that forgot to
- * say which method it compiled would render one method under the other's
- * scene key. Nor has `fieldBricks`: it says what binding 1 holds, so it
- * comes from the field's store (fieldstore.js FieldStore's `bricks`).
+ * `fieldBricks` has no default: it says what binding 1 holds, so it comes
+ * from the field's store (fieldstore.js FieldStore's `bricks`).
  */
 export function specializeShader(source,
-                                 { periodic, nested, toneMap = true,
-                                   lightCache, motionGuide = false,
-                                   aheadMarch = true, fineGradient = true,
+                                 { periodic, nested = false, city = false,
+                                   toneMap = true, motionGuide = false,
                                    unevenLevels = false, fieldBricks,
                                    directTau = false }) {
-  if (typeof lightCache !== "boolean") {
-    throw new Error(
-      "specializeShader needs the lighting method: lightCache as a boolean; " +
-      `got ${lightCache}.`);
-  }
   if (typeof fieldBricks !== "boolean") {
     throw new Error(
       "specializeShader needs how the field is stored: fieldBricks as a " +
       `boolean; got ${fieldBricks}.`);
   }
   const switches = {
-    PERIODIC_DOMAIN: periodic, NESTED: nested, TONE_MAP: toneMap,
-    LIGHT_CACHE: lightCache, MOTION_GUIDE: motionGuide,
-    AHEAD_MARCH: aheadMarch, FINE_GRADIENT: fineGradient,
-    UNEVEN_LEVELS: unevenLevels, FIELD_BRICKS: fieldBricks,
-    DIRECT_TAU: directTau,
+    PERIODIC_DOMAIN: periodic, NESTED: nested, CITY: city, TONE_MAP: toneMap,
+    MOTION_GUIDE: motionGuide, UNEVEN_LEVELS: unevenLevels,
+    FIELD_BRICKS: fieldBricks, DIRECT_TAU: directTau,
   };
   const header = Object.entries(switches)
     .map(([name, on]) => `const ${name}: bool = ${on ? "true" : "false"};\n`)
@@ -180,29 +135,34 @@ export function specializeShader(source,
   return header + source;
 }
 
+/** What of a program's switches its field decides, from the field's `form`
+ *  (lightbake.js fieldForm). */
+export const formSwitches = (form) => ({
+  periodic: form.periodic, nested: form.nested, unevenLevels: form.uneven,
+  fieldBricks: form.bricks });
+
 /**
- * The one cache key for a compiled module: its surface and every switch, in
- * a fixed order. Every module and pipeline cache keys on it (plus the entry
- * point and target format).
+ * The one cache key for a compiled module of the renderer's: its program and
+ * every switch, in a fixed order. Every module and pipeline cache keys on it
+ * (plus the entry point and target format).
  */
 export function shaderVariantKey(spec) {
-  return [spec.periodic, spec.nested, spec.toneMap, spec.surface,
-          spec.lightCache, Boolean(spec.motionGuide),
-          spec.aheadMarch !== false, spec.fineGradient !== false,
-          Boolean(spec.unevenLevels), spec.fieldBricks].join("|");
+  return [spec.program, spec.periodic, spec.nested, Boolean(spec.unevenLevels),
+          spec.fieldBricks, spec.toneMap, Boolean(spec.motionGuide)].join("|");
 }
 
 const FIELD_FORM = ["periodic", "nested", "unevenLevels", "fieldBricks"];
 
 /** The switches an entry point's code reads (specializeShader's), for the
  *  entries that read few of them; null where it may be any. Held to the shader
- *  by tests/lint/test_switches_read.py. */
+ *  by tests/lint/test_programs_own_source.py. */
 export function switchesRead(entryPoint) {
   switch (entryPoint) {
     // The wet street sees the clouds; the rest of the city's passes see the
     // city alone.
     case "fs_city_mirror": return FIELD_FORM;
     case "fs_lens_state": return FIELD_FORM;
+    case "fs_clouds": return [...FIELD_FORM, "motionGuide"];
     case "fs_steam_live": return [];
     case "fs_over_clouds": return ["periodic", "toneMap", "motionGuide"];
     default: return entryPoint.startsWith("fs_city_") ? [] : null;
@@ -214,7 +174,7 @@ export function switchesRead(entryPoint) {
 export function specFor(entryPoint, spec, plain) {
   const read = switchesRead(entryPoint);
   if (!read) return spec;
-  const own = { ...plain, surface: spec.surface };
+  const own = { ...plain, program: spec.program };
   for (const name of read) own[name] = spec[name];
   return own;
 }

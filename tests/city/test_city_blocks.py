@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("wgpu")
 
-from tests.city.probe import CityProbe, require_city, sweep_view
+from tests.city.probe import OFFSET, CityProbe, require_city, sweep_view
 
 # (the worst horizontal place, the worst height, fields that differ,
 #  1 a building / 2 an empty lot)
@@ -184,9 +184,8 @@ def test_the_table_is_the_tile(city):
 @pytest.mark.parametrize("name", list(VIEWS))
 def test_the_walk_hops_over_nothing(city, name):
     x, y, z, az, el, fov = VIEWS[name]
-    off = city.state.city_tile_offset_m
     out = city.run(sweep_view(
-        SIZE, camera_position=[x + off[0], y + off[1], z], azimuth=az,
+        SIZE, camera_position=[x + OFFSET[0], y + OFFSET[1], z], azimuth=az,
         elevation=el, fov=fov), WALK).reshape(-1, 4).astype(np.float64)
     ours, plain = out[:, 0], out[:, 1]
     same = np.abs(ours - plain) <= 1e-3 + 1e-6 * np.minimum(plain, 1e6)

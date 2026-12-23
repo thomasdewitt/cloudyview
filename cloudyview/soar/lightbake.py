@@ -37,7 +37,6 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional, Sequence
 
 import numpy as np
@@ -49,7 +48,8 @@ from .batches import BatchSize
 from .bricks import BrickBuilder
 from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
                          phase_buffer)
-from .surfaces import ocean_tile_texture
+from .surfaces import (surface_cell_m, surface_clock_period_s, surface_meta,
+                       surface_period_m, surface_tile_texture)
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # The tally's cell, in voxels a side (the majorant grid's brick).
@@ -86,8 +86,6 @@ UNIT_HEADROOM = 16.0
 UNIT_TARGET = 2.0 ** 28
 UNIT_CEILING = 2.0 ** 30
 COUNTER_HALF = 2.0 ** 31
-# The optical depth toward the sun: one texel per this many voxels a side
-# (the light cache's divisor), marched at this many voxels a step.
 # The air's profile: levels of this height (m) from the floor, this many
 # (to 40 km, past all but a thousandth of the molecules' optical depth); the
 # shader's copies of it (LB_LEVEL_COPIES); its bins of direction per level
@@ -296,14 +294,17 @@ class FieldOnDevice:
     """A field on the GPU as the bake and the march read it: the extinction
     in half precision, the ice's share in eight bits, the box, and the
     levels' heights (`z_levels`, levels.py; None, or levels evenly spaced,
-    for levels even over the box). Its fingerprint is a hash of exactly
-    those, taken as they are uploaded."""
+    for levels even over the box). `nest` is a finer field inside it, or None:
+    an object with `sigma`, `bmin`, `bmax` and `z` (its levels' heights or
+    None), such as glimpse.NestedLevel. It tapers to nothing at its edges,
+    also in a tiled field, whose every tile it stands in. The fingerprint is a
+    hash of exactly those, taken as they are uploaded."""
 
     def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
                  bmax: Sequence[float], periodic: bool,
                  ice_fraction: Optional[np.ndarray] = None,
-                 z_levels: Optional[Sequence[float]] = None, device=None,
-                 bricks=None):
+                 z_levels: Optional[Sequence[float]] = None, nest=None,
+                 device=None, bricks=None):
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -335,6 +336,9 @@ class FieldOnDevice:
             z = levels.check_box(z_levels, self.bmin[2], self.bmax[2], nz)
             if levels.uneven(z):
                 self.z_levels = z
+        if nest is not None and levels.uneven(nest.z) and self.z_levels is None:
+            # One switch says how both fields' heights are read.
+            self.z_levels = levels.even_levels(nz, self.bmin[2], self.bmax[2])
         self.uneven = self.z_levels is not None
         digest = field_fingerprint_start(self.shape, self.bmin, self.bmax,
                                          self.periodic, self.z_levels)
@@ -348,7 +352,7 @@ class FieldOnDevice:
                                  "non-negative in half precision")
             digest.update(np.ascontiguousarray(slab))
         # Every voxel in one texture, or the field's bricks that hold cloud
-        # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
+        # (fieldbricks.py): bindings 1 and 11, the block's field_dims, and the
         # switch FIELD_BRICKS of the modules that sample it. The
         # fingerprint is of the field, whichever way it is stored.
         self.store = fieldbricks.FieldStore(d, sigma, on_slab=check,
@@ -372,6 +376,9 @@ class FieldOnDevice:
                     {"texture": self.ice_tex, "origin": (0, 0, i0)}, slab,
                     {"bytes_per_row": iz, "rows_per_image": iy},
                     (iz, iy, slab.shape[0]))
+        self.nested = nest is not None
+        if self.nested:
+            self._upload_nest(nest, digest)
         self.fingerprint = digest.hexdigest()
         self.voxel = tuple((b - a) / n for a, b, n in
                            zip(self.bmin, self.bmax, self.shape))
@@ -379,6 +386,16 @@ class FieldOnDevice:
         # uneven levels the horizontal one (lightmarch/field.wgsl lm_step_near
         # shortens the steps where the levels are closer than that).
         self.step_voxel = min(self.voxel[:2] if self.uneven else self.voxel)
+        # The least a step is of that anywhere (volume.wgsl level_step_share).
+        self.finest = 1.0
+        if self.uneven:
+            self.finest = min(1.0, levels.thinnest(self.z_levels)
+                              / self.step_voxel)
+        if self.nested:
+            fine = self.nest_voxel[:2] if self.uneven else self.nest_voxel
+            if self.uneven:
+                fine = (*fine, levels.thinnest(self.nest_z))
+            self.finest = min(self.finest, min(fine) / self.step_voxel)
 
         linear = {"mag_filter": "linear", "min_filter": "linear"}
         self.clamp_sampler = d.create_sampler(
@@ -389,29 +406,24 @@ class FieldOnDevice:
         self.wrap_sampler = d.create_sampler(
             address_mode_u="clamp-to-edge", address_mode_v="repeat",
             address_mode_w="repeat", **linear)
-        # The sea's wave tile, loaded when a view first has the sea, and its
-        # sampler (bindings 3 and 4).
-        self.sea_tile = None
-        self.sea_sampler = d.create_sampler(
+        # The surfaces' tiles (surfaces.py), each loaded when a view first
+        # stands on it, and their sampler (bindings 3 and 4).
+        self.tiles = {}
+        self.tile_sampler = d.create_sampler(
             address_mode_u="repeat", address_mode_v="repeat",
             mipmap_filter="linear", **linear)
         self.dummy_3d = self.texture((1, 1, 1), "3d", "r16float",
                                      np.zeros(1, np.float16), 2)
         self.dummy_2d = self.texture((1, 1, 1), "2d", "rgba16float",
                                      np.zeros(4, np.float16), 8)
-        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl): the
-        # field's when its levels are uneven, else a 1x1 stand-in, as for the
-        # nest's, which these programs never have.
-        self.dummy_table = self.texture((1, 1, 1), "2d", "rgba32float",
-                                        np.zeros(4, np.float32), 16)
-        self.level_table = self.dummy_table
-        if self.uneven:
-            table = levels.height_table(self.z_levels)
-            rows, width = table.shape[:2]
-            self.level_table = self.texture((width, rows, 1), "2d",
-                                            "rgba32float", table.tobytes(),
-                                            width * 16)
-        vis = wgpu.ShaderStage.COMPUTE
+        # Bindings 9 and 10, the levels' height tables (uniforms.wgsl), of the
+        # field and of its nest: 1x1 stand-ins where levels are even.
+        dummy = np.zeros((1, 1, 4), np.float32)
+        self.level_table, self.nest_table = (
+            self._table(levels.height_table(z) if self.uneven and z is not None
+                        else dummy)
+            for z in (self.z_levels, self.nest_z if self.nested else None))
+        vis = wgpu.ShaderStage.COMPUTE | wgpu.ShaderStage.FRAGMENT
         tex3d = {"sample_type": "float", "view_dimension": "3d"}
         # Group 0 as uniforms.wgsl declares it.
         self.scene_layout = d.create_bind_group_layout(entries=[
@@ -440,6 +452,50 @@ class FieldOnDevice:
         self.uniform_buf = d.create_buffer(
             size=UNIFORM_NBYTES,
             usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+
+    def _upload_nest(self, nest, digest) -> None:
+        """The finer field, at binding 5: every voxel of it, in half
+        precision."""
+        sigma = np.asarray(nest.sigma)
+        if sigma.ndim != 3:
+            raise ValueError("the nest is (nx, ny, nz)")
+        lo = self.nest_bmin = tuple(float(v) for v in nest.bmin)
+        hi = self.nest_bmax = tuple(float(v) for v in nest.bmax)
+        n = sigma.shape
+        limit = self.device.limits.get("max-texture-dimension-3d", 2048)
+        if max(n) > limit:
+            raise ValueError(f"The nest's {n[0]}x{n[1]}x{n[2]} exceeds this "
+                             f"device's 3D texture limit of {limit} on one "
+                             "axis.")
+        self.nest_voxel = tuple((b - a) / k for a, b, k in zip(lo, hi, n))
+        if not min(self.nest_voxel) > 0:
+            raise ValueError("the nest's bmax must exceed its bmin on every "
+                             "axis")
+        self.nest_z = None
+        if self.uneven:
+            self.nest_z = (levels.even_levels(n[2], lo[2], hi[2])
+                           if nest.z is None else
+                           levels.check_box(nest.z, lo[2], hi[2], n[2]))
+        digest.update(field_fingerprint_start(n, lo, hi, False,
+                                              self.nest_z).digest())
+        usage = self.wgpu.TextureUsage
+        self.nest_tex = self.device.create_texture(
+            size=n[::-1], dimension="3d", format="r16float",
+            usage=usage.TEXTURE_BINDING | usage.COPY_DST)
+        fieldbricks.write_r16(self.device, self.nest_tex, sigma,
+                              on_slab=lambda slab: digest.update(slab))
+
+    def _table(self, table: np.ndarray):
+        rows, width = table.shape[:2]
+        return self.texture((width, rows, 1), "2d", "rgba32float",
+                            np.ascontiguousarray(table, np.float32).tobytes(),
+                            width * 16)
+
+    def switches(self) -> dict:
+        """What of a program's compile-time switches (shader.switches) is the
+        field's."""
+        return dict(periodic=self.periodic, nested=self.nested,
+                    uneven_levels=self.uneven, field_bricks=self.store.bricks)
 
     def texture(self, size, dimension, fmt, data, bytes_per_row):
         tex = self.device.create_texture(
@@ -473,15 +529,27 @@ class FieldOnDevice:
             raw.reshape(cx, cy, row)[:, :, :cz * texel]).view(dtype).reshape(
                 cx, cy, cz, channels)
 
-    def scene_state(self, surface_offset=None) -> SceneState:
-        """The uniform block's field rows: the box (the steps are soar's,
-        which witness's programs do not read), and where the sea's waves sit
+    def scene_state(self, surface_offset=None,
+                    surface: str = "ocean") -> SceneState:
+        """The uniform block's scene: the box and the nest's, and what the
+        field stands on, whose tile sits at `surface_offset`
         (SceneState.surface_offset_m)."""
-        small = min(self.voxel)
+        # The march's sea is its own (LmParams' sea_on), and still: no clock.
+        ground = {"ocean_enabled": False, "clock_period_s": None}
+        if surface == "city":
+            meta = surface_meta(surface)
+            ground = dict(
+                ocean_fif_dx=surface_cell_m(surface, meta),
+                ocean_tile_extent=float(meta["tile_extent_m"]),
+                ocean_max_lod=int(meta["mips"]) - 1,
+                surface_period_m=surface_period_m(surface, meta),
+                clock_period_s=surface_clock_period_s(surface, meta))
+        if self.nested:
+            ground.update(nested=True, nest_bmin=list(self.nest_bmin),
+                          nest_bmax=list(self.nest_bmax))
         return SceneState(bmin=list(self.bmin), bmax=list(self.bmax),
-                          dt_view=0.5 * small, dt_light=0.5 * small,
-                          periodic=self.periodic, ocean_enabled=False,
-                          surface_offset_m=surface_offset)
+                          periodic=self.periodic, surface=surface,
+                          surface_offset_m=surface_offset, **ground)
 
     def cell_faces_z(self, per: int, count: int) -> np.ndarray:
         """The heights of the z faces of `count` cells of `per` levels
@@ -507,15 +575,17 @@ class FieldOnDevice:
             pack_uniforms(self.scene_state(surface_offset), view,
                           field=self.store.shape).tobytes())
 
-    def scene_group(self, light_tau=None, sea: bool = False):
-        """Group 0: the uniform block, the field, the ice, the optical
-        depth toward the sun at binding 7 when given, and the sea's wave
-        tile at binding 3 with `sea`."""
+    def scene_group(self, light_tau=None, surface: Optional[str] = None):
+        """Group 0: the uniform block, the field and its nest, the ice, the
+        optical depth toward the sun at binding 7 when given, and the tile of
+        `surface` ("ocean" or "city") at binding 3 when given."""
         tile, tile_sampler = self.dummy_2d, self.clamp_sampler
-        if sea:
-            if self.sea_tile is None:
-                self.sea_tile = ocean_tile_texture(self.device, self.wgpu)
-            tile, tile_sampler = self.sea_tile, self.sea_sampler
+        if surface is not None:
+            if surface not in self.tiles:
+                self.tiles[surface] = surface_tile_texture(
+                    self.device, self.wgpu, surface)
+            tile, tile_sampler = self.tiles[surface], self.tile_sampler
+        nest = self.nest_tex if self.nested else self.dummy_3d
         return self.device.create_bind_group(
             layout=self.scene_layout, entries=[
                 {"binding": 0, "resource": {"buffer": self.uniform_buf,
@@ -525,14 +595,14 @@ class FieldOnDevice:
                 {"binding": 2, "resource": self.clamp_sampler},
                 {"binding": 3, "resource": tile.create_view()},
                 {"binding": 4, "resource": tile_sampler},
-                {"binding": 5, "resource": self.dummy_3d.create_view()},
+                {"binding": 5, "resource": nest.create_view()},
                 {"binding": 6, "resource": self.wrap_sampler},
                 {"binding": 7, "resource": (light_tau or self.dummy_3d
                                             ).create_view()},
                 {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
                                             ).create_view()},
                 {"binding": 9, "resource": self.level_table.create_view()},
-                {"binding": 10, "resource": self.dummy_table.create_view()},
+                {"binding": 10, "resource": self.nest_table.create_view()},
                 {"binding": 11, "resource": self.store.index.create_view()},
             ])
 
@@ -784,9 +854,7 @@ class LightBaker:
                              f"device's largest storage binding per channel")
         self.cell_size = tuple(v * c for v in f.voxel)
         self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("lightbake"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
-            field_bricks=f.store.bricks))
+            shader.assemble("lightbake"), **f.switches()))
 
         vis = wgpu.ShaderStage.COMPUTE
         uni = {"type": "uniform"}
@@ -838,9 +906,12 @@ class LightBaker:
         self.empty_fraction = None
         # Each cell's majorant, or minus its empty reach (the head of
         # shader/lightbake.wgsl): bricks.wgsl's grid, the cells its bricks.
-        BrickBuilder(d, periodic=f.periodic).build(
-            f.store, self.cell_voxels,
-            majorant_buf=self.majorant_buf)
+        if f.nested:
+            # The nest's boxes, for the bricks it stands in.
+            f.write_uniforms(0.0, 90.0)
+        BrickBuilder(d, periodic=f.periodic,
+                     scene=f if f.nested else None).build(
+            f.store, self.cell_voxels, majorant_buf=self.majorant_buf)
         self._wait()
 
     # -- plumbing -----------------------------------------------------------
@@ -1086,7 +1157,8 @@ class LightBaker:
         phase_buf = d.create_buffer_with_data(
             data=tables, usage=wgpu.BufferUsage.STORAGE)
         f.write_uniforms(sun_azimuth, sun_elevation)
-        scene = f.scene_group(sea=wind_speed is not None)
+        scene = f.scene_group(
+            surface=None if wind_speed is None else "ocean")
 
         toward = sun_direction(sun_azimuth, sun_elevation)
         e_ref = float(e @ LUM)

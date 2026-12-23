@@ -196,14 +196,18 @@ def unpack(atlas: np.ndarray, index: np.ndarray, shape) -> np.ndarray:
     return out
 
 
-def _write_r16(device, tex, array: np.ndarray, texels: int = 1 << 24) -> None:
+def write_r16(device, tex, array: np.ndarray, texels: int = 1 << 24,
+              on_slab=None) -> None:
     """Write (nx, ny, nz) `array` into r16float `tex` (nz, ny, nx), a slab
     of x at a time: the half-precision copy is a slab's, never the whole
-    field's, and each slab is submitted before the next is made."""
+    field's, and each slab is submitted before the next is made. `on_slab` is
+    shown each."""
     nx, ny, nz = array.shape
     step = max(1, texels // max(1, ny * nz))
     for i0 in range(0, nx, step):
         slab = np.ascontiguousarray(array[i0:i0 + step], dtype=np.float16)
+        if on_slab is not None:
+            on_slab(slab)
         device.queue.write_texture(
             {"texture": tex, "origin": (0, 0, i0)}, slab,
             {"bytes_per_row": nz * 2, "rows_per_image": ny},
@@ -213,7 +217,7 @@ def _write_r16(device, tex, array: np.ndarray, texels: int = 1 << 24) -> None:
 
 class FieldStore:
     """A field (nx, ny, nz) on a device, as the shader reads the outer
-    level: `vol` (binding 1), `index` (binding 11), `shape` (row 21 of the
+    level: `vol` (binding 1), `index` (binding 11), `shape` (field_dims of the
     block) and `bricks`, whether it is stored as its bricks that hold cloud
     (the switch FIELD_BRICKS of every module that samples it).
 
@@ -246,7 +250,7 @@ class FieldStore:
         hx, hy, hz = held.shape
         self.vol = device.create_texture(
             size=(hz, hy, hx), dimension="3d", format="r16float", usage=usage)
-        _write_r16(device, self.vol, held)
+        write_r16(device, self.vol, held)
         ix, iy, iz = index.shape
         self.index = device.create_texture(
             size=(iz, iy, ix), dimension="3d", format="r32uint", usage=usage)

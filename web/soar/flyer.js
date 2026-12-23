@@ -46,7 +46,7 @@
 //
 // --- Public API -----------------------------------------------------------
 //
-//   const flyer = new Bird(device, { store, sampler, bmin, bmax });
+//   const flyer = new Bird(device, { store, bmin, bmax });
 //   await flyer.init(targetFormat, flyerShader(birdWgsl, shaders));
 //   flyer.update(dtSeconds, camera);
 //   flyer.writeUniforms(camera, [outW, outH], { sunAzimuth, ... });
@@ -219,31 +219,30 @@ ${fieldBricks}`;
 /**
  * GPU resources and the shared half of a flyer's state.
  *
- * Shares the scene's resident cloud field and sampler with the raymarcher
- * and draws as a second, tiny raster pass: own depth buffer for
+ * Shares the scene's resident cloud field with the march and draws as a second, tiny raster pass: own depth buffer for
  * self-occlusion, alpha-blended over the finished volume frame.
  */
 export class Flyer {
   /**
-   * `store` and `sampler` are the raymarcher's own (Scene.store, a
-   * fieldbricks.js FieldStore, and Renderer.volSampler); `bmin`/`bmax` are the outer domain AABB in metres,
-   * which is what the shader's occlusion march clips against. The nest, if
-   * any, is deliberately not consulted — this is an attenuation estimate, not
-   * the picture.
+   * `store` is the field (Scene.store, a fieldbricks.js FieldStore), and
+   * `bmin`/`bmax` its box in metres, which is what the shader's occlusion
+   * march clips against. The nest, if any, is deliberately not consulted —
+   * this is an attenuation estimate, not the picture.
    *
    * `spec` is the subclass's own {mesh, label, distance, drop}.
    */
-  constructor(device, { store, sampler, bmin, bmax }, spec) {
+  constructor(device, { store, bmin, bmax }, spec) {
     const label = spec.label;
     if (!device) throw new Error(`${label} needs a GPUDevice.`);
-    if (!store || !sampler) {
+    if (!store) {
       throw new Error(
-        `${label} needs the raymarcher's cloud field and sampler: its ` +
-        "fragment stage attenuates by the same extinction field.");
+        `${label} needs the march's cloud field: its fragment stage ` +
+        "attenuates by the same extinction field.");
     }
     this.device = device;
     this.store = store;
-    this.sampler = sampler;
+    this.sampler = device.createSampler({
+      label: "flyer-volume", magFilter: "linear", minFilter: "linear" });
     this.bmin = [...bmin];
     this.bmax = [...bmax];
 

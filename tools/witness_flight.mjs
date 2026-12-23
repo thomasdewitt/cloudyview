@@ -45,10 +45,9 @@
 // PNG's metadata must name the march that made it; with --out both PNGs are
 // written there.
 //
-// --ice presses I under witness, which must refuse it in a line, then under
-// glimpse, which must draw the false colour with the readout; then picks
-// witness on the lighting screen, which must turn ice detection off. The
-// demo must have ice.
+// --ice presses I under witness, then goes to glimpse and back on the
+// lighting screen: the false colour must be drawn under each. The demo must
+// have ice.
 //
 // --camera puts the camera there (m, degrees) before anything is measured;
 // else the demo's opening view. --out writes rest.png (parked for REST_S at
@@ -340,45 +339,47 @@ try {
       };
       const key = (k) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
       const state = () => ({ kind: s.renderer.rendererKind, ice: s.iceModeOn,
-                             drawn: s.renderer.iceModeActive, said: toast() });
+                             drawn: s.renderer.iceMode && s.renderer.screen.field.iceView !== null,
+                             said: toast() });
+      const picture = async () => {
+        await new Promise((r) => setTimeout(r, 1500));
+        return document.querySelector("canvas").toDataURL("image/png");
+      };
       if (s.ui.isOpen) s.resume({ capture: false });   // keys reach the flight
       const out = { start: state() };
-      key("i");                                // glimpse's: refused here
-      out.refused = state();
+      key("i");
+      await until(() => s.iceModeOn, "ice detection on");
+      out.witness = { ...state(), picture: await picture() };
       s.openSunScreen();
       await s.renderWithGlimpse();
       s.resume({ capture: false });
-      key("i");
-      await until(() => s.iceModeOn, "ice detection on");
-      out.on = state();
-      await new Promise((r) => setTimeout(r, 1500));
-      const c = document.querySelector("canvas");
-      out.picture = c.toDataURL("image/png");
+      out.glimpse = { ...state(), picture: await picture() };
       s.pause("main");
       document.querySelector('#menu [data-menu-key="sun"]').click();
       document.querySelector("#menu .sun-ready button").click();
       await until(() => s.renderer.rendererKind === "witness" && /set to Witness/.test(toast()),
                   "witness after the lighting screen's button");
-      out.witness = state();
+      out.back = state();
       s.resume({ capture: false });
       return out;
     })()`, 300000);
     const line = (name, st) => console.log(`ice ${name}: drawing ${st.kind}, ice ${st.ice}, ` +
       `false colour ${st.drawn}; "${st.said.replace(/\n+/g, " / ")}"`);
     line("at start", got.start);
-    line("after I under witness", got.refused);
-    line("after I under glimpse", got.on);
-    line("back under witness", got.witness);
+    line("after I under witness", got.witness);
+    line("under glimpse", got.glimpse);
+    line("back under witness", got.back);
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
-      writeFileSync(join(outDir, "ice.png"),
-                    Buffer.from(got.picture.split(",")[1], "base64"));
+      for (const kind of ["witness", "glimpse"]) {
+        writeFileSync(join(outDir, `ice-${kind}.png`),
+                      Buffer.from(got[kind].picture.split(",")[1], "base64"));
+      }
     }
     const ok = got.start.kind === "witness" && !got.start.ice &&
-      got.refused.kind === "witness" && !got.refused.ice &&
-      /requires the Glimpse lighting model/.test(got.refused.said) &&
-      got.on.kind === "glimpse" && got.on.ice && got.on.drawn &&
-      got.witness.kind === "witness" && !got.witness.ice && !got.witness.drawn;
+      ["witness", "glimpse"].every((kind) => got[kind].kind === kind &&
+        got[kind].ice && got[kind].drawn) &&
+      got.back.kind === "witness" && got.back.ice && got.back.drawn;
     if (!ok) {
       console.log("ice: wrong");
       await done(1);

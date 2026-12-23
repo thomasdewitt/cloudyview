@@ -35,11 +35,13 @@ import textwrap
 
 import numpy as np
 import pytest
-from tests.conftest import REPO, ShaderModule
+
+from cloudyview.soar import shader
+from tests.conftest import REPO
 
 SCENE_JS = REPO / "web" / "soar" / "scene.js"
 MINIMAP_JS = REPO / "web" / "soar" / "minimap.js"
-WGSL = ShaderModule("city")
+WGSL = shader.assemble("city")
 
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None or not SCENE_JS.exists(),
@@ -64,9 +66,9 @@ def test_shader_samples_the_tile_at_the_city_frame_over_extent():
     change to either line has to come here and break this test rather than
     silently desynchronise the map.
     """
-    source = WGSL.read_text()
+    source = WGSL
     body = re.search(r"fn city_glow_sample\(.*?\n\}", source, re.S)
-    assert body is not None, "city_glow_sample is gone from raymarch.wgsl"
+    assert body is not None, "city_glow_sample is gone from the city's shader"
     assert re.search(r"let\s+uv\s*=\s*xy\s*/\s*u\.tile_extent\s*;",
                      body.group(0)), (
         "the city tile's world->tile map changed; scene.js cityFramePosition, "
@@ -75,9 +77,9 @@ def test_shader_samples_the_tile_at_the_city_frame_over_extent():
         "--city-camera all have to change with it — unless the change "
         "preserves the composite map (see this test's docstring)")
     entry = re.search(r"fn city_camera_origin\(.*?\n\}", source, re.S)
-    assert entry is not None, "city_camera_origin is gone from raymarch.wgsl"
+    assert entry is not None, "city_camera_origin is gone from the city's shader"
     assert "city_fold_xy(u.cam_origin.xy)" in entry.group(0), (
-        "the city frame's one entry no longer folds world minus the row-24 "
+        "the city frame's one entry no longer folds world minus the surface "
         "offset; the composite map has changed")
 
 
@@ -163,10 +165,10 @@ def _number(source, pattern):
 def test_the_map_raises_its_buildings_on_the_shaders_numbers(js_name, wgsl_name):
     js = _number(MINIMAP_JS.read_text(),
                  rf"const\s+{js_name}\s*=\s*([-\d.eE+]+)\s*;")
-    wgsl = _number(WGSL.read_text(),
+    wgsl = _number(WGSL,
                    rf"const\s+{wgsl_name}\s*:\s*f32\s*=\s*([-\d.eE+]+)\s*;")
     assert js == wgsl, (
-        f"minimap.js {js_name} is {js} and raymarch.wgsl {wgsl_name} is "
+        f"minimap.js {js_name} is {js} and the city's shader {wgsl_name} is "
         f"{wgsl}; the map would show a city the renderer does not build")
 
 
@@ -174,7 +176,7 @@ def test_the_map_raises_its_buildings_on_the_shaders_numbers(js_name, wgsl_name)
 def test_the_map_reads_land_use_with_the_shaders_codes(js_name, wgsl_name):
     js = _number(MINIMAP_JS.read_text(),
                  rf"const\s+{js_name}\s*=\s*(-?\d+)\s*;")
-    wgsl = _number(WGSL.read_text(),
+    wgsl = _number(WGSL,
                    rf"const\s+{wgsl_name}\s*:\s*i32\s*=\s*(-?\d+)\s*;")
     assert js == wgsl
 

@@ -9,7 +9,7 @@
 // The includer provides
 //   fn lens_src(uv: vec2<f32>) -> vec3<f32>   the image at uv, defined in
 //       both hosts as lens_bilinear(<their source texture>, uv)
-// and passes the state texel that fs_lens_state (passes.wgsl) wrote, of
+// and passes the state texel that fs_lens_state (lenswater.wgsl) wrote, of
 // which only x, the wetness in [0, 1], is read here.
 //
 // Wetness 0 returns the pixel untouched, so a dry lens costs one compare.

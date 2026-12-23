@@ -674,7 +674,7 @@ fn cc_skyway_shade(h: CityHit, cc: CityCell, dir: vec3<f32>, fp: f32)
     // true grazing the exact factor stops meaning anything.
     //
     // Worth knowing when sizing any of these windows: `fp` is NOT the naive
-    // pixel footprint. `pixel_angle` is `max(2*tan(fov/2)/width, u.view_lod_tan)`
+    // pixel footprint. `pixel_angle` is `max(2*tan(fov/2)/width, u.city_lod_tan)`
     // and the LOD floor wins by 3.6x at 960 px with the app's default slider,
     // so every window below is exercised at 3.6x the range you would guess.
     let fp_eff = fp / clamp(abs(dot(dir, h.normal)), 0.20, 1.0);

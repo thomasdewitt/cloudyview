@@ -1,15 +1,13 @@
 """One haze for all three renderers (hazescale.js, viewer/sunscreen.js,
-witnessscreen.js), said as a distance. The sun screen opens at the haze of
-the view and glimpse's picture there is drawn in one about as thick
-(glimpsePreviewHaze), thinning with height. A haze chosen over glimpse is
+witnessscreen.js): a dry aerosol's extinction at the ground, which the sliders
+say as a distance. The sun screen opens at the haze of the view, and glimpse's
+picture there is drawn in the one chosen. A haze chosen over glimpse is
 glimpse's, and one chosen over witness is too once a lighting is computed in
-it; a ready-made lighting, which has its own, leaves glimpse's alone. Behold starts at the view's.
+it; a ready-made lighting, which has its own, leaves glimpse's alone. Behold
+starts at the view's.
 Thomas, 2026-12-21: "the user tunes the haze based on what they see in
 glimpse, bake the cache, and then get 10x (that number is based on vibes)
-haze". Before it, by him too:
-Asked for by Thomas on 2026-12-17: "put a haze slider in the bake panel
-for witness, and show glimpses haze for the preview there with a similar
-optical depth"."""
+haze"."""
 
 import json
 import os
@@ -22,7 +20,6 @@ import pytest
 from cloudyview import scene as cv_scene
 from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
-from cloudyview.soar import look
 from tests.conftest import REPO
 
 SOAR = REPO / "web" / "soar"
@@ -40,13 +37,11 @@ def _node(src, inputs):
     return json.loads(proc.stdout)
 
 
-def _expected_haze(haze_dry, rh):
-    """The preview's haze, from Python's side: the e-folding length of the
-    air's green extinction at the ground, molecules and humid haze, through
-    look.haze_for_e_folding_km."""
+def _km(haze_dry, rh):
+    """The e-folding length of the air's green extinction at the ground,
+    molecules and humid haze, from Python's side."""
     air = lb.air_description(Air(haze_dry=haze_dry, relative_humidity=rh))
-    km = 1e-3 / (air["rayleigh"][1] + air["haze"])
-    return km, look.haze_for_e_folding_km(km)
+    return 1e-3 / (air["rayleigh"][1] + air["haze"])
 
 
 def test_one_distance_for_every_renderers_haze():
@@ -57,8 +52,6 @@ def test_one_distance_for_every_renderers_haze():
     airs = [(5e-5, 0.8), (0.0, 0.8), (1.4e-6, 0.6), (20e-5, 0.0)]
     got = _node("""
         const H = await import(INPUT.scale);
-        const { hazeEFoldingKm } = await import(INPUT.spectral);
-        const K = await import(INPUT.constants);
         const refuse = (km) => { try { H.hazeDryOfKm(km, 0.8); return null; }
                                  catch (e) { return e.message; } };
         const places = [0, 0.25, 0.5, 1];
@@ -68,7 +61,6 @@ def test_one_distance_for_every_renderers_haze():
           back: INPUT.airs.map(([hazeDry, relativeHumidity]) =>
             H.hazeDryOfKm(H.kmOfAir({ hazeDry, relativeHumidity }), relativeHumidity)),
           clear: H.CLEAR_AIR_KM, haziest: H.HAZIEST_KM,
-          glimpseHaziest: hazeEFoldingKm(K.HAZE_MAX),
           beyond: H.hazeDryOfKm(150, 0.8), refused: [refuse(0), refuse(NaN)],
           places: places.map((p) =>
             H.placeOfKm(H.kmOfPlace(p, H.CLEAR_AIR_KM), H.CLEAR_AIR_KM)),
@@ -76,59 +68,18 @@ def test_one_distance_for_every_renderers_haze():
                  H.placeOfKm(1, H.CLEAR_AIR_KM), H.placeOfKm(500, H.CLEAR_AIR_KM)],
           said: [9.44, 86.4, 200].map(H.spellKm),
         }));
-    """, {"scale": (SOAR / "hazescale.js").as_uri(),
-          "spectral": (SOAR / "spectral.js").as_uri(),
-          "constants": (SOAR / "constants.js").as_uri(), "airs": airs})
-    want = [_expected_haze(dry, rh)[0] for dry, rh in airs]
+    """, {"scale": (SOAR / "hazescale.js").as_uri(), "airs": airs})
+    want = [_km(dry, rh) for dry, rh in airs]
     assert got["km"] == pytest.approx(want, rel=1e-12)
     assert got["km"][0] == pytest.approx(9.4, abs=0.05)
     assert got["back"] == pytest.approx([dry for dry, _ in airs], rel=1e-9, abs=1e-18)
     assert got["clear"] == pytest.approx(86.4, abs=0.1)
-    assert got["haziest"] == got["glimpseHaziest"]
     assert got["beyond"] == 0
     assert all("above 0 km" in r for r in got["refused"])
     assert got["places"] == pytest.approx([0, 0.25, 0.5, 1], abs=1e-12)
     assert got["ends"][:2] == pytest.approx([got["clear"], got["haziest"]])
     assert got["ends"][2:] == [1, 0]
     assert got["said"] == ["9.4 km", "86.4 km", "200 km"]
-
-
-def test_the_preview_haze_from_clear_to_the_haziest():
-    """glimpsePreviewHaze from clear to haziest. With no dry haze the
-    molecules alone leave 86 km, inside glimpse's range (it ends at 200 km),
-    so the clear end is never held while the molecules are in the air. At
-    20e-5 and the demos' 80 % the air is 2.55 km, just inside glimpse's
-    haziest; at 95 % the haze swells past it, and glimpse is held at
-    HAZE_MAX. An air with no extinction at all is held at the clear end."""
-    got = _node("""
-        const S = await import(INPUT.screen);
-        const { witnessAir } = await import(INPUT.bake);
-        const at = (v, rh) => S.glimpsePreviewHaze(
-          witnessAir({ hazeDry: v / 1e5, relativeHumidity: rh }));
-        const empty = { ...witnessAir({ hazeDry: 0, relativeHumidity: 0 }),
-                        rayleigh: [0, 0, 0] };
-        process.stdout.write(JSON.stringify({
-          clear: at(0, 0.8), hazy: at(20, 0.8), humid: at(20, 0.95),
-          empty: S.glimpsePreviewHaze(empty),
-        }));
-    """, {"screen": (SOAR / "witnessscreen.js").as_uri(),
-          "bake": (SOAR / "lightbake.js").as_uri()})
-    for key, (dry, rh) in {"clear": (0.0, 0.8), "hazy": (20e-5, 0.8)}.items():
-        km, haze = _expected_haze(dry, rh)
-        assert got[key]["eFoldingKm"] == pytest.approx(km, rel=1e-12), key
-        assert got[key]["haze"] == pytest.approx(haze, rel=1e-12), key
-    assert got["clear"]["eFoldingKm"] == pytest.approx(86.4, abs=0.1)
-    assert got["hazy"]["eFoldingKm"] == pytest.approx(2.55, abs=0.01)
-
-    km, haze = _expected_haze(20e-5, 0.95)
-    h = got["humid"]
-    assert haze > look.HAZE_MAX
-    assert h["haze"] == look.HAZE_MAX
-    assert h["eFoldingKm"] == pytest.approx(km, rel=1e-12)
-    e = got["empty"]
-    assert e["eFoldingKm"] is None     # Infinity, which JSON writes as null
-    assert e["haze"] == pytest.approx(look.haze_for_e_folding_km(
-        look.HAZE_MAX_E_FOLDING_KM), rel=1e-12)
 
 
 _VIEWER_JS = """
@@ -153,12 +104,12 @@ _VIEWER_JS = """
           witness: held, resetAccumulation: () => log.push("reset"),
         },
         scene: { bmax: [20475, 20475, 3875], hasIce: false }, witnessUnavailable: null,
-        paused: true, haze: 1.6, hazeHeightDependent: false,
+        paused: true, haze: INPUT.flown,
         beholdHazeKm: null,
         _byHand: new Set(), lightingPhotons: 10_000_000,
         sunAzimuth: 30, sunElevation: 50,
         camera: {}, exposure: 4, toneMapGamma: 1.66, toneMapWhitePoint: 15,
-        contrast: 1, lodStrength: 0.5, frameIndex: 0, sceneTime: 0,
+        contrast: 1, frameIndex: 0, sceneTime: 0,
         qualityTier: "high",
         setSun({ azimuth, elevation }) {
           this.sunAzimuth = azimuth; this.sunElevation = elevation;
@@ -175,12 +126,8 @@ _VIEWER_JS = """
       });
       return { self, log };
     }
-    const look = (self) => {
-      const k = self._viewKwargs();
-      return { haze: k.haze, hazeHeightDependent: k.hazeHeightDependent };
-    };
-    const own = (self) => ({ haze: self.haze, hazeHeightDependent: self.hazeHeightDependent,
-                             byHand: [...self._byHand] });
+    const look = (self) => self._viewKwargs().haze;
+    const own = (self) => ({ haze: self.haze, byHand: [...self._byHand] });
     const out = {};
 
     // No lighting held: opened at glimpse's haze, and left.
@@ -251,6 +198,9 @@ _VIEWER_JS = """
 """
 
 
+FLOWN = 1.6e-5          # the dry haze glimpse flies in here (m^-1)
+
+
 def _viewer_run():
     held_air = lb.air_description(Air(haze_dry=7e-5, relative_humidity=0.6))
     ready_air = lb.air_description(Air(haze_dry=9e-5, relative_humidity=0.8))
@@ -260,51 +210,43 @@ def _viewer_run():
         "settings": (SOAR / "viewer" / "settings.js").as_uri(),
         "beholding": (SOAR / "viewer" / "beholding.js").as_uri(),
         "scale": (SOAR / "hazescale.js").as_uri(),
-        "heldAir": held_air, "readyAir": ready_air}), held_air
+        "flown": FLOWN, "heldAir": held_air, "readyAir": ready_air}), held_air
 
 
 def test_the_screen_opens_at_glimpses_haze_and_moves_it():
-    """Open, glimpse draws the haze it was flying, now thinning with height;
-    the slider moves it, and it stays, set by hand. Not moved, glimpse has the
-    flyer's own haze and switch again; in witness's place, it keeps the haze of
-    witness's air. Behold starts at the same haze."""
+    """Open, glimpse draws the haze it was flying; the slider moves it, and it
+    stays, set by hand. Not moved, nothing is; in witness's place, glimpse
+    keeps the haze of witness's air. Behold starts at the same haze."""
     got, _ = _viewer_run()
     rh = cv_scene.DEFAULT_RELATIVE_HUMIDITY
-    assert got["before"] == {"haze": 1.6, "hazeHeightDependent": False}
+    assert got["before"] == FLOWN
     opened = got["opened"]
-    km = 1.0 / look.aerial_beta_per_km(1.6)
-    assert _expected_haze(opened["hazeDry"], rh)[0] == pytest.approx(km, rel=1e-9)
-    assert opened["look"]["haze"] == pytest.approx(1.6, rel=1e-9)
-    assert opened["look"]["hazeHeightDependent"] is True
-    assert opened["behold"] == {"hazeDry": opened["hazeDry"], "relativeHumidity": rh}
-    _, haze12 = _expected_haze(12e-5, rh)
-    assert got["moved"]["look"]["haze"] == pytest.approx(haze12, rel=1e-9)
+    assert opened["hazeDry"] == opened["look"] == FLOWN
+    assert opened["behold"]["hazeDry"] == pytest.approx(FLOWN, rel=1e-9)
+    assert opened["behold"]["relativeHumidity"] == rh
+    assert got["moved"]["look"] == pytest.approx(12e-5, rel=1e-9)
     # What Compute would compute in: the slider's haze, behold's humidity.
     air = got["moved"]["recipe"]
-    assert air["haze_dry"] == pytest.approx(12e-5, rel=1e-9)
+    assert air["haze_dry"] == got["moved"]["look"]
     assert air == lb.air_description(Air(haze_dry=air["haze_dry"], relative_humidity=rh))
 
     left = got["leftGlimpse"]
-    assert left["own"]["haze"] == pytest.approx(haze12, rel=1e-9)
-    assert left["own"]["byHand"] == ["haze"] and left["preview"] is None
+    assert left["own"] == {"haze": got["moved"]["look"], "byHand": ["haze"]}
+    assert left["preview"] is None
     # The frames averaged are of another sky at each change.
     assert left["log"].count("reset") >= 3
-    assert got["untouched"]["look"] == got["before"]
-    assert got["untouched"]["own"] == {"haze": 1.6, "hazeHeightDependent": False,
-                                       "byHand": []}
-    assert got["leftWitness"]["look"]["haze"] == pytest.approx(got["preview"]["haze"], rel=1e-9)
+    assert got["untouched"] == {"look": FLOWN, "own": {"haze": FLOWN, "byHand": []}}
+    assert got["preview"] == got["leftWitness"]["look"] == 7e-5
 
 
 def test_a_haze_chosen_for_a_lighting_is_glimpses_too():
     got, _ = _viewer_run()
     left = got["left"]
-    _, haze3 = _expected_haze(3e-5, 0.6)
-    assert left["own"]["haze"] == pytest.approx(haze3, rel=1e-9)
+    assert left["own"]["haze"] == pytest.approx(3e-5, rel=1e-9)
     assert left["own"]["byHand"] == ["haze"]
-    assert left["own"]["hazeHeightDependent"] is False
     assert left["log"][-3:] == ["hold", "draw witness", "open lighting"]
     # The slider not touched, glimpse's haze is what it was.
-    assert got["unmoved"] == {"haze": 1.6, "hazeHeightDependent": False, "byHand": []}
+    assert got["unmoved"] == {"haze": FLOWN, "byHand": []}
 
 
 def test_over_witness_the_screen_and_behold_start_in_its_air():
@@ -316,8 +258,7 @@ def test_over_witness_the_screen_and_behold_start_in_its_air():
     assert held["behold"] == {"hazeDry": 7e-5, "relativeHumidity": 0.6}
     assert held["beholdByHand"]["hazeDry"] == pytest.approx(1e-5, rel=1e-9)
     # Glimpse drawing, its haze is the one that opens, lighting held or not.
-    km = 1.0 / look.aerial_beta_per_km(1.6)
-    assert _expected_haze(got["glimpseOpen"]["hazeDry"], 0.6)[0] == pytest.approx(km, rel=1e-9)
+    assert got["glimpseOpen"]["hazeDry"] == FLOWN
 
 
 def test_a_ready_made_lighting_moves_the_sun_and_the_slider_to_its_own():
@@ -332,4 +273,4 @@ def test_a_ready_made_lighting_moves_the_sun_and_the_slider_to_its_own():
     assert r["log"].index("sun 100 51.5") < r["log"].index("hold")
     assert r["log"][-3:] == ["hold", "draw witness", "open lighting"]
     assert "destroyed" not in r["log"]
-    assert r["own"] == {"haze": 1.6, "hazeHeightDependent": False, "byHand": []}
+    assert r["own"] == {"haze": FLOWN, "byHand": []}

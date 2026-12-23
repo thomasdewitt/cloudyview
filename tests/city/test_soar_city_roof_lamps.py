@@ -40,21 +40,20 @@ Needs a real GPU; skips cleanly without one.
 Run with: uv run --extra dev python -m pytest tests/city/test_soar_city_roof_lamps.py -v -s
 """
 
-import gc
 import math
 import re
 
 import numpy as np
 import pytest
-from tests.conftest import ShaderModule
 
 pytest.importorskip("wgpu")
 
+from cloudyview.soar import shader
 from tests.city.probe import CityProbe, require_city, sweep_view
 
 from tests.conftest import REPO as ROOT
 
-SHADER = ShaderModule("city")
+SHADER = shader.assemble("city")
 COMPONENT = ROOT / "cloudyview/soar/shader/city/components/rooftopworks.wgsl"
 
 # Module-scope helpers for the city: one face's integral of a lamp's two

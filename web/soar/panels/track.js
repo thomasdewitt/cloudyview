@@ -51,7 +51,7 @@ export const trackPanel = {
       if (render.disabled) return;   // the capability line owns the note
       const note = render.querySelector(".note");
       if (note) {
-        // "custom" has no preset row; its lighting method and spp are the
+        // "custom" has no preset row; its march and spp are the
         // live tier's (capturePresetTier resolves it).
         const tier = app.captureVideoTier;
         const preset = app.capturePresetTier(tier);
@@ -66,7 +66,7 @@ export const trackPanel = {
     // The video's tier: each rendered frame is what a PARKED view at that
     // tier converges to, at the capture size, accumulated to its parked spp.
     // "Custom" is the session's hand-set look verbatim, and is what the
-    // panel selects on its own the moment any of haze/LOD/auto-exposure is
+    // panel selects on its own the moment the haze or auto-exposure is
     // by hand — a named tier is the pure preset and would silently discard
     // exactly what the user just set.
     const tierSeg = segmented(

@@ -261,7 +261,7 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
         output_path.write_bytes(b"fake")
         return None, None
 
-    monkeypatch.setattr(peek.io, "load_and_validate", fake_load_and_validate)
+    monkeypatch.setattr("cloudyview.io.load_and_validate", fake_load_and_validate)
     monkeypatch.setattr(
         peek.optical_depth, "vertically_integrated_optical_depth", fake_vertically_integrated_optical_depth
     )

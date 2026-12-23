@@ -6,7 +6,6 @@
 import * as K from "../constants.js";
 import { worldToRelative } from "../camera.js";
 import { kindOf } from "../crystals.js";
-import { dryOfHaze } from "../hazescale.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
 /** A number as a command takes it. */
@@ -28,13 +27,12 @@ export const commands = {
    *
    * `look` is what the capture actually marched (_captureLook, with the
    * metered exposure filled in) — the honesty trail: a named-tier capture no
-   * longer marches the session's haze, LOD or exposure, so recording the live
-   * values would misreport every one of them. A saved track's header is a
+   * longer marches the session's haze or exposure, so recording the live
+   * values would misreport both of them. A saved track's header is a
    * capture too: the video's look, metered at its first frame (_trackLook).
    */
   renderMetadata(size, look, { lensWater = false } = {}) {
     const preset = K.QUALITY_PRESETS[look.preset];
-    const parked = K.QUALITY_PRESETS.high;   // the top hold rung's sampling
     // The cloud-folded relative position, as ever — with the city block
     // below carrying the district, the cloud frame is unambiguous on its own.
     const rel = this.camera.relativePosition();
@@ -83,22 +81,16 @@ export const commands = {
       } : {}),
       render: {
         renderer: "soar-web",
-        // The march that made the picture: "glimpse", or "witness", whose
+        // Whose light the picture is in: "glimpse", or "witness", whose
         // lighting and settings the witness block below gives.
         march: look.tier === "witness" ? "witness" : "glimpse",
         size,
         // "custom" when the capture carried the session's hand-set look;
-        // `quality` is then the preset that supplied lighting method and spp
+        // `quality` is then the preset that supplied its march and spp
         // (the live tier), which is also what --quality below names.
         tier: look.tier,
         quality: look.preset,
         render_scale: 1.0,
-        // Parked sampling — High's, for every tier (the top hold rung's
-        // rule): what the capture actually marched, not the preset's flight
-        // stepping.
-        step_factor: parked.stepFactor,
-        light_step_factor: parked.lightStepFactor,
-        light_cache: true,
         periodic: this.renderer.periodic,
         // Lens water (lens.wgsl): on for a track flown with the switch on,
         // false for a still, which is always dry.
@@ -107,29 +99,19 @@ export const commands = {
         tone_map_gamma: look.gamma,
         tone_map_white_point: look.whitePoint,
         contrast: look.contrast,
-        // The look the CAPTURE marched, not the session's: a
-        // named tier is the pure parked preset — its haze default, its
-        // parked LOD, a once-metered exposure — and Custom is the session's
-        // values, so `look` is right in both cases where the live fields
-        // are right in neither. Everything here comes from `look`.
-        haze: look.haze,
-        // That haze in the unit every renderer takes: the extinction of dry
-        // haze at the ground (m^-1).
-        haze_dry: dryOfHaze(look.haze),
-        haze_height_dependent: look.hazeHeightDependent,
-        // The ice crystals, [habit, roughness]; null with no ice, and over the
-        // night city and a nest, whose march knows none.
-        ice: this.renderer.glimpseIsQuick ? kindOf(look.crystals) : null,
+        // The look the CAPTURE marched, not the session's: a named tier is
+        // the pure parked preset — the default haze, a once-metered
+        // exposure — and Custom is the session's values, so `look` is right
+        // in both cases where the live fields are right in neither.
+        // The haze is the extinction of dry haze at the ground (m^-1).
+        haze_dry: look.haze,
+        // The ice crystals, [habit, roughness]; null with no ice.
+        ice: kindOf(look.crystals),
         // The scene clock the still was taken at (glimpse --time): for a
         // surface with a clock (the city's steam), and 0 over one without
         // (the sea), as u.scene_clock is.
         scene_time: this.scene.clockPeriod === null ? 0 : this.sceneTime,
         exposure: look.exposure,
-        lod_strength: look.lodStrength,
-        light_march_lod_degrees:
-          K.APP_LIGHT_MARCH_LOD_DEGREES * look.lodStrength,
-        view_step_lod_degrees:
-          K.APP_VIEW_STEP_LOD_DEGREES * look.lodStrength,
       },
       ...(look.tier === "witness" ? { witness: this._witnessStillMeta(look) } : {}),
       timestamp: new Date().toISOString(),
@@ -150,9 +132,7 @@ export const commands = {
   _stillCommand(size, look) {
     return this.glimpseCommand({
       size,
-      lodStrength: look.lodStrength,
       haze: look.haze,
-      hazeHeightDependent: look.hazeHeightDependent,
       crystals: look.crystals,
       look,
       quality: look.preset,
@@ -203,7 +183,7 @@ export const commands = {
 
   /** Group name of the nested level, for the menu and the behold command. */
   get nestName() {
-    return this.scene?.nestGroup ?? null;
+    return this.scene?.nest?.name ?? null;
   },
 
   /**
@@ -218,11 +198,8 @@ export const commands = {
    */
   beholdTarget() {
     if (this.scene?.nested && this.beholdField === "nest") {
-      return {
-        group: this.scene.nestGroup,
-        bmin: this.scene.nestBmin,
-        bmax: this.scene.nestBmax,
-      };
+      const { name: group, bmin, bmax } = this.scene.nest;
+      return { group, bmin, bmax };
     }
     return {
       group: this.scene?.groupPath ?? null,
@@ -416,9 +393,7 @@ export const commands = {
    * overrides the live values go out.
    */
   glimpseCommand({ size = [this.canvas.width, this.canvas.height],
-                   lodStrength = this.lodStrength,
                    haze = this.haze,
-                   hazeHeightDependent = this.hazeHeightDependent,
                    crystals = this.stillCrystals,
                    look = { exposure: this.exposure, gamma: this.toneMapGamma,
                             whitePoint: this.toneMapWhitePoint,
@@ -434,8 +409,7 @@ export const commands = {
       "glimpse", q(source),
       "--size", size[0], size[1],
       ...(this.scene.groupPath ? ["--group", q(this.scene.groupPath)] : []),
-      ...(this.scene.nested && this.scene.nestGroup
-          ? ["--nest-group", q(this.scene.nestGroup)] : []),
+      ...(this.nestName ? ["--nest-group", q(this.nestName)] : []),
       ...this._selectionFlags(q),
       "--camera-position", n(rel[0]), n(rel[1]), n(rel[2]),
       "--camera-azimuth", n(this.camera.azimuth),
@@ -463,23 +437,12 @@ export const commands = {
       // which district is underneath, so the offset has to.
       ...this._surfaceOriginFlags(),
       ...curveFlags(look),
-      "--haze", n(dryOfHaze(haze)),
-      // Two settings of the march of the night city and of nested fields
-      // (cloudyview/glimpse.py by_day), which by day glimpse refuses. Always
-      // written there, like the image controls above: the quality tier moves
-      // the LOD on its own, so a command without it reproduces the view only
-      // by luck of which tier was in force.
-      ...(this.scene.city || this.scene.nested
-          ? [hazeHeightDependent
-              ? "--haze-height-dependent" : "--no-haze-height-dependent",
-             "--lod", n(lodStrength)]
-          // And the ice crystals, which by day it draws and that march refuses.
-          : iceFlags(crystals)),
+      "--haze", n(haze),
+      ...iceFlags(crystals),
       // A PRESET name, never "custom" — the CLI has no custom row; a Custom
       // capture reproduces as its preset tier with the look flags above
-      // carrying the hand-set values. The preset supplies parked sampling,
-      // the light cache and the parked sample count, the same recipe
-      // the in-app capture marches.
+      // carrying the hand-set values. The preset supplies the march and the
+      // parked sample count, the same recipe the in-app capture marches.
       "--quality", quality,
     ].join(" ");
   },

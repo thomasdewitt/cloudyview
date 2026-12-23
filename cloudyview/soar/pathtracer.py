@@ -3,7 +3,7 @@
 The shader file says what is traced and how. This host uploads what it reads
 (the field and the majorant grid made from it, the phase tables, the air),
 steps it until every pixel has its samples, and reads the sums back. It
-takes the same SceneState and ViewState as SoarRenderer, packed into the
+takes a SceneState and a ViewState (uniforms.py), packed into the
 same uniform block, so a view is the same view in both.
 
 The result is radiance in W m^-2 sr^-1 um^-1 when the sun is given in
@@ -22,8 +22,7 @@ from . import shader
 from . import fieldbricks
 from .batches import BatchSize
 from .bricks import BrickBuilder, brick_dims
-from .renderer import write_r16_volume
-from .surfaces import ocean_tile_texture
+from .surfaces import surface_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # Bytes of the shader's Lane struct, and the film's words
@@ -462,15 +461,10 @@ class PathTraceResult:
 class PathTracer:
     """A device, the path tracer's module, and one uploaded scene."""
 
-    def __init__(self, *, device=None, periodic: bool = False,
-                 uneven_levels: bool = False):
+    def __init__(self, *, device=None, periodic: bool = False):
         """`periodic`: the field repeats without end along x and y (the top
-        of pathtrace.wgsl); a scene rendered must say the same.
-        `uneven_levels`: the field's levels are unevenly spaced, and the
-        scene's z_levels say where (UNEVEN_LEVELS, cloudyview/levels.py);
-        a scene rendered must say the same."""
+        of pathtrace.wgsl); a scene rendered must say the same."""
         self.periodic = bool(periodic)
-        self.uneven_levels = bool(uneven_levels)
         import wgpu                                    # local: GPU only on use
         self.wgpu = wgpu
         if device is None:
@@ -572,12 +566,12 @@ class PathTracer:
         # A stand-in for a per-brick buffer the shader does not read.
         self._dummy_buf = d.create_buffer(
             size=16, usage=wgpu.BufferUsage.STORAGE)
-        # Bindings 9 and 10, the levels' height tables: a stand-in until a
-        # scene on uneven levels is rendered (_set_levels).
+        # Bindings 9 and 10, the levels' height tables: a stand-in for a
+        # field on even levels.
         self._dummy_table = self._texture(
             (1, 1, 1), "2d", "rgba32float", np.zeros(4, np.float32), 16)
         self._level_z_tex = None
-        self._levels_key = None
+        self._z_levels = None           # where they are uneven
         self._store = None
         self._vol_tex = None
         self._majorant_buf = None
@@ -589,17 +583,18 @@ class PathTracer:
         self._peak_share = 0.0
         self._guide = None
 
-    def _pipelines_for(self, bricks: bool) -> dict:
+    def _pipelines_for(self, bricks: bool, uneven: bool) -> dict:
         """The pipelines, by entry point, for a field stored as bricks or
-        whole: a switch of the module (FIELD_BRICKS), so they are compiled
-        with the first field of each form, and kept."""
-        if bricks not in self._compiled:
+        whole, on uneven levels or even ones: switches of the module, so they
+        are compiled with the first field of each form, and kept."""
+        form = bricks, uneven
+        if form not in self._compiled:
             d = self.device
             module = d.create_shader_module(code=shader.specialize(
-                shader.assemble_program("pathtrace"), periodic=self.periodic,
-                nested=False, uneven_levels=self.uneven_levels,
+                shader.assemble("pathtrace"), periodic=self.periodic,
+                nested=False, uneven_levels=uneven,
                 field_bricks=bricks))
-            self._compiled[bricks] = {
+            self._compiled[form] = {
                 entry: d.create_compute_pipeline(
                     layout=d.create_pipeline_layout(bind_group_layouts=[
                         self._scene_layout, self._empty_layout, layout]),
@@ -608,7 +603,7 @@ class PathTracer:
                                       ("pt_pack", self._pack_layout),
                                       ("pt_guide", self._guide_layout),
                                       ("pt_guide_least", self._least_layout))}
-        return self._compiled[bricks]
+        return self._compiled[form]
 
     def _texture(self, size, dimension, fmt, data, bytes_per_row):
         tex = self.device.create_texture(
@@ -624,7 +619,7 @@ class PathTracer:
 
     def upload_volume(self, sigma: np.ndarray, *,
                       ice_fraction: Optional[np.ndarray] = None,
-                      brick: int = 4, bricks=None) -> None:
+                      z_levels=None, brick: int = 4, bricks=None) -> None:
         """Upload the (nx, ny, nz) extinction field (m^-1) and the majorant
         of every brick of `brick` cells a side.
 
@@ -633,7 +628,8 @@ class PathTracer:
         is the ice's share of the extinction, one value per block of voxels
         or per voxel, uint8 or a float in [0, 1] (ice_share.texels); without
         it the field scatters as liquid. It is stored in eight bits, the form
-        the browser holds it in.
+        the browser holds it in. `z_levels` are the heights of its levels
+        (cloudyview/levels.py), None for even ones over the scene's box.
 
         `brick` is the majorant grid's. `bricks` is another matter: whether
         the field itself is stored as its bricks that hold cloud (True or
@@ -653,13 +649,23 @@ class PathTracer:
             raise ValueError("the extinction field must be finite and "
                              "non-negative in half precision")
         # Every voxel in one texture, or the field's bricks that hold cloud
-        # (fieldbricks.py): bindings 1 and 11, the block's row 21, and the
+        # (fieldbricks.py): bindings 1 and 11, the block's field_dims, and the
         # module's FIELD_BRICKS. Its pipelines are compiled here, so that no
         # render's time holds a compile.
         self._store = fieldbricks.FieldStore(self.device, half,
                                              bricks=bricks)
         self._vol_tex = self._store.vol
-        self._pipelines = self._pipelines_for(self._store.bricks)
+        self._z_levels = (np.asarray(z_levels, np.float64)
+                          if levels.uneven(z_levels) else None)
+        self._pipelines = self._pipelines_for(self._store.bricks,
+                                              self._z_levels is not None)
+        self._level_z_tex = None
+        if self._z_levels is not None:
+            table = levels.height_table(self._z_levels)
+            rows, width = table.shape[:2]
+            self._level_z_tex = self._texture(
+                (width, rows, 1), "2d", "rgba32float", table.tobytes(),
+                width * 16)
         # The majorants, from the field as the shader reads it
         # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
         self._majorant_buf = self._bricks.build(self._store, brick)
@@ -711,10 +717,11 @@ class PathTracer:
     # -- rendering ----------------------------------------------------------
 
     def _ocean_tile(self):
-        """The ocean's wave normals (surfaces.ocean_tile_texture), loaded
+        """The ocean's wave normals (surfaces.surface_tile_texture), loaded
         once."""
         if self._ocean_tex is None:
-            self._ocean_tex = ocean_tile_texture(self.device, self.wgpu)
+            self._ocean_tex = surface_tile_texture(self.device, self.wgpu,
+                                                   "ocean")
         return self._ocean_tex
 
     def _scene_group(self):
@@ -741,33 +748,14 @@ class PathTracer:
                 {"binding": 11, "resource": self._store.index.create_view()},
             ])
 
-    def _set_levels(self, state: SceneState):
-        """Check the scene's levels against the field and this tracer, and
-        bind their height table (under UNEVEN_LEVELS). Returns the heights
-        the shader's lengths follow (brick_geometry): the levels where they
-        are uneven, else None."""
-        z = state.z_levels
-        if z is not None:
-            levels.check_box(z, state.bmin[2], state.bmax[2], self._shape[2])
-        if levels.uneven(z) != self.uneven_levels:
-            raise ValueError(
-                f"the scene's levels are {'uneven' if levels.uneven(z) else 'even'}"
-                f" and this PathTracer was made with uneven_levels="
-                f"{self.uneven_levels}")
-        if not self.uneven_levels:
-            return None
-        key = tuple(float(v) for v in z)
-        if key != self._levels_key:
-            if self._level_z_tex is not None:
-                self._level_z_tex.destroy()
-            table = levels.height_table(z)
-            rows, width = table.shape[:2]
-            self._level_z_tex = self._texture(
-                (width, rows, 1), "2d", "rgba32float", table.tobytes(),
-                width * 16)
-            self._levels_key = key
-            self._guide = None
-        return np.asarray(z, np.float64)
+    def _levels_in(self, state: SceneState):
+        """The heights the shader's lengths follow (brick_geometry): the
+        field's levels where they are uneven, checked against the scene's
+        box, else None."""
+        if self._z_levels is not None:
+            levels.check_box(self._z_levels, state.bmin[2], state.bmax[2],
+                             self._shape[2])
+        return self._z_levels
 
     def ray_tau(self, state: SceneState, direction,
                 reach_m: Optional[float] = None) -> np.ndarray:
@@ -788,7 +776,7 @@ class PathTracer:
                              pack_uniforms(
                                  state, view,
                                  field=self._store.shape).tobytes())
-        z = self._set_levels(state)
+        z = self._levels_in(state)
         brick_size, _, guide_step = brick_geometry(
             self._shape, state.bmin, state.bmax, self._brick, z)
         params = params_layout().pack(
@@ -831,7 +819,7 @@ class PathTracer:
         until the volume, the box or the sun changes.
         """
         key = (tuple(state.bmin), tuple(state.bmax), view.sun_azimuth,
-               view.sun_elevation, self._levels_key)
+               view.sun_elevation)
         if self._guide is not None and self._guide[0] == key:
             return self._guide[1]
         wgpu, d = self.wgpu, self.device
@@ -943,7 +931,7 @@ class PathTracer:
                 f"the scene is {'' if state.periodic else 'not '}periodic "
                 f"and this PathTracer was made with periodic="
                 f"{self.periodic}")
-        z_levels = self._set_levels(state)
+        z_levels = self._levels_in(state)
         if state.bmin[2] < state.ocean_z:
             raise ValueError(
                 f"the cloud's box starts below the floor (z = "

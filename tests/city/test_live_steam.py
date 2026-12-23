@@ -1,4 +1,4 @@
-"""The live view's steam (passes.wgsl fs_steam_live): the altitude above
+"""The live view's steam (city/passes.wgsl fs_steam_live): the altitude above
 which none can be in view, and so above which a parked city view sleeps
 (constants.js LIVE_STEAM_CEILING_M), is the steam's top plus its range."""
 

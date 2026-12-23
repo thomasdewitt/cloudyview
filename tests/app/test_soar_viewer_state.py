@@ -1,8 +1,8 @@
 """The Viewer's state across a load and a nest removal, under node.
 
 Two groups, each under the docstring of the file it was merged from: a
-setting the UI drives while a field is still loading, and the light-cache
-re-bake when a nest is removed. Both drive Viewer.prototype methods against
+setting the UI drives while a field is still loading, and the light made
+again when a nest is removed. Both drive Viewer.prototype methods against
 stubs; no GPU, no DOM.
 """
 
@@ -141,16 +141,12 @@ def test_a_renderer_that_is_present_is_still_told_directly(result):
 
 
 # =============================================================================
-# Merged from test_soar_nest_removal
+# A nest removed.
 #
-# Removing a nest re-bakes the sun-tau cache.
-#
-# The light march integrates the fine nest at its own resolution, so a cache
-# baked with a nest carries its shadows; a bake still in flight when the nest
-# goes would finish its remaining slices without it. removeNest therefore does
-# what setSun and togglePeriodic do, bake them again, after the bind group has
-# dropped the nest; and glimpse is given the light it draws the field with now
-# that it has none (viewer/witnessing.js _glimpseWithoutNest). Driven under node against a stub viewer.
+# The light in hand carries the nest's shadows and its share of the volume, so
+# the field is lit again without it, and the nest's texture goes only once that
+# light draws. Where it cannot be made the nest stays, and the menu's row with
+# it. Driven under node against a stub viewer.
 # =============================================================================
 
 
@@ -159,24 +155,31 @@ _NEEDS_NODE = pytest.mark.skipif(shutil.which("node") is None,
 
 _REMOVAL_JS = textwrap.dedent("""
     import { Viewer } from "%s";
-    const run = (hadNest) => {
+    const run = async ({ nest = { texture: { destroy() {} } }, fits = true, left = false } = {}) => {
       const calls = [];
+      const scene = { nest, detachNest() { const n = this.nest; this.nest = null; return n; } };
       const self = {
-        scene: { removeNest: () => hadNest },
+        scene,
+        device: { queue: { onSubmittedWorkDone: async () => {} } },
         renderer: {
-          refreshBindGroup: () => calls.push("refreshBindGroup"),
-          rebakeLightCache: () => calls.push("rebakeLightCache"),
-          resetAccumulation: () => calls.push("resetAccumulation"),
+          quickFits: true,
+          async refit() {
+            calls.push(`lit ${scene.nest ? "with" : "without"} it`);
+            this.quickFits = fits;
+            if (left) self.scene = {};
+          },
         },
-        ui: { say() {}, open() {} },
-        _viewKwargs: () => ({}),
-        _glimpseWithoutNest: () => calls.push("glimpse by day"),
-        _wake() {},
+        ui: { panel: "main", say: (words) => calls.push(words),
+              open: () => calls.push(`menu ${scene.nest ? "with" : "without"} it`) },
       };
-      Viewer.prototype.removeNest.call(self);
+      if (nest) nest.texture.destroy = () => calls.push("texture gone");
+      await Viewer.prototype.removeNest.call(self);
+      await new Promise((resolve) => setTimeout(resolve, 0));
       return calls;
     };
-    process.stdout.write(JSON.stringify({ removed: run(true), none: run(false) }));
+    process.stdout.write(JSON.stringify({
+      removed: await run(), none: await run({ nest: null }),
+      unlit: await run({ fits: false }), left: await run({ left: true }) }));
 """) % (REPO / "web" / "soar" / "viewer.js").as_posix()
 
 
@@ -191,12 +194,22 @@ def calls():
 
 
 @_NEEDS_NODE
-def test_removing_a_nest_rebakes_after_the_bind_group_drops_it(calls):
+def test_a_nest_goes_once_the_light_without_it_draws(calls):
     c = calls["removed"]
-    assert c.index("refreshBindGroup") < c.index("rebakeLightCache") \
-        < c.index("glimpse by day")
+    assert c[:2] == ["menu without it", "lit without it"]
+    assert "texture gone" in c[2:] and "Nested field removed." in c[2:]
 
 
 @_NEEDS_NODE
-def test_no_nest_no_rebake(calls):
-    assert calls["none"] == []
+def test_a_nest_stays_where_the_field_could_not_be_lit_without_it(calls):
+    assert calls["unlit"] == ["menu without it", "lit without it", "menu with it"]
+
+
+@_NEEDS_NODE
+def test_a_nest_of_a_field_left_meanwhile_still_gives_its_texture_back(calls):
+    assert calls["left"] == ["menu without it", "lit without it", "texture gone"]
+
+
+@_NEEDS_NODE
+def test_with_no_nest_nothing_is_lit_again(calls):
+    assert calls["none"] == ["menu without it"]

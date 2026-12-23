@@ -4,8 +4,9 @@
 // the spec does not (`a ^ b * c` once shipped that way, and no browser could
 // build the shader while the suite stayed green). This serves a checkout's
 // web/ directory, opens a tab in a Chrome with a DevTools port, and creates
-// each shader module there: every surface's module under every combination
-// of the compile-time switches, the overlay shaders, and the present pass.
+// each shader module there: every program's module under every combination
+// of the compile-time switches, the night city's entry points one by one as
+// the app compiles them, the overlay shaders, and the present pass.
 //
 //   node tools/tint_check.mjs [--web DIR] [--cdp PORT]
 //
@@ -75,36 +76,35 @@ const setup = `(async () => {
     return r.text();
   };
   const loaded = await S.loadShaders(new URL("shader/", base));
-  const shaders = loaded.modules;
+  const { programs } = await (await fetch(base + "shader/manifest.json",
+                                          { cache: "no-store" })).json();
+  const sources = await S.loadPrograms(new URL("shader/", base), Object.keys(programs));
   const jobs = [];
-  const onOff = [false, true];
-  for (const surface of Object.keys(shaders)) {
-    for (const nested of onOff) for (const periodic of onOff)
-    for (const toneMap of onOff) for (const lightCache of onOff)
-    for (const motionGuide of onOff) for (const aheadMarch of onOff)
-    for (const fineGradient of onOff) for (const unevenLevels of onOff)
-    for (const fieldBricks of onOff) {
-      // The fine stencil is only ever left out with the pre-march (Minimal).
-      if (!fineGradient && aheadMarch) continue;
-      // The guide is only ever compiled into a tone-mapped march (the
-      // meter's linear one leaves it out).
-      if (motionGuide && !toneMap) continue;
-      const spec = { periodic, nested, toneMap, lightCache, motionGuide,
-                     aheadMarch, fineGradient, unevenLevels, fieldBricks };
-      jobs.push({
-        label: surface + " " + Object.entries(spec)
-          .filter(([, on]) => on).map(([k]) => k).join("+"),
-        code: () => S.specializeShader(shaders[surface], spec) });
+  const add = (label, source, spec) => jobs.push({
+    label: label + " " + Object.entries(spec).filter(([, on]) => on).map(([k]) => k).join("+"),
+    code: () => S.specializeShader(source, spec) });
+  // Every combination of the switches.
+  const NAMES = ["periodic", "nested", "unevenLevels", "fieldBricks", "toneMap", "motionGuide"];
+  const combinations = NAMES.reduce(
+    (made, name) => made.flatMap((spec) => [false, true].map((on) => ({ ...spec, [name]: on }))),
+    [{}]);
+  // The programs over the night city, and the quick light, which is made over
+  // either; and the march of the pictures that go to the sun from every point.
+  const over = { city: [{ city: true }], citymarch: [{ city: true }],
+                 quicklight: [{}, { city: true }], lightmarch: [{}, { directTau: true }] };
+  for (const [program, source] of Object.entries(sources)) {
+    for (const more of over[program] ?? [{}]) {
+      for (const spec of combinations) add(program, source, { ...spec, ...more });
     }
   }
   // And as the app hands them over: each entry point with what it reaches and
   // nothing else (shader.js only), so that nothing a program needs is left out.
-  for (const surface of Object.keys(shaders)) {
-    const declarations = S.declarationsOf(shaders[surface]);
-    for (const [, entry] of shaders[surface].matchAll(/^fn ((?:fs|cs)_\\w+)/gm)) {
-      jobs.push({ label: surface + " " + entry, code: () => S.specializeShader(
+  for (const [program, source] of Object.entries(loaded.modules)) {
+    const declarations = S.declarationsOf(source);
+    for (const [, entry] of source.matchAll(/^fn ((?:fs|cs)_\\w+)/gm)) {
+      jobs.push({ label: program + " " + entry, code: () => S.specializeShader(
         S.only(declarations, [entry]),
-        { periodic: true, nested: false, lightCache: true, fieldBricks: true }) });
+        { periodic: true, city: program !== "lensstate", fieldBricks: true }) });
     }
   }
   const F = await import(base + "flyer.js");
@@ -124,53 +124,6 @@ const setup = `(async () => {
   const P = await import(base + "reproject.js");
   jobs.push({ label: "resolve + shader/math.wgsl",
               code: () => P.resolveShader(loaded.math) });
-  // The path tracer's two compute programs, joined as pathtracer.js joins
-  // them, for a boxed and a tiled field, on even levels and uneven, stored
-  // whole and as its bricks. The majorant grid's module has no such switch
-  // (bricks.wgsl BrParams).
-  const T = await import(base + "pathtracer.js");
-  const tracer = await T.loadTracerSources(new URL("shader/", base));
-  for (const periodic of onOff) for (const unevenLevels of onOff)
-  for (const fieldBricks of onOff) {
-    const spec = { periodic, nested: false, lightCache: false, unevenLevels,
-                   fieldBricks };
-    const tag = (periodic ? " periodic" : "")
-      + (unevenLevels ? " unevenLevels" : "");
-    const form = fieldBricks ? " fieldBricks" : "";
-    jobs.push({ label: "pathtrace" + tag + form,
-                code: () => S.specializeShader(tracer.tracer, spec) });
-    if (fieldBricks) continue;
-    jobs.push({ label: "bricks" + tag,
-                code: () => S.specializeShader(tracer.bricks, spec) });
-  }
-  // witness's bake and march and the quick light, joined as lightbake.js joins
-  // them, likewise.
-  const W = await import(base + "lightbake.js");
-  const witness = await W.loadWitnessSources(new URL("shader/", base));
-  for (const periodic of onOff) for (const unevenLevels of onOff)
-  for (const fieldBricks of onOff) {
-    const spec = { periodic, nested: false, lightCache: false, unevenLevels,
-                   fieldBricks };
-    const tag = (periodic ? " periodic" : "")
-      + (unevenLevels ? " unevenLevels" : "")
-      + (fieldBricks ? " fieldBricks" : "");
-    jobs.push({ label: "lightbake" + tag,
-                code: () => S.specializeShader(witness.bake, spec) });
-    jobs.push({ label: "quicklight" + tag,
-                code: () => S.specializeShader(witness.quick, spec) });
-    // The march on screen (lm_screen) draws tone-mapped or linear (the
-    // exposure meter), with the motion guide or without.
-    for (const toneMap of onOff) for (const motionGuide of onOff) {
-      const screen = (toneMap ? "" : " linear") + (motionGuide ? " motionGuide" : "");
-      jobs.push({ label: "lightmarch" + tag + screen,
-                  code: () => S.specializeShader(witness.march,
-                                                 { ...spec, toneMap, motionGuide }) });
-    }
-    // Its pictures that march to the sun from every point (lm_pixel).
-    jobs.push({ label: "lightmarch" + tag + " directTau",
-                code: () => S.specializeShader(witness.march,
-                                               { ...spec, directTau: true }) });
-  }
   const run = async (i) => {
     const { label, code } = jobs[i];
     device.pushErrorScope("validation");

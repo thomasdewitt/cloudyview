@@ -207,7 +207,7 @@ export const lightPanels = {
   _sunScreenHaze(m) {
     const app = this.app;
     m.append(hazeRow("Haze length scale", {
-      km: app.sunScreenPreview.eFoldingKm, clearest: CLEAR_AIR_KM,
+      km: kmOfAir(app.sunScreenAir), clearest: CLEAR_AIR_KM,
       onInput: (km) => {
         app.setSunScreenHazeKm(km);
         this._refreshLighting?.();

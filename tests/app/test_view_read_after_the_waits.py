@@ -35,20 +35,19 @@ _JS = _RENDERER.split("const runs = {};")[0] + """
         seen.push(sun);
         return { camera, frameIndex: 0, sunAzimuth: 20, sunElevation: sun };
       }, wait);
-      return seen;
+      return [...new Set(seen)];
     };
     out.frame = await suns((r, view) => r.drawFrame(
       { of: "canvas" }, "rgba8unorm", [8, 8], view, { deltaSeconds: 1 / 60 }));
-    // The meter has witness draw under the view: a witness that notes its sun
-    // is enough.
+    // The meter draws under the view too: a light that notes the sun it is
+    // asked for is enough.
     out.meter = await suns(async (r, view, wait) => {
       Object.assign(r, { _meterTex: { width: 0 }, _meterBusy: false,
-                         _releaseMeterTargets() {}, _ensureSurfaceTarget: wait,
-                         _rendererKind: "witness" });
+                         _releaseMeterTargets() {}, _ensureCityTargets: wait });
       r.device = { ...device, createBuffer: () => ({}), createTexture: () => ({}) };
       globalThis.GPUBufferUsage = {}; globalThis.GPUTextureUsage = {}; globalThis.GPUMapMode = {};
-      r.witness = { pipeline: () => ({}), under(v) { out.asked = v.sunElevation;
-                                                          throw new Error("far enough"); } };
+      r.quick = { ...screen, under(v) { out.asked = v.sunElevation;
+                                        throw new Error("far enough"); } };
       await r.meterLuminance([8, 8], view).catch(() => {});
     });
     // And the live meter hands its view over to be read there.

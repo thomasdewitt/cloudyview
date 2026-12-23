@@ -12,7 +12,7 @@
 // loads the scene and then: flies with key events, picks a tier in the
 // Quality panel, backs out with Escape, parks until the picture converges,
 // cycles the minimap and the flyer, lets the loop sleep and wakes it, flies
-// zen mode (Z) and takes the flight back, moves the sun, flips the light cache (K), toggles the periodic
+// zen mode (Z) and takes the flight back, moves the sun, toggles the periodic
 // domain, opens every pause-menu panel, reads the terminal commands, saves a
 // still, records a track and renders it to video and saves it, toggles ice
 // mode, and (day only) opens data/TWPICE_subvolume_128x128_5km.nc through the

@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from cloudyview import atmosphere, radiance, scattering
+from cloudyview import radiance, scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar.pathtracer import PHASE_BINS, phase_buffer, phase_rows
 from cloudyview.soar.uniforms import SceneState, ViewState
@@ -104,8 +104,8 @@ def blob():
 
 
 def blob_scene():
-    state = SceneState(bmin=list(BMIN), bmax=list(BMAX), dt_view=VOXEL,
-                       dt_light=VOXEL, periodic=False, ocean_enabled=False)
+    state = SceneState(bmin=list(BMIN), bmax=list(BMAX), periodic=False,
+                       ocean_enabled=False)
     centre = 0.5 * (BMIN + BMAX)
     view = ViewState(
         camera_position=list(centre + np.array([-9000.0, -6000.0, 2500.0])),
@@ -181,8 +181,7 @@ def slab_scene(tau):
     sigma = np.full(n, tau / depth, np.float32)
     bmin = [0.0, 0.0, 1000.0]
     bmax = [800.0, 800.0, 1000.0 + depth]
-    state = SceneState(bmin=bmin, bmax=bmax, dt_view=100.0, dt_light=100.0,
-                       periodic=True, ocean_enabled=False)
+    state = SceneState(bmin=bmin, bmax=bmax, periodic=True, ocean_enabled=False)
     view = ViewState(camera_position=[400.0, 400.0, 300.0], azimuth=0.0,
                      elevation=75.0, fov=6.0, output_size=(24, 24),
                      render_size=(24, 24), sun_azimuth=150.0,
@@ -224,7 +223,7 @@ def empty_scene():
     """A box with no cloud in it, out of the way."""
     sigma = np.zeros((8, 8, 8), np.float32)
     state = SceneState(bmin=[-1e5, -1e5, 1000.0], bmax=[-9e4, -9e4, 2000.0],
-                       dt_view=100.0, dt_light=100.0, periodic=False,
+                       periodic=False,
                        ocean_enabled=False)
     return sigma, state
 
@@ -299,6 +298,13 @@ def test_a_violated_majorant_is_counted_and_recorded(tracer):
     assert np.all(np.abs(at - (stored + 0.5)) <= 0.5 + 1e-3), (at, stored)
 
 
+def transport_source() -> str:
+    """transport.wgsl after the files it reads (its sea reads the wave tile)."""
+    from cloudyview.soar import shader
+    return "\n".join((shader.SHADER_DIR / name).read_text() for name in (
+        *shader.manifest()["core"], "ocean.wgsl", "transport.wgsl"))
+
+
 @gpu
 def test_fresnel_matches_its_formula():
     """transport.wgsl's mc_fresnel against the unpolarised Fresnel
@@ -307,11 +313,9 @@ def test_fresnel_matches_its_formula():
     from cloudyview.soar import shader
     n = 1.34
     c = np.linspace(0.0, 1.0, 257).astype(np.float32)
-    # transport.wgsl as the programs have it, after the ocean's module (its
-    # sea reads the wave tile); the test's own bindings clear of group 0's.
+    # The test's own bindings are clear of group 0's.
     code = shader.specialize(
-        shader.assemble("ocean") + "\n"
-        + (shader.SHADER_DIR / "transport.wgsl").read_text() + """
+        transport_source() + """
 @group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
 @group(0) @binding(21) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(64)
@@ -397,8 +401,7 @@ def test_the_seas_facets_are_drawn_by_their_reflectance(theta_deg, alpha2):
     th = math.radians(theta_deg)
     count = 1 << 20
     code = shader.specialize(
-        shader.assemble("ocean") + "\n"
-        + (shader.SHADER_DIR / "transport.wgsl").read_text() + f"""
+        transport_source() + f"""
 @group(0) @binding(20) var<storage, read> mc_phase: array<vec4<f32>>;
 @group(0) @binding(21) var<storage, read_write> out: array<vec4<f32>>;
 @compute @workgroup_size(64)
@@ -624,7 +627,6 @@ def hot_cells(n=32, seed=0):
 
 def far_state(periodic):
     return SceneState(bmin=list(FAR_MIN), bmax=list(FAR_MIN + 32 * FAR_CELL),
-                      dt_view=FAR_CELL, dt_light=FAR_CELL,
                       periodic=periodic, ocean_enabled=False)
 
 

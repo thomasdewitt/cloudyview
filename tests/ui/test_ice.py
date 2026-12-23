@@ -1,4 +1,4 @@
-"""Ice detection: on, off, greyed under witness, and where there is none."""
+"""Ice detection: on, off, under either march, and where there is none."""
 
 import pytest
 
@@ -35,18 +35,18 @@ def test_basic_mode_has_none_and_ends_it(icy):
     assert tab.row("ice").get_attribute("aria-checked") == "false"
 
 
-def test_it_is_glimpses(icy):
-    """Going to witness ends it, and under witness its row is greyed."""
+def test_it_stays_from_one_march_to_the_other(icy):
+    """Both marches read the ice, so either draws its colours: going from one
+    to the other leaves them on, and the row works under each."""
     tab = icy.draw_with("glimpse").resume()
     tab.ice_on()
-    tab.draw_with("witness")
-    assert not tab.js("soar.iceModeOn || soar.renderer.iceMode")
-    assert tab.row("ice").is_disabled()
-    assert "Requires Glimpse lighting model" in tab.row("ice").inner_text()
-    tab.resume().press("i")
-    tab.hear("Ice detection requires the Glimpse lighting model.")
-    assert tab.drawn_by == "witness" and not tab.js("soar.iceModeOn")
-    assert tab.draw_with("glimpse").row("ice").is_enabled()
+    for march in ("witness", "glimpse"):
+        tab.draw_with(march)
+        assert tab.js("soar.iceModeOn && soar.renderer.iceMode")
+        assert tab.row("ice").is_enabled()
+        assert tab.row("ice").get_attribute("aria-checked") == "true"
+    tab.row("ice").click()
+    tab.until("!soar.iceModeOn", "it to go off")
 
 
 def test_a_field_without_ice_says_so(shared, demos):
@@ -59,28 +59,21 @@ def test_a_field_without_ice_says_so(shared, demos):
 
 
 def test_the_quality_panel_offers_what_the_march_drawing_reads(icy):
-    """Witness's march, which draws glimpse by day too, has no level of detail
-    and no haze but one that thins with height; ice detection is glimpse's own
-    march, which has both. Witness's haze is its lighting's, and only said."""
+    """Glimpse's haze is a slider; witness's is its lighting's, and only said."""
     def advanced(tab):
         tab.open("quality", "quality")
         if "Contrast" not in tab.words():
             tab.button("Advanced").click()
-        words = tab.words()
-        return (tab.page.locator("#menu .row", has_text="Haze").locator("input").count() == 1,
-                "Haze (height dependent" in words, "Level of detail" in words)
+        return tab.page.locator("#menu .row", has_text="Haze").locator("input").count()
 
     tab = icy.draw_with("glimpse").resume()
-    assert advanced(tab) == (True, False, False)
+    assert advanced(tab) == 1
     tab.slide("Haze", 0.0)
     assert "86.4 km" in tab.words()                       # the molecules' own
     tab.pick("Auto")
     assert "32.7 km" in tab.words()                       # the default
-    tab.resume().ice_on()
-    assert advanced(tab) == (True, True, True)
-    tab.resume().press("i")
     tab.draw_with("witness")
-    assert advanced(tab) == (False, False, False)
+    assert advanced(tab) == 0
     air = tab.js("(({ rayleigh, haze }) => ({ rayleigh, haze }))(soar.renderer.witness.light.air)")
     km = 1e-3 / (air["rayleigh"][1] + air["haze"])
     assert f"Haze: {km:.1f} km, part of this lighting." in tab.words()

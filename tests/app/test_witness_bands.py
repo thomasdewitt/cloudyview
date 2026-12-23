@@ -231,11 +231,10 @@ _JS = textwrap.dedent("""
       r._blitPipeline = () => ({});
       r._encodeBlit = () => {};
       const state = () => ({
-        bmin: r.scene.bmin, bmax: r.scene.bmax, dtView: 1, dtLight: 1,
+        bmin: r.scene.bmin, bmax: r.scene.bmax,
         periodic: false, oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
         oceanFifDx: 1, oceanTileExtent: 1, oceanEnabled: false, oceanMaxLod: 0,
         fieldShape: [10, 10, 10] });
-      r._sceneState = state;
       // witness's screen, at the seams a frame uses.
       r._rendererKind = "witness";
       r.witness = {

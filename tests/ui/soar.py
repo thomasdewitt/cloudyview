@@ -40,7 +40,7 @@ class Soar:
         self.page = page
         self.base = base
         self.errors = []
-        page.on("pageerror", lambda err: self.errors.append(f"threw: {err}"))
+        page.on("pageerror", lambda err: self.errors.append(f"threw: {err.stack or err}"))
         page.on("console", lambda m: m.type == "error" and
                 self.errors.append(f"console: {m.text}"))
         page.on("response", lambda r: r.status >= 400 and

@@ -22,8 +22,8 @@ import numpy as np
 import pytest
 
 from cloudyview import optical_depth
-from cloudyview.soar.renderer import SoarRenderer
 from cloudyview.field import CloudField
+from cloudyview.soar.fieldbricks import write_r16
 
 # The module, not the function the package re-exports under the same name.
 glimpse = importlib.import_module("cloudyview.glimpse")
@@ -116,16 +116,18 @@ class _Queue:
                             layout, size))
 
 
-def test_the_upload_in_slabs_writes_what_one_write_did(monkeypatch):
-    r = object.__new__(SoarRenderer)
-    r.device = type("Device", (), {"queue": _Queue()})()
-    monkeypatch.setattr(SoarRenderer, "_UPLOAD_SLAB_TEXELS", 7 * 11 * 3)
+    def submit(self, buffers):
+        assert buffers == []
+
+
+def test_the_upload_in_slabs_writes_what_one_write_did():
+    device = type("Device", (), {"queue": _Queue()})()
     rng = np.random.default_rng(0)
     for dtype in (np.float32, np.float64):
-        r.device.queue.writes.clear()
+        device.queue.writes.clear()
         sigma = (rng.random((10, 11, 7)) * 1e-2).astype(dtype)
-        r._write_r16_volume("tex", sigma)
-        writes = r.device.queue.writes
+        write_r16(device, "tex", sigma, texels=7 * 11 * 3)
+        writes = device.queue.writes
         assert len(writes) == 4                          # 3 + 3 + 3 + 1 rows
         x = 0
         for origin, data, layout, size in writes:

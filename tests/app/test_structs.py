@@ -67,7 +67,7 @@ def test_wgsls_rules():
 
 
 def test_the_browser_reads_the_same_layouts():
-    sources = {name: shader.assemble_program(program)
+    sources = {name: shader.assemble(program)
                for program, name in FILLED.items()}
     sources["Made"] = MADE_UP
     got = run_node("""

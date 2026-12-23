@@ -47,11 +47,6 @@ export function voxelSizes(shape, bmin, bmax) {
   return [0, 1, 2].map((i) => (bmax[i] - bmin[i]) / shape[i]);
 }
 
-/** Smallest voxel edge (m) — the scale the march steps in. */
-export function minVoxelSize(shape, bmin, bmax) {
-  return Math.min(...voxelSizes(shape, bmin, bmax));
-}
-
 /**
  * Per-axis (overhang, allowance) in metres for a nest inside a parent.
  *

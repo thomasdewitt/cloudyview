@@ -1,18 +1,15 @@
-// One haze, read one way whoever draws it: the distance at the ground over
-// which light falls to 1/e, in km, the molecules' share of the air's
-// extinction included (green). glimpse's setting is a knob of its own
-// (spectral.js hazeEFoldingKm gives its distance), witness and behold take a
-// dry aerosol's extinction that the humidity swells; both are set and shown
-// as this.
+// The haze, as every renderer takes it and as a viewer reads it. A renderer
+// takes a dry aerosol's extinction (m^-1 at the ground) that the humidity
+// swells; the sliders are set and shown in the distance at the ground over
+// which light falls to 1/e, in km, the molecules' share of the air's extinction
+// included (green).
 
 "use strict";
 
-import * as K from "./constants.js";
-import { DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY, hazeGrowth, RAYLEIGH } from "./behold.js";
-import { hazeEFoldingKm, hazeFromEFoldingKm } from "./spectral.js";
+import { DEFAULT_RELATIVE_HUMIDITY, hazeGrowth, RAYLEIGH } from "./behold.js";
 
-/** The haziest air a slider reaches, glimpse's own limit. */
-export const HAZIEST_KM = hazeEFoldingKm(K.HAZE_MAX);
+/** The haziest air a slider reaches. */
+export const HAZIEST_KM = 2.5;
 
 /** The clearest: no aerosol, the molecules alone. */
 export const CLEAR_AIR_KM = 1e-3 / RAYLEIGH[1];
@@ -30,17 +27,9 @@ export function hazeDryOfKm(km, relativeHumidity) {
   return Math.max(0, (1e-3 / km - RAYLEIGH[1]) / hazeGrowth(relativeHumidity));
 }
 
-/** The dry haze of the air with the distance of `haze`, a setting of glimpse's
- *  own march, at the humidity witness's air has by default: the inverse of
- *  soar/look.py's haze_of_dry, as witness, behold and the commands take it. */
-export function dryOfHaze(haze) {
-  return hazeDryOfKm(hazeEFoldingKm(haze), DEFAULT_RELATIVE_HUMIDITY);
-}
-
-/** The setting whose air is the one witness's lightings and behold have by
- *  default, 33 km: glimpse's own default by day. */
-export const DAY_HAZE = hazeFromEFoldingKm(kmOfAir({
-  hazeDry: DEFAULT_HAZE, relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }));
+/** The distance at the humidity a flight's air has. */
+export const kmOfHaze = (hazeDry) =>
+  kmOfAir({ hazeDry, relativeHumidity: DEFAULT_RELATIVE_HUMIDITY });
 
 /** A haze slider's place, 0 (the distance `clearest`) to 1 (HAZIEST_KM), and
  *  back: by the distance's ratio, so that every step changes the air as

@@ -1,5 +1,5 @@
 """A cloud field on the GPU, as the bake, the quick light and the march read
-it: what glimpse by day and witness keep between calls.
+it: what glimpse and witness keep between calls.
 
 One field is held at a time (held_for), so more pictures of it, or another
 light for it, do not upload it again, and the two renderers share the copy:
@@ -20,6 +20,7 @@ from .glimpse import _field_level
 from .radiance import SUN_IRRADIANCE
 from .soar.lightbake import BakedLight, FieldOnDevice, LightBaker
 from .soar.lightmarch import TAU_DIVISOR, LightMarcher
+from .soar.nightcity import NightCity
 from .soar.quicklight import QuickLight
 
 
@@ -27,9 +28,17 @@ class Held:
     """One field on the GPU, and the march of the last light used on it."""
 
     def __init__(self, field: Optional[CloudField], periodic: bool,
-                 verbose: bool, volume: Optional[tuple] = None):
-        """Of `field`, or of `volume` (sigma, ice share or None, bmin, bmax,
-        z_levels or None): an extinction field as the GPU holds it."""
+                 verbose: bool, volume: Optional[tuple] = None,
+                 nest: Optional[CloudField] = None):
+        """Of `field`, with a finer one inside it or without; or of `volume`
+        (sigma, ice share or None, bmin, bmax, z_levels or None): an
+        extinction field as the GPU holds it. (A nest's own ice scatters as
+        the ice of the coarser field about it.)"""
+        self.nest = lambda: None
+        fine = None
+        if nest is not None:
+            fine = _field_level(nest, "nest", verbose=verbose)
+            self.nest = weakref.ref(nest)
         if field is not None:
             level = _field_level(field, "single", verbose=verbose)
             sigma, share, _ = scene.cloud(field, level,
@@ -46,16 +55,22 @@ class Held:
         self.has_ice = share is not None
         self.device = FieldOnDevice(sigma, bmin=self.bmin, bmax=self.bmax,
                                     periodic=periodic, ice_fraction=share,
-                                    z_levels=z_levels)
+                                    z_levels=z_levels, nest=fine)
         self.baker = LightBaker(self.device)
-        self.quick: Optional[QuickLight] = None
+        # The quick light's programs, the day's and the night's, and the
+        # city's, each made for its first picture.
+        self.quick = {}
+        self.city: Optional[NightCity] = None
         # The light the march is of: the baked one, or what a quick one was
         # asked for.
         self.light = None
         self.march: Optional[LightMarcher] = None
 
-    def holds(self, field: CloudField, periodic: bool) -> bool:
-        return self.field() is field and self.periodic == bool(periodic)
+    def holds(self, field: CloudField, periodic: bool,
+              nest: Optional[CloudField] = None) -> bool:
+        return (self.field() is field and self.nest() is nest
+                and self.device.nested == (nest is not None)
+                and self.periodic == bool(periodic))
 
     def margin(self, sun_elevation: float) -> float:
         """The clear air a light keeps about an open field on every side
@@ -81,39 +96,66 @@ class Held:
         """The march of a light made without photons (soar/quicklight.py),
         for this sun, this dry haze at the ground (m^-1) and these crystals
         (phases()) over the sea: made when it is not the last one's."""
-        asked = (float(sun_azimuth), float(sun_elevation), float(haze),
-                 ice, float(wind_speed), int(tau_divisor))
-        if self.light != asked:
-            self.light, self.march = None, None
-            if self.quick is None:
-                self.quick = QuickLight(self.baker)
-            liquid, crystals = phases(self.has_ice, ice)
-            light = self.quick.outline(
+        return self._quick_march(
+            False, (float(haze), float(wind_speed)), sun_azimuth, sun_elevation,
+            ice, tau_divisor, lambda quick, liquid, crystals: quick.outline(
                 sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
                 sun_irradiance=SUN_IRRADIANCE, liquid=liquid, ice=crystals,
                 air=Air(haze_dry=haze, relative_humidity=(
                     scene.DEFAULT_RELATIVE_HUMIDITY)),
-                wind_speed=wind_speed, margin=self.margin(sun_elevation))
+                wind_speed=wind_speed, margin=self.margin(sun_elevation)))
+
+    def night_march(self, *, moon_azimuth: float, moon_elevation: float,
+                    ice: Optional[Tuple[str, str]],
+                    tau_divisor: int = TAU_DIVISOR) -> LightMarcher:
+        """The march of the night's light over the city, for this moon: made
+        when it is not the last one's. It is the same wherever the city
+        lies."""
+        return self._quick_march(
+            True, (), moon_azimuth, moon_elevation, ice, tau_divisor,
+            lambda quick, liquid, crystals: quick.night_outline(
+                moon_azimuth=moon_azimuth, moon_elevation=moon_elevation,
+                liquid=liquid, ice=crystals))
+
+    def _quick_march(self, night: bool, more: tuple, azimuth: float,
+                     elevation: float, ice, tau_divisor: int,
+                     outline) -> LightMarcher:
+        asked = (night, *more, float(azimuth), float(elevation), ice,
+                 int(tau_divisor))
+        if self.light != asked:
+            self.light, self.march = None, None
+            if night not in self.quick:
+                self.quick[night] = QuickLight(self.baker, night=night)
+            quick = self.quick[night]
+            liquid, crystals = phases(self.has_ice, ice)
+            light = outline(quick, liquid, crystals)
             march = LightMarcher(self.baker, light, liquid=liquid,
                                  ice=crystals, tau_divisor=tau_divisor,
                                  lit=False)
-            march.take(self.quick.fill(light, march, liquid=liquid,
-                                       ice=crystals))
+            march.take(quick.fill(light, march, liquid=liquid, ice=crystals))
             self.light, self.march = asked, march
         return self.march
+
+    def night_city(self) -> NightCity:
+        """The city under the field."""
+        if self.city is None:
+            self.city = NightCity(self.device)
+        return self.city
 
 
 # The field held between calls (release()).
 _held: Optional[Held] = None
 
 
-def held_for(field: CloudField, periodic: bool, verbose: bool) -> Held:
-    """`field` on the GPU: the copy held, or a new one in its place."""
+def held_for(field: CloudField, periodic: bool, verbose: bool,
+             nest: Optional[CloudField] = None) -> Held:
+    """`field`, with `nest` inside it or alone, on the GPU: the copy held, or a
+    new one in its place."""
     global _held
-    if _held is not None and _held.holds(field, periodic):
+    if _held is not None and _held.holds(field, periodic, nest):
         return _held
     release()
-    _held = Held(field, periodic, verbose)
+    _held = Held(field, periodic, verbose, nest=nest)
     return _held
 
 

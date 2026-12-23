@@ -5,18 +5,27 @@ renderers and one app:
 
 - **peek**: a 2D view from above, the two-stream albedo of each column.
   matplotlib, no GPU.
-- **glimpse**: a picture in a second or two, with nothing to prepare. By day
-  over the sea it is witness's march in a light made without photons.
+- **glimpse**: a picture in a second or two, with nothing to prepare. It is
+  witness's march in a light made without photons, over the sea by day or over
+  the night city.
 - **witness**: photons from the sun fill the cloud and the air with light once
   (the *bake*), and any number of views are ray-marched through it (the
   *march*).
 - **behold**: a Monte Carlo path tracer, with droplets, ice, air, haze and
   sea, in colour. Slow, and the reference the others are held to.
 - **soar**: the browser app (`web/soar/`). It flies through a field drawn by
-  glimpse or witness, and takes stills (also behold's) and videos.
+  glimpse or witness (the night city by glimpse alone), and takes stills (also
+  behold's) and videos.
 
 witness and behold return radiance (`radiance.py`), and `image.py` makes the
 picture.
+
+There is **one camera**, whichever renderer drew (`shader/tonemap.wgsl`,
+`image.py`). Light above 30 times that of a sunlit white wall saturates it, in
+each colour; what is left goes by exposure, white point, gamma and contrast.
+The automatic exposure (`highlight.js`, `image.py`) sets its exposure from
+the same saturated light in each, so the sun's disc in the picture does not
+darken the rest of it.
 
 ## The rule
 
@@ -32,7 +41,7 @@ behold, in `benchmarking/`.
 
 ## The three stages
 
-glimpse by day and witness are one pipeline with two first stages:
+glimpse and witness are one pipeline with two first stages:
 
 ```
 field ── light, by photons  (lightbake)  ─┐
@@ -71,9 +80,17 @@ the columns stand upright and every texel is marched by itself (`lm_tau`).
 sample is a path from the camera. It shares `shader/transport.wgsl` with the bake
 and the march: phase functions, the air, the sea's facets.
 
-The **night city**, a field with a finer one **nested** in it and ice
-detection's false colour are not drawn this way. They keep *glimpse's own march* (`shader/march.wgsl`, `clouds.wgsl`), whose
-lighting is a stack of terms tuned by eye.
+**Over the night city** the light is the quick one, made for the moon, the night
+sky and the glow of the streets (`shader/city/nightsky.wgsl`), and the march
+draws the clouds alone, over a picture of the city (*A frame of soar*, below).
+
+A field may have a finer one **nested** in it. The march and the quick light
+read the finer one inside its box (`volume.wgsl` `sample_sigma`), and scatter
+its cloud with the outer field's share of ice. Witness's photons and behold take
+one field.
+
+**Ice detection's** false colour is a switch of the march, so glimpse and
+witness both have it.
 
 ## Two hosts, one set of shaders
 
@@ -89,9 +106,10 @@ file and its twin have the same name in both:
 | light by photons | `lightbake.py` | `lightbake.js` |
 | light by diffusion | `quicklight.py` | `quicklight.js` |
 | march | `lightmarch.py`, `seasky.py` | `lightmarch.js`, `seasky.js` |
+| night city | `nightcity.py` | `renderer/nightcity.js`, `renderer/programs.js` |
+| water on the lens | `lens.py` | `renderer/lens.js` |
 | path tracer | `pathtracer.py` | `pathtracer.js` |
-| glimpse's own march | `renderer.py` | `renderer.js`, `renderer/` |
-| parameters of that march | `uniforms.py` | `uniforms.js` |
+| the view, the field and the camera, as every program has them | `uniforms.py` | `uniforms.js` |
 | the field's bricks; empty space | `fieldbricks.py`; `bricks.py` | `fieldbricks.js`; `bricks.js` |
 | uneven levels | `levels.py` | `levels.js` |
 | tiers | `tiers.py` | `constants.js` |
@@ -104,12 +122,10 @@ that is what the parity tests pin, byte for byte where they can
 and otherwise side by side on a GPU (`tests/renderer/test_*_browser.py`). **A
 change to a shader's parameters is a change to both hosts.**
 
-`shader/manifest.json` lists the files each program is joined from, and
-`shader.py` and `shader.js` join them. The *programs* are the bake, the quick
-light, the march, the path tracer and the grid of empty cells. The other modules
-are glimpse's own march with a *surface*, `ocean` or `city`: a module holds one
-surface's files and every other's `absent` file of stand-ins, so a new surface
-is a set of files, an `absent` file and an entry in the manifest.
+`shader/manifest.json` lists the files each *program* is joined from, after the
+ones all share, and `shader.py` and `shader.js` join them: the bake, the quick
+light, the march, the path tracer, the grid of empty cells, the night city, the
+march through the clouds over it, and the water on the lens.
 
 What does not change while a program is in use is a constant at the head of its
 module, so that the branch not taken costs nothing.
@@ -154,12 +170,11 @@ asks it, and the library stops and names the option that answers it.
    small deferred renderer into a target of its own. One pass finds what each ray
    meets, and each kind of thing is shaded by a program of its own; the passes and
    the textures between them are a list in the manifest that both hosts run.
-   From Medium down the cloud is marched at every second or third pixel of that
-   and weighed by distance (`city/cloudlayer.wgsl`).
-2. **The march**: one ray a pixel, jittered within it, at the tier's scale.
-   `renderer/quick.js` says which march it is. A second output, the *motion
-   guide*, holds the mean and variance of inverse distance over what the pixel
-   shows.
+2. **The march**: one ray a pixel, jittered within it, at the tier's scale. Over
+   the city it ends at what the first step found, and in flight goes through
+   the cloud at one pixel in four or nine of the city's, taken up between them
+   by distance (`city/cloudlayer.wgsl`). A second output, the *motion guide*,
+   holds the mean and variance of inverse distance over what the pixel shows.
 3. **The average.** A view held still is averaged in place, frame after frame. A
    moving one is a *reprojected history* (`reproject.js`): a picture at a finer
    size of its own, that follows the rays from one camera to the next and takes
@@ -180,7 +195,7 @@ settings on the render panel, again whenever one moves (`viewer/developing.js`).
 
 Auto quality (`viewer/autotier.js`) picks the tier by timing real frames.
 
-By day the light follows the view: a sun, a haze or a kind of ice crystal that
+Glimpse's light follows the view: a sun, a haze or a kind of ice crystal that
 changes has its quick light made beside the frames, which go on in the old one
 until it is whole (`quickscreen.js`). Witness's own light belongs to one sun and
 one kind of crystal, so another is computed on the sun screen, or comes ready-made
@@ -194,19 +209,19 @@ Four are flown: High, Medium, Low and Minimal (`QUALITY_PRESETS` in
 `constants.js`, with what Python needs of them in `tiers.py`). `glimpse
 --quality max` is a fifth, for stills from Python.
 
-**Glimpse by day and witness** have the same (`QUALITY_PRESETS[tier].witness`).
+By day **glimpse and witness** have the same (`QUALITY_PRESETS[tier].witness`).
 Each is flown at half the scale of the one above it, a quarter of the rays, so
 that a frame's cost falls about evenly. What is lost is sharpness, which the
 history gives part of back. The last columns are a frame in flight at 1920 x
-1080, ms, over several views of four fields
-(`benchmarking/2026-12-21-overnight/sea-and-tiers.md`):
+1080, ms, over three views of four fields
+(`benchmarking/2026-12-22-lighter-flight/`):
 
 | | march's scale | history's scale | step no shorter than, at a distance | one light for the air per optical depth of | grid toward the sun | Radeon 610M | RTX 5080 |
 |---|---|---|---|---|---|---|---|
-| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 183 to 1028 | 3 to 12 |
-| Medium | 0.5 | 1.0 | 0.3° | 0.1 | half | 50 to 197 | 1 to 5.2 |
-| Low | 0.25 | 0.6 | 0.6° | 0.2 | half | 12 to 62 | 0.3 to 1.4 |
-| Minimal | 0.125 | 0.375 | 1.2° | 0.2 | half, or a quarter | 5 to 16 | 0.2 to 1 |
+| High | 1.0 | 1.0 | 0.3° | 0.05 | full where it fits | 175 to 641 | 2.9 to 12 |
+| Medium | 0.5 | 1.0 | 0.6° | 0.2 | half | 38 to 140 | 0.7 to 2.7 |
+| Low | 0.25 | 0.6 | 1.2° | 0.5 | half | 10 to 33 | 0.3 to 0.9 |
+| Minimal | 0.125 | 0.375 | 1.8° | 0.5 | half, or a quarter | 4 to 11 | 0.2 to 0.5 |
 
 (The Radeon 610M is a very small integrated card, two compute units.) In
 flight the sea's reflection is read from a table of the light that comes down on
@@ -217,12 +232,12 @@ facets from the start.
 
 **The night city** has scales of its own, 1, 0.5, 0.4 and 0.25, over a history
 the size of the output (0.75 of it at Minimal), and in flight its clouds are
-marched at every second or third pixel; a held view marches them all. Its times are in
-`benchmarking/2026-12-21-overnight/city.md`.
+marched at every second or third pixel; a held view marches them all. A frame of
+it in flight takes the Radeon 194 to 232, 61 to 70, 34 to 40 and 16 to 21 ms, High
+to Minimal, and the 5080 4 to 5 ms at High
+(`benchmarking/2026-12-23-one-march/results.md`).
 
-**Glimpse's own march** by day, over a nested field, coarsens its steps with the
-tier and thickens the haze: a ray ends where the air has absorbed it, so thicker
-air is a shorter march. Glimpse by day and witness have one haze at every tier.
+The haze is the same at every tier.
 
 ## Where things are
 
@@ -273,8 +288,8 @@ docs/
 - `tools/tint_check.mjs` compiles every module with Chrome's WGSL compiler, which
   is stricter than the one Python uses. Run it after any change to a shader.
 - `tools/soar_shader_ab.py` renders a fixed set of views to raw float and holds
-  them against a saved set or a second shader directory. It is how a change that
-  should not move pixels shows that it did not.
+  them against a set saved before. It is how a change that should not move pixels
+  shows that it did not.
 - `tools/pinned_still.mjs` does the same in the browser, with every input pinned.
 - `tools/flight_quality.mjs` flies a scripted path and scores its frames against
   the picture the same tier converges to at each pose. It is how a change to what a

@@ -16,18 +16,20 @@ Two products per demo, both written to web/soar/demos/<id>/:
       second channel. Absent for a demo whose source carries no ice.
 
   still.webp
-      One converged ground-level frame for the landing page, rendered with
-      glimpse — which is the same shader the browser runs, so the preview
-      is the thing itself rather than an impression of it.
+      One ground-level picture for the landing page, traced by behold from
+      the files above: the volume the demo serves, not a fresh derivation of
+      it that no viewer will ever see. So a still can be made again on any
+      machine that has the demo (--skip-volume --skip-ice).
 
 And one still that is not a demo's: cyberpunk mode's landing backdrop,
 web/soar/demos/cyberpunk/still.webp, the view a cyberpunk flight opens on
-(see CYBERPUNK below). It is rendered last, from a demo's bake, so a run
-that re-bakes that demo pictures the new one.
+(see CYBERPUNK below), drawn by glimpse, the one renderer of the night city.
+It is made last, from a demo's bake, so a run that re-bakes that demo pictures
+the new one.
 
     uv run python tools/prebake_demos.py            # everything
     uv run python tools/prebake_demos.py --only cyberpunk   # just the backdrop
-    uv run python tools/prebake_demos.py --only rce --skip-volume
+    uv run python tools/prebake_demos.py --only rce --skip-volume --skip-ice
     uv run python tools/prebake_demos.py --ice-only     # just ice.bin.gz
     uv run python tools/prebake_demos.py --index-only   # regroup, no baking
 """
@@ -35,8 +37,6 @@ that re-bakes that demo pictures the new one.
 import argparse
 import gzip
 import json
-import math
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,57 +49,20 @@ from netCDF4 import Dataset
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import cloudyview as cv
-from cloudyview import ice_share, levels, optical_depth
-from cloudyview.field import CloudField
+from cloudyview import ice_share, image, levels, optical_depth, scene
+from cloudyview.atmosphere import Air
+from cloudyview.behold import trace_volume
 from cloudyview.coarsen import (axis_mean, band_of_peaks, block_mean,
-                                extinction_peaks, grow_band,
-                                occupied_band)
+                                extinction_peaks, grow_band, occupied_band)
+from cloudyview.field import CloudField
+from cloudyview.glimpse import render_night
+from cloudyview.held import Held
 from cloudyview.peek import peek
-from cloudyview.soar.uniforms import (DEFAULT_CONTRAST, DEFAULT_EXPOSURE,
-                                      DEFAULT_HAZE_HEIGHT_DEPENDENT,
-                                      DEFAULT_LOD_STRENGTH,
-                                      DEFAULT_TONE_MAP_GAMMA,
-                                      DEFAULT_TONE_MAP_WHITE_POINT)
+from cloudyview.radiance import RadianceImage
 from cloudyview.soar import demovolume
-from cloudyview.soar.tiers import QUALITY_PRESETS
-from cloudyview.soar.uniforms import camera_world_origin
-from cloudyview.glimpse import NestedLevel, render_nested
+from cloudyview.soar.uniforms import ViewState
+from demo_light import demo_field
 from export_web_assets import _volume_aabb
-
-# The tone map the app flies with, imported rather than restated: a still that
-# is meant to be the frame you land on cannot hold a private copy of the look,
-# or moving the app's default silently makes every preview a lie. A demo's
-# `still` block therefore names ONLY what it wants to differ — in practice
-# just exposure — and everything else follows the app.
-#
-# Haze is a function of the quality tier in the app, so the still takes
-# High's: a capture at a named tier is the pure preset and takes
-# that tier's haze (web/soar/constants.js QUALITY_PRESETS; High's is a 70 km
-# sea-level e-folding), and a flight at High opens at that same haze,
-# so a still is rendered with High's little haze, not a hazier default.
-# Restated because Python cannot import that ES module;
-# tests/app/test_soar_meter_grid.py pins the two equal.
-HIGH_TIER_HAZE = -0.0380
-
-LOOK_DEFAULTS = {
-    "exposure": DEFAULT_EXPOSURE,
-    "gamma": DEFAULT_TONE_MAP_GAMMA,
-    "white_point": DEFAULT_TONE_MAP_WHITE_POINT,
-    "contrast": DEFAULT_CONTRAST,
-    "haze": HIGH_TIER_HAZE,
-    # Angular LOD, recorded like the rest: a still rendered at one strength
-    # and a flight opened at another are the same camera marched two ways,
-    # and the `look` block is the record of how the picture was made.
-    "lod": DEFAULT_LOD_STRENGTH,
-    # Same, for the haze profile. A demo whose framing was chosen under the
-    # exponential atmosphere says so here rather than inheriting whatever the
-    # app defaults to.
-    "haze_height_dependent": DEFAULT_HAZE_HEIGHT_DEPENDENT,
-}
-_LOOK_ARG = {"exposure": "exposure", "gamma": "tone_map_gamma",
-             "white_point": "tone_map_white_point", "contrast": "contrast",
-             "haze": "haze", "lod": "lod",
-             "haze_height_dependent": "haze_height_dependent"}
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "data" / "demos"
@@ -204,7 +167,6 @@ DEMOS = [
             size=(1920, 963),
             position=(0.0776818342067, -0.27879259066, -0.998326359833),
             azimuth=44.28, elevation=25.76, fov=100.0,
-            exposure="auto",
         ),
     ),
     # The same world as the case above — same seed, same outer scale, same
@@ -240,7 +202,6 @@ DEMOS = [
             size=(1920, 963),
             position=(0.917919995217, -0.696861762887, -0.993220338983),
             azimuth=358.68, elevation=0.0, fov=100.0,
-            exposure="auto",
         ),
     ),
     dict(
@@ -260,7 +221,6 @@ DEMOS = [
             size=(1920, 963),
             position=(0.516654156817, -0.285165086182, -0.993548387097),
             azimuth=249.48, elevation=45.92, fov=100.0,
-            exposure="auto",
         ),
     ),
     # The marine case block-averaged 2x2x2, which is a DIFFERENT kind of pair
@@ -309,7 +269,6 @@ DEMOS = [
             size=(1911, 1098),
             position=(0.143706839143, -0.506586793566, -0.993548387097),
             azimuth=344.40, elevation=22.64, fov=100.0,
-            exposure="auto",
         ),
     ),
     dict(
@@ -329,7 +288,6 @@ DEMOS = [
             size=(1920, 963),
             position=(-0.488904823109, 0.653836399367, -0.998325965182),
             azimuth=278.16, elevation=21.8, fov=100.0,
-            exposure="auto",
         ),
     ),
     # --- hydrodynamic LES --------------------------------------------------
@@ -356,7 +314,6 @@ DEMOS = [
             size=(1920, 963),
             position=(-0.169577212547, -0.394411429582, -0.875680961028),
             azimuth=50.16, elevation=23.0, fov=100.0,
-            exposure="auto",
         ),
     ),
     dict(
@@ -374,7 +331,6 @@ DEMOS = [
             size=(1920, 963),
             position=(0.0, 0.0, -0.971830985915),
             azimuth=231.84, elevation=11.84, fov=100.0,
-            exposure="auto",
         ),
     ),
     # --- RCEMIP ------------------------------------------------------------
@@ -401,7 +357,6 @@ DEMOS = [
             size=(1920, 963),
             position=(-0.00633639238438, 0.0177418162348, -0.947201859468),
             azimuth=256.08, elevation=18.8, fov=100.0,
-            exposure="auto",
         ),
     ),
     # SAM writes QN — cloud water and cloud ice in one variable — and this run
@@ -420,13 +375,11 @@ DEMOS = [
         crop=dict(y=(0, 480), x=(0, 480), z="auto"),
         scale=1.0,                       # QN units attribute says g/kg
         sun=dict(azimuth=20.0, elevation=55.0),
-        # A flown framing; the exposure is metered here, as on every fresh
-        # bake, rather than copied from the flight.
+        # A flown framing.
         still=dict(
             size=(1920, 961),
             position=(0.573153097861, -0.509558749967, -0.998447204969),
             azimuth=52.08, elevation=20.84, fov=100.0,
-            exposure="auto",
         ),
     ),
     dict(
@@ -442,13 +395,11 @@ DEMOS = [
         crop=dict(y=(0, 504), x=(0, 504), z="auto"),
         scale=1e3,                       # kg/kg -> g/kg
         sun=dict(azimuth=20.0, elevation=55.0),
-        # A flown framing, and the exposure metered here
-        # for the same reason it is on every fresh bake.
+        # A flown framing.
         still=dict(
             size=(1920, 961),
             position=(-0.251072780761, 0.238920408802, -0.998201438849),
             azimuth=306.72, elevation=20.84, fov=100.0,
-            exposure="auto",
         ),
     ),
     # No FIF cascade: it is not a fluid-dynamics simulation, and the
@@ -465,20 +416,15 @@ DEMOS = [
 # it is read from that demo's bake: the backdrop is then the volume the mode
 # downloads, and a run that re-bakes that demo renders this after it.
 #
-# The rest is a max-tier capture parked at the start camera: the city's
-# parked LOD, max's roofs and max's haze, the exposure metered by the app's
-# rule. Each number is the app's, restated because Python cannot import an
-# ES module; tests/city/test_cyberpunk_backdrop.py pins them to constants.js
-# and main.js.
+# The rest is a High still at the start camera. Each number here is the app's,
+# restated because Python cannot import an ES module;
+# tests/city/test_cyberpunk_backdrop.py pins them to constants.js and main.js.
 CYBERPUNK = dict(
     id="cyberpunk",
     title="Cyberpunk mode backdrop",
     field_demo="congestus",                     # main.js cyberpunk.more
     out=OUT / "cyberpunk" / "still.webp",
-    surface="city",
-    periodic=True,
     city_offset=(8100.0, -44190.0),             # CITY_TILE_OFFSET_M
-    city_roof_density=QUALITY_PRESETS["high"]["city_roof_density"],
     sun=dict(azimuth=335.0, elevation=13.5),    # CITY_MOON
     # CITY_START_CAMERA: x and y in metres in the city tile, z world metres.
     camera_city_m=(24240.74, 68827.51, 26.88),
@@ -489,8 +435,6 @@ CYBERPUNK = dict(
     still=dict(
         size=(1920, 1080),
         azimuth=315.60, elevation=-5.08, fov=100.0,
-        exposure="auto",
-        lod=0.01,                               # CITY_PARKED_LOD_STRENGTH
     ),
 )
 
@@ -933,268 +877,76 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
     }
 
 
-# --- what a still is rendered FROM -------------------------------------------
-
-def baked_level(spec: dict, out: Path) -> NestedLevel:
-    """The demo's own volume.bin.gz, as something the marcher can render.
-
-    A still does not actually need the source field. It needs the extinction,
-    and the extinction is what the bake already wrote and what the browser
-    already downloads — so a still can be re-rendered from the shipped bytes
-    on any machine, with no netCDF, no coordinate variables and no memory
-    headroom for two phases of a 2048-cell cascade.
-
-    It is not a reconstruction. bmin/bmax are read out of meta.json rather
-    than inferred, the fp16 quantization is the one the GPU receives either
-    way, and glimpse.EXTINCTION_MULTIPLIER is 1.0 — so this and the
-    source-field path are the same picture. If anything it is the truer one:
-    it is the volume the demo serves, not a fresh float64 derivation that no
-    viewer will ever see.
-
-    What it CANNOT do is re-bake the volume or the ice, which are the two
-    things sigma does not contain. --from-baked refuses those rather than
-    quietly writing a wrong one.
-    """
-    meta_path = out / "meta.json"
-    if not meta_path.exists():
-        raise FileNotFoundError(
-            f"{meta_path} — {spec['id']} has no bake to render from")
-    volume = demovolume.read_meta(out)["volume"]
-    sigma = demovolume.read(out, volume)
-    shape = sigma.shape
-    print(f"    rendering from the baked volume: {shape}, "
-          f"{sigma.nbytes/1e6:.0f} MB fp16")
-    return NestedLevel(sigma=sigma.astype(np.float64),
-                       bmin=np.asarray(volume["bmin"], np.float64),
-                       bmax=np.asarray(volume["bmax"], np.float64),
-                       name=spec["id"],
-                       z=np.asarray(volume["z_levels"], np.float64))
-
-
-def march(spec: dict, subject, *, position, azimuth, elevation, fov, size,
-          accumulate: int, look: dict, return_linear: bool = False):
-    """One frame of `subject`, which is a loaded field or a baked level.
-
-    Two subjects, one signature, so render_still and the auto-exposure meter
-    do not each have to know which one they were handed. A CloudField goes
-    through glimpse, which turns condensate into extinction on the way; a
-    NestedLevel already IS the extinction and goes straight to the marcher
-    with the camera converted to absolute metres the way glimpse converts it.
-    """
-    kw = {_LOOK_ARG[k]: v for k, v in look.items()
-          # With the tone map compiled out there is no exposure to apply, and
-          # passing one would only suggest the meter's reading depended on it.
-          if not (return_linear and k == "exposure")}
-    common = dict(sun_azimuth=spec["sun"]["azimuth"],
-                  sun_elevation=spec["sun"]["elevation"],
-                  periodic=spec.get("periodic", True),
-                  surface=spec.get("surface", "ocean"),
-                  accumulate=accumulate, return_linear=return_linear)
-    if common["surface"] == "city":
-        # Only render_nested takes the roof density, and the one city still
-        # (CYBERPUNK) renders from a bake, so a city spec handed a source
-        # field is a spec this function was not written for.
-        if not isinstance(subject, NestedLevel):
-            raise TypeError(
-                f"{spec['id']}: a city still renders from a baked level, "
-                f"not a {type(subject).__name__}")
-        common["city_offset"] = spec["city_offset"]
-        common["city_roof_density"] = spec["city_roof_density"]
-        common["scene_time"] = spec.get("scene_time", 0.0)
-    if isinstance(subject, NestedLevel):
-        return render_nested(
-            [subject],
-            camera_world_origin(position, subject.bmin, subject.bmax),
-            azimuth=azimuth, elevation=elevation, fov_degrees=fov,
-            image_size=tuple(size), verbose=False, **common, **kw)
-    return cv.glimpse(
-        subject,
-        cv.Camera(position=position, azimuth=azimuth, elevation=elevation,
-                  fov=fov),
-        size=tuple(size), **common, **kw)
-
-
-# --- auto exposure ----------------------------------------------------------
-
-# soar's auto-exposure rule, restated from web/soar/constants.js and
-# viewer/exposure.js::_aeTick. This is the second copy and it has to stay the first
-# one's equal: a still baked at a hand-chosen exposure and a flight that
-# opens on the same camera and immediately meters its way somewhere else is
-# the jump cut the whole `still` block exists to prevent.
-#
-# The meter itself is the real march with the tone map compiled out (see
-# glimpse's return_linear), reduced to the MEAN LUMINANCE ABOVE the 99th
-# percentile — the mean and not the percentile, so a handful of specular
-# glints cannot be outvoted by the sky behind them.
-AE_PERCENTILE = 0.99
-AE_HIGHLIGHT_FRACTION = 0.90
-AE_RESPONSE = 0.5
-AE_LIMITS = (1.0, 4.0)
-# The meter's ray grid: the still's shape at about AE_METER_RAYS rays, the
-# browser's rule (uniforms.js meterSize, AUTO_EXPOSURE_METER_RAYS; pinned by
-# tests/app/test_soar_meter_grid.py). The grid takes the output's shape, because
-# a fixed 64x36 only has square pixels at 16:9.
-AE_METER_RAYS = 64 * 36
-
-
-def meter_size(size) -> tuple[int, int]:
-    """(w, h) of the meter's grid for an output of `size`; uniforms.js
-    meterSize, rounded the same way (round half up)."""
-    w, h = size
-    scale = math.sqrt(AE_METER_RAYS / (w * h))
-    return (max(1, math.floor(w * scale + 0.5)),
-            max(1, math.floor(h * scale + 0.5)))
-
-
-def auto_exposure(spec: dict, subject, view: dict,
-                  white_point: float) -> float:
-    """The exposure soar's auto-exposure would settle on for this view.
-
-    Metered rather than tuned, for every demo. A number copied out of the
-    app after AE had converged goes stale the moment the renderer under it
-    changes, and the still then sits darker or brighter than the flight it
-    opens onto. The same quantity arrived at by the same rule cannot drift
-    that way — and it is the only honest answer for a freshly baked field,
-    whose extinction no earlier hand-tuned number was chosen against.
-    """
-    w, h = meter_size(view["size"])
-    hdr = march(spec, subject, position=view["position"],
-                azimuth=view["azimuth"], elevation=view["elevation"],
-                fov=view["fov"], size=(w, h), accumulate=1,
-                look=view["look"], return_linear=True)
-    lum = np.sort((np.asarray(hdr, np.float64)
-                   * (0.2126, 0.7152, 0.0722)).sum(-1).ravel())
-    rank = min(lum.size - 1, int(AE_PERCENTILE * lum.size))
-    highlight = float(lum[rank:].mean())
-    lo, hi = AE_LIMITS
-    if not highlight > 0:
-        raise ValueError(
-            f"{spec['id']}: the auto-exposure meter saw no light at all from "
-            "this camera, so there is no exposure to derive. Check the "
-            "framing and the sun.")
-    full = AE_HIGHLIGHT_FRACTION * white_point / highlight
-    target = hi if full >= hi else hi * (full / hi) ** AE_RESPONSE
-    exposure = min(hi, max(lo, target))
-    print(f"    auto exposure: highlight {highlight:.3f} -> "
-          f"exposure {exposure:.3f}"
-          + (" (clamped)" if exposure != target else ""))
-    return exposure
-
-
 # --- the preview still ------------------------------------------------------
+#
+# This was a video for a while. The arithmetic killed it: a 60 s 1440p60 loop
+# lands somewhere around 30-110 MB per demo, which for the FIF cascade is
+# fifteen times the weight of the 1.9 MB field it is advertising. A 4K still is
+# 60-370 kB and cannot judder. Motion, where it is wanted, is a slow CSS scale
+# on the picture and costs nothing.
 
-def render_still(spec: dict, subject, target: Path, size,
-                 accumulate: int, quality: int) -> dict:
-    """One converged frame, which is what a hover preview should be,
-    written to `target` (a .webp).
+def still_size(still: dict, size) -> tuple:
+    """A demo's own size wins over --size. It is given as the size the view
+    was framed at, so the aspect is the framing's, and the multiplier is what
+    makes it sharp on a 4K display."""
+    if not still.get("size"):
+        return tuple(size)
+    return tuple(n * still.get("size_multiple", 2) for n in still["size"])
 
-    This was a video for a while. The arithmetic killed it: a 60 s 1440p60
-    loop lands somewhere around 30-110 MB per demo, which for the FIF cascade
-    is fifteen times the weight of the 1.9 MB field it is advertising. A 4K
-    still is 60-210 kB — two to three orders of magnitude less — renders in
-    seconds rather than hours, and cannot judder.
 
-    Motion, where it is wanted, is a slow CSS scale on the image and costs
-    nothing.
-    """
+def write_webp(picture: np.ndarray, target: Path, quality: int) -> int:
+    """`picture` ([0, 1]) as `target` (a .webp); its size in bytes.
+
+    WebP rather than AVIF: supported everywhere WebGPU is, and an AVIF trial
+    came out an order of magnitude worse than JPEG rather than better. cwebp
+    writes no metadata, so there is nothing to strip."""
+    with tempfile.TemporaryDirectory(prefix="soar-still-") as tmp:
+        master = Path(tmp) / "still.png"
+        cv.save_image(picture, str(master))
+        subprocess.run(["cwebp", "-quiet", "-q", str(quality), "-m", "6",
+                        str(master), "-o", str(target)], check=True)
+    return target.stat().st_size
+
+
+def render_still(spec: dict, out: Path, size, spp: int, quality: int) -> dict:
+    """The demo in `out` as behold sees it, written there as still.webp; and
+    what meta.json says of it."""
     still = spec.get("still", {})
     # Default framing looks across the sun rather than into or away from it,
     # which is where cloud sides read best. Override per demo in DEMOS.
-    position = tuple(still.get("position", (0.0, 0.0, -0.999)))
-    azimuth = still.get("azimuth", (spec["sun"]["azimuth"] + 130.0) % 360.0)
-    elevation = still.get("elevation", 20.0)
-    fov = still.get("fov", 100.0)
-    # A per-demo size wins over --size, and it is given as the size the
-    # view was framed at, so the aspect is the framing's; the multiplier is
-    # what makes it sharp on a 4K display. Framing is unchanged by the
-    # multiplier because the aspect ratio is, which is the only thing the
-    # projection cares about.
-    if still.get("size"):
-        size = (still["size"][0] * still.get("size_multiple", 2),
-                still["size"][1] * still.get("size_multiple", 2))
-
-    # The look, resolved: the app's defaults with the demo's overrides on top.
-    # Resolved rather than sparse because these numbers are also the record of
-    # how the picture was made — glimpse has to be able to reproduce it from
-    # them alone, and "the rest were the defaults" is only a reproduction if
-    # you also know which defaults were in force.
-    look = {**LOOK_DEFAULTS, **{k: still[k] for k in LOOK_DEFAULTS if k in still}}
-    # exposure="auto" hands the number to the same meter the app uses rather
-    # than to a value somebody read off a slider. A case whose extinction was
-    # never flown at all — a fresh bake, or one whose physics changed under
-    # it — has no hand-tuned exposure that means anything, and this is what
-    # it should say instead of a plausible-looking constant.
-    if look["exposure"] == "auto":
-        look["exposure"] = auto_exposure(
-            spec, subject,
-            dict(position=position, azimuth=azimuth, elevation=elevation,
-                 fov=fov, size=size, look=look),
-            look["white_point"])
-    differs = {k: v for k, v in look.items() if v != LOOK_DEFAULTS[k]}
-
-    print(f"    still: {size[0]}x{size[1]}, {accumulate} passes, "
-          f"azimuth {azimuth:.2f}, elevation {elevation:.2f}, "
-          + (f"{', '.join(f'{k}={v}' for k, v in differs.items())} "
-             f"(rest at app defaults)" if differs else "look at app defaults"),
-          flush=True)
-
+    camera = cv.Camera(
+        position=tuple(still.get("position", (0.0, 0.0, -0.999))),
+        azimuth=still.get("azimuth", (spec["sun"]["azimuth"] + 130.0) % 360.0),
+        elevation=still.get("elevation", 20.0), fov=still.get("fov", 100.0))
+    size = still_size(still, size)
+    field = demo_field(out)
+    print(f"    still: {size[0]}x{size[1]}, {spp} samples a pixel, azimuth "
+          f"{camera.azimuth:.2f}, elevation {camera.elevation:.2f}", flush=True)
     t0 = time.time()
-    img = march(spec, subject, position=position, azimuth=azimuth,
-                elevation=elevation, fov=fov, size=size,
-                accumulate=accumulate, look=look)
-    render_s = time.time() - t0
-
-    tmp = Path(tempfile.mkdtemp(prefix=f"soar-{spec['id']}-"))
-    try:
-        master = tmp / "still.png"
-        _write_png(master, np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8))
-        # WebP rather than AVIF: supported everywhere WebGPU is, and an AVIF
-        # trial came out an order of magnitude worse than JPEG rather than
-        # better, so it is not paying for its complexity here.
-        # cwebp rather than ImageMagick: `magick -quality N -define
-        # webp:method=6` was calling libwebp anyway, so this is the same
-        # encoder with one less thing to have installed — and it is present
-        # on the machines this runs on, which magick is not. cwebp writes no
-        # metadata, so there is nothing left to -strip.
-        subprocess.run(["cwebp", "-quiet", "-q", str(quality), "-m", "6",
-                        str(master), "-o", str(target)],
-                       check=True)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-    nbytes = target.stat().st_size
-    print(f"    {target.name} {nbytes/1e3:.0f} kB (rendered in {render_s:.1f}s)")
-    # The camera goes into meta.json because the app opens there: the viewer
-    # reads `still.camera` and starts flight from it, so clicking a case puts
-    # you where its picture was taken from. `look` rides along as the record
-    # of how the picture was tone-mapped — glimpse reproduces it exactly from
-    # these numbers, and the viewer can choose to adopt them.
+    haze = scene.DEFAULT_HAZE
+    result = trace_volume(
+        (field["sigma"], field["ice_fraction"], field["bmin"], field["bmax"],
+         field["z_levels"]), camera, spp=spp, size=size,
+        sun_azimuth=spec["sun"]["azimuth"],
+        sun_elevation=spec["sun"]["elevation"],
+        air=Air(haze_dry=haze,
+                relative_humidity=scene.DEFAULT_RELATIVE_HUMIDITY),
+        periodic=field["periodic"], progress=scene.progress_line())
+    light = RadianceImage(result.mean, result.luminance_se, {})
+    exposure = image.auto_exposure(light)
+    target = out / "still.webp"
+    nbytes = write_webp(image.to_image(light, exposure), target, quality)
+    print(f"    {target.name} {nbytes/1e3:.0f} kB, exposure {exposure:.2f} "
+          f"({time.time() - t0:.0f}s)")
+    # The app opens flight at `camera`, so a click on a demo puts you where
+    # its picture was taken from. The rest is how the picture was made.
     return {"file": target.name, "size": list(size), "bytes": int(nbytes),
-            "camera": {"position": list(position), "azimuth": azimuth,
-                       "elevation": elevation, "fov": fov},
-            "look": look,
-            # Kept flat as well: written before the camera block existed, and
-            # something may still be reading them.
-            "azimuth": azimuth, "elevation": elevation,
-            "accumulate": accumulate}
+            "camera": {"position": list(camera.position),
+                       "azimuth": camera.azimuth,
+                       "elevation": camera.elevation, "fov": camera.fov},
+            "renderer": "behold", "spp": spp, "haze": haze,
+            "exposure": exposure}
 
-
-def _write_png(path: Path, rgb: np.ndarray) -> None:
-    """Minimal PNG writer — avoids adding an image dependency for the bake."""
-    import struct, zlib
-    h, w, _ = rgb.shape
-    rows = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))
-    def chunk(tag, data):
-        c = tag + data
-        return struct.pack(">I", len(data)) + c + struct.pack(">I", zlib.crc32(c))
-    png = (b"\x89PNG\r\n\x1a\n"
-           + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(rows, 6))
-           + chunk(b"IEND", b""))
-    path.write_bytes(png)
-
-
-# --- the index the landing page reads ---------------------------------------
 
 def _index_entry(spec: dict) -> dict:
     """One row of index.json, read back from what is actually on disk.
@@ -1323,28 +1075,42 @@ def city_camera_world(city_m, offset) -> tuple[float, float, float]:
     return (offset[0] + city_m[0], offset[1] + city_m[1], city_m[2])
 
 
-def world_to_relative(world, bmin, bmax) -> tuple[float, float, float]:
-    """camera.js worldToRelative, the inverse of camera_world_origin."""
-    return (2.0 * (world[0] - bmin[0]) / (bmax[0] - bmin[0]) - 1.0,
-            2.0 * (world[1] - bmin[1]) / (bmax[1] - bmin[1]) - 1.0,
-            2.0 * world[2] / bmax[2] - 1.0)
-
-
-def render_backdrop(spec: dict, size, accumulate: int, quality: int) -> dict:
+def render_backdrop(spec: dict, size, quality: int) -> None:
     """CYBERPUNK's picture, over its field demo's baked volume."""
     demo = next((s for s in DEMOS if s["id"] == spec["field_demo"]), None)
     if demo is None:
         raise KeyError(f"{spec['id']} stands on demo '{spec['field_demo']}', "
                        "which DEMOS does not declare")
-    level = baked_level(demo, OUT / demo["id"])
+    field = demo_field(OUT / demo["id"])
+    held = Held(None, True, False, volume=(
+        field["sigma"], field["ice_fraction"], field["bmin"], field["bmax"],
+        field["z_levels"]))
     world = city_camera_world(spec["camera_city_m"], spec["city_offset"])
-    rel = world_to_relative(world, level.bmin, level.bmax)
     print(f"    over {demo['id']}'s bake; city camera "
           f"{tuple(spec['camera_city_m'])} m is world "
           f"({world[0]:.1f}, {world[1]:.1f}, {world[2]:.1f}) m", flush=True)
-    shot = {**spec, "still": {**spec["still"], "position": rel}}
+    still = spec["still"]
+    size = still_size(still, size)
+
+    def view(size, exposure=1.0):
+        return ViewState(
+            camera_position=list(world), azimuth=still["azimuth"],
+            elevation=still["elevation"], fov=still["fov"], output_size=size,
+            render_size=size, sun_azimuth=spec["sun"]["azimuth"],
+            sun_elevation=spec["sun"]["elevation"], exposure=exposure,
+            scene_time=spec["scene_time"])
+    offset = spec["city_offset"]
+    t0 = time.time()
+    exposure = image.metered(
+        render_night(held, view((size[0] // 8, size[1] // 8)),
+                     city_offset=offset, linear=True),
+        image.DEFAULT_WHITE_POINT)
     spec["out"].parent.mkdir(parents=True, exist_ok=True)
-    return render_still(shot, level, spec["out"], size, accumulate, quality)
+    nbytes = write_webp(
+        render_night(held, view(size, exposure), city_offset=offset),
+        spec["out"], quality)
+    print(f"    {spec['out'].name} {size[0]}x{size[1]}, {nbytes/1e3:.0f} kB, "
+          f"exposure {exposure:.2f} ({time.time() - t0:.0f}s)")
 
 
 # --- driver ----------------------------------------------------------------
@@ -1370,18 +1136,10 @@ def main() -> None:
                          "without re-baking gigabytes of extinction")
     ap.add_argument("--size", type=int, nargs=2, default=[3840, 2160],
                     help="still resolution (default 4K)")
-    ap.add_argument("--accumulate", type=int, default=192,
-                    help="accumulated passes; it is one frame (default 192)")
+    ap.add_argument("--spp", type=int, default=512,
+                    help="a still's samples a pixel (default 512)")
     ap.add_argument("--quality", type=int, default=82,
                     help="WebP quality (default 82)")
-    ap.add_argument("--from-baked", action="store_true",
-                    help="render the still from the demo's own "
-                         "volume.bin.gz instead of from the source field. "
-                         "The way to re-frame a case on a machine that does "
-                         "not have the netCDF, or has not the memory to hold "
-                         "it. Requires --skip-volume --skip-ice rather than "
-                         "assuming them: sigma does not contain the two "
-                         "mixing ratios, so neither can be re-derived.")
     ap.add_argument("--out", type=Path, default=OUT,
                     help=f"the demo set to write (default {OUT}, the "
                          "site's, through the symlink): a scratch set for a "
@@ -1407,17 +1165,6 @@ def main() -> None:
         write_index(strict=True)
         return
 
-    if args.from_baked:
-        if not (args.skip_volume and args.skip_ice):
-            ap.error("--from-baked renders from the baked extinction, which "
-                     "is not enough to re-bake the volume or the ice. Pass "
-                     "--skip-volume --skip-ice, or run a full bake from the "
-                     "source field.")
-        if args.skip_still:
-            ap.error("--from-baked --skip-still renders nothing")
-        if args.ice_only:
-            ap.error("--from-baked cannot bake ice; see --skip-ice above")
-
     if args.ice_only:
         if args.skip_ice:
             ap.error("--ice-only --skip-ice asks for nothing")
@@ -1434,16 +1181,11 @@ def main() -> None:
         demovolume.refuse_links(out)
         out.mkdir(parents=True, exist_ok=True)
         print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
-        # Only when a product needs it. With both --skip-volume and
-        # --skip-still this pass writes nothing but text, and reading a
-        # gigabyte of netCDF to copy a sentence out of DEMOS would put the
-        # source files — which are not in the repo — between anyone and a
-        # one-word edit to a card.
+        # Only when a product needs it: the source files are not in the repo,
+        # and neither a still nor a one-word edit to a card needs them.
         field = None
         wants_ice = has_ice(spec) and not args.skip_ice
-        if args.from_baked:
-            field = baked_level(spec, out)
-        elif not (args.skip_volume and args.skip_still and not wants_ice):
+        if wants_ice or not args.skip_volume:
             t0 = time.time()
             field = load_demo(spec)
             print(f"    loaded {field.lwc.shape}"
@@ -1516,12 +1258,13 @@ def main() -> None:
             if stale.exists():
                 stale.unlink()
                 print("    removed ice.bin.gz (this demo has no ice variable)")
-        if not args.skip_still:
-            meta["still"] = render_still(spec, field, out / "still.webp",
-                                         tuple(args.size),
-                                         args.accumulate, args.quality)
-        meta_path.write_text(json.dumps(meta, indent=1))
         del field
+        meta_path.write_text(json.dumps(meta, indent=1))
+        if not args.skip_still:
+            # Of the files as they now are.
+            meta["still"] = render_still(spec, out, args.size, args.spp,
+                                         args.quality)
+            meta_path.write_text(json.dumps(meta, indent=1))
 
     # Always from disk, never from this run: a partial bake and a full one
     # then write the same file, and there is no merge step to get wrong.
@@ -1531,8 +1274,7 @@ def main() -> None:
     # one. It is a still and nothing else, so --skip-still skips it.
     if not args.skip_still and (not args.only or CYBERPUNK["id"] in args.only):
         print(f"\n=== {CYBERPUNK['id']}: {CYBERPUNK['title']} ===", flush=True)
-        render_backdrop(CYBERPUNK, tuple(args.size), args.accumulate,
-                        args.quality)
+        render_backdrop(CYBERPUNK, args.size, args.quality)
 
 
 if __name__ == "__main__":

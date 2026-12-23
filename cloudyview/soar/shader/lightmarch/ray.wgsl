@@ -5,7 +5,7 @@
 // come through, its droplets' part and its crystals', which tells the
 // transmittance the first scattering is seen through from that one
 // (lm_first_more); and, with MOTION_GUIDE, the motion guide of what the
-// camera's leg sees (march.wgsl's: sum w / t, sum w / t^2, sum w, t in
+// camera's leg sees (guide.wgsl's: sum w / t, sum w / t^2, sum w, t in
 // GUIDE_UNIT_M), w the opacity of the cloud alone along the leg, and the
 // floor's. `share` is the part of its transmittance that is no measure of
 // how far the ray is worth following: 1, but for the way on from the sea
@@ -40,9 +40,12 @@ fn lm_first_more(albedo: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
 // Returns how far along it met the sea, or -1. The sun's disc is seen only by
 // a `camera` ray.
 // `before` is how far the light has still to go from `origin` to the camera
-// (0 for the camera's ray; the camera's way to the sea for the ray on).
-fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
-          before: f32, held_carry: ptr<function, LmCarry>) -> f32 {
+// (0 for the camera's ray; the camera's way to the sea for the ray on). `reach`
+// is how far along it is followed at most: MC_FAR, or by night to the city
+// (city/cloudlayer.wgsl).
+fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
+          camera: bool, before: f32,
+          held_carry: ptr<function, LmCarry>) -> f32 {
     var carry = *held_carry;
     // What the leg begins with: 1 for the camera's ray, the facet's weight
     // for the ray on from the sea.
@@ -53,7 +56,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
     let sea = lm.sea_on != 0u;
     // Where the ray leaves the air: the floor, or (up) wherever the
     // segment finds the air spent, or the grid's top (below).
-    var t_end = MC_FAR;
+    var t_end = reach;
     if ((air || sea) && dir.z < 0.0) {
         t_end = max((u.surface_z - origin.z) / dir.z, 0.0);
     }
@@ -259,6 +262,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
             var held_first = carry.scaled * seen * lm_held(k_first, dt);
             let spent = exp(-k * dt);
             let left_first = carry.scaled * seen * exp(-k_first * dt);
+            let came = carry.scaled;
             carry.scaled = carry.scaled * spent;
             if (MOTION_GUIDE && camera) {
                 // The step's opacity, the cloud's alone, at its sample's
@@ -299,10 +303,19 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 carry.scaled = vec3<f32>(0.0);
             }
             // What the step sends on for a flux of 1, and for the whole beam.
-            let of_flux = held * (lm.even_gain * sigma / LM_FOUR_PI)
+            var of_flux = held * (lm.even_gain * sigma / LM_FOUR_PI)
                         * mix(even_liquid, even_ice, ice);
-            let of_beam = held_first * (lm.first_gain * sigma)
+            var of_beam = held_first * (lm.first_gain * sigma)
                         * mix(p_liquid, p_ice, ice) * exp(-here.sun);
+            if (CITY) {
+                // The night's air before the step, over what of the picture
+                // the step takes up.
+                let night = night_air(t);
+                of_flux = of_flux * night.a;
+                of_beam = of_beam * night.a;
+                carry.radiance = carry.radiance
+                               + (came - carry.scaled) * night.rgb;
+            }
             // The light there is read only so often where a step adds little to
             // the pixel, and counts for as many steps then: `share` is a
             // read's part that a step has, and one is due whenever the shares
@@ -317,10 +330,17 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
                 lit_due = lit_due - 1.0;
                 let tau_sun = lm_tau_sun(p);
                 let thin = select(vec3<f32>(1.0), c, lm.beam_thinned != 0u);
-                carry.radiance = carry.radiance
-                    + (of_flux * lm_flux_at(p)
-                       + of_beam * lm.sun_irradiance * exp(-thin * tau_sun))
-                      / share;
+                var flux = lm_flux_at(p);
+                var beam = lm.sun_irradiance;
+                if (CITY) {
+                    flux = night_flux(flux, p);
+                    beam = NIGHT_MOON * MC_PI;
+                }
+                var sends = of_flux * flux + of_beam * beam * exp(-thin * tau_sun);
+                if (u.ice_mode > 0.5) {
+                    sends = ice_hue(sends, ice);
+                }
+                carry.radiance = carry.radiance + sends / share;
             }
             if (air) {
                 lm_air_gather(held * k_air, t, &cell);
@@ -377,8 +397,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, jitter: f32, camera: bool,
         carry.radiance = carry.radiance + exp(-before_sun) * lm.sun_irradiance
                  / (MC_TWO_PI * lm.sun_one_minus_cos);
     }
-    if (MOTION_GUIDE && camera && going && t_end < MC_FAR) {
+    if (MOTION_GUIDE && !CITY && camera && going && t_end < MC_FAR) {
         // The floor, the sea's or the black one, takes what the cloud left.
+        // (The city's is told by fs_over_clouds.)
         let w = exp(-depth);
         let rho = guide_rho(t_end);
         carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);

@@ -1,11 +1,10 @@
-// Ice-detection mode: a false-colour view of cloud phase. Cloud source terms
-// keep their luminance and take a hue from the local ice fraction, the sky
-// is redrawn green and the sea dark teal, so the red-to-cyan clouds carry
-// the frame. Everything here runs only when u.ice_mode is set.
+// The ice in the cloud: its share of the extinction, and the false-colour view
+// of it (u.ice_mode), in which cloud keeps its brightness and takes its hue
+// from the share, over a green sky and sea.
 
 // Ice fraction of extinction at a world point, from the outer level's grid.
 // The outer box covers any nest, so one texture serves both levels.
-// Coordinates as in sample_light_cache: lateral wrap in a periodic domain,
+// Coordinates as in sample_sun_places: lateral wrap in a periodic domain,
 // clamp on the vertical, and no edge taper (a fraction is not extinction,
 // and ramping it to zero at the boundary would colour the domain's edge as
 // liquid).
@@ -56,31 +55,17 @@ fn ice_tint(f_in: f32) -> vec3<f32> {
 
 const ICE_LUM: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722); // Rec. 709
 
-// The sea in this view: its shaded luminance on a dark teal, which keeps
-// the glint and the wave structure.
-const ICE_OCEAN_TINT: vec3<f32> = vec3<f32>(0.04, 0.30, 0.24);
+// The view's green: what the whole picture is tinted with, the clouds' own hue
+// being given over it (ice_hue), so that sky, sea and air come out green.
+const ICE_GREEN: vec3<f32> = vec3<f32>(0.20, 0.65, 0.18);
 
-// A cloud source term recoloured: its luminance, which carries the shading,
-// the shadows and the silhouette, on the hue `tint`. With the mode off the
-// term is returned as it came.
-fn ice_recolor(x: vec3<f32>, tint: vec3<f32>, on: bool) -> vec3<f32> {
-    if (on) {
-        return dot(x, ICE_LUM) * tint;
-    }
-    return x;
+// The light x of a bit of cloud whose ice share is `ice`, in the view: its
+// luminance on the share's hue, before the green.
+fn ice_hue(x: vec3<f32>, ice: f32) -> vec3<f32> {
+    return dot(x, ICE_LUM) * ice_tint(ice) / ICE_GREEN;
 }
 
-// The sky in this view: the physical sky's luminance (gradient, circumsolar
-// lobe, bloom, disc and haze behaviour) on a green palette, chartreuse at
-// the horizon falling to a deep teal overhead. `disc` is passed through so
-// that a caller can leave the solar disc out, as with sky_radiance.
-fn alien_sky(dir: vec3<f32>, sun: vec3<f32>, disc: vec3<f32>) -> vec3<f32> {
-    let phys = sky_radiance(dir, sun, u.sky_horizon, u.sky_bloom, disc);
-    let lum = dot(phys, ICE_LUM);
-    let up = clamp(dir.z, 0.0, 1.0);
-    // Dimmer than the physical sky: the palette's luminances are ~0.7 and
-    // ~0.3, not 1.
-    let horizon = vec3<f32>(0.35, 0.90, 0.10);
-    let zenith  = vec3<f32>(0.01, 0.38, 0.26);
-    return lum * mix(horizon, zenith, pow(up, 0.45));
+// The view's picture: the green on what the march gathered.
+fn ice_picture(radiance: vec3<f32>) -> vec3<f32> {
+    return radiance * ICE_GREEN;
 }

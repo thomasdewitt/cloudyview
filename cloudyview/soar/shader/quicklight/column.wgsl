@@ -196,9 +196,16 @@ fn ql_sea_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
     ql_sea[into] = vec4<f32>(sum / f32(QL_SEA_SUB * QL_SEA_SUB), 0.0);
 }
 
+// By night, the radiance of the sky and of the floor (params.wgsl).
+const QL_NIGHT_SKY: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
+const QL_NIGHT_FLOOR: vec3<f32> = vec3<f32>(0.0, 0.0, 1.0);
+
 // The light the sea sends into the bin b (up). The radiance coming down is the
 // lowest level's.
 fn ql_floor(b: u32) -> vec3<f32> {
+    if (CITY) {
+        return QL_NIGHT_FLOOR / ql.flux_scale;
+    }
     let row = QL_BINS / 2u + 1u;
     let at = (b - QL_BINS / 2u) * row;
     var sum = ql_beam(0.0) * ql_mean_at(0u, ql_sectors()).a * ql_sea[at + row - 1u].rgb;
@@ -251,6 +258,9 @@ fn ql_transport(@builtin(global_invocation_id) gid: vec3<u32>) {
             let kt = ql_molecules(zt) + vec3<f32>(ql_haze(zt));
             l = ql_source[(n - 1u) * QL_BINS + b].rgb / kt
               * (1.0 - exp(-ql_air_tau(z, -mu, MC_FAR)));
+            if (CITY) {
+                l = QL_NIGHT_SKY / ql.flux_scale;
+            }
         }
         // l goes on through the cloud, clear past it, and `cloud` is the
         // light of the cloud itself above its last level.

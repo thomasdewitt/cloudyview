@@ -1,10 +1,11 @@
 """The shader's uniform block: what a scene and a view are, and how they pack.
 
 SceneState is the field and the surface under it; ViewState is one frame's
-camera, sun and look. pack_uniforms turns the pair, and the row of the
-host that holds the field's textures, into the 23 rows of four float32 that shader/uniforms.wgsl declares. The browser packs the same block
-in web/soar/uniforms.js, and tests/app/test_uniform_parity.py compares the two
-byte for byte, so the arithmetic here is written to match the JavaScript:
+camera, sun and look. pack_uniforms turns the pair, and the field's size from
+the host that holds its textures, into the 16 rows of four float32 that
+shader/uniforms.wgsl declares. The browser packs the same block in
+web/soar/uniforms.js, and tests/app/test_uniform_parity.py compares the two byte
+for byte, so the arithmetic here is written to match the JavaScript:
 the order of operations, where float64 narrows to float32, and which
 functions are used (sqrt and fmod are correctly rounded everywhere; pow is
 not).
@@ -24,19 +25,17 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import look
 from .surfaces import check_surface
 from .tiers import CITY_ROOF_DENSITY_RANGE
 
 
 # Rows of vec4<f32> in the block (shader/uniforms.wgsl lists what each holds).
-UNIFORM_ROWS = 23
-UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 368
+UNIFORM_ROWS = 16
+UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 256
 # Where two slots sit in the block, as (row, column), for the passes that
 # write them into a packed block themselves.
-SLOT_TILE_CELL = (15, 0)
-SLOT_LENS_DT = (16, 3)
-SLOT_BAKE_SLICE = (20, 3)
+SLOT_TILE_CELL = (10, 0)
+SLOT_LENS_DT = (11, 3)
 
 DEG = math.pi / 180.0
 
@@ -46,26 +45,12 @@ DEFAULT_SUN_AZIMUTH = 20.0
 DEFAULT_SUN_ELEVATION = 55.0
 DEFAULT_EXPOSURE = 4.0
 DEFAULT_OCEAN_REFLECTANCE = (0.0020, 0.0045, 0.0126)
-APP_LIGHT_MARCH_LOD_DEGREES = 1.4
-APP_VIEW_STEP_LOD_DEGREES = 0.6
-# The two angles above are the app's; this multiplies both for a render that
-# is not trying to hold a framerate (a still, a video frame). It is the
-# browser's capture strength and its high/max tier default, so a terminal
-# render, an in-app capture and a high-tier flight all march the same.
-#
-# Angular LOD only ever grows the step FLOOR (dt = max(dt_base, t*tan(theta))),
-# so a smaller strength costs time and can never coarsen anything: at 0.5 the
-# far field is marched twice as finely as the two angles alone ask for.
-DEFAULT_LOD_STRENGTH = 0.5
-# Whether the aerial haze thins with height; see ViewState.
-DEFAULT_HAZE_HEIGHT_DEPENDENT = False
-# The march step, in units of the field's smallest voxel.
-STEP_VOXEL_FACTOR = 2.0
+# The angle the night city's detail is resolved at where a pixel's is less, in a
+# still (tiers.py; the browser's flying tiers have their own).
+STILL_CITY_LOD_DEGREES = 0.006
 
-# The display gamma. TONE_MAP_GAMMA_WITNESS is the gamma of witness.tone_map
-# and of behold's encode, for a caller who wants a soar render on that scale.
+# The display gamma.
 DEFAULT_TONE_MAP_GAMMA = 1.66
-TONE_MAP_GAMMA_WITNESS = 1.4
 TONE_MAP_GAMMA_LIMITS = (1.0, 4.0)
 
 # The extended-Reinhard white point: the exposed radiance that maps to 1.0.
@@ -84,33 +69,11 @@ DEFAULT_CONTRAST = 1.0
 CONTRAST_LIMITS = (0.5, 1.6)
 
 
-# --- night, for the city ----------------------------------------------------
-#
-# Rows 13-17 carry the sun's radiance and the sky it lights, which by day come
-# from look._spectral_lighting_colors, an air-mass model of a DAYTIME
-# atmosphere. None of that applies at night: there is no air mass to redden a
-# moon that is 4e-6 of the sun's irradiance, and the night sky's own radiance
-# is not scattered moonlight at all. So over the city these night values are
-# packed straight into the same five rows, and the daytime model is not
-# called.
-NIGHT_MOON_CLOUD_COLOR = (0.34, 0.42, 0.60)     # u.cloud_sun: the direct beam
-NIGHT_AMBIENT_TINT = (0.020, 0.026, 0.044)      # u.ambient_tint: the ambient fill
-NIGHT_SKY_HORIZON = (0.012, 0.014, 0.022)       # u.sky_horizon: haze and horizon
-NIGHT_MOON_BLOOM = (0.20, 0.22, 0.26)           # u.sky_bloom: the circum-lunar bloom
-NIGHT_MOON_DISC = (4.0, 4.2, 4.6)               # u.sky_disc: the disc itself
-
-
 # --- validation, the same checks as uniforms.js ------------------------------
 
 def _unit_interval(name: str, value: float) -> float:
     if not (0.0 <= float(value) <= 1.0):
         raise ValueError(f"{name} must be in [0, 1]; got {value}.")
-    return float(value)
-
-
-def _lod_degrees(name: str, value: float) -> float:
-    if not (0.0 <= float(value) < 45.0):
-        raise ValueError(f"{name} must be in [0, 45) degrees; got {value}.")
     return float(value)
 
 
@@ -151,20 +114,6 @@ def camera_basis(azimuth_deg: float,
     return forward, right, up
 
 
-def effective_light_transfer_split(strength: float, elevation_deg: float) -> float:
-    """Fade the split out as the sun rises; zero at and above the cutoff."""
-    _unit_interval("light_transfer_split_strength", strength)
-    full = look.LIGHT_TRANSFER_FULL_ELEVATION_DEG
-    cutoff = look.LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG
-    if elevation_deg >= cutoff - 1e-6:      # the slack is load-bearing
-        return 0.0
-    if elevation_deg > full:
-        m = (cutoff - elevation_deg) / (cutoff - full)
-        return strength * m * m * (3.0 - 2.0 * m)
-    return strength
-
-
-
 class _Unstated:
     """SceneState.clock_period_s before its caller has said what the
     surface's clock is — distinct from None, which says it has none."""
@@ -182,7 +131,7 @@ class SceneState:
     """Everything about the field, independent of where the camera is.
 
     `surface` is what the world stands on: "ocean" or "city". The city adds
-    no uniform rows. The block is the same 368 bytes over either surface; the
+    no uniform rows. The block is the same over either surface; the
     city REINTERPRETS a few rows, and the fields keep their ocean names
     because the slots are the ocean's. Under "city":
 
@@ -194,14 +143,9 @@ class SceneState:
       * `ocean_enabled` still means "draw the surface", and must be True — a
         city with the surface off is an empty ground plane, so pack_uniforms
         raises rather than render it.
-
-    The ViewState's ocean knobs (glint, resolved slope, mip bias) are still
-    validated and packed over the city; its shader module does not read them.
     """
     bmin: Sequence[float]
     bmax: Sequence[float]
-    dt_view: float
-    dt_light: float
     periodic: bool = True
     ocean_z: float = 0.0
     ocean_reflectance: Sequence[float] = DEFAULT_OCEAN_REFLECTANCE
@@ -212,8 +156,6 @@ class SceneState:
     nested: bool = False
     nest_bmin: Optional[Sequence[float]] = None
     nest_bmax: Optional[Sequence[float]] = None
-    dt_view_nest: float = 0.0
-    dt_light_nest: float = 0.0
     surface: str = "ocean"
     # Where the city tile sits in world space (m, a whole number of blocks):
     # the surface offset of a city scene that states none. The default puts
@@ -243,15 +185,6 @@ class SceneState:
     # it unstated raises. uniforms.js has the same three cases (undefined /
     # null / number).
     clock_period_s: object = UNSTATED
-    # The heights (m) of the outer level's levels, ascending, where they are
-    # not evenly spaced (cloudyview/levels.py): the box's z faces are then
-    # half a layer beyond the outermost ones, and the hosts hand the shader
-    # their height table (uniforms.wgsl binding 9, under UNEVEN_LEVELS).
-    # None: even levels filling bmin.z to bmax.z. Not packed; the uniform
-    # block is the same either way.
-    z_levels: Optional[Sequence[float]] = None
-    # The same for the nest (binding 10).
-    nest_z_levels: Optional[Sequence[float]] = None
 
 
 @dataclass
@@ -263,58 +196,35 @@ class ViewState:
     fov: float                              # HORIZONTAL degrees
     output_size: Tuple[int, int]
     render_size: Tuple[int, int]
-    jitter: bool = True
     sun_azimuth: float = DEFAULT_SUN_AZIMUTH
     sun_elevation: float = DEFAULT_SUN_ELEVATION
     exposure: float = DEFAULT_EXPOSURE
-    spectral_lighting_strength: float = look.SPECTRAL_LIGHTING_STRENGTH
-    light_transfer_split_strength: float = look.LIGHT_TRANSFER_SPLIT_STRENGTH
-    # One number for all the aerosol: aerial extinction, the sky's horizon
-    # whitening, the circumsolar lobe, the haze over the sea. There is
-    # deliberately no per-term override (see look.HAZE_ANCHOR).
-    haze: float = look.DEFAULT_HAZE
-    # Whether that aerosol thins with height. The exponential profile is the
-    # physical one, but with a 1.5 km scale height an upward ray leaves the
-    # haze entirely, and nothing then bounds how far it marches except the
-    # range ceiling. Uniform haze puts the same extinction at every altitude,
-    # which is unphysical and ends every ray at about the same distance, so
-    # it is much cheaper. Off by default. Packed as u.haze_scale_height.
-    haze_height_dependent: bool = DEFAULT_HAZE_HEIGHT_DEPENDENT
-    # The app's angles scaled by DEFAULT_LOD_STRENGTH. These are the angles
-    # themselves, because the shader wants tan(theta); a caller that thinks
-    # in strength (witness's lod) multiplies.
-    light_march_lod_degrees: float = (APP_LIGHT_MARCH_LOD_DEGREES
-                                      * DEFAULT_LOD_STRENGTH)
-    view_step_lod_degrees: float = (APP_VIEW_STEP_LOD_DEGREES
-                                    * DEFAULT_LOD_STRENGTH)
+    # The night's air: its extinction (m^-1), the same at every height. 0 by
+    # day, whose air is the light's own.
+    haze: float = 0.0
+    # Over the city: the angle its detail is resolved at where a pixel's is
+    # less.
+    city_lod_degrees: float = STILL_CITY_LOD_DEGREES
     tone_map_gamma: float = DEFAULT_TONE_MAP_GAMMA
     tone_map_white_point: float = DEFAULT_TONE_MAP_WHITE_POINT
     contrast: float = DEFAULT_CONTRAST
     frame_index: int = 0
     subpixel: bool = False
     jitter_scale: float = 1.0
-    # Read the sun's optical depth at each cloud sample from the baked light
-    # cache instead of marching to the sun (the LIGHT_CACHE switch). The
-    # marched sun has a penumbra and the cache's does not.
-    light_cache: bool = False
-    # Run the forward pre-march (the AHEAD_MARCH switch). The cheaper tiers
-    # leave it out (tiers.QUALITY_PRESETS).
-    ahead_march: bool = True
-    # Blend the one-voxel stencil into the shading normal (the FINE_GRADIENT
-    # switch). The cheapest tier leaves it out.
-    fine_gradient: bool = True
     # The scene clock (s): where the city's steam is in its motion.
     # The browser advances it while flying; a still states it (witness
     # --time) and a track carries it per sample.
     scene_time: float = 0.0
     # The city's roof clutter density (1 is the density the roofs
-    # were tuned at, tiers.QUALITY_PRESETS' city_roof_density the tiers'). Packed over
-    # the city only.
+    # were tuned at, tiers.QUALITY_PRESETS' city_roof_density the tiers').
+    # Packed over the city only.
     city_roof_density: float = 1.0
     # Over the city: march the clouds for one pixel in every `cloud_stride`
     # squared and draw the picture from that layer (city/cloudlayer.wgsl), as
-    # the app's lower tiers fly. 0, a still's: the march draws every pixel.
-    cloud_stride: int = 0
+    # the app flies. 1, a still's: for every pixel.
+    cloud_stride: int = 1
+    # The ice-detection view (shader/ice.wgsl).
+    ice_mode: bool = False
 
 
 def pack_uniforms(state: SceneState, view: ViewState, *,
@@ -322,29 +232,24 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     """The uniform block, row for row with web/soar/uniforms.js and with the
     Uniforms struct in shader/uniforms.wgsl, which says what each slot is.
 
-    `field` is row 21, the outer field's size in voxels (nx, ny, nz):
+    `field` is the outer field's size in voxels (nx, ny, nz):
     fieldbricks.FieldStore's shape, from the host that holds the field's
     textures.
 
     `tone_mapped` is whether the picture is tone mapped or linear radiance:
-    what the drawing module's TONE_MAP is compiled as (SoarRenderer.tone_map).
+    what the drawing module's TONE_MAP is compiled as.
 
-    Returns (23, 4) float32. Every unwritten slot stays zero, which is what
-    the absent nest rows require.
-
-    Over the city the layout is the same and a handful of rows change
-    MEANING: the surface rows describe the city tile rather than the sea, the
-    sun row is the moon, and rows 9-13 carry the night colours instead of
-    look's daytime air-mass model. See SceneState.
+    Returns (16, 4) float32. Every unwritten slot stays zero, which is what
+    the absent nest rows require. Over the city the surface rows describe the
+    city tile and not the sea, and the sun row is the moon (SceneState).
     """
     _unit_interval("jitter_scale", view.jitter_scale)
-    _unit_interval("spectral_lighting_strength", view.spectral_lighting_strength)
-    if not (look.HAZE_MIN <= view.haze <= look.HAZE_MAX):
-        raise ValueError(
-            f"haze must be in [{look.HAZE_MIN}, {look.HAZE_MAX}]; "
-            f"got {view.haze}.")
-    _lod_degrees("light_march_lod_degrees", view.light_march_lod_degrees)
-    _lod_degrees("view_step_lod_degrees", view.view_step_lod_degrees)
+    if not (math.isfinite(view.haze) and view.haze >= 0.0):
+        raise ValueError(f"haze is an extinction (m^-1), 0 or more; got "
+                         f"{view.haze}.")
+    if not 0.0 <= float(view.city_lod_degrees) < 45.0:
+        raise ValueError(f"city_lod_degrees must be in [0, 45); got "
+                         f"{view.city_lod_degrees}.")
     lo, hi = TONE_MAP_GAMMA_LIMITS
     if not (lo <= view.tone_map_gamma <= hi):
         raise ValueError(f"tone_map_gamma must be in [{lo}, {hi}]; got "
@@ -357,14 +262,14 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     if not (lo <= view.contrast <= hi):
         raise ValueError(f"contrast must be in [{lo}, {hi}]; got "
                          f"{view.contrast}.")
-    # An error, not a clamp: a periodic light march exits only through the
-    # domain top, so a sun at or below the horizon has no exit and the
-    # picture is wrong in a way that still looks plausible.
+    # An error, not a clamp: in a tiled domain the way to the sun leaves only
+    # through the box's top, so a sun at or below the horizon has no way out
+    # and the picture is wrong in a way that still looks plausible.
     if state.periodic and view.sun_elevation <= 0.0:
         raise ValueError(
             "A periodic domain needs the sun above the horizon; got "
-            f"sun_elevation={view.sun_elevation}. The light march exits "
-            "through the domain top.")
+            f"sun_elevation={view.sun_elevation}. The way to the sun leaves "
+            "through the domain's top.")
     # The surface flag is what draws the city; with it off the scene is a
     # night sky over an empty ground plane, which looks like a renderer bug.
     check_surface(state.surface)
@@ -378,19 +283,6 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     forward, right, up = camera_basis(view.azimuth, view.elevation)
     # Over the city this is the MOON: the same fields, packing and row.
     sun = direction_from_azimuth_elevation(view.sun_azimuth, view.sun_elevation)
-    if city:
-        cloud_sun, ambient, horizon, bloom, disc = (
-            NIGHT_MOON_CLOUD_COLOR, NIGHT_AMBIENT_TINT, NIGHT_SKY_HORIZON,
-            NIGHT_MOON_BLOOM, NIGHT_MOON_DISC)
-        # The light-transfer split fades in as the sun drops. It means
-        # nothing at night, so it is off.
-        split = 0.0
-    else:
-        cloud_sun, ambient, horizon, bloom, disc = look._spectral_lighting_colors(
-            tuple(sun), look.SUN_COLOR, view.spectral_lighting_strength)
-        split = effective_light_transfer_split(
-            view.light_transfer_split_strength, view.sun_elevation)
-
     out_w, out_h = view.output_size
     w, h = view.render_size
 
@@ -398,27 +290,21 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
     u[0] = (*view.camera_position, math.tan(view.fov * DEG * 0.5))
     u[1] = (*forward, out_w / out_h)
     u[2] = (*right, view.exposure)
-    u[3] = (*up, 1.0 if view.jitter else 0.0)
+    u[3] = (*up, view.haze)
     u[4] = (*sun, float(view.frame_index))
-    u[5] = (*state.bmin, state.dt_view)
-    u[6] = (*state.bmax, state.dt_light)
+    u[5] = (*state.bmin, 1.0 if state.periodic else 0.0)
+    u[6] = (*state.bmax, 1.0 if tone_mapped else 0.0)
     if state.nested:
-        u[7] = (*state.nest_bmin, state.dt_view_nest)
-        u[8] = (*state.nest_bmax, state.dt_light_nest)
-    u[9] = (*cloud_sun, split)
-    u[10] = (*ambient, view.haze)
-    u[11] = (*horizon, look.aerial_beta_per_km(view.haze) * 1e-3)
-    u[12] = (*bloom, look.AERIAL_SCALE_HEIGHT_M
-                     if view.haze_height_dependent else 0.0)
-    u[13] = (*disc, look.ocean_haze_extinction_per_km(view.haze) * 1e-3)
+        u[7, :3] = state.nest_bmin
+        u[8, :3] = state.nest_bmax
     # The surface: the water's reflectance (none over the city) and its z.
     if city:
-        u[14] = (0.0, 0.0, 0.0, state.ocean_z)
+        u[9] = (0.0, 0.0, 0.0, state.ocean_z)
     else:
-        u[14] = (*state.ocean_reflectance, state.ocean_z)
+        u[9] = (*state.ocean_reflectance, state.ocean_z)
     # Cell size, tile extent, surface flag and top mip of whichever tile is
     # bound.
-    u[15] = (state.ocean_fif_dx, state.ocean_tile_extent,
+    u[10] = (state.ocean_fif_dx, state.ocean_tile_extent,
              1.0 if state.ocean_enabled else 0.0, float(state.ocean_max_lod))
     # The surface offset folded into [0, surface period) (see
     # SceneState.surface_offset_m, and surface_offset in shader/uniforms.wgsl)
@@ -454,42 +340,31 @@ def pack_uniforms(state: SceneState, view: ViewState, *,
             clock = math.fmod(float(view.scene_time), period)
             if clock < 0:
                 clock += period
-    u[16] = (_fold_tile(base[0]), _fold_tile(base[1]), clock, 0.0)
-    u[17] = (w, h, 1.0 if view.subpixel else 0.0, view.jitter_scale)
-    u[18] = (view.tone_map_white_point, view.tone_map_gamma, view.contrast,
-             0.0)
-    # The view-step angle is at least a QUARTER of the render's pixel angle.
-    # The accumulation is jittered, so a converged image resolves detail
-    # below one pixel, and a floor of a whole pixel would step over the
-    # detail the accumulation is there to antialias. An exact 0 stays 0: it
-    # means LOD off, a fixed step.
-    pixel_tan = 2.0 * math.tan(view.fov * DEG * 0.5) / w
-    view_step_tan = math.tan(view.view_step_lod_degrees * DEG)
-    if view_step_tan > 0.0:
-        view_step_tan = max(view_step_tan, 0.25 * pixel_tan)
-    # The roof clutter density is the city's; zero over the sea, whose shader
-    # module does not read it.
-    roof_density = 0.0
+    u[11] = (_fold_tile(base[0]), _fold_tile(base[1]), clock, 0.0)
+    u[12] = (w, h, 1.0 if view.subpixel else 0.0, view.jitter_scale)
+    u[13] = (view.tone_map_white_point, view.tone_map_gamma, view.contrast,
+             1.0 if view.ice_mode else 0.0)
+    # x: the surfaces' filter footprint in march pixels, which is one for this
+    # host: it accumulates on the grid it marches. The rest is the city's.
+    u[14, 0] = 1.0
+    stride = 0
     if city:
         lo, hi = CITY_ROOF_DENSITY_RANGE
         if not lo <= view.city_roof_density <= hi:
             raise ValueError(
                 f"city_roof_density must be in [{lo}, {hi}] (the far "
                 f"mean's measured range); got {view.city_roof_density}.")
-        roof_density = view.city_roof_density
-    u[19] = (math.tan(view.light_march_lod_degrees * DEG), view_step_tan,
-             roof_density, 0.0)
-    # z: the surfaces' filter footprint in march pixels, which is one for
-    # this host: it accumulates on the grid it marches.
-    u[20] = (1.0 if state.periodic else 0.0,
-             1.0 if view.light_cache else 0.0, 1.0, 0.0)
+        stride = view.cloud_stride
+        if not (stride >= 1 and stride == int(stride)):
+            raise ValueError(f"cloud_stride is a whole number of pixels, 1 or "
+                             f"more; got {stride}.")
+        u[14, 1:3] = (math.tan(view.city_lod_degrees * DEG),
+                      view.city_roof_density)
     field = tuple(float(v) for v in field)
     if len(field) != 3 or not all(v >= 1 and v == int(v) for v in field):
         raise ValueError("`field` is the field's size in voxels (nx, ny, "
                          f"nz); got {field}")
-    u[21, :3] = field
-    u[21, 3] = view.cloud_stride
-    u[22, 0] = 1.0 if tone_mapped else 0.0
+    u[15] = (*field, stride)
     return u
 
 

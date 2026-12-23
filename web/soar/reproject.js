@@ -6,7 +6,7 @@
 // pass keeps a history image at its own, finer size and, each frame,
 //
 //   1. finds where each history pixel's content was in the previous frame,
-//      from the two cameras and the march's motion guide (march.wgsl
+//      from the two cameras and the march's motion guide (guide.wgsl
 //      MarchOut.guide: the mean inverse distance of what the pixel shows),
 //   2. reads the history there,
 //   3. blends this frame's samples into it, each at the place its jittered
@@ -46,7 +46,7 @@ import * as K from "./constants.js";
 export const GUIDE_FORMAT = "rgba16float";
 export const HISTORY_AUX_FORMAT = "rg16float";
 
-/** The unit of distance (m) the march's guide is written in: march.wgsl's
+/** The unit of distance (m) the march's guide is written in: guide.wgsl's
  *  GUIDE_UNIT_M, which a test holds this to. */
 export const GUIDE_UNIT_M = 100.0;
 

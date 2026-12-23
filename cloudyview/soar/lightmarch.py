@@ -65,7 +65,7 @@ LINES_SHEAR = 3.0
 # bytes, then stay within Direct3D 12's 2 GiB too, for every field whose grid
 # may be of full resolution: constants.js, witnessGridDivisor.)
 TEXTURE_SIDE = 2048
-# clouds.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
+# volume.wgsl's PERIODIC_MAX_RANGE_M: how far a ray in a tiled field goes.
 PERIODIC_MAX_RANGE_M = 4.0e5
 # The furthest render marches toward the sun from each point (direct_tau,
 # or near_voxels), in voxels (the smallest side, or the thinnest level).
@@ -484,8 +484,8 @@ class LightMarcher:
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
         ]
         self.layout = d.create_bind_group_layout(entries=self.layout_entries)
-        self.pipeline = self._pixel_pipeline(self.module)
-        self._direct_pipeline = None    # render's, for its first direct_tau
+        # render's pipelines, by direct_tau, each made for its first picture.
+        self._pipelines = {}
         self.even_layout = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 1, "visibility": vis,
@@ -833,10 +833,7 @@ class LightMarcher:
                     <= ext[2] else ext[2] / d[2])
         else:
             path = float(min(e / c for e, c in zip(ext, d) if c > 1e-12))
-        voxel = f.step_voxel
-        if f.uneven:
-            voxel = min(voxel, levels.thinnest(f.z_levels))
-        return path / voxel
+        return path / (f.step_voxel * f.finest)
 
     def _tau_steps(self, step_voxels: float) -> int:
         """lm_tau_to's cap: more steps than the longest path toward the sun
@@ -850,12 +847,11 @@ class LightMarcher:
                     else ext[2] / mu)
         else:
             path = float(np.linalg.norm(ext))
-        step = step_voxels * f.step_voxel
+        step = step_voxels * f.step_voxel * f.finest
         cell = float(np.min(self.baker.cell_size))
         if f.uneven:
-            thin = levels.thinnest(f.z_levels)
-            step *= min(1.0, thin / f.step_voxel)
-            cell = min(cell, self.baker.cell_voxels * thin)
+            cell = min(cell, self.baker.cell_voxels
+                       * levels.thinnest(f.z_levels))
         return int(math.ceil(path / step) + 3 * math.ceil(path / cell) + 64)
 
     def read_tau(self) -> np.ndarray:
@@ -869,16 +865,18 @@ class LightMarcher:
         marches to the sun from every point (DIRECT_TAU)."""
         f = self.field
         return self.device.create_shader_module(code=shader.specialize(
-            shader.assemble_program("lightmarch"),
-            periodic=f.periodic, nested=False, uneven_levels=f.uneven,
-            field_bricks=f.store.bricks, direct_tau=direct_tau))
+            shader.assemble("lightmarch"), **f.switches(),
+            direct_tau=direct_tau))
 
-    def _pixel_pipeline(self, module):
+    def _pipeline(self, direct_tau: bool = False):
         f, d = self.field, self.device
-        return d.create_compute_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[
-                f.scene_layout, f.empty_layout, self.layout]),
-            compute={"module": module, "entry_point": "lm_pixel"})
+        if direct_tau not in self._pipelines:
+            module = self._module(direct_tau=True) if direct_tau else self.module
+            self._pipelines[direct_tau] = d.create_compute_pipeline(
+                layout=d.create_pipeline_layout(bind_group_layouts=[
+                    f.scene_layout, f.empty_layout, self.layout]),
+                compute={"module": module, "entry_point": "lm_pixel"})
+        return self._pipelines[direct_tau]
 
     def read_hops(self) -> np.ndarray:
         """How far a ray may hop from each cell, (cx, cy, cz) uint32: the
@@ -954,6 +952,14 @@ class LightMarcher:
             {"binding": 15, "resource": {"buffer": self.capped_buf,
                                          "offset": 0, "size": CAPPED_NBYTES}},
         ]
+
+    def drawn_layout(self):
+        """The layout of march_entries for a pass that draws with lm_ray
+        (nightcity.py)."""
+        used = {e["binding"] for e in self.march_entries()}
+        return self.device.create_bind_group_layout(entries=[
+            {**e, "visibility": self.wgpu.ShaderStage.FRAGMENT}
+            for e in self.layout_entries if e["binding"] in used])
 
     def march_group(self, out, *, beam_thinned: bool = True):
         """lm_pixel's group 2, writing into `out` (a storage buffer of a
@@ -1051,8 +1057,9 @@ class LightMarcher:
         w, h = (int(v) for v in view.output_size)
         f.write_uniforms(light.sun_azimuth, light.sun_elevation, view=view,
                          surface_offset=surface_offset)
-        scene = f.scene_group(light_tau=self.tau_tex,
-                              sea=wind_speed is not None)
+        scene = f.scene_group(
+            light_tau=self.tau_tex,
+            surface=None if wind_speed is None else "ocean")
         out = d.create_buffer(size=w * h * 16,
                               usage=(wgpu.BufferUsage.STORAGE
                                      | wgpu.BufferUsage.COPY_SRC))
@@ -1067,12 +1074,7 @@ class LightMarcher:
             on_step_voxels=on_step_voxels, lod_degrees=lod_degrees,
             close_at=close_at, sea_sky=table)
         d.queue.write_buffer(self.capped_buf, 0, bytes(16))
-        pipeline = self.pipeline
-        if direct_tau:
-            if self._direct_pipeline is None:
-                self._direct_pipeline = self._pixel_pipeline(
-                    self._module(direct_tau=True))
-            pipeline = self._direct_pipeline
+        pipeline = self._pipeline(direct_tau)
         t0 = time.perf_counter()
         # Tiles of rows x cols, multiples of 8 (the workgroup) sized to
         # SUBMIT_BUDGET_S: whole rows while 8 of them fit it, else columns

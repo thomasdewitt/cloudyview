@@ -1,4 +1,4 @@
-"""No tier the app tries by itself under witness may hold the card near 2 s.
+"""No tier the app tries by itself may hold the card near 2 s.
 
 A driver resets the card under a job that has run that long, and the page is
 lost (benchmarking/2026-12-18-witness-perf/results.md). So each climb, the
@@ -47,10 +47,10 @@ _JS = """
       const drawn = [];
       const v = {
         ...autotier, _autoTier: true, qualityTier: "minimal", tierMeasured: {}, drawn,
-        canvas: {}, _confirmed: true, _disposed: false, ui: { notice() {}, allows: () => true },
+        canvas: {}, _confirmed: true, _disposed: false, scene: { city: false }, ui: { notice() {}, allows: () => true },
         _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {}, refuseWitness() {},
         renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: "minimal",
-                    screen: kind === "witness" ? {} : null,
+                    screen: {},
                     setQualityTier(t) { this.qualityTier = t; } },
       };
       v.frame = (feed) => { const t = v.renderer.qualityTier;
@@ -96,13 +96,15 @@ _JS = """
       performance.now = real;
       return { drawn: v.drawn, settled: v.qualityTier };
     };
-    const ladder = (tier) => {
+    const ladder = (tier, city = false) => {
       const r = Object.create(Renderer.prototype);
-      r._rendererKind = "witness";
+      r._rendererKind = city ? "glimpse" : "witness";
       r.witness = {};
+      r.scene = { city };
+      r.reproject = { on: true };
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
-      r._holdRenderScale = K.QUALITY_PRESETS[tier].holdRenderScale;
+      r._holdRenderScale = r._tierHoldScale(tier);
       r._buildHoldLadder();
       return r._holdLadder.map((rung) => rung.costRatio);
     };
@@ -111,7 +113,9 @@ _JS = """
       (t, i) => [t, K.witnessTierCostAtMost(order[i], t)]));
     const out = { max: K.WITNESS_TRY_MAX_MS, holdMax: K.HOLD_MAX_FRAME_MS, order,
                   saves: K.WITNESS_LOD_SAVES,
-                  shipped: ratios(), shippedLadder: ladder("minimal") };
+                  shipped: ratios(), shippedLadder: ladder("minimal"),
+                  city: K.CITY_COST_RATIO_TO_NEXT,
+                  cityLadders: order.map((tier) => ladder(tier, true)) };
     const all = (kind, cost) => ({ queue: probe("queue", kind, cost),
                                    cadence: probe("cadence", kind, cost),
                                    governor: governor(kind, cost) });
@@ -140,8 +144,6 @@ _JS = """
     const stepped = { ...radeon, minimal: STEPPED_MINIMAL };
     out.lonely = all("witness", { ...radeon, minimal: SLOW_MINIMAL });
     out.lonelyLadder = ladder("minimal");
-    // The same card and tiers under glimpse: no limit, as before.
-    out.glimpse = probe("cadence", "glimpse", { ...stepped, low: 100 });
     // Low with its own too: STEPPED_LOW ms, tried, and stepped back from.
     setLod(shippedLod);
     K.QUALITY_PRESETS.low.witness.renderScale = shippedLow;
@@ -202,19 +204,16 @@ def test_frames_waiting_for_the_card_do_not_make_it_look_fast(js, ahead):
     assert queued["fast"]["settled"] == "high"
 
 
-def test_glimpse_climbs_as_before(js):
-    assert js["glimpse"] == {"drawn": ["minimal", "low"], "settled": "minimal", "ended": True}
-
-
 def test_no_step_of_the_tiers_as_they_are_is_too_dear_for_every_card(js):
     """The cadence clock reads no less than the screen's interval: a step
     between two tiers, or between two rungs of a held view, dearer than its
     limit at that interval would be refused on every card. This says no
     more than that: a card is held to its own measured frame, and a rung is
     reckoned from the frame on the rung below it."""
-    for tier, ratio in js["shipped"].items():
+    for tier, ratio in [*js["shipped"].items(), *js["city"].items()]:
         assert 1000 / 60 * ratio <= js["max"], tier
-    for ratio in js["shippedLadder"] + js["lowLadder"]:
+    for ratio in [*js["shippedLadder"], *js["lowLadder"],
+                  *(r for rungs in js["cityLadders"] for r in rungs)]:
         assert 1000 / 60 * ratio <= js["holdMax"]
 
 

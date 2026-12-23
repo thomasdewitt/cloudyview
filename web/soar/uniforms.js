@@ -8,11 +8,7 @@
 "use strict";
 
 import * as K from "./constants.js";
-import {
-  directionFromAzimuthElevation, spectralLightingColors,
-  effectiveLightTransferSplit, aerialBetaPerKm, oceanHazeExtinctionPerKm,
-  HAZE_MIN,
-} from "./spectral.js";
+import { directionFromAzimuthElevation } from "./spectral.js";
 import { cameraBasis } from "./camera.js";
 
 const DEG = Math.PI / 180.0;
@@ -25,15 +21,12 @@ export const SLOT = Object.freeze({
   CAM_ORIGIN: 0,                  // row 0, xyz
   CAM_FORWARD: 4,                 // row 1, xyz
   FRAME_INDEX: 4 * 4 + 3,
-  DT_LIGHT: 6 * 4 + 3,
-  NEST_DT_LIGHT: 8 * 4 + 3,
-  TILE_CELL: 15 * 4,
-  SCENE_CLOCK: 16 * 4 + 2,
-  LENS_DT: 16 * 4 + 3,
-  IMAGE_WIDTH: 17 * 4,            // row 17: width, height
-  SUBPIXEL_JITTER: 17 * 4 + 2,
-  JITTER_SCALE: 17 * 4 + 3,
-  BAKE_SLICE: 20 * 4 + 3,
+  TILE_CELL: 10 * 4,
+  SCENE_CLOCK: 11 * 4 + 2,
+  LENS_DT: 11 * 4 + 3,
+  IMAGE_WIDTH: 12 * 4,            // row 12: width, height
+  SUBPIXEL_JITTER: 12 * 4 + 2,
+  JITTER_SCALE: 12 * 4 + 3,
 });
 
 /**
@@ -80,16 +73,16 @@ function unitInterval(name, value) {
 }
 
 /**
- * Pack one frame. `state` carries the scene (field bounds, step sizes, ocean),
+ * Pack one frame. `state` carries the scene (the field's box, the surface),
  * `view` the camera and per-frame choices. Returns the Float32Array so the
  * caller can upload and key off the same bytes numpy would have produced.
  */
 export function packUniforms(state, view) {
   const {
-    bmin, bmax, dtView, dtLight, periodic,
+    bmin, bmax, periodic,
     oceanZ, oceanReflectance, oceanFifDx, oceanTileExtent, oceanEnabled,
     oceanMaxLod,
-    nested = false, nestBmin, nestBmax, dtViewNest, dtLightNest,
+    nested = false, nestBmin, nestBmax,
     // The night city: the ocean-named fields then describe the city tile,
     // the sun is the moon, and cityOffsetM is where the tile sits in world
     // space.
@@ -108,7 +101,7 @@ export function packUniforms(state, view) {
     // running clock with it undefined throws. Mirrors
     // SceneState.clock_period_s (UNSTATED / None / a number).
     clockPeriodS,
-    // Row 21, from the host that holds the field's textures: the field's
+    // Row 15, from the host that holds the field's textures: the field's
     // size in voxels (nx, ny, nz), fieldstore.js FieldStore's `shape`.
     // Mirrors pack_uniforms' `field`.
     fieldShape,
@@ -116,42 +109,31 @@ export function packUniforms(state, view) {
 
   const {
     camera, outputSize, renderSize,
-    jitter = true,
     sunAzimuth = K.DEFAULT_SUN_AZIMUTH,
     sunElevation = K.DEFAULT_SUN_ELEVATION,
     exposure = K.DEFAULT_EXPOSURE,
-    spectralLightingStrength = K.SPECTRAL_LIGHTING_STRENGTH,
-    lightTransferSplitStrength = K.LIGHT_TRANSFER_SPLIT_STRENGTH,
-    // The city's cloud layer: a marched ray every this many pixels, or 0 for
-    // a march that draws the picture itself (city/cloudlayer.wgsl).
-    cloudStride = 0,
-    // One number for the whole aerosol story; no per-term override exists.
-    haze = K.DEFAULT_HAZE,
+    // Over the city: its clouds are marched for one pixel in every
+    // `cloudStride` squared (city/cloudlayer.wgsl).
+    cloudStride = 1,
+    // The night's air: its extinction (m^-1), the same at every height. 0 by
+    // day, whose air is the light's own.
+    haze = 0.0,
     toneMapWhitePoint = K.DEFAULT_TONE_MAP_WHITE_POINT,
     contrast = K.DEFAULT_CONTRAST,
     // Whether the picture is tone mapped or linear radiance (the exposure
     // meter's): what the drawing module's TONE_MAP is compiled as. Mirrors
     // pack_uniforms' `tone_mapped`.
     toneMapped = true,
-    hazeHeightDependent = K.DEFAULT_HAZE_HEIGHT_DEPENDENT,
-    // The app's angles at DEFAULT_LOD_STRENGTH, matching the Python host's
-    // ViewState.
-    // The viewer always passes these explicitly (its slider scales them); the
-    // defaults are what a caller who does not care gets, and they have to be
-    // the same number on both sides — see test_uniform_parity.
-    lightMarchLodDegrees = K.APP_LIGHT_MARCH_LOD_DEGREES * K.DEFAULT_LOD_STRENGTH,
-    viewStepLodDegrees = K.APP_VIEW_STEP_LOD_DEGREES * K.DEFAULT_LOD_STRENGTH,
+    // Over the city: the angle its detail is resolved at where a pixel's is
+    // less.
+    cityLodDegrees = K.CITY_STILL_LOD_DEGREES,
     toneMapGamma = K.DEFAULT_TONE_MAP_GAMMA,
     frameIndex = 0,
     subpixel = false,
     jitterScale = 1.0,
-    // Read tau_sun from the baked light cache. Only meaningful when the
-    // renderer has a finished bake bound at binding 7; the packer just
-    // writes the flag.
-    lightCache = false,
-    // Ice-detection false-color mode. Only meaningful
-    // when a real ice-fraction texture is bound at binding 8; the packer
-    // just writes the flag, same contract as lightCache.
+    // The ice-detection view (shader/ice.wgsl). Only meaningful when a real
+    // ice-fraction texture is bound at binding 8; the packer just writes the
+    // flag.
     iceMode = false,
     // The scene clock, seconds: where a surface with a clock (the city's
     // steam) is in its motion.
@@ -159,7 +141,7 @@ export function packUniforms(state, view) {
     // The city's steam drawn after the accumulation at the live clock
     // (city_steam_live, fs_steam_live in the shader): the live
     // view's, and its auto-exposure meter's. Every still, video and replay
-    // leaves it off and marches the steam.
+    // leaves it off and draws the steam in the picture.
     liveSteam = false,
     // The surfaces' filter footprint in march pixels (u.filter_footprint):
     // 1, or the size of a history pixel in march pixels for a frame that
@@ -174,9 +156,8 @@ export function packUniforms(state, view) {
   const [w, h] = renderSize;
 
   unitInterval("jitter_scale", jitterScale);
-  unitInterval("spectral_lighting_strength", spectralLightingStrength);
-  if (!(Number(haze) >= HAZE_MIN && Number(haze) <= K.HAZE_MAX)) {
-    throw new Error(`haze must be in [${HAZE_MIN}, ${K.HAZE_MAX}]; got ${haze}.`);
+  if (!(Number.isFinite(haze) && haze >= 0.0)) {
+    throw new Error(`haze is an extinction (m^-1), 0 or more; got ${haze}.`);
   }
   {
     const [lo, hi] = K.TONE_MAP_WHITE_POINT_LIMITS;
@@ -192,26 +173,22 @@ export function packUniforms(state, view) {
       throw new Error(`contrast must be in [${lo}, ${hi}]; got ${contrast}.`);
     }
   }
-  for (const [name, value] of [
-    ["light_march_lod_degrees", lightMarchLodDegrees],
-    ["view_step_lod_degrees", viewStepLodDegrees],
-  ]) {
-    if (!(value >= 0.0 && value < 45.0)) {
-      throw new Error(`${name} must be in [0, 45) degrees; got ${value}.`);
-    }
+  if (!(cityLodDegrees >= 0.0 && cityLodDegrees < 45.0)) {
+    throw new Error(`cityLodDegrees must be in [0, 45); got ${cityLodDegrees}.`);
   }
   const [gLo, gHi] = K.TONE_MAP_GAMMA_LIMITS;
   if (!(toneMapGamma >= gLo && toneMapGamma <= gHi)) {
     throw new Error(
       `tone_map_gamma must be in [${gLo}, ${gHi}]; got ${toneMapGamma}.`);
   }
-  // A periodic light march exits only through the domain top. With the sun at
-  // or below the horizon there is no exit, so this is an error rather than a
-  // clamp — the picture would be wrong in a way that looks plausible.
+  // In a tiled domain the way to the sun leaves only through the box's top.
+  // With the sun at or below the horizon there is no way out, so this is an
+  // error rather than a clamp: the picture would be wrong in a way that looks
+  // plausible.
   if (periodic && sunElevation <= 0.0) {
     throw new Error(
-      "Periodic domains require the sun above the horizon (the light march " +
-      `exits only through the domain top); got sun_elevation=${sunElevation}. ` +
+      "Periodic domains require the sun above the horizon (the way to it " +
+      `leaves only through the domain's top); got sun_elevation=${sunElevation}. ` +
       "Turn periodic off for a below-horizon sun.");
   }
 
@@ -226,23 +203,6 @@ export function packUniforms(state, view) {
   const sun = directionFromAzimuthElevation(sunAzimuth, sunElevation);
   const tanHalfFov = Math.tan(camera.fov * DEG * 0.5);
 
-  // Under CITY the daytime spectral pipeline is bypassed, not scaled: the
-  // moon's rows are fixed night values, and the light-transfer split is
-  // daytime-sun machinery with no night meaning.
-  let spec, lightTransferEff;
-  if (city) {
-    spec = {
-      cloudSun: K.NIGHT_MOON_CLOUD_COLOR, ambient: K.NIGHT_AMBIENT_TINT,
-      horizon: K.NIGHT_SKY_HORIZON, bloom: K.NIGHT_MOON_BLOOM,
-      disc: K.NIGHT_MOON_DISC,
-    };
-    lightTransferEff = 0.0;
-  } else {
-    spec = spectralLightingColors(sun, K.SUN_COLOR, spectralLightingStrength);
-    lightTransferEff = effectiveLightTransferSplit(
-      lightTransferSplitStrength, sunElevation);
-  }
-
   const u = new Float32Array(K.UNIFORM_ROWS * 4);
   const row = (i, a, b, c, d) => {
     u[i * 4] = a; u[i * 4 + 1] = b; u[i * 4 + 2] = c; u[i * 4 + 3] = d;
@@ -251,31 +211,22 @@ export function packUniforms(state, view) {
   row(0, origin[0], origin[1], origin[2], tanHalfFov);
   row(1, forward[0], forward[1], forward[2], outputW / outputH);
   row(2, right[0], right[1], right[2], exposure);
-  row(3, up[0], up[1], up[2], jitter ? 1.0 : 0.0);
-  row(4, sun[0], sun[1], sun[2], frameIndex);
-  row(5, bmin[0], bmin[1], bmin[2], dtView);
-  row(6, bmax[0], bmax[1], bmax[2], dtLight);
+  row(3, up[0], up[1], up[2], haze);
+  row(4, sun[0], sun[1], sun[2], frameIndex);     // over the city, the moon
+  row(5, bmin[0], bmin[1], bmin[2], periodic ? 1.0 : 0.0);
+  row(6, bmax[0], bmax[1], bmax[2], toneMapped ? 1.0 : 0.0);
   if (nested) {
-    row(7, nestBmin[0], nestBmin[1], nestBmin[2], dtViewNest);
-    row(8, nestBmax[0], nestBmax[1], nestBmax[2], dtLightNest);
+    row(7, nestBmin[0], nestBmin[1], nestBmin[2], 0.0);
+    row(8, nestBmax[0], nestBmax[1], nestBmax[2], 0.0);
   }
-  row(9, spec.cloudSun[0], spec.cloudSun[1], spec.cloudSun[2], lightTransferEff);
-  row(10, spec.ambient[0], spec.ambient[1], spec.ambient[2], haze);
-  row(11, spec.horizon[0], spec.horizon[1], spec.horizon[2],
-      aerialBetaPerKm(haze) * 1e-3);          // beta0 in m^-1
-  // A scale height of 0 is the shader's signal for "no height profile".
-  row(12, spec.bloom[0], spec.bloom[1], spec.bloom[2],
-      hazeHeightDependent ? K.AERIAL_SCALE_HEIGHT_M : 0.0);
-  row(13, spec.disc[0], spec.disc[1], spec.disc[2],
-      oceanHazeExtinctionPerKm(haze) * 1e-3);
   // The surface: the water's reflectance (none over the city) and its z.
   if (city) {
-    row(14, 0.0, 0.0, 0.0, oceanZ);
+    row(9, 0.0, 0.0, 0.0, oceanZ);
   } else {
-    row(14, oceanReflectance[0], oceanReflectance[1], oceanReflectance[2],
+    row(9, oceanReflectance[0], oceanReflectance[1], oceanReflectance[2],
         oceanZ);
   }
-  row(15, oceanFifDx, oceanTileExtent, oceanEnabled ? 1.0 : 0.0, oceanMaxLod);
+  row(10, oceanFifDx, oceanTileExtent, oceanEnabled ? 1.0 : 0.0, oceanMaxLod);
   // The surface offset: where the surface tile sits in the world THIS FRAME
   // renders, folded into [0, surface period), the period being the
   // surface's tile (surfacePeriodM). The shader derives the city frame (and
@@ -307,24 +258,19 @@ export function packUniforms(state, view) {
   if (!Number.isFinite(Number(sceneTime))) {
     throw new Error(`scene_time must be finite; got ${sceneTime}.`);
   }
-  row(16, surfaceOff[0], surfaceOff[1], sceneClock(sceneTime, clockPeriodS),
+  row(11, surfaceOff[0], surfaceOff[1], sceneClock(sceneTime, clockPeriodS),
       0.0);                                   // w: the lens-water time step
   // The two sampling flags (SLOT.SUBPIXEL_JITTER, SLOT.JITTER_SCALE) are
   // excluded from scene identity; see sceneKey.
-  row(17, w, h, subpixel ? 1.0 : 0.0, jitterScale);
-  row(18, toneMapWhitePoint, toneMapGamma, contrast, iceMode ? 1.0 : 0.0);
-  // The view-step angle floors at a QUARTER of the render's pixel angle.
-  // Not the full pixel: the accumulation is jittered, so a converged image
-  // resolves sub-pixel, and a floor at exactly one pixel dissolves the very
-  // detail accumulation would have antialiased (a pixel-matched floor reads
-  // in flight as substantially coarser than a pixel). A quarter is
-  // where the return genuinely ends. An exact 0 stays 0 — the "LOD off,
-  // fixed dt" sentinel, unreachable from the slider.
-  const pixelTan = 2.0 * tanHalfFov / w;
-  let viewStepTan = Math.tan(viewStepLodDegrees * DEG);
-  if (viewStepTan > 0.0) viewStepTan = Math.max(viewStepTan, 0.25 * pixelTan);
-  // The city's two: its roof clutter density and whether its steam is live.
-  // Zero on a day scene, which reads neither.
+  row(12, w, h, subpixel ? 1.0 : 0.0, jitterScale);
+  row(13, toneMapWhitePoint, toneMapGamma, contrast, iceMode ? 1.0 : 0.0);
+  if (!(filterFootprint > 0.0 && filterFootprint <= 1.0)) {
+    throw new RangeError(
+      `filterFootprint must be in (0, 1]; got ${filterFootprint}.`);
+  }
+  // The city's: zero on a day scene, which reads none of them.
+  let stride = 0;
+  let lodTan = 0.0;
   let roofDensity = 0.0;
   if (city) {
     const [lo, hi] = K.CITY_ROOF_DENSITY_RANGE;
@@ -333,21 +279,16 @@ export function packUniforms(state, view) {
         `cityRoofDensity must be in [${lo}, ${hi}] (the far mean's measured `
         + `range); got ${cityRoofDensity}.`);
     }
+    if (!(Number.isInteger(cloudStride) && cloudStride >= 1)) {
+      throw new RangeError("cloudStride is a whole number of pixels, 1 or more; " +
+                           `got ${cloudStride}.`);
+    }
+    stride = cloudStride;
+    lodTan = Math.tan(cityLodDegrees * DEG);
     roofDensity = cityRoofDensity;
   }
-  row(19, Math.tan(lightMarchLodDegrees * DEG), viewStepTan, roofDensity,
-      city && liveSteam ? 1.0 : 0.0);
-  // The host's copies of two compile-time switches, so that changing one
-  // changes the scene key. z is the surfaces' filter footprint in march
-  // pixels (filterFootprint); w is the bake slice index, which the
-  // renderer's bake pass writes into its own copy of the block.
-  if (!(filterFootprint > 0.0 && filterFootprint <= 1.0)) {
-    throw new RangeError(
-      `filterFootprint must be in (0, 1]; got ${filterFootprint}.`);
-  }
-  row(20, periodic ? 1.0 : 0.0, lightCache ? 1.0 : 0.0, filterFootprint, 0.0);
-  row(21, fieldShape[0], fieldShape[1], fieldShape[2], cloudStride);
-  row(22, toneMapped ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+  row(14, filterFootprint, lodTan, roofDensity, city && liveSteam ? 1.0 : 0.0);
+  row(15, fieldShape[0], fieldShape[1], fieldShape[2], stride);
   return u;
 }
 
@@ -414,8 +355,8 @@ export function motionAlphaForDt(alpha, referenceFps, deltaSeconds) {
 
 /**
  * The tier to escalate to after measuring `tier` at `measuredMs`, or null to
- * settle where we are. `ratios` are the renderer's: glimpse's
- * AUTO_TIER_COST_RATIO_TO_NEXT, or witness's WITNESS_COST_RATIO_TO_NEXT.
+ * settle where we are. `ratios` are WITNESS_COST_RATIO_TO_NEXT by day and
+ * CITY_COST_RATIO_TO_NEXT over the city.
  *
  * This replaces an earlier `chooseQualityTier`, which took a frame time for
  * every tier and picked the best one that fit. That shape cannot be used
@@ -425,10 +366,9 @@ export function motionAlphaForDt(alpha, referenceFps, deltaSeconds) {
  * failure being avoided (a multi-second fragment pass freezes the machine and
  * can lose the device to the GPU watchdog). So the decision is made one rung
  * at a time, upward, and each step is justified by a measurement taken below
- * it. See AUTO_TIER_COST_RATIO_TO_NEXT for the numbers and the argument.
+ * it. See WITNESS_COST_RATIO_TO_NEXT for the numbers and the argument.
  */
-export function escalateQualityTier(tier, measuredMs,
-                                    ratios = K.AUTO_TIER_COST_RATIO_TO_NEXT) {
+export function escalateQualityTier(tier, measuredMs, ratios) {
   const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
   const at = order.indexOf(tier);
   if (at < 0) throw new Error(`unknown quality tier '${tier}'.`);

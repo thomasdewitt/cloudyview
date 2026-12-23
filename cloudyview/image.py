@@ -54,8 +54,12 @@ def relative_radiance(view: RadianceImage) -> np.ndarray:
 def auto_exposure(view: RadianceImage,
                   white_point: float = DEFAULT_WHITE_POINT) -> float:
     """The exposure the app's automatic exposure would settle on."""
-    y = np.sort((np.minimum(relative_radiance(view), SATURATION)
-                 @ LUMINANCE).ravel())
+    return metered(relative_radiance(view), white_point)
+
+
+def metered(light: np.ndarray, white_point: float) -> float:
+    """auto_exposure of the linear light itself, (..., 3)."""
+    y = np.sort((np.minimum(light, SATURATION) @ LUMINANCE).ravel())
     highlight = float(y[int(AUTO_HIGHLIGHT_RANK * y.size):].mean())
     if not highlight > 0:
         raise ValueError("the image holds no light, so there is nothing to "

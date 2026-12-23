@@ -20,7 +20,7 @@ export const terminalPanel = {
         "be absent from its image."));
       m.append(segmented(
         [[`Outer (${app.scene.groupPath || "root group"})`, "outer"],
-         [`Nested (${app.scene.nestGroup || "root group"})`, "nest"]],
+         [`Nested (${app.nestName || "root group"})`, "nest"]],
         (v) => v === app.beholdField,
         (v) => { app.beholdField = v; app.openTerminal(); }));
     }

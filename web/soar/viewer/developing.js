@@ -88,7 +88,7 @@ export const developing = {
   },
 
   _newNegative(size, options) {
-    const { toneSource: tone, negativeSource: negative } = this;
+    const { shaders: { tone }, negativeSource: negative } = this;
     return Negative.create(this.device, { tone, negative }, size, options);
   },
 

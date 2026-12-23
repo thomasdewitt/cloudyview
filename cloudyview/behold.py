@@ -45,7 +45,7 @@ from .scene import (
     DEFAULT_SIZE,
     DEFAULT_WIND_SPEED,
 )
-from .soar.surfaces import surface_cell_m
+from .soar.surfaces import surface_cell_m, surface_meta
 from .soar.uniforms import (
     DEFAULT_OCEAN_REFLECTANCE,
     DEFAULT_SUN_AZIMUTH,
@@ -132,41 +132,67 @@ def behold(
         normal error puts 0.27 %. Where that matters, the error is the
         scatter over renders with different seeds.
     """
-    from .soar.pathtracer import PathTracer
-
     if camera is None:
         camera = Camera()
     if int(spp) != spp or spp < 1:
         raise ValueError(f"spp is a whole number, 1 or more; got {spp}")
-    spp, (width, height) = int(spp), (int(n) for n in size)
+    spp = int(spp)
 
     level = _field_level(field, "single", verbose=verbose)
     sigma, share, humidity = scene.cloud(field, level, relative_humidity)
-    air = Air(haze_dry=haze, relative_humidity=humidity)
+    result = trace_volume(
+        (sigma, share, level.bmin, level.bmax, level.z), camera, spp=spp,
+        size=size, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
+        air=Air(haze_dry=haze, relative_humidity=humidity),
+        ice_habit=ice_habit, ice_roughness=ice_roughness, ocean=ocean,
+        wind_speed=wind_speed, periodic=periodic, peak_share=peak_share,
+        seed=seed, progress=progress, verbose=verbose)
+    return RadianceImage(result.mean, result.luminance_se, scene.metadata(
+        "behold", field, camera, sun_azimuth=sun_azimuth,
+        sun_elevation=sun_elevation, haze=haze,
+        relative_humidity=relative_humidity,
+        ice=None if share is None else (ice_habit, ice_roughness),
+        periodic=periodic, spp=spp, seed=int(seed), ocean=bool(ocean),
+        wind_speed=float(wind_speed) if ocean else None,
+        peak_share=float(peak_share), seconds=round(result.seconds, 2)))
 
-    tracer = PathTracer(periodic=periodic, uneven_levels=level.uneven)
-    tracer.upload_volume(sigma, ice_fraction=share)
+
+def trace_volume(volume: tuple, camera: Camera, *, spp: int,
+                 size: Tuple[int, int], sun_azimuth: float,
+                 sun_elevation: float, air: Air,
+                 ice_habit: str = scattering.DEFAULT_HABIT,
+                 ice_roughness: str = scattering.DEFAULT_ROUGHNESS,
+                 ocean: bool = True, wind_speed: float = DEFAULT_WIND_SPEED,
+                 periodic: bool = False,
+                 peak_share: float = scattering.PEAK_SHARE, seed: int = 0,
+                 progress: Optional[Callable[[float, float], None]] = None,
+                 verbose: bool = False):
+    """behold()'s tracing (a PathTraceResult) of an extinction field as the
+    GPU holds it: (sigma, the ice's share of it or None, bmin, bmax, z_levels
+    or None), as held.Held takes one."""
+    from .soar.pathtracer import PathTracer
+
+    sigma, share, bmin, bmax, z_levels = volume
+    width, height = (int(n) for n in size)
+    tracer = PathTracer(periodic=periodic)
+    tracer.upload_volume(sigma, ice_fraction=share, z_levels=z_levels)
     tracer.set_phase(
         scattering.liquid(),
         None if share is None else scattering.ice(ice_habit, ice_roughness),
         peak_share=peak_share)
 
-    # Read by no path: the marchers' step sizes, which a scene must state.
-    step = min(level.dx)
     sea = {}
     if ocean:
-        meta = _sea_tile()
+        meta = surface_meta("ocean")
         sea = dict(ocean_reflectance=DEFAULT_OCEAN_REFLECTANCE,
                    ocean_fif_dx=surface_cell_m("ocean", meta),
                    ocean_tile_extent=float(meta["tile_extent_m"]),
                    ocean_max_lod=int(meta["mips"]) - 1)
-    state = SceneState(bmin=[float(v) for v in level.bmin],
-                       bmax=[float(v) for v in level.bmax],
-                       dt_view=step, dt_light=step, periodic=periodic,
-                       ocean_enabled=ocean,
-                       z_levels=[float(v) for v in level.z], **sea)
-    view = scene.view_of(camera, level.bmin, level.bmax, (width, height),
-                         sun_azimuth, sun_elevation)
+    state = SceneState(bmin=[float(v) for v in bmin],
+                       bmax=[float(v) for v in bmax],
+                       periodic=periodic, ocean_enabled=ocean, **sea)
+    view = scene.view_of(camera, bmin, bmax, (width, height), sun_azimuth,
+                         sun_elevation)
     if verbose:
         position = np.asarray(view.camera_position)
         print(f"  Grid {sigma.shape}, camera at "
@@ -185,21 +211,7 @@ def behold(
             f"the first: {result.violation}")
     if not result.complete:
         raise RuntimeError("the render ended before every pixel was done")
-    return RadianceImage(result.mean, result.luminance_se, scene.metadata(
-        "behold", field, camera, sun_azimuth=sun_azimuth,
-        sun_elevation=sun_elevation, haze=haze,
-        relative_humidity=relative_humidity,
-        ice=None if share is None else (ice_habit, ice_roughness),
-        periodic=periodic, spp=spp, seed=int(seed), ocean=bool(ocean),
-        wind_speed=float(wind_speed) if ocean else None,
-        peak_share=float(peak_share), seconds=round(result.seconds, 2)))
-
-
-def _sea_tile() -> dict:
-    import json
-
-    from .soar.surfaces import SURFACE_DIRS
-    return json.loads((SURFACE_DIRS["ocean"] / "meta.json").read_text())
+    return result
 
 
 def main(filename: str, output: Optional[str] = None, radiance: bool = False,
