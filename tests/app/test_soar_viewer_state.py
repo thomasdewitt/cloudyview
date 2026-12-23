@@ -146,7 +146,8 @@ def test_a_renderer_that_is_present_is_still_told_directly(result):
 # The light in hand carries the nest's shadows and its share of the volume, so
 # the field is lit again without it, and the nest's texture goes only once that
 # light draws. Where it cannot be made the nest stays, and the menu's row with
-# it. Driven under node against a stub viewer.
+# it. What witness has lit and behold's tracer are of the field with the nest,
+# and go with it. Driven under node against a stub viewer.
 # =============================================================================
 
 
@@ -155,16 +156,24 @@ _NEEDS_NODE = pytest.mark.skipif(shutil.which("node") is None,
 
 _REMOVAL_JS = textwrap.dedent("""
     import { Viewer } from "%s";
-    const run = async ({ nest = { texture: { destroy() {} } }, fits = true, left = false } = {}) => {
+    const run = async ({ nest = { texture: { destroy() {} } }, fits = true, left = false, witness = false } = {}) => {
       const calls = [];
       const scene = {
         nest, detachNest() { const n = this.nest; this.nest = null; return n; },
-        readersDone: async () => {} };
+        readersDone: async () => {}, computedLights: ["lit with it"] };
       const self = {
         scene,
+        async _showGlimpse() {
+          calls.push(`glimpse ${scene.nest ? "with" : "without"} it`);
+          if (!fits) throw new Error("no room");
+          this.renderer.witnessActive = false;
+        },
+        _glimpseLightEvent: (err) => calls.push(err.message),
+        _dropBeholdTracer: async () => { calls.push("tracer gone"); },
         device: { queue: { onSubmittedWorkDone: async () => {} } },
         renderer: {
-          quickFits: true,
+          quickFits: true, witnessActive: witness,
+          setWitness: (w) => calls.push(`witness ${w}`),
           async refit() {
             calls.push(`lit ${scene.nest ? "with" : "without"} it`);
             this.quickFits = fits;
@@ -177,11 +186,14 @@ _REMOVAL_JS = textwrap.dedent("""
       if (nest) nest.texture.destroy = () => calls.push("texture gone");
       await Viewer.prototype.removeNest.call(self);
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return calls;
+      return witness ? { calls, lights: self.scene.computedLights,
+                         kept: scene.nest !== null } : calls;
     };
     process.stdout.write(JSON.stringify({
       removed: await run(), none: await run({ nest: null }),
-      unlit: await run({ fits: false }), left: await run({ left: true }) }));
+      unlit: await run({ fits: false }), left: await run({ left: true }),
+      witness: await run({ witness: true }),
+      witnessStays: await run({ witness: true, fits: false }) }));
 """) % (REPO / "web" / "soar" / "viewer.js").as_posix()
 
 
@@ -215,3 +227,21 @@ def test_a_nest_of_a_field_left_meanwhile_still_gives_its_texture_back(calls):
 @_NEEDS_NODE
 def test_with_no_nest_nothing_is_lit_again(calls):
     assert calls["none"] == ["menu without it"]
+
+
+@_NEEDS_NODE
+def test_what_was_made_with_the_nest_goes_with_it(calls):
+    """Witness draws a light of the field with the nest, so glimpse takes over;
+    the lightings computed and behold's tracer go before the texture does."""
+    c = calls["witness"]["calls"]
+    assert c[:4] == ["menu without it", "glimpse without it", "witness null", "tracer gone"]
+    assert "texture gone" in c[4:]
+    assert calls["witness"]["lights"] == [] and not calls["witness"]["kept"]
+
+
+@_NEEDS_NODE
+def test_witness_draws_on_where_glimpse_cannot_light_what_is_left(calls):
+    stays = calls["witnessStays"]
+    assert stays["calls"] == ["menu without it", "glimpse without it", "no room",
+                              "menu with it"]
+    assert stays["kept"] and stays["lights"] == ["lit with it"]

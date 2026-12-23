@@ -172,8 +172,14 @@ fn br_keep(i: u32, most: f32) {
     br_dist_out[i] = select(BR_REACH_CAP + 1u, 0u, most > 0.0);
 }
 
+// How much further than its faces a brick looks into the nest, in the nest's
+// voxels.
+const BR_NEST_SLACK: f32 = 0.03125;
+
 // The nest's part in each brick's majorant: its voxels in the brick, and the
-// ones just beyond the brick's faces.
+// ones just beyond the brick's faces. A brick wholly inside the nest is the
+// nest's alone: no read there is of the outer field (volume.wgsl sample_sigma),
+// and its cloud would only keep a walk from passing where the nest is clear.
 @compute @workgroup_size(64)
 fn br_nest_max(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = br.first + gid.x;
@@ -190,11 +196,17 @@ fn br_nest_max(@builtin(global_invocation_id) gid: vec3<u32>) {
         low.z = level_height(f32(c.z * side) - 0.5);
         high.z = level_height(f32(min((c.z + 1) * side, n.z)) - 0.5);
     }
+    let dims = level_data_dims(nest_vol);
+    let across = (u.nest_bmax - u.nest_bmin) / dims;
+    // A walk finds its brick and its place in the nest by different sums, each
+    // rounded: a read by a face the two share, or by one that runs through the
+    // centres of the nest's voxels, can fall just past what the brick covers.
+    // A little more is counted in on every side.
+    low = low - across * BR_NEST_SLACK;
+    high = high + across * BR_NEST_SLACK;
     if (any(high < u.nest_bmin) || any(low > u.nest_bmax)) {
         return;
     }
-    let dims = level_data_dims(nest_vol);
-    let across = (u.nest_bmax - u.nest_bmin) / dims;
     var lowest = (low - u.nest_bmin) / across - 0.5;
     var highest = (high - u.nest_bmin) / across - 0.5;
     lowest.z = nest_coord_z(max(low.z, u.nest_bmin.z)).x;
@@ -210,7 +222,8 @@ fn br_nest_max(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    if (most > br_majorant[i]) {
+    let inside = all(low >= u.nest_bmin) && all(high <= u.nest_bmax);
+    if (inside || most > br_majorant[i]) {
         br_keep(i, most);
     }
 }

@@ -32,8 +32,8 @@ import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./g
 import { formSwitches, loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
-import { checkBox, evenLevels, heightAt, heightTable, heightTableDummy,
-         heightTableTexture, thinnest, uneven } from "./levels.js";
+import { heightAt, heightTable, heightTableDummy, heightTableTexture,
+         pairLevels, thinnest } from "./levels.js";
 import { DEFAULT_OCEAN_REFLECTANCE, SURFACE_FRAME_TILES,
          UNIFORM_NBYTES } from "./constants.js";
 import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
@@ -635,8 +635,8 @@ export class FieldOnDevice {
       throw new Error(`Volume ${shape.join("x")} exceeds this device's 3D ` +
                       `texture limit of ${limit} on one axis.`);
     }
-    [this.zLevels, this.nestZ] = unevenLevels({ shape, bmin: this.bmin, bmax: this.bmax,
-                                                zLevels, nest });
+    [this.zLevels, this.nestZ] = pairLevels({ shape, bmin: this.bmin, bmax: this.bmax,
+                                              zLevels, nest });
     this.uneven = this.zLevels !== null;
     const voxelOf = (f) => [0, 1, 2].map((k) => (f.bmax[k] - f.bmin[k]) / f.shape[k]);
     this.voxel = voxelOf(this);
@@ -760,20 +760,6 @@ export class FieldOnDevice {
   }
 }
 
-/** The heights of a field's levels and of its nest's where either's are
- *  uneven, else [null, null]: one switch says how both are read, so then one
- *  whose levels are even, or whose heights are not known, is given the even
- *  ones of its box. */
-function unevenLevels({ shape, bmin, bmax, zLevels, nest }) {
-  const checked = (f, z) => (z == null ? null
-    : checkBox(z, f.bmin[2], f.bmax[2], f.shape[2]));
-  const outer = checked({ shape, bmin, bmax }, zLevels);
-  const inner = nest && checked(nest, nest.zLevels);
-  if (!((outer && uneven(outer)) || (inner && uneven(inner)))) return [null, null];
-  return [outer ?? evenLevels(shape[2], bmin[2], bmax[2]),
-          nest && (inner ?? evenLevels(nest.shape[2], nest.bmin[2], nest.bmax[2]))];
-}
-
 /** What of a field the programs that read it are specialized for (shader.js
  *  formSwitches): its tiling, whether it has a nest, whether its levels are
  *  uneven, and whether it is stored as bricks. Of a FieldOnDevice, or of a
@@ -781,8 +767,8 @@ function unevenLevels({ shape, bmin, bmax, zLevels, nest }) {
 export function fieldForm(field, periodic = field.periodic) {
   const { store, bmin, bmax, zLevels, nest } = field;
   return { periodic: Boolean(periodic), nested: Boolean(nest),
-           uneven: unevenLevels({ shape: store.shape, bmin, bmax, zLevels,
-                                  nest })[0] !== null,
+           uneven: pairLevels({ shape: store.shape, bmin, bmax, zLevels,
+                                nest })[0] !== null,
            bricks: store.bricks };
 }
 

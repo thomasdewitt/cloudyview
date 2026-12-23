@@ -523,7 +523,7 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
             "frame files — a directory of PNGs is not a video.")
 
     from .image import quantize_uint8
-    from .field import load as load_field
+    from .glimpse import load_pair
     from .soar.surfaces import surface_meta, surface_period_m
     from .soar.uniforms import camera_world_origin
     from .trackframes import Frames
@@ -558,22 +558,9 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     kwargs.setdefault("liquid_water_var", s.liquid_var)
     kwargs.setdefault("ice_water_var", s.ice_var)
     kwargs.setdefault("coarsen", s.coarsen)
-    if nest_group and kwargs["coarsen"] not in (None, 1):
-        raise ValueError(
-            "a coarsened field and --nest-group are not supported together: "
-            "the coarse grid is the outer field's only (glimpse refuses the "
-            "same pair).")
-    ice = kwargs.pop("ice", None) or s.ice_path
+    kwargs["ice"] = kwargs.get("ice") or s.ice_path
     print(f"soar: loading {s.field_path}", flush=True)
-    field = load_field(s.field_path, ice=ice, **kwargs)
-    nest = None
-    if nest_group:
-        name_kwargs = {k: v for k, v in kwargs.items()
-                       if k not in ("dataset_group", "liquid_water_group",
-                                    "ice_water_group", "coords_group")}
-        print(f"soar: loading nest group {nest_group}", flush=True)
-        nest = load_field(s.field_path, dataset_group=nest_group,
-                          **name_kwargs)
+    field, nest = load_pair(s.field_path, nest_group, kwargs)
 
     frames = resample_track(samples, s.fps, periodic=s.periodic,
                             linear_position=s.surface == "city")

@@ -21,8 +21,8 @@ from . import ice_share, optical_depth
 from .atmosphere import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY  # noqa: F401
 from .camera import Camera
 from .cli import OUTPUT_HELP, add_ice_arguments, default_or_help
-from .field import CloudField, load as _load_field
-from .glimpse import RE_LIQUID_UM
+from .field import CloudField
+from .glimpse import RE_LIQUID_UM, load_pair
 from .radiance import RadianceImage
 from .soar.uniforms import (
     DEFAULT_SUN_AZIMUTH,
@@ -98,9 +98,11 @@ def view_of(camera: Camera, bmin, bmax, size, sun_azimuth: float,
 
 def metadata(renderer: str, field: CloudField, camera: Camera, *,
              sun_azimuth: float, sun_elevation: float, haze: float,
-             relative_humidity, ice, periodic: bool, **own) -> dict:
+             relative_humidity, ice, periodic: bool,
+             nest: Optional[CloudField], **own) -> dict:
     """The metadata behold and witness both record, then the renderer's
-    own. `ice` is None for a field without ice, else (habit, roughness)."""
+    own. `ice` is None for a field without ice, else (habit, roughness);
+    `nest` is the finer field rendered inside it, or None."""
     return {
         "renderer": renderer,
         "source": field.source,
@@ -114,6 +116,8 @@ def metadata(renderer: str, field: CloudField, camera: Camera, *,
                               if np.ndim(relative_humidity) == 0 else "field"),
         "ice": None if ice is None else list(ice),
         "periodic": bool(periodic),
+        "nest": None if nest is None else {"source": nest.source,
+                                           "shape": list(nest.shape)},
         **own}
 
 
@@ -132,12 +136,16 @@ def progress_line(what: str = ""):
     return show
 
 
-def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
+def run(name: str,
+        render: Callable[[CloudField, Optional[CloudField], Camera],
+                         RadianceImage],
         filename: str, output: Optional[str], radiance: bool,
         camera: Optional[dict], load: Optional[dict],
-        picture: Optional[argparse.Namespace]) -> None:
-    """A command's run: load the file, render it with `render(field,
-    camera)`, and write `<name>_<input-stem>.png` where `output` says
+        picture: Optional[argparse.Namespace],
+        nest_group: Optional[str] = None) -> None:
+    """A command's run: load the file, and with `nest_group` the finer field
+    in that group of it (glimpse.load_pair), render it with `render(field,
+    nest or None, camera)`, and write `<name>_<input-stem>.png` where `output` says
     (image.picture_path), and with `radiance` the radiance beside it as .npz. Arguments that are None
     were not given and are left to the library's defaults."""
     from .develop import write_picture
@@ -145,11 +153,11 @@ def run(name: str, render: Callable[[CloudField, Camera], RadianceImage],
 
     start = time.perf_counter()
     print(f"CloudyView {name.capitalize()}: {filename}")
-    field = _load_field(filename, **{k: v for k, v in (load or {}).items()
-                                     if v is not None})
+    field, nest = load_pair(filename, nest_group, {
+        k: v for k, v in (load or {}).items() if v is not None})
     camera = Camera(**{k: v for k, v in (camera or {}).items()
                        if v is not None})
-    view = render(field, camera)
+    view = render(field, nest, camera)
     png = picture_path(output, f"{name}_{Path(filename).stem}")
     if radiance:
         print(f"  Saved: {view.save(png.with_name(png.name[:-4] + '.npz'))}")
@@ -234,6 +242,13 @@ def add_periodic_argument(group, default=False) -> None:
     """--periodic; `default` None leaves it None when not given."""
     group.add_argument("--periodic", action="store_true", default=default,
                        help="repeat the field without end in x and y")
+
+
+def add_nest_argument(group) -> None:
+    """--nest-group."""
+    group.add_argument("--nest-group", metavar="GROUP",
+                       help="NetCDF group of the same file holding a finer "
+                            "field, rendered in its place inside the field")
 
 
 def camera_arguments(args: argparse.Namespace) -> dict:

@@ -5,12 +5,14 @@ parameters and its cost. tests/renderer/test_quicklight_browser.py makes the
 light in both.
 """
 
+import base64
 import shutil
 
 import pytest
 
 from cloudyview.soar import quicklight as ql
 from tests.app.test_witness_js import WEB, run_node
+from tests.phase_package import phase_package
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -67,3 +69,32 @@ def test_the_passes_are_the_same():
     for a, b in zip(asks, theirs):
         assert a["ours"][:3] == b[:3], a["shape"]
         assert a["ours"][3] == pytest.approx(b[3], rel=1e-12)
+
+
+def test_the_light_is_taken_for_the_field_it_was_made_for_with_its_nest_or_without():
+    """The march refuses a light of another field (lightmarch.js requireField), and
+    whether there is a nest is part of that: the quick light says it, or a file
+    with a finer field in it would not open."""
+    data, meta = phase_package()
+    got = js(f"""
+        const {{ requireField }} = await import("{(WEB / "lightmarch.js").as_uri()}");
+        const {{ witnessAir }} = await import("{(WEB / "lightbake.js").as_uri()}");
+        const phase = {{ meta: INPUT.meta, data: new Float32Array(
+          Uint8Array.from(atob(INPUT.data), (c) => c.charCodeAt(0)).buffer) }};
+        const field = (nested) => ({{ shape: [16, 16, 8], bmin: [0, 0, 500],
+          bmax: [1600, 1600, 1300], periodic: true, zLevels: null, iceView: null, nested }});
+        const said = [];
+        for (const nested of [false, true]) {{
+          const quick = Object.assign(Object.create(QL.QuickLight.prototype), {{
+            field: field(nested), geom: {{ cellVoxels: 4, cellDims: [4, 4, 2] }} }});
+          const light = await quick.outline({{ sunAzimuth: 90, sunElevation: 40, phase,
+            windSpeed: 5, air: witnessAir({{ hazeDry: 1e-5, relativeHumidity: 0.8 }}) }});
+          for (const other of [false, true]) {{
+            try {{ requireField(light, field(other)); said.push("taken"); }}
+            catch (err) {{ said.push(err.message); }}
+          }}
+        }}
+        console.log(JSON.stringify(said));""",
+             {"meta": meta, "data": base64.b64encode(data.tobytes()).decode()})
+    assert got[0] == got[3] == "taken"
+    assert all("made for another field" in said for said in got[1:3])

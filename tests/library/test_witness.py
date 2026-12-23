@@ -214,11 +214,6 @@ def test_the_sea_is_seen_and_lights_the_cloud_and_can_be_left_out(baked):
         cv.witness(field, light=black, size=SIZE, ocean=True)
 
 
-def test_witness_has_no_nest():
-    with pytest.raises(TypeError):
-        cv.witness(small_cloud(), nest=small_cloud())
-
-
 # The command line.
 
 def test_the_command_leaves_unset_flags_to_the_library(monkeypatch):

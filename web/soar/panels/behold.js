@@ -38,7 +38,6 @@ export const beholdPanel = {
         "Behold path traces the light, so a picture takes minutes, not a " +
         "frame. Keep this tab open while it renders; leaving this menu " +
         "stops it, and Resume carries on."),
-      ...(!problem && app.beholdNote ? [el("div", "row note", app.beholdNote)] : []),
     ];
   },
 

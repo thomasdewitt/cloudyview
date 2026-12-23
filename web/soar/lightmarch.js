@@ -684,7 +684,8 @@ export function marchLightOf(light) {
     header: null, field: light.field,
     shape: light.shape, bmin: light.bmin, bmax: light.bmax,
     periodic: light.periodic, zLevels: light.field.zLevels,
-    hasIce: light.ice !== null, demo: null, floor: floorOf(light.windSpeed),
+    hasIce: light.ice !== null, nested: Boolean(light.field.nest), demo: null,
+    floor: floorOf(light.windSpeed),
     sunAzimuth: light.sunAzimuth, sunElevation: light.sunElevation,
     sunHalfAngleDeg: light.sunHalfAngleDeg, sunIrradiance: light.sunIrradiance,
     cellVoxels: light.cellVoxels, cellDims: light.cellDims, phase: light.phase,
@@ -722,8 +723,9 @@ function halfTexture(device, label, texels, [w, h, depth]) {
 }
 
 /** Raise unless the march's light `light` was made for `field` (a
- *  FieldOnDevice): the field itself for a light computed in the page, its
- *  shape, box, tiling, levels and ice for one from a file. */
+ *  FieldOnDevice): the field itself where the light still holds it, else its
+ *  shape, box, tiling, levels and ice, and whether it has a nest (a file's
+ *  light says nothing of one, and is of a field without). */
 export function requireField(light, field) {
   if (light.field) {
     if (light.field !== field) throw new Error("this lighting is another field's");
@@ -738,9 +740,10 @@ export function requireField(light, field) {
   if (!same(light.shape, field.shape) || !same(light.bmin, field.bmin) ||
       !same(light.bmax, field.bmax) || light.periodic !== field.periodic ||
       light.hasIce !== (field.iceView !== null) ||
+      Boolean(light.nested) !== field.nested ||
       (z === null) !== (zl === null) || (z && !same(z, zl))) {
     throw new Error("this lighting was made for another field (its shape, box, " +
-                    "tiling, levels or ice differ)");
+                    "tiling, levels, nest or ice differ)");
   }
 }
 

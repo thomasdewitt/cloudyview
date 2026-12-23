@@ -34,7 +34,7 @@ import {
   pluginsNeeded, installPlugins, assertFiltersSupported,
 } from "./filters.js";
 import { makeHalfWriter } from "../half.js";
-import { markOccupiedPlanes, occupiedBand } from "../zcrop.js";
+import { coverBand, markOccupiedPlanes, occupiedBand } from "../zcrop.js";
 
 const MOUNT = "/local";
 const ICE_MOUNT = "/local-ice";
@@ -355,7 +355,7 @@ async function open({ file, choice = null }) {
  */
 async function extinction({ group, units, label, slabBudget, choice = null,
                             iceFrom = null, brickTextureLimit = null,
-                            iceOnly = false, iceCrop = null }) {
+                            iceOnly = false, iceCrop = null, cover = null }) {
   const description = describeGroup(root, group, choice);
   // The loader asks this question before any read; reaching here without an
   // answer is a bug in the asking, and reading anyway would place the field
@@ -738,7 +738,9 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // got us past the check above, so a throw here means a real field whose
   // every value flushed to fp16 zero — which occupiedBand says better than a
   // repeat of it would.
-  const { lo: zLo, hi: zHi, count: zCount, cropped } = occupiedBand(zOccupied);
+  const cloudy = occupiedBand(zOccupied);
+  const { lo: zLo, hi: zHi, count: zCount, cropped } =
+    cover ? coverBand(cloudy, coords.z, cover) : cloudy;
   if (iceOnly && (zLo !== iceLo || zHi !== iceHi)) {
     throw new Error(
       `The ice pass found '${label}' occupied from plane ${zLo} to ${zHi}, ` +

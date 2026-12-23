@@ -22,6 +22,7 @@ import base64
 import gzip
 import json
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -122,6 +123,25 @@ def cases():
                     march=dict(seed=5, step_voxels=0.25, wind_speed=9.0)),
                dict(camera=([1600.0, 1600.0, 3000.0], 250.0, -40.0, 70.0),
                     size=(32, 32), march=dict(seed=9, wind_speed=9.0))]))
+    # A finer field inside, on uneven levels of its own in a field of even
+    # ones, tiled: its texture and height table, and the majorants of the two.
+    shape, fine = (32, 32, 16), (24, 40, 30)
+    z = 710.0 + np.cumsum(np.r_[0.0, 12.0 * 1.04 ** np.arange(29)])
+    nest = SimpleNamespace(
+        sigma=clouds(fine, 6),
+        bmin=[820.0, 930.0, z[0] - 0.5 * (z[1] - z[0])],
+        bmax=[1420.0, 1930.0, z[-1] + 0.5 * (z[-1] - z[-2])], z=z)
+    out.append(dict(
+        label="a finer field inside, on uneven levels, tiled, over the sea",
+        periodic=True, shape=shape, bmin=[0.0, 0.0, 300.0],
+        bmax=[3200.0, 3200.0, 1900.0], z_levels=None, sigma=clouds(shape, 5),
+        nest=nest, ice=None, air=(3e-5, 0.7), sun=(130.0, 50.0),
+        bake=dict(photons=1 << 19, rounds=4, seed=13, wind_speed=5.0),
+        browser={},
+        views=[dict(camera=([1100.0, -200.0, 900.0], 5.0, 2.0, 60.0),
+                    size=(48, 32), march=dict(seed=5, wind_speed=5.0)),
+               dict(camera=([1100.0, 1400.0, 2600.0], 20.0, -70.0, 50.0),
+                    size=(32, 32), march=dict(seed=9, wind_speed=5.0))]))
     return out
 
 
@@ -142,6 +162,10 @@ def browser_case(c, light_file=None) -> dict:
         label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
         bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z_levels"],
         sigma=b64(c["sigma"].astype(np.float16)), bricks=c.get("bricks"),
+        nest=None if c.get("nest") is None else dict(
+            sigma=b64(c["nest"].sigma.astype(np.float16)),
+            shape=list(c["nest"].sigma.shape), bmin=list(c["nest"].bmin),
+            bmax=list(c["nest"].bmax), zLevels=list(c["nest"].z)),
         ice=None if c["ice"] is None else b64(
             ice_share.texels(c["ice"], c["shape"])),
         iceShape=None if c["ice"] is None else list(
@@ -178,7 +202,8 @@ def js_view(v: ViewState) -> dict:
 def python_bake(c):
     field = lb.FieldOnDevice(c["sigma"], bmin=c["bmin"], bmax=c["bmax"],
                              periodic=c["periodic"], ice_fraction=c["ice"],
-                             z_levels=c["z_levels"], bricks=c.get("bricks"))
+                             z_levels=c["z_levels"], bricks=c.get("bricks"),
+                             nest=c.get("nest"))
     baker = lb.LightBaker(field)
     written = []
     write = baker._write_params
@@ -204,6 +229,9 @@ def both(tmp_path_factory):
     for c in cases():
         python[c["label"]] = baked = python_bake(c)
         light = baked[2]
+        if c.get("nest") is not None:       # a file's light is of one field
+            files[c["label"]] = None
+            continue
         files[c["label"]] = base64.b64encode(gzip.compress(
             lightfile.light_bytes(light, z_levels=c["z_levels"]))).decode()
     (work / "in.json").write_text(json.dumps({
@@ -369,7 +397,8 @@ def test_the_bands_of_a_picture_are_the_picture(both, label):
         assert r["pairs"] > 5
 
 
-@pytest.mark.parametrize("label", LABELS)
+@pytest.mark.parametrize("label", [c["label"] for c in cases()
+                                   if c.get("nest") is None])
 def test_a_light_from_a_file_is_drawn_the_same(both, label):
     """Python's light written to a file (lightfile.py) and read in the
     browser (lightfile.js) holds what the browser's own light holds, to the

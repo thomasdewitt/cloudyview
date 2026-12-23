@@ -3,8 +3,8 @@
 // (quicklight.js) in place of a photon density. So its sky, haze, sea and
 // cloud are witness's but for what the quick light is out by, and there is no
 // lighting to choose first: the light is the view's, and follows it. It draws
-// what witness does not, too: a field with a nest, and the clouds over the
-// night city, in the light of the moon, the sky and the streets.
+// what witness does not, too: the clouds over the night city, in the light of
+// the moon, the sky and the streets.
 //
 // A view asks for a sun (at night the moon), a haze and the kind of its ice
 // crystals (under). Where the light in hand is of another, the frames go on

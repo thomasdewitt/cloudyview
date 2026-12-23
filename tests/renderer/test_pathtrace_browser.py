@@ -19,6 +19,7 @@ run says so (tests/chrome.py).
 
 import base64
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -115,6 +116,30 @@ def scenes():
         air=Air(haze_dry=4e-5, relative_humidity=rng.uniform(
             0.4, 0.97, shape)),
         render=dict(wind_speed=4.0, seed=8), browser={}))
+    # A finer field inside, on uneven levels of its own in a field of even
+    # ones: its texture and height table, the majorants of the two, and the
+    # outer one's share of ice.
+    shape, fine = (32, 32, 16), (24, 40, 30)
+    z = 710.0 + np.cumsum(np.r_[0.0, 12.0 * 1.04 ** np.arange(29)])
+    inner = SimpleNamespace(
+        sigma=clouds(fine, 6),
+        bmin=[820.0, 930.0, z[0] - 0.5 * (z[1] - z[0])],
+        bmax=[1420.0, 1930.0, z[-1] + 0.5 * (z[-1] - z[-2])], z=z)
+    rng = np.random.default_rng(7)
+    state = SceneState(bmin=[0.0, 0.0, 300.0], bmax=[3200.0, 3200.0, 1900.0],
+                       periodic=True, ocean_enabled=True, nested=True,
+                       nest_bmin=inner.bmin, nest_bmax=inner.bmax)
+    view = ViewState(camera_position=[1100.0, -200.0, 900.0], azimuth=5.0,
+                     elevation=2.0, fov=60.0, output_size=(40, 32),
+                     render_size=(40, 32), sun_azimuth=130.0,
+                     sun_elevation=50.0)
+    out.append(dict(
+        label="a finer field inside, on uneven levels, tiled, ice, the sea",
+        periodic=True, shape=shape, sigma=clouds(shape, 5), nest=inner,
+        ice=rng.uniform(0.0, 1.0, shape).astype(np.float32), state=state,
+        view=view, peak_share=scattering.PEAK_SHARE, spp=24,
+        air=Air(haze_dry=3e-5, relative_humidity=0.7),
+        render=dict(wind_speed=5.0, seed=13), browser={}))
     return out
 
 
@@ -124,7 +149,9 @@ def js_state(s: SceneState) -> dict:
                 oceanReflectance=list(s.ocean_reflectance),
                 oceanFifDx=s.ocean_fif_dx,
                 oceanTileExtent=s.ocean_tile_extent,
-                oceanEnabled=s.ocean_enabled, oceanMaxLod=s.ocean_max_lod)
+                oceanEnabled=s.ocean_enabled, oceanMaxLod=s.ocean_max_lod,
+                nested=s.nested, **({} if not s.nested else dict(
+                    nestBmin=list(s.nest_bmin), nestBmax=list(s.nest_bmax))))
 
 
 def js_view(v: ViewState) -> dict:
@@ -142,6 +169,7 @@ def b64(array) -> str:
 
 def browser_case(c) -> dict:
     nz = c["shape"][2]
+    nest = c.get("nest")
     z = c.get("z_levels")
     if z is None:
         z = (c["state"].bmin[2] + (np.arange(nz) + 0.5) * (
@@ -162,7 +190,13 @@ def browser_case(c) -> dict:
             ice_share.texels(c["ice"], c["shape"])),
         iceShape=None if c["ice"] is None else list(
             ice_share.texels(c["ice"], c["shape"]).shape),
-        zLevels=list(z), unevenLevels=levels.uneven(z), brick=4,
+        zLevels=list(z), brick=4,
+        unevenLevels=levels.uneven(z) or (
+            nest is not None and levels.uneven(nest.z)),
+        nest=None if nest is None else dict(
+            sigma=b64(nest.sigma.astype(np.float16)),
+            shape=list(nest.sigma.shape), bmin=list(nest.bmin),
+            bmax=list(nest.bmax), zLevels=list(nest.z)),
         sea=c["state"].ocean_enabled,
         state=js_state(c["state"]), view=js_view(c["view"]),
         peakShare=c["peak_share"], spp=c["spp"], trace=trace,
@@ -172,7 +206,9 @@ def browser_case(c) -> dict:
 def python_render(c):
     tracer = pt.PathTracer(periodic=c["periodic"])
     tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4,
-                         z_levels=c.get("z_levels"), bricks=c.get("bricks"))
+                         z_levels=c.get("z_levels"), bricks=c.get("bricks"),
+                         nest=c.get("nest"),
+                         box=(c["state"].bmin, c["state"].bmax))
     tracer.set_phase(scattering.liquid(),
                      scattering.ice() if c["ice"] is not None else None,
                      peak_share=c["peak_share"])

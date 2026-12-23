@@ -548,19 +548,33 @@ export const load = {
   },
 
   /** Take the nest away. The light in hand is of the field with it, and draws
-   *  until the one without is made; then the nest's texture goes. Where that
-   *  light cannot be made the nest stays, and why is said
-   *  (_glimpseLightEvent). */
+   *  until glimpse's of the field without is made, which draws from then on:
+   *  witness's lightings, and behold's tracer, are of the field with the nest
+   *  and go with it, and then its texture. Where that light cannot be made the
+   *  nest stays, and why is said (_glimpseLightEvent). */
   async removeNest() {
     const { scene, renderer } = this;
     const nest = scene.detachNest();
     this.ui.open("main");                       // without its row
     if (!nest) return;
-    await renderer.refit();
+    if (renderer.witnessActive) {
+      try {
+        await this._showGlimpse();
+      } catch (err) {
+        if (this.scene === scene) this._glimpseLightEvent(err);
+      }
+    } else {
+      await renderer.refit();
+    }
     await scene.readersDone();
-    if (this.scene === scene && !renderer.quickFits) {
+    if (this.scene === scene && (renderer.witnessActive || !renderer.quickFits)) {
       scene.nest = nest;
     } else {
+      if (this.scene === scene) {
+        renderer.setWitness(null);
+        scene.computedLights = [];
+        await this._dropBeholdTracer();
+      }
       retireAfterSubmittedWork(this.device, nest.texture);
       if (this.scene !== scene) return;
       this.ui.say("Nested field removed.");

@@ -181,31 +181,9 @@ export const commands = {
     };
   },
 
-  /** Group name of the nested level, for the menu and the behold command. */
+  /** Group name of the nested level, for the menu and the commands. */
   get nestName() {
     return this.scene?.nest?.name ?? null;
-  },
-
-  /**
-   * Which of the loaded fields the behold command names, and the box its
-   * coordinates are measured in.
-   *
-   * behold renders one field from one group, so a nested scene has to be
-   * asked about; the outer field is the answer until it is. The box travels
-   * with the group because the relative position means "this far across THIS
-   * field" — quoting the outer domain's fraction at a nest a fortieth of its
-   * width puts the camera kilometres from where it was framed.
-   */
-  beholdTarget() {
-    if (this.scene?.nested && this.beholdField === "nest") {
-      const { name: group, bmin, bmax } = this.scene.nest;
-      return { group, bmin, bmax };
-    }
-    return {
-      group: this.scene?.groupPath ?? null,
-      bmin: this.scene?.bmin,
-      bmax: this.scene?.bmax,
-    };
   },
 
   /** A render header's account of the field: the files and variables it was
@@ -229,9 +207,8 @@ export const commands = {
    * coordinate names, units, timestep, an attached ice file — written out
    * unconditionally, on the same argument as the image controls: what a
    * terminal render needs to place the field where this one did must not
-   * depend on the CLI's own inference happening to agree. `--group` is NOT
-   * here: behold renders the nest group when there is one, so each command
-   * names its own.
+   * depend on the CLI's own inference happening to agree. The groups, the
+   * field's and its nest's, are not here: each command names them itself.
    *
    * A demo scene carries none of these fields, which is right — its command
    * already names a file the browser never had — except the ice's own file
@@ -306,11 +283,12 @@ export const commands = {
   /**
    * The behold command for the render panel as it is set, or for a run made
    * (viewer/beholding.js), whose exposure is known: without one the command
-   * meters its own, as the panel's render does.
+   * meters its own, as the panel's render does. `nest` is the group of the
+   * nest it is rendered with, or null.
    */
-  beholdCommand({ target = this.beholdTarget(),
+  beholdCommand({ nest = this.nestName,
                   relative = worldToRelative(this.camera.position,
-                                             target.bmin, target.bmax),
+                                             this.scene.bmin, this.scene.bmax),
                   camera = this.camera,
                   sun = [this.sunAzimuth, this.sunElevation],
                   size = this.captureDimensions(), spp = this.beholdSpp,
@@ -330,7 +308,8 @@ export const commands = {
     return [
       "behold", q(source), "--spp", String(spp),
       "--size", String(size[0]), String(size[1]),
-      ...(target.group ? ["--group", q(target.group)] : []),
+      ...(this.scene.groupPath ? ["--group", q(this.scene.groupPath)] : []),
+      ...(nest ? ["--nest-group", q(nest)] : []),
       ...this._selectionFlags(q),
       "--camera-position", ...relative.map(n),
       "--camera-azimuth", n(camera.azimuth),
@@ -379,12 +358,12 @@ export const commands = {
   },
 
   /**
-   * Unlike behold, glimpse drives the exact WGSL this view was drawn with,
-   * so its command reproduces the view completely: both nested levels, the
-   * periodic wrap, and the image controls — which are display state a
-   * default render would not carry. The image controls are always written
-   * out rather than only when non-default, because "exactly this view" must
-   * survive a change of defaults.
+   * glimpse drives the exact WGSL this view was drawn with, so its command
+   * reproduces the view completely: both nested levels, the periodic wrap,
+   * and the image controls — which are display state a default render would
+   * not carry. The image controls are always written out rather than only
+   * when non-default, because "exactly this view" must survive a change of
+   * defaults.
    *
    * The overrides are the capture's honesty trail: renderMetadata passes the
    * look the capture actually marched (a named tier's parked defaults, or
