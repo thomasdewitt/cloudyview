@@ -29,6 +29,12 @@ ICE_WATER_NAMES = ["qi", "QI", "qice", "QICE", "IWC", "cli",
                     "cloud_ice_mixing_ratio",
                     "ice_water_content", "q_ice", "iwc"]
 
+# Common variable names for rain water. SAM's `QP` is absent for the reason `QN`
+# is: it is all that falls, rain and snow and graupel together.
+RAIN_WATER_NAMES = ["qr", "QR", "qrain", "QRAIN", "plw", "RWC",
+                    "rain_water_mixing_ratio", "rain_water_content",
+                    "q_rain", "rwc"]
+
 # Dimension matching, unlike variable matching, is case-insensitive.
 #
 # Beyond the bare axis letters this covers:
@@ -261,19 +267,26 @@ def infer_ice_water(
     group: Optional[str] = None,
 ) -> Tuple[str, xr.DataArray]:
     """Infer ice water variable from dataset (optional)."""
-    try:
-        return infer_variable(
-            ds,
-            ICE_WATER_NAMES,
-            explicit_name=explicit_name,
-            variable_role="ice water variable",
-            group=group,
-        )
-    except ValueError:
-        if explicit_name is not None:
-            raise
-        # Ice water is optional
+    return _infer_optional(ds, ICE_WATER_NAMES, "ice water variable",
+                           explicit_name, group)
+
+
+def infer_rain_water(
+    ds: xr.Dataset,
+    explicit_name: Optional[str] = None,
+    group: Optional[str] = None,
+) -> Tuple[str, xr.DataArray]:
+    """Infer rain water variable from dataset (optional)."""
+    return _infer_optional(ds, RAIN_WATER_NAMES, "rain water variable",
+                           explicit_name, group)
+
+
+def _infer_optional(ds, names, role, explicit_name, group):
+    """infer_variable, or (None, None) where none was named and none is there."""
+    if explicit_name is None and not set(names) & set(ds.data_vars):
         return None, None
+    return infer_variable(ds, names, explicit_name=explicit_name,
+                          variable_role=role, group=group)
 
 
 def validate_data(ds: xr.Dataset, data_var: xr.DataArray, var_name: str,
@@ -1132,6 +1145,31 @@ def _clean_condensate(
     return data_array
 
 
+def _on_the_liquids_dims(data, var, what, ds, dims_map, stated, timestep,
+                         assumptions) -> xr.DataArray:
+    """A second condensate of the liquid's file (`what`: "Ice", "Rain") as
+    (x, y, z).
+
+    The liquid variable's resolution is the resolution, when this variable
+    actually uses those dimension names. Files that put qc on (zt, yt, xt) and qi
+    on (z, y, x) describe one logical grid twice; force-feeding the liquid's
+    names would refuse a valid file, so there this one resolves its own (with the
+    names in `stated` that it has), and the caller's check of the shapes still
+    holds the two together."""
+    has = set(data.dims)
+    if all(dims_map[a] in has for a in ("x", "y", "z")):
+        return standardize_dims(
+            data, x_dim=dims_map["x"], y_dim=dims_map["y"],
+            z_dim=dims_map["z"], timestep=timestep)
+    assumptions.append(
+        f"{what} variable '{var}' does not use the liquid variable's dimension "
+        "names; resolved its dimensions independently and matched the grids by "
+        "shape.")
+    return standardize_dims(
+        data, datasets=[ds], timestep=timestep,
+        **{f"{a}_dim": d if d in has else None for a, d in stated.items()})
+
+
 def load_and_validate(
     filepath: str,
     liquid_water_var: Optional[str] = None,
@@ -1152,6 +1190,8 @@ def load_and_validate(
     fallback_coord_units: Optional[str] = None,
     timestep: Optional[int] = None,
     no_ice: bool = False,
+    rain_water_var: Optional[str] = None,
+    no_rain: bool = False,
     grid_spacing: Optional[dict] = None,
     z_first: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -1208,6 +1248,11 @@ def load_and_validate(
     no_ice : bool, optional
         Skip the ice variable even when one could be inferred — the CLI
         spelling of the browser's "No ice" answer.
+    rain_water_var : str, optional
+        Explicit rain water variable name override. Rain is looked for beside
+        the liquid water, in its file and group.
+    no_rain : bool, optional
+        Skip the rain variable even when one could be inferred.
     grid_spacing : dict, optional
         {axis: meters} for axes with no coordinate in a unit of length
         (--dx/--dy/--dz): cell centres at (i + 0.5) * d, uniform, stated.
@@ -1228,6 +1273,8 @@ def load_and_validate(
         - 'ice_water_var': str or None
         - 'ice_water_data': xr.DataArray or None (with standardized dims, units in g/kg)
         - 'ice_water_group': str or None (group the ice came from, root = None)
+        - 'rain_water_var': str or None
+        - 'rain_water_data': xr.DataArray or None (as the ice's)
         - 'filepath': str
         - 'ice_filepath': str or None
         - 'x_coord': ndarray (x coordinates)
@@ -1397,28 +1444,9 @@ def load_and_validate(
                 iw_data, x_dim=x_dim, y_dim=y_dim, z_dim=z_dim,
                 datasets=[iw_ds], timestep=timestep)
         else:
-            # Same file: the liquid variable's resolution is the resolution
-            # — when the ice variable actually uses those dimension names.
-            # Files that put qc on (zt, yt, xt) and qi on (z, y, x) describe
-            # one logical grid twice; force-feeding the liquid's names would
-            # refuse a valid file, so the ice resolves its own dims and the
-            # shape cross-check below still holds the two together.
-            iw_dims = set(iw_data.dims)
-            if all(dims_map[a] in iw_dims for a in ("x", "y", "z")):
-                iw_data = standardize_dims(
-                    iw_data, x_dim=dims_map["x"], y_dim=dims_map["y"],
-                    z_dim=dims_map["z"], timestep=timestep)
-            else:
-                assumptions.append(
-                    f"Ice variable '{iw_var}' does not use the liquid "
-                    "variable's dimension names; resolved its dimensions "
-                    "independently and matched the grids by shape.")
-                iw_data = standardize_dims(
-                    iw_data,
-                    x_dim=x_dim if x_dim in iw_dims else None,
-                    y_dim=y_dim if y_dim in iw_dims else None,
-                    z_dim=z_dim if z_dim in iw_dims else None,
-                    datasets=[iw_ds], timestep=timestep)
+            iw_data = _on_the_liquids_dims(
+                iw_data, iw_var, "Ice", iw_ds, dims_map,
+                dict(x=x_dim, y=y_dim, z=z_dim), timestep, assumptions)
         iw_data = _clean_condensate(iw_data, iw_var, assumptions)
         # Check and convert units to g/kg. --ice-units answers the ice
         # variable specifically; without it, --units covers both species.
@@ -1431,6 +1459,20 @@ def load_and_validate(
                 "Liquid water and ice water arrays must have identical spatial shapes. "
                 f"Got liquid={lw_data.shape}, ice={iw_data.shape}."
             )
+
+    rw_var, rw_data = (None, None) if no_rain else infer_rain_water(
+        lw_ds, explicit_name=rain_water_var, group=liquid_water_group)
+    if rw_data is not None:
+        validate_data(lw_ds, rw_data, rw_var, timestep=timestep)
+        rw_data = _on_the_liquids_dims(
+            rw_data, rw_var, "Rain", lw_ds, dims_map,
+            dict(x=x_dim, y=y_dim, z=z_dim), timestep, assumptions)
+        rw_data = _clean_condensate(rw_data, rw_var, assumptions)
+        rw_data = check_and_convert_units(rw_data, rw_var, fallback_units)
+        if rw_data.shape != lw_data.shape:
+            raise ValueError(
+                "Liquid water and rain water arrays must have identical spatial "
+                f"shapes. Got liquid={lw_data.shape}, rain={rw_data.shape}.")
 
     if x_coord is None or y_coord is None or z_coord is None:
         missing = [a for a, c in zip("xyz", (x_coord, y_coord, z_coord))
@@ -1455,6 +1497,8 @@ def load_and_validate(
         'ice_water_var': iw_var,
         'ice_water_data': iw_data,
         'ice_water_group': ice_water_group if iw_data is not None else None,
+        'rain_water_var': rw_var,
+        'rain_water_data': rw_data,
         'filepath': str(filepath),
         'ice_filepath': str(ice_filepath) if ice_filepath is not None else None,
         'x_coord': x_coord,

@@ -35,13 +35,15 @@ class CloudField:
         Liquid water content in g/kg, dims standardized to (x, y, z).
     iwc : ndarray (nx, ny, nz), float32, or None
         Ice water content in g/kg, or None when the source has no ice.
+    rwc : ndarray (nx, ny, nz), float32, or None
+        Rain water content in g/kg, or None when the source has no rain.
     x, y, z : ndarray, 1D
         Cell-center coordinates in meters (dtype preserved from the source).
     source : str or None
         Path of the file the liquid water came from.
     ice_source : str or None
         Path of the separate ice file, when ice was loaded split-file style.
-    liquid_var, ice_var : str or None
+    liquid_var, ice_var, rain_var : str or None
         Variable names the data came from (e.g. "QC", "QI").
     liquid_group, ice_group : str or None
         NetCDF groups the data was read from; None means the root group.
@@ -60,6 +62,8 @@ class CloudField:
     ice_var: Optional[str] = None
     liquid_group: Optional[str] = None
     ice_group: Optional[str] = None
+    rwc: Optional[np.ndarray] = None
+    rain_var: Optional[str] = None
 
     def __post_init__(self):
         self.lwc = self._checked_condensate("lwc", self.lwc)
@@ -67,13 +71,16 @@ class CloudField:
             raise ValueError(
                 f"lwc must be 3D (x, y, z); got shape {self.lwc.shape}."
             )
-        if self.iwc is not None:
-            self.iwc = self._checked_condensate("iwc", self.iwc)
-            if self.iwc.shape != self.lwc.shape:
+        for name in ("iwc", "rwc"):
+            if getattr(self, name) is None:
+                continue
+            water = self._checked_condensate(name, getattr(self, name))
+            if water.shape != self.lwc.shape:
                 raise ValueError(
-                    "iwc shape must match lwc shape; "
-                    f"got iwc={self.iwc.shape}, lwc={self.lwc.shape}."
+                    f"{name} shape must match lwc shape; "
+                    f"got {name}={water.shape}, lwc={self.lwc.shape}."
                 )
+            setattr(self, name, water)
         for axis, (name, coord, n) in enumerate(
             (("x", self.x, self.lwc.shape[0]),
              ("y", self.y, self.lwc.shape[1]),
@@ -91,9 +98,10 @@ class CloudField:
                 )
             if coord.size > 1 and np.all(np.diff(coord) < 0):
                 coord = coord[::-1].copy()
-                self.lwc = np.flip(self.lwc, axis=axis).copy()
-                if self.iwc is not None:
-                    self.iwc = np.flip(self.iwc, axis=axis).copy()
+                for water in ("lwc", "iwc", "rwc"):
+                    if getattr(self, water) is not None:
+                        setattr(self, water, np.flip(getattr(self, water),
+                                                     axis=axis).copy())
             # After any flip: strictly ascending, or the voxels do not have
             # a defined place in space. An unsorted, folded or repeated
             # coordinate renders a spatially scrambled field that still
@@ -147,8 +155,9 @@ class CloudField:
         nx, ny, nz = self.lwc.shape
         ice = self.ice_var or ("yes" if self.iwc is not None else "none")
         src = Path(self.source).name if self.source else "in-memory"
+        rain = self.rain_var or ("yes" if self.rwc is not None else "none")
         return (f"CloudField({nx}x{ny}x{nz}, liquid={self.liquid_var or 'lwc'}, "
-                f"ice={ice}, source={src})")
+                f"ice={ice}, rain={rain}, source={src})")
 
 
 def load(
@@ -174,6 +183,8 @@ def load(
     z_first: Optional[str] = None,
     timestep: Optional[int] = None,
     no_ice: bool = False,
+    rain_water_var: Optional[str] = None,
+    no_rain: bool = False,
     coarsen: Optional[int] = None,
     stage_callback: Optional[Callable[[str], None]] = None,
 ) -> CloudField:
@@ -214,6 +225,11 @@ def load(
         without it is an error; a single-step file needs no choice.
     no_ice : bool, optional
         Skip the ice variable even when one could be inferred.
+    rain_water_var : str, optional
+        Explicit name of the rain water variable (autodetected otherwise),
+        which is looked for beside the liquid water.
+    no_rain : bool, optional
+        Skip the rain variable even when one could be inferred.
     coarsen : int, optional
         Block-average the field by this factor on every axis, after z is cut
         to its occupied band grown to a multiple of it — the grid soar's
@@ -264,14 +280,17 @@ def load(
         z_first=z_first,
         timestep=timestep,
         no_ice=no_ice,
+        rain_water_var=rain_water_var,
+        no_rain=no_rain,
     )
 
     if stage_callback is not None:
         stage_callback("building CloudField")
-    iw_data = result['ice_water_data']
+    iw_data, rw_data = result['ice_water_data'], result['rain_water_data']
     field = CloudField(
         lwc=result['liquid_water_data'].values,
         iwc=iw_data.values if iw_data is not None else None,
+        rwc=rw_data.values if rw_data is not None else None,
         x=result['x_coord'],
         y=result['y_coord'],
         z=result['z_coord'],
@@ -279,6 +298,7 @@ def load(
         ice_source=result.get('ice_filepath'),
         liquid_var=result.get('liquid_water_var'),
         ice_var=result.get('ice_water_var'),
+        rain_var=result.get('rain_water_var'),
         liquid_group=result.get('liquid_water_group'),
         ice_group=result.get('ice_water_group'),
     )

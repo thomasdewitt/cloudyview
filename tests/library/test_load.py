@@ -644,6 +644,49 @@ def test_no_ice_skips_an_inferrable_ice_variable(tmp_path):
     assert r["ice_water_var"] is None and r["ice_water_data"] is None
 
 
+def _write_rain(path, dims=("z", "y", "x"), **other):
+    coords = {d: (d, 50.0 * np.arange(2), {"units": "m"}) for d in dims}
+    coords |= {d: (d, 50.0 * np.arange(2), {"units": "m"}) for d in "zyx"}
+    data = lambda dims, v: (dims, np.full((2, 2, 2), v), {"units": "g/kg"})
+    xr.Dataset({"qc": data(("z", "y", "x"), 0.1), "qr": data(dims, 0.3),
+                **{k: data(("z", "y", "x"), v) for k, v in other.items()}},
+               coords=coords).to_netcdf(path)
+    return str(path)
+
+
+def test_rain_is_found_beside_the_cloud_and_can_be_left_out(tmp_path):
+    path = _write_rain(tmp_path / "rain.nc", QP=0.5)
+    field = load_field(path)
+    assert field.rain_var == "qr" and "rain=qr" in repr(field)
+    np.testing.assert_allclose(field.rwc, 0.3)
+    assert load_field(path, no_rain=True).rwc is None
+    # SAM's QP is snow and graupel too, so it is taken only when named.
+    np.testing.assert_allclose(load_field(path, rain_water_var="QP").rwc, 0.5)
+    with pytest.raises(ValueError, match="rain water variable 'nope'"):
+        load_field(path, rain_water_var="nope")
+
+
+def test_rain_may_use_its_own_dimension_names(tmp_path):
+    path = _write_rain(tmp_path / "own.nc", dims=("zt", "yt", "xt"))
+    data = io.load_and_validate(path)
+    assert data["rain_water_data"].shape == (2, 2, 2)
+    assert any("Rain variable 'qr'" in a for a in data["assumptions"])
+
+
+def test_rain_is_flipped_and_coarsened_with_the_cloud():
+    n = 4
+    rain = np.arange(n ** 3, dtype=np.float32).reshape(n, n, n)
+    axis = 10.0 * np.arange(n)
+    field = CloudField(lwc=np.ones((n,) * 3, np.float32), rwc=rain,
+                       x=axis, y=axis, z=axis[::-1])
+    np.testing.assert_array_equal(field.rwc, rain[:, :, ::-1])
+    from cloudyview.coarsen import coarsened
+    assert coarsened(field, 2).rwc.sum() * 8 == pytest.approx(rain.sum())
+    with pytest.raises(ValueError, match="rwc shape"):
+        CloudField(lwc=np.ones((n,) * 3), rwc=np.ones((2, 2, 2)),
+                   x=axis, y=axis, z=axis)
+
+
 def test_qualified_metre_spellings_load(tmp_path):
     """'m AGL' and 'meters above sea level' are metres with a datum note."""
     path = _ladder_write(

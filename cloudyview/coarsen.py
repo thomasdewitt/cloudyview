@@ -172,9 +172,11 @@ def coarsened(field, f: int):
     return CloudField(
         lwc=block_mean(field.lwc[:, :, z], f),
         iwc=None if field.iwc is None else block_mean(field.iwc[:, :, z], f),
+        rwc=None if field.rwc is None else block_mean(field.rwc[:, :, z], f),
         x=axis_mean(np.asarray(field.x, np.float64), f),
         y=axis_mean(np.asarray(field.y, np.float64), f),
         z=axis_mean(np.asarray(field.z, np.float64)[z], f),
         source=field.source, ice_source=field.ice_source,
         liquid_var=field.liquid_var, ice_var=field.ice_var,
+        rain_var=field.rain_var,
         liquid_group=field.liquid_group, ice_group=field.ice_group)
