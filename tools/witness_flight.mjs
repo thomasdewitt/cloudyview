@@ -406,8 +406,9 @@ try {
                           witnessDisabled: chip("Witness")?.disabled ?? null,
                           rays: chip("${STILL_RAYS}") !== undefined };
           const t = performance.now();
-          await s.saveScreenshot();
+          await s.renderImage();
           const seconds = (performance.now() - t) / 1000;
+          s.downloadStill();
           const said = document.getElementById("toast").textContent;
           s.resume({ capture: false });
           const png = blobs.at(-1);

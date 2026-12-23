@@ -6,8 +6,9 @@
 import * as K from "../constants.js";
 import { CLEAR_AIR_KM, kmOfAir } from "../hazescale.js";
 import { WIND_RANGE_M_S } from "../pathtracer.js";
+import { AGAIN } from "./capture.js";
 import {
-  advanced, choiceRow, el, hazeRow, inlineSwitch, item, segmented, sliderRow,
+  advanced, choiceRow, el, hazeRow, inlineSwitch, segmented, sliderRow,
 } from "./widgets.js";
 
 export const beholdPanel = {
@@ -15,24 +16,16 @@ export const beholdPanel = {
    * The render panel with behold chosen: the renderer and size rows
    * (`head`) and its own settings on the left; on the right the picture as
    * it refines, its exposure, and the render buttons or Stop, Resume and
-   * Save.
+   * Download.
    * viewer/beholding.js runs it and calls refreshBehold as it goes.
    */
   _captureBehold(head) {
     const app = this.app;
-    const m = this.menu;
     const run = app.beholdShown;
     const busy = run?.status === "running";
     const size = run && run.status !== "failed" ? run.size
                                                 : app.captureDimensions();
-    // Settings on the left, the picture on the right: a docked panel is
-    // meant to be looked past, so it stays short.
-    const cols = el("div", "behold-cols");
-    const left = el("div", "col");
-    const right = el("div", "col");
-    cols.append(left, right);
-    m.append(cols);
-
+    const { left, right, preview, bar, status } = this._renderColumns(size);
     left.append(...head);
     left.append(choiceRow("Samples per pixel", segmented(
       K.BEHOLD_SPP_CHOICES.map((n) => [String(n), n, busy
@@ -76,16 +69,6 @@ export const beholdPanel = {
       if (app.beholdNote) left.append(el("div", "row note", app.beholdNote));
     }
 
-    // The picture so far, the bar and the status line: refreshBehold keeps
-    // these three current without rebuilding the panel.
-    const preview = el("canvas", "behold-preview");
-    preview.width = size[0];
-    preview.height = size[1];
-    const status = el("div", "row behold-status");
-    const bar = el("div", "behold-bar");
-    bar.append(el("span"));
-    right.append(preview, bar, status);
-
     // The exposure: the picture is remade from its radiance as the slider
     // moves, during the render and after it. Auto is the metered exposure,
     // metered again at each round's end; moving the slider sets it by hand.
@@ -109,33 +92,21 @@ export const beholdPanel = {
     this._behold = { preview, status, bar, exposure, shown: null,
                      state: run?.status ?? null };
 
-    const buttons = el("div", "behold-actions");
-    const action = (label, note, fn, opts) => buttons.append(
-      item(label, note, fn, opts));
-    if (busy) {
-      action("Stop", "Keeps the samples to the last round's end",
-             () => app.stopBehold());
-    } else if (run?.status === "stopped") {
-      action("Resume", `On to ${run.spp} samples per pixel`,
-             () => app.resumeBehold());
-      action("Save what is there", `${run.done} samples per pixel, as a PNG`,
-             () => app.saveBehold(), { disabled: !run.picture });
-      action("Start again", "With the settings on the left, from here",
-             () => { app.discardBehold(); app.startBehold(); });
-    } else if (run?.status === "done") {
-      action("Save the picture", "As a PNG, at this exposure",
-             () => app.saveBehold());
-      action("Render another", "With the settings on the left, from here",
-             () => { app.discardBehold(); app.startBehold(); });
-    } else {
-      right.append(this._renderButtons(
-        () => { app.discardBehold(); app.startBehold(); }, Boolean(problem)));
-    }
-    right.append(buttons);
+    const render = () => { app.discardBehold(); app.startBehold(); };
+    const actions = {
+      running: [["Stop", "Keeps the samples to the last round's end",
+                 () => app.stopBehold()]],
+      stopped: [["Resume", `On to ${run?.spp} samples per pixel`,
+                 () => app.resumeBehold()],
+                ["Download", `${run?.done} samples per pixel, as a PNG`,
+                 () => app.saveBehold(), { disabled: !run?.picture }],
+                ["Start again", AGAIN, render]],
+      done: [["Download", "As a PNG, at this exposure", () => app.saveBehold()],
+             ["Render another", AGAIN, render]],
+    }[run?.status];
+    right.append(actions ? this._renderActions(actions)
+                         : this._renderButtons(render, Boolean(problem)));
     this.refreshBehold();
-
-    m.append(el("div", "divider"));
-    m.append(this._backButton());
   },
 
   /** Whether the render panel is showing behold's preview and status. */
@@ -165,10 +136,9 @@ export const beholdPanel = {
       return;
     }
     if (run?.picture && run.picture !== view.shown) {
-      view.preview.getContext("2d").putImageData(run.picture, 0, 0);
+      this._showPicture(view.preview, run.picture);
       view.shown = run.picture;
     }
-    view.preview.classList.toggle("empty", !run?.picture);
     if (view.exposure) {
       // Where the meter has it, or where the hand left it; not under a hand
       // still on the slider, whose value it already is.

@@ -154,7 +154,7 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab.until("soar.beholdRun.status === 'done'", "the rest of the samples", WORK_S)
     leaving_asks(tab)
     with tab.page.expect_download(timeout=60_000) as download:
-        tab.button("Save the picture").click()
+        tab.button("Download").click()
     assert re.fullmatch(r"cloudyview_behold_.*\.png", download.value.suggested_filename)
     assert png_size(download.value.path()) == (1280, 720)
     tab.hear("Behold picture")

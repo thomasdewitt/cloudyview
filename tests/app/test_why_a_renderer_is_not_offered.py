@@ -42,6 +42,7 @@ _JS = _DOM + """
       const ui = Object.assign(Object.create(UI.prototype), { app, menu, mode, open() {} });
       Object.assign(app, { ui, captureRenderer: null, captureStillTier: "high",
         witnessStillRays: 4, witnessStillNear: 0, captureOverlays: true,
+        captureSize: [1280, 720],
         scene: { shape: [64, 64, 64], periodicDefault: true, ...scene },
         sunAzimuth: 65, sunElevation: 45.5,
         renderer: { rendererKind: flown, periodic: true, witness } }, over);

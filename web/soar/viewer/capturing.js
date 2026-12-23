@@ -34,25 +34,33 @@ const WHERE_COMPUTED = "Compute it in the Lighting model panel.";
 export const capturing = {
   /**
    * A still or a video takes the renderer, until _endCapture: the live loop
-   * waits, the menu closes, and the progress panel is up with its Cancel.
+   * waits, and the work's progress is shown with a Cancel: on the render panel
+   * for its `still` (renderImage), else on a panel of its own, the menu shut.
    * Gives the signal its work is to heed at every wait. Cancelled, nothing
    * of it is shown or saved.
    */
-  _beginCapture(stage) {
+  _beginCapture(stage, still = null) {
     const abort = new AbortController();
-    const capture = { abort };
+    const capture = { abort, still };
     capture.ended = new Promise((resolve) => { capture.end = resolve; });
     this._capture = capture;
     this._capturing = true;
     this._wake("capture");
-    this.ui.close();
+    if (still) this._syncChrome();
+    else this.ui.close();
     this._captureProgress(stage, 0);
     return abort.signal;
   },
 
   /** How far the still or video is, under what is being done. */
   _captureProgress(stage, fraction) {
-    if (this._capture.abort.signal.aborted) return;   // it says "Cancelling…"
+    const { abort, still } = this._capture;
+    if (abort.signal.aborted) return;                 // it says "Cancelling…"
+    if (still) {
+      Object.assign(still, { stage, fraction });
+      this.ui.refreshStill();
+      return;
+    }
     this.ui.showProgress(stage, fraction, () => this.cancelCapture());
   },
 
@@ -61,7 +69,13 @@ export const capturing = {
   cancelCapture() {
     if (!this._capture || this._capture.abort.signal.aborted) return;
     this._capture.abort.abort(CANCELLED);
-    this.ui.progressStopping();
+    const { still } = this._capture;
+    if (still) {
+      still.status = "stopping";
+      this.ui.refreshStill();
+    } else {
+      this.ui.progressStopping();
+    }
   },
 
   /** Give the renderer back to the live loop. */
@@ -84,9 +98,9 @@ export const capturing = {
    * whichever is flown: its light made ready
    * first, and the flight's renderer put back after, however it ends.
    */
-  async _captureWith(kind, stage, work) {
+  async _captureWith(kind, stage, work, still = null) {
     const flown = this.renderer.rendererKind;
-    const signal = this._beginCapture(stage);
+    const signal = this._beginCapture(stage, still);
     try {
       if (kind === "glimpse") await this._prepareGlimpse();
       else await this._holdForStill(signal);
@@ -568,22 +582,30 @@ export const capturing = {
     return this.captureSize ?? [this.canvas.width, this.canvas.height];
   },
 
-  /** Render in browser: a still by glimpse or witness, saved as a PNG. */
-  async saveScreenshot() {
+  /** Whether a still is being made. */
+  get stillRendering() { return Boolean(this._capture?.still); },
+
+  /** Render in browser: a still by glimpse or witness, held in `this.still`
+   *  and shown on the render panel, for downloadStill to save. */
+  async renderImage() {
     const overlays = this.captureOverlays;
     if (this._capturing) return;
     const kind = this.captureKind;
     if (!K.RENDERERS.includes(kind)) {
-      throw new Error(`saveScreenshot: a still is glimpse's or witness's; got ${kind}`);
+      throw new Error(`renderImage: a still is glimpse's or witness's; got ${kind}`);
     }
     if (kind === "witness") {
       const why = this.witnessStillWhyNot();
       if (why) {
-        this.ui.say(`Could not save a Witness still: ${why}`, 6);
+        this.ui.say(`Could not render a Witness still: ${why}`, 6);
         return;
       }
     }
     const size = this.captureDimensions();
+    const before = this.still;
+    const still = { kind, size, status: "rendering", stage: "", fraction: 0,
+                    picture: null, file: null, saved: false, error: null };
+    this.still = still;
     // A still is rendered at the capture size, not the window's, so the
     // overlays are re-laid-out for it. The bird holds the pose it had when
     // the button was pressed rather than flying on through the accumulation.
@@ -641,15 +663,31 @@ export const capturing = {
       this._captureProgress("Encoding…", 0.95);
       const blob = await imageDataToPng(image, this.renderMetadata(size, look));
       signal.throwIfAborted();
-      download(blob, timestampedName("cloudyview_soar", ".png"));
-      this.ui.say(`Saved a ${size[0]}x${size[1]} ${K.RENDERER_NAMES[kind]} still.`, 3);
+      Object.assign(still, { picture: image,
+                             file: { blob, name: timestampedName("cloudyview_soar", ".png") } });
     };
     try {
-      await this._captureWith(kind, stage, render);
+      await this._captureWith(kind, stage, render, still);
+      still.status = "done";
     } catch (err) {
-      this.ui.say(err === CANCELLED ? "Still cancelled; nothing was saved."
-                                    : `Could not save the still: ${err.message}`, 5);
+      if (err === CANCELLED) {
+        this.still = before;
+        this.ui.say("Render cancelled.", 5);
+      } else {
+        console.error(err);
+        Object.assign(still, { status: "failed", error: err.message });
+      }
     }
+    this.ui.refreshStill();
+  },
+
+  /** Save the still made last as a PNG. */
+  downloadStill() {
+    const { still } = this;
+    if (still?.status !== "done") return;
+    download(still.file.blob, still.file.name);
+    still.saved = true;
+    this.ui.say(`Saved a ${still.size.join("x")} ${K.RENDERER_NAMES[still.kind]} still.`, 3);
   },
 
   /**

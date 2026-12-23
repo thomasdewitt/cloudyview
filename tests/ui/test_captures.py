@@ -35,10 +35,20 @@ def still(tab, kind):
     tab.press("p")
     tab.pick(kind.capitalize())
     tab.pick("1280 x 720")
-    file = save(tab, "Render in browser")
+    render(tab)
+    file = save(tab, "Download")
     assert re.fullmatch(r"cloudyview_soar.*\.png", file.suggested_filename)
     assert png_size(file.path()) == (1280, 720)
     tab.hear(f"Saved a 1280x720 {kind.capitalize()} still.", 30)
+    return file
+
+
+def render(tab):
+    """Press the panel's render button and wait for the picture on it."""
+    again = tab.js("soar.still?.kind === soar.captureKind && soar.still.status === 'done'")
+    tab.button("Render another" if again else "Render in browser").click()
+    tab.until("soar.still?.status === 'done' && !soar._capturing", "the picture", WORK_S)
+    assert tab.panel == "capture" and tab.button("Download").is_visible()
 
 
 def record(tab, seconds=1.0):
@@ -56,7 +66,9 @@ def test_a_still_and_r_after_it(tab, kind):
         tab.draw_with("witness").resume()
     still(tab, kind)
     assert tab.drawn_by == kind
-    # The still leaves the flight paused with no panel up; R flies on.
+    # Kept with the panel until it is saved, then let go with the menu.
+    tab.resume()
+    assert tab.js("soar.still === null")
     tab.mark()
     record(tab)
     assert re.search(r"[1-9]\d* samples over \d", tab.words())
@@ -106,27 +118,54 @@ def test_a_cancelled_still_is_not_saved(tab, flown, kind, how):
     tab.pick(kind.capitalize())
     tab.pick("4K")
     tab.button("Render in browser").click()
-    tab.until("""parseFloat(document.querySelector(
-                   "#viewer-progress .bar span").style.width) > 0""",
+    tab.until("parseFloat(document.querySelector('.render-bar span').style.width) > 0",
               "the still's first samples", WORK_S)
     assert tab.page.locator("#hint").is_hidden()
+    assert not tab.button("Back").is_enabled() and not tab.button("Glimpse").is_enabled()
     tab.page.locator("#view").click(position={"x": 40, "y": 300})
     for key in "pik":
         tab.press(key)
     assert tab.js("soar._capture !== null && !soar.captured && soar.paused")
-    assert tab.panel is None and not tab.js("soar.iceModeOn")
+    assert tab.panel == "capture" and not tab.js("soar.iceModeOn")
     if how == "Cancel":
-        tab.page.locator("#viewer-progress button").click()
+        tab.button("Cancel").click()
     else:
         tab.press("Escape")
-    tab.hear("Still cancelled; nothing was saved.", 60)
-    assert tab.js("soar._capture === null && !soar._capturing")
-    assert tab.panel is None and tab.drawn_by == flown
-    assert tab.page.locator("#viewer-progress").is_hidden()
-    assert tab.page.locator("#hint").is_visible()
+    tab.hear("Render cancelled.", 60)
+    assert tab.js("soar._capture === null && !soar._capturing && soar.still === null")
+    assert tab.panel == "capture" and tab.drawn_by == flown
+    assert tab.button("Render in browser").is_enabled()
+    tab.resume()
     still(tab, "glimpse")
     tab.page.remove_listener("download", on_download)
     assert len(saved) == 1, "the cancelled still gave a file"
+
+
+def test_the_picture_is_enlarged_by_a_click(tab):
+    tab.press("p")
+    tab.pick("Glimpse")
+    tab.pick("1280 x 720")
+    picture = tab.page.locator("#menu .render-picture")
+    picture.click()
+    assert not tab.page.locator(".enlarged").count(), "nothing to enlarge yet"
+    render(tab)
+    large = tab.page.locator(".enlarged canvas")
+    for close in (lambda: large.click(), lambda: tab.press("Escape")):
+        picture.click()
+        small, whole = picture.bounding_box(), large.bounding_box()
+        assert whole["width"] > 1.5 * small["width"]
+        same = """() => { const [a, b] = [".render-picture", ".enlarged canvas"].map((s) => {
+          const c = document.querySelector(s);
+          return c.getContext("2d").getImageData(0, 0, c.width, c.height).data; });
+          return a.some((v) => v > 0 && v < 255) && a.every((v, i) => v === b[i]); }"""
+        assert tab.js(same), "it is the picture"
+        close()
+        assert not large.count() and tab.panel == "capture"
+    tab.resume()
+    # Not saved: it is there when the panel is opened again.
+    assert tab.js("soar.still.status") == "done"
+    tab.press("p")
+    save(tab, "Download")
 
 
 def test_a_recording_stops_short_of_a_track(tab):
@@ -208,11 +247,9 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
     tab.pick("4")
 
     def whole():
-        with tab.page.expect_download(timeout=WORK_S * 1000) as download:
-            # The samples' seeds follow the flight's count of frames.
-            tab.js("() => { soar.frameIndex = 0; soar.saveScreenshot(); }")
-        picture = np.asarray(Image.open(download.value.path()))
-        tab.hear("Saved a 1280x720 Witness still.", 30)
+        # The samples' seeds follow the flight's count of frames.
+        tab.js("async () => { soar.frameIndex = 0; await soar.renderImage(); }")
+        picture = np.asarray(Image.open(save(tab, "Download").path()))
         tab.until(HALF_GRID, "the flight's grid again", WORK_S)
         tab.mark()
         return picture
@@ -222,7 +259,7 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
     np.testing.assert_array_equal(whole(), before, "two stills of one view")
     ended = tab.js("""async () => {
         const w = soar.renderer.witness;
-        const still = soar.saveScreenshot();
+        const still = soar.renderImage();
         while (!w.gridFilling) await new Promise((r) => setTimeout(r, 0));
         const wanted = w.gridWanted;
         soar.cancelCapture();
@@ -230,7 +267,7 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
         return { wanted, grid: w.tauDivisor, capture: soar._capture };
     }""")
     assert ended == {"wanted": 1, "grid": 2, "capture": None}
-    tab.hear("Still cancelled; nothing was saved.")
+    tab.hear("Render cancelled.")
     tab.until(HALF_GRID, "the fill to be left", WORK_S)
     after = whole()
     tab.js("soar.captureOverlays = true")

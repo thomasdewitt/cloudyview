@@ -344,6 +344,9 @@ export class UI {
     // the last round made, so the picture is not held frozen behind the
     // flight.
     if (this.app.beholdRun?.status === "running") this.app.stopBehold();
+    this.shrinkPicture();
+    // A still is kept for its Download, and once saved let go.
+    if (this.app.still?.saved) this.app.still = null;
     this.menu.hidden = true;
     this.panel = null;
     this._syncQualityPreview();

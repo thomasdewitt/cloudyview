@@ -75,7 +75,7 @@ export const trackPanel = {
        ["Custom", "custom"]],
       (v) => v === app.captureVideoTier,
       (v) => { app.captureVideoTier = v; refresh(); tierSeg.refresh(); });
-    m.append(this._captureChoice("Quality", tierSeg));
+    m.append(choiceRow("Quality", tierSeg, this._overlaysSwitch()));
     m.append(sliderRow("Frame rate", {
       min: K.VIDEO_FPS_LIMITS[0], max: K.VIDEO_FPS_LIMITS[1], step: 1,
       value: app.videoFps, format: (v) => `${v.toFixed(0)} fps`,

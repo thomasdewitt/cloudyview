@@ -447,6 +447,8 @@ async function runScene(name, server, dataBase) {
     t.button("Render in browser").click();
     t.expect(s._capturing, "a capture to be running");
     await t.until(() => !s._capturing, 240000, "the still to finish");
+    t.expect(t.blobs.length === n, "no download before it is asked for");
+    t.button("Download").click();
     t.expect(t.blobs.length === n + 1, "one download; the toast says: " + t.toast());
     const blob = t.blobs.at(-1);
     t.expect(blob.type === "image/png", "a PNG blob, got " + blob.type);
@@ -471,7 +473,8 @@ async function runScene(name, server, dataBase) {
     const meta = JSON.parse(text.slice(key.length + 1));
     delete meta.timestamp;
     t.expect(t.toast() === "Saved a 320x180 Glimpse still.", "the saved toast, got: " + t.toast());
-    t.expect(!s.ui.isOpen && s.paused, "the menu closed, still paused");
+    t.expect(s.ui.panel === "capture" && s.paused, "the render panel up, still paused");
+    s.ui.close();
     return { detail: "PNG 320x180 with metadata\\n        " + JSON.stringify(meta),
              vary: bytes.length + " bytes, mean " + (sum / (px.length / 4) / 3).toFixed(2) };`,
     300000);
@@ -702,7 +705,7 @@ async function runScene(name, server, dataBase) {
       t.expect(run.done === 6 && run.picture, "the first round's 6 samples a pixel and its picture, got " + run.done);
       t.expect(askedRunning === true, "a leave prompt while the run goes");
       t.expect(leaving(), "a leave prompt for the stopped run's picture");
-      t.expect(document.querySelector("#menu .behold-status").textContent.startsWith("Stopped at"),
+      t.expect(document.querySelector("#menu .render-status").textContent.startsWith("Stopped at"),
                "the status line to say so");
       const kept = run.done;
       // The exposure is image.py's automatic one, on this picture's radiance.
@@ -726,7 +729,7 @@ async function runScene(name, server, dataBase) {
       t.expect(s.beholdRun.look.exposure === 7, "the hand's exposure kept through the rounds, got " + s.beholdRun.look.exposure);
       t.expect(t.blobs.length === n, "no download before Save");
       t.expect(leaving(), "a leave prompt for the finished picture, not saved");
-      t.button("Save the picture").click();
+      t.button("Download").click();
       await t.until(() => t.blobs.length > n, 10000, "the download; the toast says: " + t.toast());
       t.expect(!leaving(), "no leave prompt once it is saved");
       const exposureSlider = document.querySelector("#menu .behold-exposure input");

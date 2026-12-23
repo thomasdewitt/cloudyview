@@ -282,6 +282,10 @@ export class Viewer {
     // lens setting the last track was recorded with.
     this._capturing = false;
     this._capture = null;
+    // The still made last (capturing.js renderImage), null with none: { kind,
+    // size, status: "rendering", "stopping", "done" or "failed", stage,
+    // fraction, picture, file: { blob, name }, saved, error }.
+    this.still = null;
     this._trackLensWater = null;
   }
 

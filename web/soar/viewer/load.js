@@ -53,6 +53,7 @@ export const load = {
    */
   async _releaseField() {
     await this.releaseBehold();
+    this.still = null;
     this._stopLoop();
     // Zen's flight was laid over this field's bounds or this city, and a
     // track is a flight through this field.
