@@ -120,6 +120,13 @@ export const GRID_FILL_PLAN_S = 8;
 // grid in GRID_FILL_PLAN_S at this takes longer. The Python host's
 // SUBMIT_BUDGET_S.
 export const GRID_FILL_JOB_S = 0.25;
+// A slab's own time is from the end of the work ahead of it to its own, and
+// the browser looks at the queue now and then: it may find both at once, and
+// the slab then seems to have taken nothing. A time under FENCES_APART_S (s)
+// is read as that. The slab may have taken all of the wait with it, so the
+// next is no more planes than would fit GRID_FILL_UNSEEN_S if it had.
+const FENCES_APART_S = 0.002;
+const GRID_FILL_UNSEEN_S = 0.5;
 const THROUGH = ["thinned", "scaled", "exact"];
 
 /** The time on the card (s) a job may take that shares it with the frames,
@@ -144,6 +151,13 @@ export const sharedJobS = (waitS) => Math.min(
  * integrated Radeon, 23 ms a plane and 640 planes, went in slabs of 204
  * planes, each ended by the driver at 2 s, and the page drew with a grid of
  * which 612 planes were never written.
+ *
+ * A slab too quick to be told from the wait before it (FENCES_APART_S) is
+ * sized by the two together. Until 2026-12-22 it was taken as free, and the
+ * next as four times its planes: with a photon density being computed beside
+ * it, the sea's table on an integrated Radeon went in slabs of 4, 16 and 64
+ * planes, the last 0.8 to 1.3 s, and the 256 after them would be 3 s, at
+ * which the driver takes the device.
  */
 export function tauSlabPlanes({ n, ownS, waitS, rest, elapsedS, slabS, planS = null,
                                 jobS = GRID_FILL_JOB_S }) {
@@ -154,7 +168,9 @@ export function tauSlabPlanes({ n, ownS, waitS, rest, elapsedS, slabS, planS = n
     const rounds = waitS > 0 ? Math.floor(spareS / waitS) : Infinity;
     planes = Math.max(planes, rounds >= 1 ? Math.ceil(rest / rounds) : rest);
   }
-  planes = Math.min(planes, 4 * n, jobS / perPlane);
+  const most = ownS < FENCES_APART_S ? n * GRID_FILL_UNSEEN_S / Math.max(waitS + ownS, 1e-4)
+                                     : jobS / perPlane;
+  planes = Math.min(planes, 4 * n, most);
   return Math.floor(Math.min(Math.max(planes, 1), 1024));
 }
 

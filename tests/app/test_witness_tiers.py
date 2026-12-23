@@ -634,6 +634,45 @@ def test_the_seas_table_is_filled_in_small_jobs_whatever_it_takes():
     assert got["planned"] > 0.2
 
 
+_UNSEEN_JS = textwrap.dedent("""
+    import { tauSlabPlanes, GRID_FILL_SLAB_S } from "%s";
+    // The sea's table, 528 planes, behind `aheadS` of other work a slab, by a
+    // browser that finds both done at once whenever `together(slab)`.
+    const fill = (perPlane, aheadS, together) => {
+      let z = 0, planes = 1, longest = 0, t = 0, slabs = 0;
+      while (z < 528) {
+        const n = Math.min(planes, 528 - z), own = perPlane * n;
+        z += n; slabs += 1; t += aheadS + own;
+        longest = Math.max(longest, own);
+        const seen = together(slabs) ? 0 : own;
+        planes = tauSlabPlanes({ n, ownS: seen, waitS: aheadS + own - seen, rest: 528 - z,
+                                 elapsedS: t, slabS: GRID_FILL_SLAB_S });
+      }
+      return { longest, slabs };
+    };
+    process.stdout.write(JSON.stringify({
+      always: [0, 0.05, 0.2].map((s) => fill(0.012, s, () => true)),
+      often: [0, 0.05, 0.2].map((s) => fill(0.012, s, (i) => i %% 4 !== 0)),
+      quick: fill(0.00002, 0.004, () => true) }));
+""")
+
+
+def test_a_slab_done_with_the_work_before_it_is_not_taken_for_free():
+    """The browser may report a slab and what was queued ahead of it at one
+    moment, which reads as a slab that took no time. Its planes still cost what
+    they do (12 ms each here, a Radeon 610M's): none may come near the 2 s at
+    which a driver takes the device, and a quick card is still quick."""
+    src = _UNSEEN_JS % (SOAR / "lightmarch.js").as_posix()
+    proc = subprocess.run(["node", "--input-type=module", "-e", src],
+                          capture_output=True, text=True, cwd=REPO, env={**os.environ})
+    if proc.returncode != 0:
+        pytest.fail(f"node failed:\n{proc.stderr[-3000:]}")
+    got = json.loads(proc.stdout)
+    for run in got["always"] + got["often"]:
+        assert run["longest"] <= 0.5, run
+    assert got["quick"]["slabs"] < 12
+
+
 @pytest.mark.parametrize("wait", [0.0, 0.0005, 0.0167, 0.4])
 def test_a_card_that_cannot_keep_the_plan_gets_no_slab_longer_than_a_job(wait):
     """DYCOMS's full grid in Chrome on an integrated Radeon, as measured:

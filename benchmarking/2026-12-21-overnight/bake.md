@@ -135,3 +135,16 @@ sea is dark for a known reason, that a cell gives the light it scattered many
 times out evenly to all sides
 (`benchmarking/2026-12-16-witness/results.md`, its proposals 1 and 2); whether
 this is the same was not tested.
+
+## The crash on the integrated Radeon (2026-12-22)
+
+Lights computed one after another in the browser (DALES, 1 million photons)
+lost the Radeon 610M: `VK_ERROR_DEVICE_LOST`, a job over the driver's limit. It
+was not a job of the photons. The sea's table of the light before was still
+being filled (`fillSeaSky`), in slabs sized by the last one's time from the end
+of the work ahead of it to its own. With the photons queued beside it the
+browser reported both ends at once, the slab seemed free, and the next was four
+times larger: 4, 16, 64 planes (0.8 to 1.3 s), and next 256 (3 s).
+`tauSlabPlanes` now sizes a slab too quick to be told from its wait by the two
+together. 18 lights and four runs of the test that had crashed in each of three:
+no loss, the longest job 0.45 s.
