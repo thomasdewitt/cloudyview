@@ -84,12 +84,14 @@ def test_the_relative_humidity_of_saturated_air_is_one():
 
 def test_the_sea_tile_variance_is_one_number_everywhere():
     """The host's bound on the wind and the shader's facets both take the
-    wave tile's slope variance from ocean.wgsl's last level."""
+    wave tile's slope variance from ocean.wgsl's last level, both layers."""
     from cloudyview.soar import pathtracer, shader
     text = (shader.SHADER_DIR / "transport.wgsl").read_text()
     ocean = (shader.SHADER_DIR / "ocean.wgsl").read_text()
     in_shader = float(re.search(
         r"MC_SEA_TILE_VARIANCE: f32 = ([0-9.e-]+);", text).group(1))
-    last = float(re.search(r"default: \{ return ([0-9.]+); \}",
-                           ocean).group(1))
-    assert in_shader == last == pathtracer.SEA_TILE_SLOPE_VARIANCE
+    last = re.search(r"default: \{ return vec2<f32>\(([0-9.]+), ([0-9.]+)\); \}",
+                     ocean).groups()
+    assert in_shader == pathtracer.SEA_TILE_SLOPE_VARIANCE
+    # The short waves' and the long ones', each to six decimals.
+    assert abs(sum(float(v) for v in last) - in_shader) < 1e-5

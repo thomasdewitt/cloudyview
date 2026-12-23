@@ -142,8 +142,8 @@ export const SURFACE_TILE_SCHEMAS = {
 export const DEMO_SCHEMA = "cloudyview.web.demo.v6";
 // How many tiles each surface's frame folds at (the tile's surfacePeriod).
 // The city folds at its tile: its frame IS the district.
-// The sea folds at 16 tiles (1638.4 m): its static tile repeats every
-// 102.4 m, so the fold is invisible, and a long frame is what a recorded
+// The sea folds at 16 tiles (1638.4 m): its long waves repeat there
+// and its short ones every 102.4 m, so the fold is invisible, and a long frame is what a recorded
 // track can carry between two samples — the resamplers unwrap sx/sy at half
 // the period, 819 m here rather than 51 m at one tile, where a flight at
 // 1500 m/s recorded at 20 fps (75 m a sample) would slide the sea. It is

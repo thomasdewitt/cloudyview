@@ -86,7 +86,7 @@ CASES = [
     ("tiled_sea", {"sea": True, "wind_speed": 6.5}),
     ("ice", {"ice_coalbedo": "ice"}),
     ("no_peak", {"peak_share": 0.0}),
-    ("hazy", {"air": "hazy", "sea": True, "wind_speed": 1.33}),
+    ("hazy", {"air": "hazy", "sea": True, "wind_speed": 2.52}),
     ("haze_field", {"air": "field", "sun_roulette": 0.0}),
     ("furnace", {"sun_irradiance": (0.0, 0.0, 0.0),
                  "escape_radiance": (1.0, 1.0, 1.0)}),

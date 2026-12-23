@@ -44,7 +44,7 @@ def main():
 
     import demo_light
     import tier_profile
-    from cloudyview import scene
+    from cloudyview import scattering, scene
     from cloudyview.held import Held
     from cloudyview.soar import shader, surfaces
     from cloudyview.soar.uniforms import ViewState
@@ -57,7 +57,9 @@ def main():
                         f["z_levels"]))
     march = held.quick_march(sun_azimuth=sun["azimuth"],
                              sun_elevation=sun["elevation"],
-                             haze=scene.DEFAULT_HAZE)
+                             haze=scene.DEFAULT_HAZE,
+                             ice=(scattering.DEFAULT_HABIT,
+                                  scattering.DEFAULT_ROUGHNESS))
     # One field, one light and one table of the sea's sky; a tree has only its
     # own march and tile. (Timed with a copy of
     # the field each, the rows moved by up to 17 % from run to run.)

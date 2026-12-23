@@ -4,9 +4,10 @@ another.
 
     uv run --extra dev python benchmarking/2026-12-23-better-sea/views.py \\
         --out DIR [--demos web/soar/demos] [--only congestus/high,...] \\
-        [--shader-dir OTHER/cloudyview/soar/shader] [--sub 4]
+        [--tree CHECKOUT] [--sub 4]
 
-Each view is written as a PNG and its radiance as .npy; the exposure is
+--tree takes the shaders and the sea's tile of another checkout, under this one's
+host. Each view is written as a PNG and its radiance as .npy; the exposure is
 fixed for a view (its own auto exposure under the sea it is first made
 with is kept in exposures.json in --out's parent), so that two versions are
 seen at one exposure.
@@ -51,14 +52,18 @@ def main():
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--sub", type=int, default=4)
     ap.add_argument("--sea", default="guided")
-    ap.add_argument("--shader-dir", type=Path, default=None)
+    ap.add_argument("--tree", type=Path, default=None)
     args = ap.parse_args()
 
-    if args.shader_dir is not None:
-        from cloudyview.soar import shader
-        shader.SHADER_DIR = args.shader_dir.resolve()
+    if args.tree is not None:
+        from cloudyview.soar import shader, surfaces
+        soar = args.tree.resolve() / "cloudyview/soar"
+        shader.SHADER_DIR = soar / "shader"
+        surfaces.SURFACE_DIRS["ocean"] = soar / "ocean"
+        surfaces.SURFACE_TILE_SCHEMAS["ocean"] = json.loads(
+            (soar / "ocean/meta.json").read_text())["schema"]
     import demo_light
-    from cloudyview import image, scene
+    from cloudyview import image, scattering, scene
     from cloudyview.held import Held
     from cloudyview.radiance import RadianceImage
     from cloudyview.soar.uniforms import ViewState
@@ -81,7 +86,9 @@ def main():
             holds = demo
             march = held.quick_march(sun_azimuth=sun["azimuth"],
                                      sun_elevation=sun["elevation"],
-                                     haze=scene.DEFAULT_HAZE)
+                                     haze=scene.DEFAULT_HAZE,
+                                     ice=(scattering.DEFAULT_HABIT,
+                                          scattering.DEFAULT_ROUGHNESS))
         at = [0.5 * (a + b) for a, b in zip(held.bmin, held.bmax)]
         view = ViewState(camera_position=(at[0], at[1], z),
                          azimuth=(sun["azimuth"] + turn) % 360,
