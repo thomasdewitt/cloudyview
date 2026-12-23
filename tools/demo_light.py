@@ -2,11 +2,12 @@
 write it as the app reads it (cloudyview/soar/lightfile.py).
 
 The field is read from the demo's field file (volume.bin.gz, or its bricks:
-cloudyview/soar/demovolume.py) and ice.bin.gz, the bytes the browser uploads, so the light is for the field soar draws to the half
-float. The light file names those files (their sizes and CRC-32s), and soar
-refuses a light whose demo files differ. The light is made over the floor
-soar draws, the sea at behold's default wind (bake_volume's default), and
-the file says so: soar refuses a light made over another floor.
+cloudyview/soar/demovolume.py), ice.bin.gz and rain.bin.gz, the bytes the
+browser uploads, so the light is for the field soar draws to the half float.
+The light file names those files (their sizes and CRC-32s), and soar refuses a
+light whose demo files differ. The light is made over the floor soar draws, the
+sea at behold's default wind (bake_volume's default), and the file says so: soar
+refuses a light made over another floor.
 
     uv run python tools/demo_light.py web/soar/demos/twpice --sun 100 51.5 \\
         --out SCRATCH/twpice
@@ -40,27 +41,31 @@ DEMO_PHOTONS = 100_000_000
 
 
 def demo_field(demo_dir: Path) -> dict:
-    """bake_volume's field from a demo's files."""
+    """A demo as its files hold it: `volume` (scene.Volume), whether it is
+    `periodic`, and its `meta`."""
     try:
         meta = demovolume.read_meta(demo_dir)
         vol = meta["volume"]
         sigma = demovolume.read(demo_dir, vol)
     except ValueError as err:
         raise SystemExit(str(err))
-    ice = None
-    if meta.get("ice") is not None:
-        block = meta["ice"]
+
+    def share(what):
+        block = meta.get(what)
+        if block is None:
+            return None
         shape = tuple(int(v) for v in vol["shape_xyz"])
         wanted = list(ice_share.coarse_shape(shape, block["voxels_per_value"]))
         if block["shape_xyz"] != wanted:
-            raise SystemExit(f"{demo_dir}: the ice is {block['shape_xyz']}, "
+            raise SystemExit(f"{demo_dir}: the {what} is {block['shape_xyz']}, "
                              f"not {wanted} for a {list(shape)} volume at "
                              f"{block['voxels_per_value']} voxels per value")
         raw = gzip.decompress((demo_dir / block["file"]).read_bytes())
         # The bytes as the GPU takes them (ice_share.texels).
-        ice = np.frombuffer(raw, np.uint8).reshape(block["shape_xyz"])
-    return {"sigma": sigma, "ice_fraction": ice, "bmin": vol["bmin"],
-            "bmax": vol["bmax"], "z_levels": vol["z_levels"],
+        return np.frombuffer(raw, np.uint8).reshape(block["shape_xyz"])
+
+    return {"volume": scene.Volume(sigma, share("ice"), vol["bmin"], vol["bmax"],
+                                   vol["z_levels"], share("rain")),
             "periodic": meta["periodic"], "meta": meta}
 
 
@@ -85,11 +90,12 @@ def main():
                          "and let whoever publishes the demos copy it in")
     files = lightfile.demo_files(demo)
     f = demo_field(demo)
+    v = f["volume"]
     az, el = args.sun
     t0 = time.perf_counter()
     light = bake_volume(
-        f["sigma"], bmin=f["bmin"], bmax=f["bmax"],
-        ice_fraction=f["ice_fraction"], z_levels=f["z_levels"],
+        v.sigma, bmin=v.bmin, bmax=v.bmax, ice_fraction=v.ice,
+        rain_fraction=v.rain, z_levels=v.z_levels,
         periodic=f["periodic"], sun_azimuth=az, sun_elevation=el,
         haze=args.haze, relative_humidity=args.relative_humidity,
         photons=args.photons, seed=args.seed, verbose=True)
@@ -98,7 +104,7 @@ def main():
     cut = light.stats["sun"]["cut"]
     out.mkdir(parents=True, exist_ok=True)
     block = lightfile.write_light(out / f"light-{az:g}-{el:g}.bin.gz", light,
-                                  z_levels=f["z_levels"], demo=files)
+                                  z_levels=v.z_levels, demo=files)
     print(f"{f['meta']['id']}: over {lightfile.floor_of(light)}; "
           f"{args.photons:,} photons ({cut} cut short) in "
           f"{seconds:.1f} s; {block['bytes'] / 1e6:.1f} MB gzipped, "

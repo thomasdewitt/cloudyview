@@ -7,7 +7,7 @@
 //       --input cases.json --output lights.json
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
-// bmin, bmax, zLevels, sigma, ice, iceShape, windSpeed, asks, view } ] }, the
+// bmin, bmax, zLevels, sigma, shares, windSpeed, asks, view } ] }, the
 // field as tools/witness_parity.mjs takes it. `asks` is a list of { sunAzimuth,
 // sunElevation, hazeDry, margin, directions }: the first light is made with the
 // marcher, the next each beside the one before (LightMarcher.beside), as the app
@@ -47,6 +47,19 @@ async (input) => {
   const SC = await import("/soar/scene.js");
   const K = await import("/soar/constants.js");
   const BH = await import("/soar/behold.js");
+  const { ALL_DROPLETS, sharesFormat } = await import("/soar/iceshare.js");
+  const { createVolumeTexture, writeVolumeSlab } = await import("/soar/volumetexture.js");
+  // The shares of ice and rain, per block or per voxel (cloudyview/ice_share.py):
+  // their own shape.
+  const sharesOf = async (device, s) => {
+    if (!s) return ALL_DROPLETS;
+    const [ix, iy, iz] = s.shape, bytes = b64(s.data);
+    const texture = await createVolumeTexture(device, [ix, iy, iz], "the shares",
+                                              sharesFormat(s.rain));
+    writeVolumeSlab(device, texture, s.rain ? new Uint16Array(bytes.buffer) : bytes,
+                    [0, 0, 0], [iz, iy, ix]);
+    return { view: texture.createView(), ice: s.ice, rain: s.rain, texture };
+  };
   const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
   const device = await acquireDevice(await acquireAdapter());
   const errors = [];
@@ -79,18 +92,10 @@ async (input) => {
   for (const c of input.cases) {
     const store = await FS.storeField(
       device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label, { bricks: null });
-    let ice = null;
-    if (c.ice) {
-      const [ix, iy, iz] = c.iceShape;
-      ice = device.createTexture({
-        size: [iz, iy, ix], dimension: "3d", format: "r8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-      device.queue.writeTexture({ texture: ice }, b64(c.ice),
-                                { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
-    }
+    const shares = await sharesOf(device, c.shares);
     const field = new LB.FieldOnDevice(device, {
       store, bmin: c.bmin, bmax: c.bmax, periodic: c.periodic, zLevels: c.zLevels,
-      iceView: ice?.createView() ?? null });
+      shares });
     field.setSurface(ocean.view);
     const quick = await QL.QuickLight.create(field, sources);
     let march = null;
@@ -121,7 +126,7 @@ async (input) => {
       out.push({
         params: toB64(QL.quickParams(quick.layout, light, {
           dims, bmin: field.bmin, bmax: field.bmax, meta: phase.meta,
-          hasIce: light.hasIce, directions, tauLines: march.tauLines })),
+          shares, directions, tauLines: march.tauLines })),
         flux: toB64(flux), grid: toB64(grid), j: toB64(filled.j),
         profile: toB64(filled.profile), seaDown: filled.seaDown,
         radiance: toB64(drawn.radiance), jobs: filled.jobs, seconds });
@@ -131,7 +136,7 @@ async (input) => {
     quick.destroy();
     field.destroy();
     store.destroy();
-    ice?.destroy();
+    shares.texture?.destroy();
   }
   ocean.texture.destroy();
   return { results, errors };

@@ -183,6 +183,7 @@ def bake_volume(
     bmin,
     bmax,
     ice_fraction: Optional[np.ndarray] = None,
+    rain_fraction: Optional[np.ndarray] = None,
     z_levels=None,
     sun_azimuth: float = DEFAULT_SUN_AZIMUTH,
     sun_elevation: float = DEFAULT_SUN_ELEVATION,
@@ -204,13 +205,14 @@ def bake_volume(
     of a CloudField: `sigma` (nx, ny, nz) in m^-1, which goes to the GPU in
     half precision; the ice's share of it, one value per block of 2 x 2 x 2
     voxels or per voxel, uint8 or a float in [0, 1] (ice_share.texels), or
-    None; the box; and the levels' heights where they are uneven. A soar
+    None, and the rain's; the box; and the levels' heights where they are uneven. A soar
     demo's volume.bin.gz and ice.bin.gz are such a field
     (tools/demo_light.py). The other arguments are bake's. The field is not
     kept on the GPU afterwards."""
     _require_bake_args(relative_humidity, sun_elevation)
     held = Held(None, periodic, verbose,
-                 volume=(sigma, ice_fraction, bmin, bmax, z_levels))
+                 volume=(sigma, ice_fraction, bmin, bmax, z_levels,
+                         rain_fraction))
     return _bake_held(
         held, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation, haze=haze,
         relative_humidity=relative_humidity, ice_habit=ice_habit,
@@ -237,7 +239,7 @@ def _bake_held(held: Held, *, sun_azimuth, sun_elevation, haze,
     periodic = held.periodic
     if margin is None and not periodic:
         margin = held.margin(sun_elevation)
-    liquid, ice = phases(held.has_ice, (ice_habit, ice_roughness))
+    kinds = phases(held.device, (ice_habit, ice_roughness))
     if verbose:
         if periodic:
             share = 1.0
@@ -252,7 +254,7 @@ def _bake_held(held: Held, *, sun_azimuth, sun_elevation, haze,
     each, close = _bake_progress(progress)
     light = held.baker.bake(
         sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
-        sun_irradiance=SUN_IRRADIANCE, liquid=liquid, ice=ice,
+        sun_irradiance=SUN_IRRADIANCE, **kinds,
         air=Air(haze_dry=haze, relative_humidity=float(relative_humidity)),
         margin=None if periodic else margin, grid_m=air_grid_m,
         photons=int(photons), rounds=DEFAULT_ROUNDS, seed=seed,
@@ -406,8 +408,7 @@ def witness(
     if ocean is not None or wind_speed is not None:
         light.require_floor(_floor_asked(light, ocean, wind_speed))
 
-    liquid, ice = phases(held.has_ice, light.ice)
-    march = held.march_of(light, liquid, ice)
+    march = held.march_of(light, phases(held.device, light.ice))
     view = scene.view_of(camera, held.bmin, held.bmax, size,
                          light.sun_azimuth, light.sun_elevation)
     if verbose:
@@ -422,6 +423,7 @@ def witness(
         "witness", field, camera, sun_azimuth=light.sun_azimuth,
         sun_elevation=light.sun_elevation, haze=light.air["haze_dry"],
         relative_humidity=light.air["relative_humidity"], ice=light.ice,
+        rain=held.device.has_rain,
         periodic=light.periodic, nest=nest,
         ocean=light.wind_speed is not None,
         wind_speed=light.wind_speed,

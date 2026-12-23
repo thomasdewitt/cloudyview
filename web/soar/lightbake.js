@@ -28,6 +28,7 @@
 
 import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
+import { ALL_DROPLETS } from "./iceshare.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { formSwitches, loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -280,7 +281,6 @@ export function airColumn({ bmin, bmax, periodic, margin, sunAzimuth,
   };
 }
 
-/** The words of the air's profile buffer before its grid. */
 // How the bake draws a scattering's angle in cloud, in describePhase's
 // hash (lightbake.py's PHASE_DRAW, ASCII): a light baked another way is
 // refused.
@@ -288,19 +288,20 @@ export const PHASE_DRAW = "one angle from the channels' mean phase function";
 
 /**
  * What the cloud scatters with, as lightbake.py's describe_phase names it: a
- * SHA-256 of the bake's tables as the GPU reads them (phaseBufferOf of
- * liquid and, with `hasIce`, ice), then PHASE_DRAW, then each one's
- * coalbedo as float64, or "none" for absent ice. A lighting carries it, and
+ * SHA-256 of the bake's tables as the GPU reads them (bakeTables), then
+ * PHASE_DRAW, then each kind's coalbedo as float64, or "none" for absent ice.
+ * Without rain there is nothing of it in the hash. A lighting carries it, and
  * a march over another phase function refuses the lighting. Hex.
  */
-export async function describePhase(pkg, hasIce) {
-  const tables = phaseBufferOf(pkg, ["liquid", hasIce ? "ice" : null]);
+export async function describePhase(pkg, shares) {
+  const tables = bakeTables(pkg, shares);
   const coalbedo = (c) => new Uint8Array(Float64Array.from(c).buffer);
   const parts = [new Uint8Array(tables.buffer, tables.byteOffset, tables.byteLength),
                  new TextEncoder().encode(PHASE_DRAW),
                  coalbedo(pkg.meta.liquid_coalbedo),
-                 hasIce ? coalbedo(pkg.meta.ice_coalbedo)
-                        : new TextEncoder().encode("none")];
+                 shares.ice ? coalbedo(pkg.meta.ice_coalbedo)
+                            : new TextEncoder().encode("none"),
+                 ...(shares.rain ? [coalbedo(pkg.meta.rain_coalbedo)] : [])];
   const bytes = new Uint8Array(parts.reduce((n, a) => n + a.length, 0));
   let at = 0;
   for (const a of parts) {
@@ -311,6 +312,13 @@ export async function describePhase(pkg, hasIce) {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The bake's phase tables, one a kind, for a field with `shares` of ice and
+ *  rain: lightbake.py's kinds_buffer. Without rain there is no third. */
+function bakeTables(pkg, { ice, rain }) {
+  return phaseBufferOf(pkg, ["liquid", ice ? "ice" : null, ...(rain ? ["rain"] : [])]);
+}
+
+/** The words of the air's profile buffer before its grid. */
 export function levelWords(levels) {
   return LEVEL_COPIES * (3 * levels * MU_BINS * PHI_BINS + LEVEL_TAIL);
 }
@@ -329,7 +337,7 @@ export function paramsLayout(source) {
  */
 export function bakeParams(layout, {
   cellDims, cellSize, cells, cellVoxels, sunIrradiance, liquidCoalbedo,
-  iceCoalbedo, hasIce, seed, weightRoulette, sunHalfAngleDeg, skyArea,
+  iceCoalbedo, rainCoalbedo = null, mixed, seed, weightRoulette, sunHalfAngleDeg, skyArea,
   sunArea, air, margin, period, domainLo, levelDz, levels, gridCell,
   gridDims, windSpeed = null,
 }) {
@@ -345,7 +353,8 @@ export function bakeParams(layout, {
   v.liquid_albedo = Array.from(liquidCoalbedo, (c) => 1.0 - c);
   v.seed = seed;
   if (iceCoalbedo) v.ice_albedo = Array.from(iceCoalbedo, (c) => 1.0 - c);
-  v.has_ice = hasIce ? 1 : 0;
+  if (rainCoalbedo) v.rain_albedo = Array.from(rainCoalbedo, (c) => 1.0 - c);
+  v.mixed = mixed ? 1 : 0;
   v.band0_only = 0;
   v.weight_roulette = weightRoulette;
   v.sun_one_minus_cos = 2.0 * Math.sin(0.5 * radians(sunHalfAngleDeg)) ** 2;
@@ -609,8 +618,8 @@ export function witnessLayouts(device) {
 /**
  * A field as the bake and the march read it: the twin of lightbake.py's
  * FieldOnDevice, over textures the app already holds. `store` is the
- * extinction as it is stored (fieldbricks.js FieldStore), `iceView` the ice
- * fraction (r8unorm) or null, `zLevels` the heights of the levels (each read
+ * extinction as it is stored (fieldbricks.js FieldStore), `shares` what it is
+ * made of but droplets (iceshare.js), `zLevels` the heights of the levels (each read
  * at its own where they are uneven; null for levels even over the box).
  * `nest` is a finer field inside it, or null: { view, shape, bmin, bmax,
  * zLevels }, every voxel in one texture. It tapers to nothing at its edges,
@@ -618,14 +627,14 @@ export function witnessLayouts(device) {
  */
 export class FieldOnDevice {
   constructor(device, { store, bmin, bmax, periodic,
-                        zLevels = null, iceView = null, nest = null }) {
+                        zLevels = null, shares = ALL_DROPLETS, nest = null }) {
     this.device = device;
     this.store = store;
     const shape = this.shape = [...store.shape];
     this.bmin = [...bmin];
     this.bmax = [...bmax];
     this.periodic = Boolean(periodic);
-    this.iceView = iceView;
+    this.shares = shares;
     this.nest = nest;
     if (!this.bmax.every((b, k) => b > this.bmin[k])) {
       throw new Error("bmax must exceed bmin on every axis");
@@ -745,7 +754,7 @@ export class FieldOnDevice {
         { binding: 5, resource: this.nest?.view ?? this.dummy3d.createView() },
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: lightTauView ?? this.dummy3d.createView() },
-        { binding: 8, resource: this.iceView ?? this.dummy3d.createView() },
+        { binding: 8, resource: this.shares.view ?? this.dummy3d.createView() },
         { binding: 9, resource: this.levelTable.createView() },
         { binding: 10, resource: this.nestTable.createView() },
         { binding: 11, resource: this.store.indexView },
@@ -1004,7 +1013,6 @@ export class LightBaker {
     if (photons / rounds > MAX_ROUND_PHOTONS || photons > 2 ** 32) {
       throw new Error(`at most ${MAX_ROUND_PHOTONS} photons a round and 2^32 in all`);
     }
-    const hasIce = f.iceView !== null;
     const meta = phase.meta;
     const eRef = dot3(e, LUM);
     if (!(eRef > 0)) throw new Error("the sun's irradiance has no luminance");
@@ -1036,7 +1044,9 @@ export class LightBaker {
       cellDims: this.cellDims, cellSize: this.cellSize, cells: this.cells,
       cellVoxels: this.cellVoxels, sunIrradiance: e,
       liquidCoalbedo: meta.liquid_coalbedo,
-      iceCoalbedo: hasIce ? meta.ice_coalbedo : null, hasIce, seed,
+      iceCoalbedo: f.shares.ice ? meta.ice_coalbedo : null,
+      rainCoalbedo: f.shares.rain ? meta.rain_coalbedo : null,
+      mixed: f.shares.view !== null, seed,
       weightRoulette, sunHalfAngleDeg, skyArea: col.skyArea,
       sunArea: col.sunArea, air, margin, period: col.period,
       domainLo: col.domainLo, levelDz, levels, gridCell: col.gridCell,
@@ -1044,7 +1054,7 @@ export class LightBaker {
     });
     const uniforms = f.writeUniforms(sunAzimuth, sunElevation);
     const scene = f.sceneGroup(null, f.uniformBuf, { surface: windSpeed !== null });
-    const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
+    const tables = bakeTables(phase, f.shares);
 
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;
     const lanes = Math.max(WORKGROUP, Math.min(
@@ -1280,9 +1290,10 @@ export class LightBaker {
         shape: [...f.shape], bmin: [...f.bmin], bmax: [...f.bmax],
         periodic: f.periodic, field: f, sunAzimuth, sunElevation,
         sunHalfAngleDeg, sunIrradiance: e,
-        phase: await describePhase(phase, hasIce),
+        phase: await describePhase(phase, f.shares),
         // The package's habit and roughness, as ice_name's.
-        ice: hasIce ? [meta.ice.habit, meta.ice.roughness] : null,
+        ice: f.shares.ice ? [meta.ice.habit, meta.ice.roughness] : null,
+        rain: f.shares.rain,
         photons: { sun: photons },
         stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
                  leaving: prof.leaving },

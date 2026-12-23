@@ -164,17 +164,18 @@ def field_params(cell_dims, cell_size, cells: int,
 
 
 def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
-                sun_irradiance, liquid_coalbedo, ice_coalbedo, has_ice: bool,
+                sun_irradiance, liquid_coalbedo, ice_coalbedo, mixed: bool,
                 seed: int, band0_only: bool, weight_roulette: float,
                 sun_half_angle_deg: float, sky_area: float, sun_area: float,
-                air: Optional[dict] = None,
+                rain_coalbedo=None, air: Optional[dict] = None,
                 wind_speed: Optional[float] = None) -> np.ndarray:
     """LbParams (shader/lightbake.wgsl), but for the members each round sets
     (round_params).
 
     `sun_irradiance` is the sun's three channels; the block carries them
-    over their luminance. `ice_coalbedo` is None without an ice phase
-    function. `sky_area` is the box's top (m^2), where sky photons start;
+    over their luminance. `ice_coalbedo` and `rain_coalbedo` are None without
+    their phase functions; `mixed` says the field has either. `sky_area` is
+    the box's top (m^2), where sky photons start;
     `sun_area` the area across the beam that sun photons start over.
     `air` is None, or the air's: its description (air_description) under
     "desc", and margin, period, domain_lo, level_dz, levels, grid_cell and
@@ -191,7 +192,9 @@ def bake_params(*, cell_dims, cell_size, cells: int, cell_voxels: int,
     v["seed"] = seed
     if ice_coalbedo is not None:
         v["ice_albedo"] = 1.0 - np.asarray(ice_coalbedo, np.float64)
-    v["has_ice"] = 1 if has_ice else 0
+    if rain_coalbedo is not None:
+        v["rain_albedo"] = 1.0 - np.asarray(rain_coalbedo, np.float64)
+    v["mixed"] = 1 if mixed else 0
     v["band0_only"] = 1 if band0_only else 0
     v["weight_roulette"] = weight_roulette
     v["sun_one_minus_cos"] = 2.0 * math.sin(0.5 * math.radians(sun_half_angle_deg)) ** 2
@@ -293,7 +296,8 @@ def read_waiting(q, buf):
 
 class FieldOnDevice:
     """A field on the GPU as the bake and the march read it: the extinction
-    in half precision, the ice's share in eight bits, the box, and the
+    in half precision, the ice's and the rain's shares of it in eight bits
+    (ice_share.py; None for none), the box, and the
     levels' heights (`z_levels`, levels.py; None, or levels evenly spaced,
     for levels even over the box). `nest` is a finer field inside it, or None:
     an object with `sigma`, `bmin`, `bmax` and `z` (its levels' heights or
@@ -304,6 +308,7 @@ class FieldOnDevice:
     def __init__(self, sigma: np.ndarray, *, bmin: Sequence[float],
                  bmax: Sequence[float], periodic: bool,
                  ice_fraction: Optional[np.ndarray] = None,
+                 rain_fraction: Optional[np.ndarray] = None,
                  z_levels: Optional[Sequence[float]] = None, nest=None,
                  device=None, bricks=None):
         import wgpu                                    # local: GPU only on use
@@ -359,24 +364,17 @@ class FieldOnDevice:
         self.store = fieldbricks.FieldStore(d, sigma, on_slab=check,
                                             bricks=bricks)
         self.vol_tex = self.store.vol
-        self.ice_tex = None
-        digest.update(b"ice" if ice_fraction is not None else b"no ice")
-        if ice_fraction is not None:
-            # Per block or per voxel (ice_share.texels).
-            ice = ice_share.texels(ice_fraction, sigma.shape)
-            ix, iy, iz = ice.shape
-            self.ice_tex = d.create_texture(
-                size=(iz, iy, ix), dimension="3d", format="r8unorm",
-                usage=(wgpu.TextureUsage.TEXTURE_BINDING
-                       | wgpu.TextureUsage.COPY_DST))
-            ice_step = max(1, (1 << 24) // max(1, iy * iz))
-            for i0 in range(0, ix, ice_step):
-                slab = np.ascontiguousarray(ice[i0:i0 + ice_step])
-                digest.update(slab.tobytes())
-                d.queue.write_texture(
-                    {"texture": self.ice_tex, "origin": (0, 0, i0)}, slab,
-                    {"bytes_per_row": iz, "rows_per_image": iy},
-                    (iz, iy, slab.shape[0]))
+        self.has_ice = ice_fraction is not None
+        self.has_rain = rain_fraction is not None
+        self.shares_tex = None
+        digest.update(b"ice" if self.has_ice else b"no ice")
+        if self.has_rain:
+            digest.update(b"rain")
+        shares = ice_share.shares_texels(ice_fraction, rain_fraction,
+                                         sigma.shape)
+        if shares is not None:
+            self.shares_tex = ice_share.upload_shares(
+                d, shares, on_slab=lambda slab: digest.update(slab.tobytes()))
         self.nested = nest is not None
         if self.nested:
             self._upload_nest(nest, digest)
@@ -602,7 +600,7 @@ class FieldOnDevice:
                 {"binding": 6, "resource": self.wrap_sampler},
                 {"binding": 7, "resource": (light_tau or self.dummy_3d
                                             ).create_view()},
-                {"binding": 8, "resource": (self.ice_tex or self.dummy_3d
+                {"binding": 8, "resource": (self.shares_tex or self.dummy_3d
                                             ).create_view()},
                 {"binding": 9, "resource": self.level_table.create_view()},
                 {"binding": 10, "resource": self.nest_table.create_view()},
@@ -635,12 +633,34 @@ def require_normalised(p, name: str) -> None:
 PHASE_DRAW = b"one angle from the channels' mean phase function"
 
 
-def describe_phase(liquid, ice, buffer: np.ndarray) -> str:
-    """A hash of what the cloud scatters with: the tables as the GPU reads
-    them, the albedos, and how the bake draws an angle (PHASE_DRAW)."""
-    h = hashlib.sha256(buffer.tobytes())
+def kinds_buffer(kinds) -> np.ndarray:
+    """The bake's phase tables, one a kind (shader/ice.wgsl), of (droplets, ice
+    or None, rain or None). Without rain there is no third."""
+    return phase_buffer(list(kinds if kinds[2] is not None else kinds[:2]))
+
+
+def require_kinds(field: "FieldOnDevice", kinds) -> None:
+    """Raise unless `kinds` (droplets, ice or None, rain or None) are phase
+    functions, normalised, and has all that the field is made of."""
+    for name, p in zip(("liquid", "ice", "rain"), kinds):
+        if p is not None:
+            if not isinstance(p, scattering.PhaseFunction):
+                raise TypeError(f"{name} is a scattering.PhaseFunction")
+            require_normalised(p, name)
+    for name, has, p in (("ice", field.has_ice, kinds[1]),
+                         ("rain", field.has_rain, kinds[2])):
+        if has and p is None:
+            raise ValueError(f"the field has a share of {name}: give the "
+                             f"{name}'s phase function")
+
+
+def describe_phase(kinds) -> str:
+    """A hash of what the cloud scatters with, (droplets, ice or None, rain or
+    None): the tables as the GPU reads them, the albedos, and how the bake draws
+    an angle (PHASE_DRAW)."""
+    h = hashlib.sha256(kinds_buffer(kinds).tobytes())
     h.update(PHASE_DRAW)
-    for p in (liquid, ice):
+    for p in kinds if kinds[2] is not None else kinds[:2]:
         h.update(b"none" if p is None else
                  np.asarray(p.coalbedo, np.float64).tobytes())
     return h.hexdigest()
@@ -721,6 +741,8 @@ class BakedLight:
     # scattering.HABITS and ROUGHNESS, "custom" for other tables, None for
     # none. `phase` is the hash of the tables themselves.
     ice: Optional[tuple | str] = None
+    # Whether the field had rain, which scatters with scattering.rain().
+    rain: bool = False
     # With air (else None): the air as air_description gives it, the clear
     # margin about an open field (m), the profile's level height (m), and
     # the profile itself, (levels, 3) in the units of `sun`, with the
@@ -772,7 +794,7 @@ class BakedLight:
         if fingerprint != self.fingerprint:
             raise ValueError(
                 "this light was baked for another field (or another box, "
-                "tiling or ice fraction): fingerprint "
+                "tiling, ice or rain): fingerprint "
                 f"{self.fingerprint[:12]}..., the field's {fingerprint[:12]}...")
         if (abs(float(sun_azimuth) - self.sun_azimuth) > 1e-6
                 or abs(float(sun_elevation) - self.sun_elevation) > 1e-6):
@@ -1046,6 +1068,7 @@ class LightBaker:
     def bake(self, *, sun_azimuth: float, sun_elevation: float,
              sun_irradiance, liquid: "scattering.PhaseFunction",
              ice: Optional["scattering.PhaseFunction"] = None,
+             rain: Optional["scattering.PhaseFunction"] = None,
              sky: Optional[np.ndarray] = None,
              air: Optional["atmosphere.Air"] = None,
              margin: Optional[float] = None,
@@ -1075,25 +1098,19 @@ class LightBaker:
         needs `margin`, the clear air kept about it on every side (m); a
         tiled one has none. The air's profile has `levels` levels of
         `level_dz` metres from the floor, and its grid columns about
-        `grid_m` wide. `liquid` and
-        `ice` are what the cloud scatters with; `ice` is needed by a field
-        with an ice fraction. `band0_only` (a test) tallies the sun's
+        `grid_m` wide. `liquid`, `ice` and `rain` are what the cloud
+        scatters with; the last two are needed by a field with a share of
+        them. `band0_only` (a test) tallies the sun's
         unscattered beam instead, each photon ending at its first real
         collision.
         """
         f, d, wgpu = self.field, self.device, self.wgpu
         if rounds < 2:
             raise ValueError("rounds is at least 2: the noise is their spread")
-        require_normalised(liquid, "liquid")
-        if ice is not None:
-            require_normalised(ice, "ice")
+        kinds = liquid, ice, rain
+        require_kinds(f, kinds)
         if f.periodic and sun_elevation <= 0:
             raise ValueError("a tiled field needs the sun above the horizon")
-        if not isinstance(liquid, scattering.PhaseFunction):
-            raise TypeError("liquid is a scattering.PhaseFunction")
-        if f.ice_tex is not None and ice is None:
-            raise ValueError("the field has an ice fraction: give the ice's "
-                             "phase function")
         e = np.asarray(sun_irradiance, np.float64)
         if e.shape != (3,) or np.any(e < 0) or not np.all(np.isfinite(e)):
             raise ValueError("sun_irradiance is three finite non-negative "
@@ -1156,9 +1173,8 @@ class LightBaker:
                 raise ValueError(f"{name}: at most {MAX_ROUND_PHOTONS} "
                                  f"photons a round and 2^32 in all")
 
-        tables = phase_buffer([liquid, ice])
         phase_buf = d.create_buffer_with_data(
-            data=tables, usage=wgpu.BufferUsage.STORAGE)
+            data=kinds_buffer(kinds), usage=wgpu.BufferUsage.STORAGE)
         f.write_uniforms(sun_azimuth, sun_elevation)
         scene = f.scene_group(
             surface=None if wind_speed is None else "ocean")
@@ -1194,7 +1210,8 @@ class LightBaker:
             cells=self.cells, cell_voxels=self.cell_voxels,
             sun_irradiance=e, liquid_coalbedo=liquid.coalbedo,
             ice_coalbedo=ice.coalbedo if ice is not None else None,
-            has_ice=f.ice_tex is not None, seed=seed, band0_only=band0_only,
+            rain_coalbedo=rain.coalbedo if rain is not None else None,
+            mixed=f.shares_tex is not None, seed=seed, band0_only=band0_only,
             weight_roulette=weight_roulette,
             sun_half_angle_deg=sun_half_angle_deg, sky_area=area["sky"],
             sun_area=area["sun"],
@@ -1451,7 +1468,8 @@ class LightBaker:
             sun_half_angle_deg=float(sun_half_angle_deg),
             sun_irradiance=tuple(float(v) for v in e),
             sky_fingerprint=sky_fp,
-            phase=describe_phase(liquid, ice, tables), ice=ice_name(ice),
+            phase=describe_phase(kinds), ice=ice_name(ice),
+            rain=rain is not None,
             photons={k: int(v) for k, v in work.items()},
             stats=dict(stats, band0_only=bool(band0_only),
                        weight_roulette=float(weight_roulette), seed=int(seed)),

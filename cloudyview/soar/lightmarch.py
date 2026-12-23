@@ -27,7 +27,7 @@ from .. import levels, scattering
 from . import seasky, shader
 from .bricks import BrickBuilder, brick_dims
 from .lightbake import (LUM, MU_BINS, PHI_BINS, SUBMIT_BUDGET_S, BakedLight,
-                        LightBaker, describe_phase, require_normalised,
+                        LightBaker, describe_phase, require_kinds,
                         sun_direction)
 from .pathtracer import COX_MUNK, WIND_RANGE_M_S, phase_buffer
 from .uniforms import ViewState
@@ -204,11 +204,10 @@ def sea_down(radiance: np.ndarray) -> np.ndarray:
                      sea_down_weights(nm)) * solid
 
 
-# Points of the sun's disc in its average of a phase function: rings
-# (Gauss-Legendre in the square of the radius, so that each ring's share
-# of the disc is its weight) times points per ring.
-DISC_RINGS = 12
-DISC_POINTS = 48
+# The average over the sun's disc of a phase function: the parts its integral is
+# cut into, besides at the function's own nodes, and the Gauss points in each.
+DISC_PARTS = 16
+DISC_GAUSS = 6
 # Extra nodes, evenly in angle, below this angle (degrees): where the disc's
 # average differs most from the function.
 DISC_FINE_DEG = 4.0
@@ -218,33 +217,57 @@ DISC_FINE_NODES = 400
 def disc_averaged(p: "scattering.PhaseFunction",
                   sun_half_angle_deg: float) -> "scattering.PhaseFunction":
     """The phase function seen from a point lit by the whole sun's disc:
-    p(Theta) averaged over the disc's points, Theta the angle to the disc's
+    p averaged over the disc's points, against the angle t to the disc's
     centre. p is linear in the cosine between its nodes, as the shader reads
     it; the result is too, on p's nodes and DISC_FINE_NODES more near the
-    forward direction."""
-    x_nodes = np.asarray(p.one_minus_mu, np.float64)
-    fine = np.radians(np.linspace(0.0, DISC_FINE_DEG, DISC_FINE_NODES))
-    theta = np.unique(np.concatenate((np.radians(p.angles_deg), fine)))
+    forward direction.
+
+    Of the ring of directions at an angle a from the view, 2 phi of its 2 pi lie
+    in a disc of radius R, cos phi = (cos R - cos a cos t) / (sin a sin t). So
+    the average is one integral over a, which stays right for a forward peak far
+    narrower than the disc (rain's is 0.04 degrees wide)."""
     radius = math.radians(sun_half_angle_deg)
-    # Gauss-Legendre in s = (rho / radius)^2 on [0, 1]: uniform over the disc.
-    s, w = np.polynomial.legendre.leggauss(DISC_RINGS)
-    s, w = 0.5 * (s + 1.0), 0.5 * w
-    rho = radius * np.sqrt(s)
-    psi = (np.arange(DISC_POINTS) + 0.5) / DISC_POINTS * 2.0 * math.pi
-    # Disc points about +z, and the view at angle theta in the x-z plane.
-    pts = np.stack([
-        (np.sin(rho)[:, None] * np.cos(psi)[None, :]).ravel(),
-        (np.sin(rho)[:, None] * np.sin(psi)[None, :]).ravel(),
-        np.repeat(np.cos(rho), DISC_POINTS)], axis=1)
-    weights = np.repeat(w, DISC_POINTS) / DISC_POINTS
-    view = np.stack([np.sin(theta), np.zeros_like(theta), np.cos(theta)],
-                    axis=1)
-    off = view[:, None, :] - pts[None, :, :]
-    x = 0.5 * np.sum(off * off, axis=2)                  # 1 - cos, (n, m)
-    values = np.stack([
-        np.interp(x, x_nodes, p.values[:, c]) @ weights for c in range(3)],
-        axis=1)
-    return scattering.PhaseFunction(np.degrees(theta), values, p.coalbedo)
+    x_nodes = np.asarray(p.one_minus_mu, np.float64)
+    a_nodes = np.radians(p.angles_deg)
+    fine = np.radians(np.linspace(0.0, DISC_FINE_DEG, DISC_FINE_NODES))
+    theta = np.unique(np.concatenate((a_nodes, fine)))
+    gauss, weight = np.polynomial.legendre.leggauss(DISC_GAUSS)
+    gauss, weight = 0.5 * (gauss + 1.0), 0.5 * weight
+
+    def at(x):
+        return np.stack([np.interp(x, x_nodes, p.values[:, c])
+                         for c in range(3)], axis=1)
+
+    def whole_rings(a, b):
+        inside = a_nodes[(a_nodes > a) & (a_nodes < b)]
+        x = 2.0 * np.sin(0.5 * np.concatenate(([a], inside, [b]))) ** 2
+        return 2.0 * math.pi * np.trapezoid(at(x), x, axis=0)
+
+    values = np.zeros((theta.size, 3))
+    for k, t in enumerate(theta):
+        # The rings the disc's edge cuts are from lo to hi; those nearer the
+        # view, when it is in the disc, or the point behind it, are whole.
+        lo, hi = abs(t - radius), min(t + radius, 2 * math.pi - t - radius)
+        if t < radius:
+            values[k] += whole_rings(0.0, lo)
+        if t + radius > math.pi:
+            values[k] += whole_rings(hi, math.pi)
+        if hi - lo < 1e-9:              # the view is the disc's axis
+            continue
+        # a = lo + (hi - lo) (1 - cos(pi u)) / 2: phi goes as a square root at
+        # both ends, and is smooth in u.
+        inside = a_nodes[(a_nodes > lo) & (a_nodes < hi)]
+        u = np.union1d(np.linspace(0.0, 1.0, DISC_PARTS + 1), np.arccos(
+            1.0 - 2.0 * (inside - lo) / (hi - lo)) / math.pi)
+        du = np.diff(u)[:, None]
+        turn = math.pi * (u[:-1, None] + du * gauss).ravel()
+        a = lo + 0.5 * (hi - lo) * (1.0 - np.cos(turn))
+        da = 0.5 * (hi - lo) * math.pi * np.sin(turn) * (du * weight).ravel()
+        phi = np.arccos(np.clip((math.cos(radius) - np.cos(a) * math.cos(t))
+                                / (np.sin(a) * math.sin(t)), -1.0, 1.0))
+        values[k] += (2.0 * phi * np.sin(a) * da) @ at(2.0 * np.sin(0.5 * a) ** 2)
+    disc = 4.0 * math.pi * math.sin(0.5 * radius) ** 2
+    return scattering.PhaseFunction(np.degrees(theta), values / disc, p.coalbedo)
 
 
 def params_layout():
@@ -268,9 +291,10 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
                  step_voxels: float, near_voxels: float, tau_steps: int,
                  sun_irradiance, sun_half_angle_deg: float, sky_on: bool,
                  liquid_coalbedo, liquid_asymmetry, ice_coalbedo,
-                 ice_asymmetry, has_ice: bool, through: int, sun_disc: bool,
+                 ice_asymmetry, mixed: bool, through: int, sun_disc: bool,
                  beam_thinned: bool, even_gain: float,
-                 first_gain: float, sea: Optional[dict] = None,
+                 first_gain: float, rain_coalbedo=None, rain_asymmetry=None,
+                 sea: Optional[dict] = None,
                  air: Optional[dict] = None,
                  on_step_voxels: Optional[float] = None,
                  lod_degrees: float = 0.0,
@@ -290,7 +314,8 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     camera (0: the same step at every distance); `close_at` the share of
     its leg's light below which a ray in cloud is closed; `tau_steps` the cap
     on lm_tau_to's steps (LightMarcher._tau_steps). `ice_coalbedo` and
-    `ice_asymmetry` are None without an ice phase function. `through` is an
+    `ice_asymmetry` are None without an ice phase function, and the rain's
+    without its; `mixed` says the field has either. `through` is an
     index into LightMarcher.render's modes. `sea` is None for the black
     floor, or {"wind_speed", "fov", "down"} (m/s; the view's field of view,
     degrees; in air, sea_down's light into the water, else None).
@@ -321,10 +346,13 @@ def march_params(*, size, sub: int, seed: int, cell_dims, cell_size,
     v["sun_irradiance"] = sun_irradiance
     v["flux_scale"] = float(np.asarray(sun_irradiance) @ LUM)
     v["liquid_albedo"] = 1.0 - np.asarray(liquid_coalbedo, np.float64)
-    v["has_ice"] = 1 if has_ice else 0
+    v["mixed"] = 1 if mixed else 0
     if ice_coalbedo is not None:
         v["ice_albedo"] = 1.0 - np.asarray(ice_coalbedo, np.float64)
         v["ice_g"] = ice_asymmetry
+    if rain_coalbedo is not None:
+        v["rain_albedo"] = 1.0 - np.asarray(rain_coalbedo, np.float64)
+        v["rain_g"] = rain_asymmetry
     v["through"] = through
     v["liquid_g"] = liquid_asymmetry
     v["sun_disc"] = 1 if sun_disc else 0
@@ -425,6 +453,7 @@ class LightMarcher:
     def __init__(self, baker: LightBaker, light: BakedLight, *,
                  liquid: "scattering.PhaseFunction",
                  ice: Optional["scattering.PhaseFunction"] = None,
+                 rain: Optional["scattering.PhaseFunction"] = None,
                  sky: Optional[np.ndarray] = None,
                  tau_divisor: int = TAU_DIVISOR, lit: bool = True):
         """With `lit` False `light` is an outline (QuickLight.outline): the
@@ -441,19 +470,14 @@ class LightMarcher:
                              "own: give no sky table")
         if light.cell_voxels != baker.cell_voxels:
             raise ValueError("the bake's cells are not the baker's")
-        if describe_phase(liquid, ice, phase_buffer([liquid, ice])) \
-                != light.phase:
+        kinds = liquid, ice, rain
+        require_kinds(f, kinds)
+        if describe_phase(kinds) != light.phase:
             raise ValueError("these phase functions and albedos are not the "
                              "ones the light was baked with, or the light "
                              "was baked before its angles were drawn from "
                              "the channels' mean phase function")
-        require_normalised(liquid, "liquid")
-        if ice is not None:
-            require_normalised(ice, "ice")
-        if f.ice_tex is not None and ice is None:
-            raise ValueError("the field has an ice fraction: give the ice's "
-                             "phase function")
-        self.liquid, self.ice = liquid, ice
+        self.kinds = kinds
         self.module = self._module()
         self.hops_tex = BrickBuilder(d, periodic=f.periodic).hops(
             baker.majorant_buf, brick_dims(f.shape, baker.cell_voxels))
@@ -524,12 +548,9 @@ class LightMarcher:
             min_filter="linear")
         # The march's tables (shader/lightmarch/'s mc_phase): the functions
         # averaged over the sun's disc, then their rests without the peak.
-        self.phase_tables = phase_buffer([
-            disc_averaged(liquid, light.sun_half_angle_deg),
-            None if ice is None else disc_averaged(ice,
-                                                   light.sun_half_angle_deg),
-            liquid.without_peak(scattering.PEAK_SHARE),
-            None if ice is None else ice.without_peak(scattering.PEAK_SHARE)])
+        self.phase_tables = phase_buffer(
+            [p and disc_averaged(p, light.sun_half_angle_deg) for p in kinds]
+            + [p and p.without_peak(scattering.PEAK_SHARE) for p in kinds])
         self.phase_buf = d.create_buffer_with_data(
             data=self.phase_tables, usage=wgpu.BufferUsage.STORAGE)
         if baker.cell_voxels % tau_divisor:
@@ -903,7 +924,7 @@ class LightMarcher:
                 air["grid"] = {"lo": light.air_grid_lo,
                                "cell": light.air_grid_cell,
                                "dims": light.air_grid.shape[:3]}
-        ice = self.ice
+        liquid, ice, rain = self.kinds
         return march_params(
             size=size, sub=sub, seed=seed, cell_dims=self.baker.cell_dims,
             cell_size=self.baker.cell_size,
@@ -914,11 +935,13 @@ class LightMarcher:
             sun_irradiance=light.sun_irradiance,
             sun_half_angle_deg=light.sun_half_angle_deg,
             sky_on=self.sky_on or (light.air is not None and up),
-            liquid_coalbedo=self.liquid.coalbedo,
-            liquid_asymmetry=self.liquid.asymmetry,
+            liquid_coalbedo=liquid.coalbedo,
+            liquid_asymmetry=liquid.asymmetry,
             ice_coalbedo=ice.coalbedo if ice is not None else None,
             ice_asymmetry=ice.asymmetry if ice is not None else None,
-            has_ice=f.ice_tex is not None, through=through,
+            rain_coalbedo=rain.coalbedo if rain is not None else None,
+            rain_asymmetry=rain.asymmetry if rain is not None else None,
+            mixed=f.shares_tex is not None, through=through,
             sun_disc=sun_disc,
             beam_thinned=beam_thinned, even_gain=even_gain,
             first_gain=first_gain,

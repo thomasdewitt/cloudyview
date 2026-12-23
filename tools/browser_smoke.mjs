@@ -558,16 +558,16 @@ async function runScene(name, server, dataBase) {
     t.press("i");
     await t.until(() => s.iceModeOn, 120000, "ice mode to come on; the toast says: " + t.toast());
     t.expect(s.renderer.iceMode === true, "the renderer in ice mode");
-    t.expect(Boolean(s.scene.iceTexture), "the ice volume attached");
+    t.expect(Boolean(s.scene.sharesTexture), "the ice volume attached");
     await t.until(t.settled, 120000, "the pipelines");
 
     // The readout at cloudy voxels of blocks that hold both phases is the
     // share the demo's own file gives their block.
     const K = await import("/soar/constants.js");
-    const src = s.scene.iceSource;
+    const src = s.scene.sharesSource.ice;
     const file = new Uint8Array(await new Response((await fetch(src.url)).body
       .pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-    const [bx, by, bz] = src.iceShape, per = src.voxelsPerValue;
+    const [bx, by, bz] = src.shape, per = src.voxelsPerValue;
     const { bmin, bmax, shape, zLevels } = s.scene;
     const mixed = [];
     for (let i = 0; i < file.length; i += 101) {

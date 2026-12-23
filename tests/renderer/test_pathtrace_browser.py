@@ -106,12 +106,14 @@ def scenes():
                      render_size=(40, 32), sun_azimuth=110.0,
                      sun_elevation=35.0)
     out.append(dict(
-        label="uneven levels, tiled, ice per block, humid haze, the sea, "
-              "as bricks",
+        label="uneven levels, tiled, ice and rain per block, humid haze, the "
+              "sea, as bricks",
         bricks=True, z_levels=z.tolist(),
         periodic=True, shape=shape, sigma=clouds(shape, 4),
         ice=rng.integers(0, 256, ice_share.coarse_shape(shape),
-                         dtype=np.uint8), state=state,
+                         dtype=np.uint8),
+        rain=rng.integers(0, 256, ice_share.coarse_shape(shape),
+                          dtype=np.uint8), state=state,
         view=view, peak_share=scattering.PEAK_SHARE, spp=24,
         air=Air(haze_dry=4e-5, relative_humidity=rng.uniform(
             0.4, 0.97, shape)),
@@ -167,6 +169,11 @@ def b64(array) -> str:
     return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode()
 
 
+def shares_of(c):
+    """The texture of the shares, as the card holds it."""
+    return ice_share.shares_texels(c["ice"], c.get("rain"), c["shape"])
+
+
 def browser_case(c) -> dict:
     nz = c["shape"][2]
     nest = c.get("nest")
@@ -186,10 +193,9 @@ def browser_case(c) -> dict:
     return dict(
         label=c["label"], periodic=c["periodic"], shape=list(c["shape"]),
         sigma=b64(c["sigma"].astype(np.float16)), bricks=c.get("bricks"),
-        ice=None if c["ice"] is None else b64(
-            ice_share.texels(c["ice"], c["shape"])),
-        iceShape=None if c["ice"] is None else list(
-            ice_share.texels(c["ice"], c["shape"]).shape),
+        shares=None if c["ice"] is None and c.get("rain") is None else dict(
+            ice=c["ice"] is not None, rain=c.get("rain") is not None,
+            data=b64(shares_of(c)), shape=list(shares_of(c).shape)),
         zLevels=list(z), brick=4,
         unevenLevels=levels.uneven(z) or (
             nest is not None and levels.uneven(nest.z)),
@@ -205,12 +211,14 @@ def browser_case(c) -> dict:
 
 def python_render(c):
     tracer = pt.PathTracer(periodic=c["periodic"])
-    tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4,
+    tracer.upload_volume(c["sigma"], ice_fraction=c["ice"],
+                         rain_fraction=c.get("rain"), brick=4,
                          z_levels=c.get("z_levels"), bricks=c.get("bricks"),
                          nest=c.get("nest"),
                          box=(c["state"].bmin, c["state"].bmax))
     tracer.set_phase(scattering.liquid(),
                      scattering.ice() if c["ice"] is not None else None,
+                     scattering.rain() if c.get("rain") is not None else None,
                      peak_share=c["peak_share"])
     return tracer, tracer.render(c["state"], c["view"], spp=c["spp"],
                                  air=c["air"], **c["render"])
@@ -258,6 +266,8 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
         render_size=c["view"].render_size, fov=c["view"].fov,
         liquid_coalbedo=scattering.liquid().coalbedo,
         ice_coalbedo=None if c["ice"] is None else scattering.ice().coalbedo,
+        rain_coalbedo=None if c.get("rain") is None
+        else scattering.rain().coalbedo,
         peak_share=c["peak_share"], sea=c["state"].ocean_enabled,
         wind_speed=c["render"].get("wind_speed"),
         air=pt.air_numbers(c["air"]),

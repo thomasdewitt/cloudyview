@@ -143,9 +143,11 @@ def lossless_air(kind):
 
 
 @gpu
-@pytest.mark.parametrize("with_ice,air", [(False, "none"), (True, "none"),
-                                          (True, "uniform"), (True, "field")])
-def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice, air):
+@pytest.mark.parametrize("with_ice,with_rain,air", [
+    (False, False, "none"), (True, False, "none"), (True, False, "uniform"),
+    (True, False, "field"), (True, True, "none")])
+def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice,
+                                                      with_rain, air):
     """Albedo 1, radiance 1 from every direction where a ray leaves the
     scene, no sun: no light is lost anywhere, so every pixel's mean is 1 in
     every channel. The phase functions and the molecules' extinction differ
@@ -157,10 +159,11 @@ def test_a_white_furnace_stays_white_in_every_channel(tracer, with_ice, air):
     if with_ice:
         g = (np.arange(N) + 0.5) / N
         ice = np.broadcast_to(g[None, None, :], sigma.shape).astype(np.float32)
-    tracer.upload_volume(sigma, ice_fraction=ice, brick=4)
+    tracer.upload_volume(sigma, ice_fraction=ice, brick=4,
+                         rain_fraction=0.6 * (1 - ice) if with_rain else None)
     tracer.set_phase(lossless(scattering.liquid()),
                      lossless(scattering.ice("plate", "smooth")),
-                     peak_share=0.5)
+                     lossless(scattering.rain()), peak_share=0.5)
     r = tracer.render(state, view, spp=256, air=lossless_air(air),
                       sun_irradiance=(0, 0, 0), escape_radiance=(1, 1, 1),
                       seed=3)

@@ -11,7 +11,7 @@ renderers and one app:
 - **witness**: photons from the sun fill the cloud and the air with light once
   (the *bake*), and any number of views are ray-marched through it (the
   *march*).
-- **behold**: a Monte Carlo path tracer, with droplets, ice, air, haze and
+- **behold**: a Monte Carlo path tracer, with droplets, ice, rain, air, haze and
   sea, in colour. Slow, and the reference the others are held to.
 - **soar**: the browser app (`web/soar/`). It flies through a field drawn by
   glimpse or witness (the night city by glimpse alone), and takes stills (also
@@ -86,7 +86,7 @@ draws the clouds alone, over a picture of the city (*A frame of soar*, below).
 
 A field may have a finer one **nested** in it. Every one of these reads the finer
 one inside its box (`volume.wgsl` `sample_sigma`), and scatters its cloud with the
-outer field's share of ice. The grid of majorants is of both (`bricks.wgsl`
+outer field's shares of ice and rain. The grid of majorants is of both (`bricks.wgsl`
 `br_nest_max`), and the light is kept in cells of the outer field's voxels. The
 outer field is cropped to its own cloud and to all of the nest
 (`glimpse.field_pair`, `zcrop.js` `coverBand`).
@@ -147,14 +147,20 @@ is cut into jobs by a time budget, from the measured rate of the jobs before
 ## The field
 
 `cv.load` (and the browser's `ingest/`, in a worker) resolve which variables are
-liquid and ice, which dimensions are x, y and z, and what the units are,
-without guessing. They read a file the same way and are tested on the same
+cloud water, ice and rain, which dimensions are x, y and z, and what the units
+are, without guessing. They read a file the same way and are tested on the same
 cases. Where a file leaves a question open they differ on purpose: the browser
 asks it, and the library stops and names the option that answers it.
 
 - Cloud water becomes extinction (`optical_depth.py`, `optical.js`): liquid as
   geometric optics at a 10 um effective radius, ice by Ebert and Curry (1992) at
-  30 um.
+  30 um. **Rain** is Marshall and Palmer's (1948) drops, so its extinction goes as
+  the 3/4 power of its water. Snow and graupel are not drawn.
+- What a point of it is made of is a texture of shares of the extinction, the
+  ice's and the rain's, by blocks (`ice_share`, `kinds_at` in `ice.wgsl`). Each of
+  the three kinds, droplets, ice and rain, has its own phase function and albedo,
+  one for all sizes of rain. A field of droplets alone has no such texture, and
+  one without rain has one channel in it, as before there was rain.
 - Empty levels above and below the cloud are cropped at load.
 - On the card it is half floats, as one 3D texture or, where little of it holds
   cloud, as the *bricks* of 16 voxels a side that do (`fieldbricks`), read
@@ -217,9 +223,10 @@ Glimpse's light follows the view: a sun, a haze or a kind of ice crystal that
 changes has its quick light made beside the frames, which go on in the old one
 until it is whole (`quickscreen.js`). Witness's own light belongs to one sun and
 one kind of crystal, so another is computed on the sun screen, or comes ready-made
-with a demo. The page has a file of phase tables for the droplets and one for each
-of the 27 kinds (`web/soar/phase`, made by `tools/phase_package.py`), and fetches
-those it draws with (`crystals.js` has the choice).
+with a demo. The page has a file of phase tables for the droplets, one for the
+rain, and one for each of the 27 kinds of crystal (`web/soar/phase`, made by
+`tools/phase_package.py`), and fetches those it draws with (`crystals.js` has the
+choice).
 
 ### The tiers
 
@@ -268,7 +275,7 @@ cloudyview/               the Python package
   scene.py                what witness and behold share: the cloud, the air's
                           defaults, the view, metadata, CLI arguments
   held.py                 a field held on the GPU for several renders
-  scattering.py           phase functions and albedos of droplets and ice
+  scattering.py           phase functions and albedos of droplets, ice, rain
   atmosphere.py           the molecules and haze
   radiance.py             RadianceImage: what a renderer measured
   image.py                radiance -> picture; saving; a soar still's metadata

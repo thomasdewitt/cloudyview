@@ -29,6 +29,7 @@
 import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
 import { sameCrystals } from "./crystals.js";
+import { ALL_DROPLETS } from "./iceshare.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -75,17 +76,21 @@ export const BUDGET_S = 0.1;
 /** CPython's math.radians: the degrees times one constant, rounded once. */
 const radians = (deg) => deg * (Math.PI / 180.0);
 
+/** The kinds of particle, in the order of shader/ice.wgsl. */
+export const KINDS = ["liquid", "ice", "rain"];
+
 /**
  * The phase tables the field reads, under transport.wgsl's directory, from a
  * phase package (tools/phase_package.py): pathtracer.phase_buffer's bytes
- * for the same tables. `ice` says whether the field has an ice fraction;
+ * for the same tables. `ice` and `rain` say what the field has a share of;
  * `rests` whether the forward peak is treated (peak share > 0). Returns a
  * Float32Array of rows of four.
  */
-export function phaseBuffer(pkg, { ice, rests }) {
-  return phaseBufferOf(pkg, ["liquid", ice ? "ice" : null,
-                             rests ? "liquid_rest" : null,
-                             ice && rests ? "ice_rest" : null]);
+export function phaseBuffer(pkg, { ice, rain, rests }) {
+  const there = [true, ice, rain];
+  return phaseBufferOf(pkg, [
+    ...KINDS.map((kind, k) => (there[k] ? kind : null)),
+    ...KINDS.map((kind, k) => (there[k] && rests ? `${kind}_rest` : null))]);
 }
 
 /**
@@ -122,11 +127,12 @@ export function phaseBufferOf(pkg, wanted) {
 }
 
 /**
- * What a renderer knows of the droplets and of one kind of ice crystal, from
- * the package at `url` (phase.json, tools/phase_package.py): `crystals`
- * (crystals.js), or null for droplets alone. See joinPhase.
+ * What a renderer knows of the droplets, of one kind of ice crystal and of the
+ * rain, from the package at `url` (phase.json, tools/phase_package.py):
+ * `crystals` (crystals.js), or null for a field without ice; `rain` whether it
+ * has any. See joinPhase.
  */
-export async function loadPhasePackage(url, crystals) {
+export async function loadPhasePackage(url, crystals, rain) {
   const get = async (at) => {
     const response = await fetch(at);
     if (!response.ok) throw new Error(`could not load ${at}: HTTP ${response.status}`);
@@ -147,18 +153,20 @@ export async function loadPhasePackage(url, crystals) {
   if (crystals && !ice) {
     throw new Error(`${url} has no ice crystals of the kind ${JSON.stringify(crystals)}`);
   }
-  return joinPhase(index, ...await Promise.all([part(index.liquid), ice && part(ice)]));
+  return joinPhase(index, ...await Promise.all([
+    part(index.liquid), ice && part(ice), rain ? part(index.rain) : null]));
 }
 
 /**
- * The droplets' tables and one kind of crystal's (or null) as one package:
- * { meta, data }, data the rows of four of every table and meta.tables their
- * places in it, by name: "liquid", "liquid_rest" and "liquid_disc", and the
- * ice's likewise.
+ * The droplets' tables, one kind of crystal's (or null) and the rain's (or null)
+ * as one package: { meta, data }, data the rows of four of every table and
+ * meta.tables their places in it, by name: "liquid", "liquid_rest" and
+ * "liquid_disc", and the others' likewise.
  */
-export function joinPhase({ peak_share, sun_half_angle_deg }, liquid, ice) {
+export function joinPhase({ peak_share, sun_half_angle_deg }, liquid, ice, rain) {
   const meta = { peak_share, sun_half_angle_deg, tables: [], ice: null };
-  const parts = [["liquid", liquid], ...(ice ? [["ice", ice]] : [])];
+  const parts = [["liquid", liquid], ["ice", ice], ["rain", rain]]
+    .filter(([, part]) => part);
   let rows = 0;
   for (const [what, part] of parts) {
     if (part.data.length !== part.rows * 4) {
@@ -175,8 +183,11 @@ export function joinPhase({ peak_share, sun_half_angle_deg }, liquid, ice) {
   }
   if (ice) meta.ice = { habit: ice.habit, roughness: ice.roughness };
   const data = new Float32Array(rows * 4);
-  data.set(liquid.data);
-  if (ice) data.set(ice.data, liquid.data.length);
+  let at = 0;
+  for (const [, part] of parts) {
+    data.set(part.data, at);
+    at += part.data.length;
+  }
   return { meta, data };
 }
 
@@ -216,7 +227,7 @@ export function paramsLayout(source) {
  */
 export function pathParams(layout, {
   shape, bmin, bmax, brick, renderSize, fov, liquidCoalbedo, iceCoalbedo,
-  peakShare, sea, windSpeed, air, sunIrradiance, escapeRadiance,
+  rainCoalbedo, peakShare, sea, windSpeed, air, sunIrradiance, escapeRadiance,
   sunHalfAngleDeg, shadowRoulette, weightRoulette, aim, sunRoulette, seed,
   steps, walk, seaRangeM, airUnshadowed, zLevels = null,
 }) {
@@ -238,7 +249,8 @@ export function pathParams(layout, {
                                                          brick, zLevels);
   const [w, h] = renderSize;
   const liquid = Array.from(liquidCoalbedo);
-  const ice = iceCoalbedo ? Array.from(iceCoalbedo) : liquid;
+  const [ice, rain] = [iceCoalbedo, rainCoalbedo].map(
+    (c) => (c ? Array.from(c) : liquid));
   const v = {};
   v.brick_dims = brickDims(shape, brick);
   v.steps = steps;
@@ -248,6 +260,7 @@ export function pathParams(layout, {
   v.liquid_albedo = liquid.map((c) => 1.0 - c);
   v.shadow_roulette = shadowRoulette;
   v.ice_albedo = ice.map((c) => 1.0 - c);
+  v.rain_albedo = rain.map((c) => 1.0 - c);
   v.seed = seed;
   v.image_size = [w, h];
   v.nudge = nudge;
@@ -413,17 +426,17 @@ export class PathTracer {
   /**
    * The field: `store` its extinction as it is stored (fieldbricks.js
    * FieldStore), `zLevels` the heights of its levels, each read at its own
-   * (levels.js), `iceView` its ice fraction (r8unorm) or null, and `brick`
+   * (levels.js), `shares` what it is made of but droplets (iceshare.js), and `brick`
    * the voxels a side of the majorant grid's bricks, which are not the
    * store's. The majorants are built here, on the GPU.
    *
    * `nest` is a finer field inside it, or null: { view, shape, bmin, bmax,
    * zLevels }, as FieldOnDevice's (lightbake.js). It scatters with the outer
-   * one's share of ice. The majorants are of both, so they depend on where it
+   * one's shares of ice and rain. The majorants are of both, so they depend on where it
    * lies: `box` is then the outer field's { bmin, bmax }, and a scene traced
    * must have the same two boxes.
    */
-  setField({ store, zLevels, iceView = null, brick = 4, nest = null,
+  setField({ store, zLevels, shares = ALL_DROPLETS, brick = 4, nest = null,
              box = null }) {
     const { shape } = store;
     if (!zLevels || zLevels.length !== shape[2]) {
@@ -461,7 +474,7 @@ export class PathTracer {
     const table = (z, label) => (z ? heightTableTexture(d, heightTable(z), label)
                                    : heightTableDummy(d));
     this.field = { store, shape: [...shape], zLevels: [...zLevels],
-                   iceView, brick, nest,
+                   shares, brick, nest,
                    box: nest && { bmin: [...box.bmin], bmax: [...box.bmax] },
                    brickDims: brickDims(shape, brick), majorants: null,
                    levelZ: table(pairZ, "pathtrace-level-z"),
@@ -530,12 +543,12 @@ export class PathTracer {
     this.phase = { pkg, peakShare, buffers: new Map() };
   }
 
-  _phaseBuffer(ice) {
-    const key = ice ? "ice" : "liquid";
+  _phaseBuffer({ ice, rain }) {
+    const key = ["liquid", ...(ice ? ["ice"] : []), ...(rain ? ["rain"] : [])].join("-");
     let buf = this.phase.buffers.get(key);
     if (!buf) {
       const rows = phaseBuffer(this.phase.pkg,
-                               { ice, rests: this.phase.peakShare > 0 });
+                               { ice, rain, rests: this.phase.peakShare > 0 });
       buf = this.device.createBuffer({
         label: `pathtrace-phase-${key}`, size: rows.byteLength,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -582,7 +595,7 @@ export class PathTracer {
         { binding: 5, resource: f.nest?.view ?? this.dummy3d.createView() },
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: this.dummy3d.createView() },
-        { binding: 8, resource: f.iceView ?? this.dummy3d.createView() },
+        { binding: 8, resource: f.shares.view ?? this.dummy3d.createView() },
         { binding: 9, resource: f.levelZ.createView() },
         { binding: 10, resource: f.nestLevelZ.createView() },
         { binding: 11, resource: f.store.indexView },
@@ -688,7 +701,6 @@ export class PathTracer {
     }
     const f = this.field;
     checkBox(f.zLevels, state.bmin[2], state.bmax[2], f.shape[2]);
-    const hasIce = f.iceView !== null;
     const meta = this.phase.pkg.meta;
     const [w, h] = view.renderSize;
     const pixels = w * h;
@@ -701,7 +713,8 @@ export class PathTracer {
       shape: f.shape, bmin: state.bmin, bmax: state.bmax, brick: f.brick,
       renderSize: [w, h], fov: view.camera.fov,
       liquidCoalbedo: meta.liquid_coalbedo,
-      iceCoalbedo: hasIce ? meta.ice_coalbedo : null,
+      iceCoalbedo: f.shares.ice ? meta.ice_coalbedo : null,
+      rainCoalbedo: f.shares.rain ? meta.rain_coalbedo : null,
       peakShare: this.phase.peakShare, sea, windSpeed, air, sunIrradiance,
       escapeRadiance, sunHalfAngleDeg, shadowRoulette, weightRoulette, aim,
       sunRoulette, seed, steps, walk, seaRangeM, airUnshadowed,
@@ -751,7 +764,7 @@ export class PathTracer {
       label: "pathtrace-status-read", size: STATUS_NBYTES,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     temporary.push(...laneBufs, film, status, statusRead);
-    const phaseBuf = this._phaseBuffer(hasIce);
+    const phaseBuf = this._phaseBuffer(f.shares);
     const pathGroups = laneBufs.map((buf) => d.createBindGroup({
       label: "pathtrace-path", layout: this.pathLayout, entries: [
         { binding: 0, resource: { buffer: this.paramsBuf } },

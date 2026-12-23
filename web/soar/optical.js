@@ -2,7 +2,8 @@
 //
 // sigma = k * q * rho_air(z): q is a mixing ratio in g/kg, k the species'
 // mass extinction coefficient in m^2/g (constants.js: geometric optics for
-// liquid, Ebert & Curry for ice), sigma is m^-1.
+// liquid, Ebert & Curry for ice), sigma is m^-1. Rain has no one k: see
+// rainExtinction.
 //
 // The atmosphere is a fixed isothermal profile, NOT the field's own: the
 // same assumption glimpse and behold make, so all three agree.
@@ -11,7 +12,7 @@
 
 import {
   AIR_P0, AIR_R, AIR_T, AIR_SCALE_HEIGHT_M,
-  SIGMA_LIQUID_PREFACTOR, SIGMA_ICE_PREFACTOR,
+  SIGMA_LIQUID_PREFACTOR, SIGMA_ICE_PREFACTOR, RAIN_N0, RHO_WATER,
   TAU_PER_LWP_UM, EC92_BAND1_A, EC92_BAND1_B,
   RE_LIQUID_UM, RE_ICE_UM, TWO_STREAM_DENOM,
 } from "./constants.js";
@@ -29,6 +30,20 @@ export function rhoAirTable(zCoords) {
 }
 
 /**
+ * Extinction (m^-1) of rain of this water content (g/m^3, >= 0): optical_depth.py's
+ * rain_extinction, (pi N0)^(1/4) (W / rho_w)^(3/4).
+ */
+export function rainExtinction(rwcGm3) {
+  return rwcGm3 > 0 ? RAIN_FACTOR * (rwcGm3 / RHO_WATER) ** 0.75 : rwcGm3;
+}
+const RAIN_FACTOR = (Math.PI * RAIN_N0) ** 0.25;
+
+/** The rain's water content (g/m^3) from its extinction (m^-1). */
+export function rainWaterGm3(sigma) {
+  return RHO_WATER * (sigma / RAIN_FACTOR) ** (4 / 3);
+}
+
+/**
  * Extinction (m^-1) for one voxel, given mixing ratios in g/kg.
  *
  * Nothing is clamped — negative condensate, which some models write, comes
@@ -36,9 +51,9 @@ export function rhoAirTable(zCoords) {
  * cloudyview/optical_depth.py does; a browser that quietly cleaned up would
  * disagree with every other renderer in the package.
  */
-export function sigmaAt(lwcGkg, iwcGkg, rhoAir) {
+export function sigmaAt(lwcGkg, iwcGkg, rwcGkg, rhoAir) {
   return (SIGMA_LIQUID_PREFACTOR * lwcGkg + SIGMA_ICE_PREFACTOR * iwcGkg)
-       * rhoAir;
+       * rhoAir + rainExtinction(rwcGkg * rhoAir);
 }
 
 /**

@@ -32,12 +32,12 @@ _JS = """
     };
     const out = { schema: K.DEMO_SCHEMA, asked,
       old: await said(SC.loadDemoScene(device, "/demos/old", async () => null)),
-      ice: await said(SC.loadDemoIceVolume(device, {
-        kind: "demo", url: "/ice", shape: [9, 8, 5], iceShape: [9, 8, 5],
-        voxelsPerValue: 2 })),
+      ice: await said(SC.loadDemoShares(device, {
+        kind: "demo", shape: [9, 8, 5], rain: null,
+        ice: { url: "/ice", shape: [9, 8, 5], voxelsPerValue: 2 } })),
       address: SC.demoFile("/demos/a", "volume.bin.gz") };
     const none = Object.create(SC.Scene.prototype);
-    Object.assign(none, { prebaked: true, iceSource: null, iceTexture: null });
+    Object.assign(none, { prebaked: true, sharesSource: null, sharesTexture: null });
     out.liquid = { has: none.hasIce, note: none.iceNote };
     console.log(JSON.stringify(out));
 """
@@ -69,7 +69,7 @@ def test_a_demo_s_files_are_fetched_under_their_format(page):
 
 
 def test_an_ice_file_of_another_shape_is_refused(page):
-    assert "--ice-only" in page["ice"]
+    assert "--shares-only" in page["ice"]
 
 
 def test_a_field_without_ice_says_so(page):

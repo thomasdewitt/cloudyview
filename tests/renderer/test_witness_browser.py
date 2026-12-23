@@ -95,7 +95,7 @@ def cases():
                     size=(48, 32), march=dict(seed=2, wind_speed=5.0,
                                               close_at=0.05))]))
     # Uneven levels, 20 m apart at the bottom and 160 m at the top, tiled,
-    # with ice one value per 2 x 2 x 2 voxels as the demos ship it
+    # with ice and rain one value per 2 x 2 x 2 voxels as the demos ship it
     # (cloudyview/ice_share.py), and few lanes, so that the lanes are
     # packed; over the sea.
     shape = (32, 32, 24)
@@ -104,13 +104,15 @@ def cases():
     top = z[-1] + 0.5 * (z[-1] - z[-2])
     rng = np.random.default_rng(4)
     out.append(dict(
-        label="tiled, uneven levels, ice, humid haze, few lanes, as bricks",
+        label="tiled, uneven levels, ice and rain, humid haze, few lanes, as bricks",
         bricks=True,
         periodic=True, shape=shape, bmin=[0.0, 0.0, bottom],
         bmax=[3200.0, 3200.0, top], z_levels=z.tolist(),
         sigma=clouds(shape, 4),
         ice=rng.integers(0, 256, ice_share.coarse_shape(shape),
                          dtype=np.uint8),
+        rain=rng.integers(0, 256, ice_share.coarse_shape(shape),
+                          dtype=np.uint8),
         air=(3e-5, 0.9), sun=(250.0, 45.0),
         bake=dict(photons=1 << 18, rounds=4, seed=11, lanes=8192,
                   wind_speed=9.0),
@@ -153,6 +155,11 @@ def words(text, dtype=np.uint32):
     return np.frombuffer(base64.b64decode(text), dtype)
 
 
+def shares_of(c):
+    """The texture of the shares, as the card holds it."""
+    return ice_share.shares_texels(c["ice"], c.get("rain"), c["shape"])
+
+
 def browser_case(c, light_file=None) -> dict:
     bake = {CAMEL.get(k, k): v for k, v in c["bake"].items() if k != "lanes"}
     bake.update(c["browser"])
@@ -166,10 +173,9 @@ def browser_case(c, light_file=None) -> dict:
             sigma=b64(c["nest"].sigma.astype(np.float16)),
             shape=list(c["nest"].sigma.shape), bmin=list(c["nest"].bmin),
             bmax=list(c["nest"].bmax), zLevels=list(c["nest"].z)),
-        ice=None if c["ice"] is None else b64(
-            ice_share.texels(c["ice"], c["shape"])),
-        iceShape=None if c["ice"] is None else list(
-            ice_share.texels(c["ice"], c["shape"]).shape),
+        shares=None if c["ice"] is None and c.get("rain") is None else dict(
+            ice=c["ice"] is not None, rain=c.get("rain") is not None,
+            data=b64(shares_of(c)), shape=list(shares_of(c).shape)),
         bake=bake, lightFile=light_file, views=[
             dict(view=js_view(view_of(c, v)),
                  march={CAMEL.get(k, k): val for k, val in v["march"].items()})
@@ -199,9 +205,15 @@ def js_view(v: ViewState) -> dict:
                 sunElevation=v.sun_elevation, toneMapGamma=v.tone_map_gamma)
 
 
+def crystals_and_rain(c) -> dict:
+    return dict(ice=scattering.ice() if c["ice"] is not None else None,
+                rain=scattering.rain() if c.get("rain") is not None else None)
+
+
 def python_bake(c):
     field = lb.FieldOnDevice(c["sigma"], bmin=c["bmin"], bmax=c["bmax"],
                              periodic=c["periodic"], ice_fraction=c["ice"],
+                             rain_fraction=c.get("rain"),
                              z_levels=c["z_levels"], bricks=c.get("bricks"),
                              nest=c.get("nest"))
     baker = lb.LightBaker(field)
@@ -211,11 +223,11 @@ def python_bake(c):
     light = baker.bake(
         sun_azimuth=c["sun"][0], sun_elevation=c["sun"][1],
         sun_irradiance=radiance.SUN_IRRADIANCE, liquid=scattering.liquid(),
-        ice=scattering.ice() if c["ice"] is not None else None,
+        **crystals_and_rain(c),
         air=Air(haze_dry=c["air"][0], relative_humidity=c["air"][1]),
         **c["bake"])
-    ice = scattering.ice() if c["ice"] is not None else None
-    march = lm.LightMarcher(baker, light, liquid=scattering.liquid(), ice=ice)
+    march = lm.LightMarcher(baker, light, liquid=scattering.liquid(),
+                            **crystals_and_rain(c))
     views = [march.render(view_of(c, v), **v["march"]) for v in c["views"]]
     return field, baker, light, written, march, views
 

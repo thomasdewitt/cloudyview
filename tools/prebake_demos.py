@@ -9,17 +9,17 @@ Two products per demo, both written to web/soar/demos/<id>/:
       the GPU, and deflate is HDF5/browser builtin territory rather than a
       bespoke codec.
 
-  ice.bin.gz
-      The ice-detection mode's per-voxel ice extinction fraction, quantized
-      to uint8 and voxel-aligned with volume.bin.gz. Fetched only when
-      somebody presses I, which is why it is a second file rather than a
-      second channel. Absent for a demo whose source carries no ice.
+  ice.bin.gz, rain.bin.gz
+      The ice's and the rain's shares of the extinction, quantized to uint8,
+      one value per 2 x 2 x 2 voxels of volume.bin.gz. Fetched only when
+      something needs them, which is why they are files of their own. Absent
+      for a demo whose source carries no ice, or no rain.
 
   still.webp
       One ground-level picture for the landing page, traced by behold from
       the files above: the volume the demo serves, not a fresh derivation of
       it that no viewer will ever see. So a still can be made again on any
-      machine that has the demo (--skip-volume --skip-ice).
+      machine that has the demo (--skip-volume --skip-shares).
 
 And one still that is not a demo's: cyberpunk mode's landing backdrop,
 web/soar/demos/cyberpunk/still.webp, the view a cyberpunk flight opens on
@@ -29,8 +29,8 @@ the new one.
 
     uv run python tools/prebake_demos.py            # everything
     uv run python tools/prebake_demos.py --only cyberpunk   # just the backdrop
-    uv run python tools/prebake_demos.py --only rce --skip-volume --skip-ice
-    uv run python tools/prebake_demos.py --ice-only     # just ice.bin.gz
+    uv run python tools/prebake_demos.py --only rce --skip-volume --skip-shares
+    uv run python tools/prebake_demos.py --shares-only  # just ice and rain
     uv run python tools/prebake_demos.py --index-only   # regroup, no baking
 """
 
@@ -349,6 +349,9 @@ DEMOS = [
         field="Radiative–convective equilibrium",
         liquid=("CM1_RCE_small_les300_3D_allvars_hour1200.nc", "clw"),
         ice=("CM1_RCE_small_les300_3D_allvars_hour1200.nc", "cli"),
+        # Its precipitating ice (`pli`) is left out: nothing here draws snow or
+        # graupel.
+        rain=("CM1_RCE_small_les300_3D_allvars_hour1200.nc", "plw"),
         dims="zyx",
         crop=dict(y=(0, 540), x=(0, 540), z=(0, 88)),
         scale=1e3,                       # g/g -> g/kg
@@ -359,10 +362,10 @@ DEMOS = [
             azimuth=256.08, elevation=18.8, fov=100.0,
         ),
     ),
-    # SAM writes QN — cloud water and cloud ice in one variable — and this run
-    # wrote nothing else, so the two phases are recovered from TABS by SAM's
-    # own ramp rather than named. See _split_phases for why that is reading
-    # the model back rather than choosing a look.
+    # SAM writes QN — cloud water and cloud ice in one variable — and QP, all
+    # that falls, so the phases are recovered from TABS by SAM's own ramps rather
+    # than named. See _split_phases for why that is reading the model back rather
+    # than choosing a look.
     dict(
         id="rce-sam",
         group="hydrodynamics",
@@ -370,7 +373,9 @@ DEMOS = [
         field="Radiative–convective equilibrium",
         liquid=("RCEMIP_SST300_480x480x146-200m-2s_480_0002160000.nc", "QN"),
         ice=None,
-        split=dict(var="TABS", t_ice=253.16, t_liquid=273.16),
+        rain=("RCEMIP_SST300_480x480x146-200m-2s_480_0002160000.nc", "QP"),
+        split=dict(var="TABS", t_ice=253.16, t_liquid=273.16,
+                   t_snow=268.16, t_rain=283.16),
         dims="zyx",
         crop=dict(y=(0, 480), x=(0, 480), z="auto"),
         scale=1.0,                       # QN units attribute says g/kg
@@ -474,10 +479,16 @@ def has_ice(spec: dict) -> bool:
     Not the same question as `spec["ice"]`, which is only the two-variable
     way of answering it: a `split` case has no ice VARIABLE and still has
     ice, and asking the narrow question is how a SAM demo ships with no
-    ice.bin.gz beside it. One predicate, so the bake, the ice-only pass and
+    ice.bin.gz beside it. One predicate, so the bake, the shares-only pass and
     the "this demo has none, remove the stale file" branch all agree.
     """
     return bool(spec["ice"]) or bool(spec.get("split"))
+
+
+def share_parts(spec: dict) -> list:
+    """What this spec's cloud is made of but droplets, whose shares ship as files
+    of their own: of "ice" and "rain"."""
+    return ["ice"] * has_ice(spec) + ["rain"] * bool(spec.get("rain"))
 
 
 def coord_names(spec: dict) -> tuple:
@@ -501,14 +512,15 @@ def _coords(path: Path, crop: dict, names=("x", "y", "z")):
     return x, y, z
 
 
-def _extinction(lwc, z, iwc):
-    """The one extinction the whole toolkit renders — re 10 um / 30 um ice."""
+def _extinction(lwc, z, iwc, rwc=None):
+    """The one extinction the whole toolkit renders — re 10 um / 30 um ice, and
+    rain by its amount."""
     return optical_depth.compute_extinction_field(lwc, z, re=10.0, iwc=iwc,
-                                                  re_ice=30.0)
+                                                  re_ice=30.0, rwc=rwc)
 
 
 # The coefficients _extinction uses, at re = 10 um liquid and 30 um ice, for
-# the ice's share per block (bake_ice): the sum of the ice's extinction over
+# the ice's share per block (bake_shares): the sum of the ice's extinction over
 # the sum of the whole, which the browser's ingest takes the same way
 # (optical.js sigmaAt, iceshare.js), or a demo and an uploaded copy of the
 # same field would paint different phases.
@@ -516,9 +528,10 @@ SIGMA_LIQUID_PREFACTOR = float(optical_depth.liquid_mass_extinction(10.0))
 SIGMA_ICE_PREFACTOR = float(optical_depth.ice_mass_extinction(30.0))
 
 
-def _split_phases(spec: dict, src: Path, qn: np.ndarray, dims: str,
+def _split_phases(spec: dict, src: Path, qn: np.ndarray, qp, dims: str,
                   crop: dict) -> tuple:
-    """Take a combined-condensate variable apart into liquid and ice.
+    """Take a combined-condensate variable apart into liquid and ice, and the
+    rain out of all that falls (`qp`, or None): (liquid, ice, rain or None).
 
     SAM writes QN — cloud water and cloud ice added together — and nothing
     else, so a spec that names QN as its condensate has to say how the two
@@ -530,7 +543,10 @@ def _split_phases(spec: dict, src: Path, qn: np.ndarray, dims: str,
 
     all liquid at or above t_liquid, all ice at or below t_ice, mixed
     between, and QN is split by it. That is not a rendering convention
-    invented here; it is what the run meant by QN.
+    invented here; it is what the run meant by QN. QP's rain is a ramp of the
+    same form between t_snow and t_rain (MICRO_SAM1MOM/micro_params.f90: tbgmin
+    and tbgmax, tprmin and tprmax); the rest of QP, snow and graupel, is left
+    out.
 
     The alternative — naming QN as BOTH phases, which is what the app allows
     a curious user to do — adds the two extinctions of one condensate and
@@ -540,22 +556,25 @@ def _split_phases(spec: dict, src: Path, qn: np.ndarray, dims: str,
     split = spec["split"]
     t = _read(src / split.get("file", spec["liquid"][0]), split["var"],
               dims, crop)
-    lo, hi = float(split["t_ice"]), float(split["t_liquid"])
-    omega = np.clip((t - lo) / (hi - lo), 0.0, 1.0, out=t)   # in place: t dies
-    ice = qn * (1.0 - omega)
-    liquid = qn * omega
-    return liquid, ice
+
+    def ramp(lo, hi):
+        return np.clip((t - np.float32(lo)) / np.float32(hi - lo), 0.0, 1.0)
+
+    omega = ramp(split["t_ice"], split["t_liquid"])
+    rain = None if qp is None else qp * ramp(split["t_snow"], split["t_rain"])
+    return qn * omega, qn * (1.0 - omega), rain
 
 
 def read_condensate(spec: dict, crop: dict, src: Path = None,
                     post=None) -> tuple:
-    """The (liquid, ice) mixing ratios this spec asks for, in g/kg.
+    """The (liquid, ice, rain) mixing ratios this spec asks for, in g/kg.
 
     Two shapes of source. Most cases name a variable per phase — TWP-ICE
     reads QC and QI out of two files, DALES clw and cli out of two more. A
     run that wrote only a combined condensate names `split` instead, and the
-    phases are recovered from temperature; see _split_phases. `ice` is None
-    for a case that really is liquid only, and DYCOMS is one.
+    phases are recovered from temperature; see _split_phases. The ice is None
+    for a case that really is liquid only, and DYCOMS is one; the rain for one
+    whose source has none.
 
     Scaling to g/kg happens here so the two paths cannot disagree about it,
     and so the split's ramp sees a temperature in kelvin either way.
@@ -577,20 +596,20 @@ def read_condensate(spec: dict, crop: dict, src: Path = None,
             a *= scale
         return a
 
+    def named(what):
+        return read(src / spec[what][0], spec[what][1]) if spec.get(what) else None
+
     if spec.get("split"):
         if spec["ice"]:
             raise ValueError(
                 f"{spec['id']}: `split` recovers both phases from one "
                 "condensate variable, so an `ice` variable as well is two "
                 "answers to one question")
-        lwc, iwc = _split_phases(spec, src, read(src / spec["liquid"][0],
-                                                 spec["liquid"][1]),
-                                 spec["dims"], crop)
-        return post(lwc), post(iwc)
-    lwc = post(read(src / spec["liquid"][0], spec["liquid"][1]))
-    if not spec["ice"]:
-        return lwc, None
-    return lwc, post(read(src / spec["ice"][0], spec["ice"][1]))
+        parts = _split_phases(spec, src, named("liquid"), named("rain"),
+                              spec["dims"], crop)
+    else:
+        parts = (named(what) for what in ("liquid", "ice", "rain"))
+    return tuple(a if a is None else post(a) for a in parts)
 
 
 def occupied_z_band(spec: dict, slab: int = 256) -> tuple:
@@ -620,8 +639,8 @@ def occupied_z_band(spec: dict, slab: int = 256) -> tuple:
     peak = np.zeros(z.size, dtype=np.float64)
     for i0 in range(xs[0], xs[1], slab):
         window = dict(spec["crop"], x=(i0, min(i0 + slab, xs[1])), z=full_z)
-        lwc, iwc = read_condensate(spec, window, src)
-        peak = np.maximum(peak, extinction_peaks(lwc, z, iwc))
+        lwc, iwc, rwc = read_condensate(spec, window, src)
+        peak = np.maximum(peak, extinction_peaks(lwc, z, iwc, rwc))
         print(f"    scanning for cloud: x {min(i0 + slab, xs[1])}/{xs[1]}",
               end="\r", flush=True)
     lo, hi = band_of_peaks(peak, z)
@@ -698,7 +717,7 @@ def load_demo(spec: dict) -> CloudField:
     # Negative condensate is clamped to zero BEFORE the average, as
     # cloudyview's loader clamps it at load: `--coarsen` averages the loaded
     # field, and the two must make the same grid (cloudyview.coarsen).
-    lwc, iwc = read_condensate(
+    lwc, iwc, rwc = read_condensate(
         spec, crop, src,
         post=(lambda a: block_mean(np.maximum(a, 0.0, out=a), f)) if f > 1
         else None)
@@ -710,13 +729,14 @@ def load_demo(spec: dict) -> CloudField:
         # plane averaged with an empty one the growth added can store as zero
         # (cloudyview.coarsen), and a shipped box that kept it would not be
         # the box `--coarsen` renders in.
-        lo, hi = occupied_band(lwc, z, iwc)
+        lo, hi = occupied_band(lwc, z, iwc, rwc)
         if (lo, hi) != (0, z.size):
             print(f"    coarse grid cut to its own band {lo}:{hi} of "
                   f"{z.size} planes (an averaged edge plane stores as zero)")
             lwc, z = lwc[:, :, lo:hi], z[lo:hi]
-            iwc = None if iwc is None else iwc[:, :, lo:hi]
-    return CloudField(lwc=lwc, iwc=iwc, x=x, y=y, z=z,
+            iwc, rwc = (None if a is None else a[:, :, lo:hi]
+                        for a in (iwc, rwc))
+    return CloudField(lwc=lwc, iwc=iwc, rwc=rwc, x=x, y=y, z=z,
                       source=str(src / spec["liquid"][0]),
                       liquid_var=spec["liquid"][1],
                       # A split case has no ice VARIABLE — the ice is a share
@@ -725,7 +745,8 @@ def load_demo(spec: dict) -> CloudField:
                       # variable a reader could go and look up.
                       ice_var=(f"{spec['liquid'][1]} split by "
                                f"{spec['split']['var']}" if spec.get("split")
-                               else spec["ice"][1] if spec["ice"] else None))
+                               else spec["ice"][1] if spec["ice"] else None),
+                      rain_var=spec["rain"][1] if spec.get("rain") else None)
 
 
 # --- the shipped volume ----------------------------------------------------
@@ -746,7 +767,8 @@ def _say_stored(stored: dict, field_bytes: int) -> None:
 
 def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
     sigma = np.ascontiguousarray(
-        _extinction(field.lwc, field.z, field.iwc), dtype=np.float16)
+        _extinction(field.lwc, field.z, field.iwc, field.rwc),
+        dtype=np.float16)
     nx, ny, nz = sigma.shape
 
     # The bare field, no border: the browser tapers and wraps in the shader.
@@ -794,35 +816,45 @@ def bake_volume(spec: dict, field: CloudField, out: Path) -> dict:
     }
 
 
-# --- the shipped ice fraction ----------------------------------------------
+# --- the shipped shares of ice and rain --------------------------------------
 
-# The ice's share of the extinction ships one value per 2 x 2 x 2 voxels of
-# the extinction volume, in eight bits (cloudyview/ice_share.py says why and
-# how; ingest/worker.js makes the same share for a dropped file, from the
-# same sums). Each voxel's extinction and ice extinction are taken in float64
+# The ice's share of the extinction, and the rain's, ship one value per 2 x 2 x 2
+# voxels of the extinction volume, in eight bits (cloudyview/ice_share.py says why
+# and how; ingest/worker.js makes the same shares for a dropped file, from the
+# same sums). Each voxel's extinction and its parts are taken in float64
 # with the air's density, as the worker takes them (optical.js sigmaAt), so a
 # block whose two planes differ in density is weighed as the renderers weigh
 # it.
 
 
-def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
-    """Write ice.bin.gz beside volume.bin.gz: the ice's share per block of
-    the extinction's voxels, the blocks counted from its origin.
+def bake_shares(spec: dict, field: CloudField, meta: dict, out: Path) -> None:
+    """Write ice.bin.gz and rain.bin.gz beside volume.bin.gz, those the spec has:
+    each one's share per block of the extinction's voxels, the blocks counted from
+    its origin. `meta` gains a block for each, and loses one, its file with it,
+    that the spec no longer has: left behind, it would offer the viewer a share of
+    another field.
 
     Same array plumbing as bake_volume — the same CloudField, hence the same
     window, crop and flips — so the blocks are the extinction's voxels by
     construction. The alignment is checked against the volume block that is
-    already in meta.json rather than assumed: an ice volume made from a
-    different crop of the extinction it tints is a silent mis-registration,
+    already in meta.json rather than assumed: a share made from a
+    different crop of the extinction it is of is a silent mis-registration,
     and z crops are recomputed from the source.
     """
-    if field.iwc is None:
-        raise ValueError(f"{spec['id']} has no ice phase; nothing to bake")
+    parts = share_parts(spec)
+    for what in {"ice", "rain"} - set(parts):
+        meta.pop(what, None)
+        stale = out / f"{what}.bin.gz"
+        if stale.exists():
+            stale.unlink()
+            print(f"    removed {stale.name} (this demo has no {what})")
+    if not parts:
+        return
     shape = tuple(int(v) for v in meta["volume"]["shape_xyz"])
     if tuple(field.lwc.shape) != shape:
         raise ValueError(
             f"{spec['id']}: this load is {field.lwc.shape} but the baked "
-            f"volume is {shape} — the crops disagree, so an ice volume from "
+            f"volume is {shape} — the crops disagree, so shares from "
             "this run would be misregistered against the extinction on disk. "
             "Re-bake the volume too.")
     rho = optical_depth.air_density(field.z)
@@ -833,47 +865,58 @@ def bake_ice(spec: dict, field: CloudField, meta: dict, out: Path) -> dict:
     def read(i0, i1):
         # Slabbed over x by ice_share.block_sums, so the float64 field never
         # exists whole: utah-convection is 2048 x 2048 x 385.
-        lwc = field.lwc[i0:i1].astype(np.float64)
-        iwc = field.iwc[i0:i1].astype(np.float64)
-        total = (SIGMA_LIQUID_PREFACTOR * lwc + SIGMA_ICE_PREFACTOR * iwc) * rho
-        return total, (SIGMA_ICE_PREFACTOR * iwc) * rho
+        lwc, iwc, rwc = (
+            0.0 if a is None else a[i0:i1].astype(np.float64)
+            for a in (field.lwc, field.iwc, field.rwc))
+        of = {"ice": (SIGMA_ICE_PREFACTOR * iwc) * rho,
+              "rain": optical_depth.rain_extinction(rwc * rho)}
+        total = ((SIGMA_LIQUID_PREFACTOR * lwc + SIGMA_ICE_PREFACTOR * iwc) * rho
+                 + of["rain"])
+        return (total, *(of[what] for what in parts))
 
-    total, ice = ice_share.block_sums(read, shape)
-    share = ice_share.share_of_sums(total, ice)
+    total, *sums = ice_share.block_sums(read, shape)
+    for what, part in zip(parts, sums):
+        meta[what] = _write_share(spec, what, total, part, out)
+
+
+def _write_share(spec: dict, what: str, total, part, out: Path) -> dict:
+    """One of bake_shares's files, from the blocks' sums, and its block of
+    meta.json."""
+    share = ice_share.share_of_sums(total, part)
     raw = np.ascontiguousarray(share).tobytes()
-    gz_bytes = _write_gz(out / "ice.bin.gz", raw)
-    icy = float((ice > 0).sum() / max(1, (total > 0).sum()))
-    print(f"    ice.bin.gz    {gz_bytes/1e6:7.1f} MB "
+    name = f"{what}.bin.gz"
+    gz_bytes = _write_gz(out / name, raw)
+    with_it = float((part > 0).sum() / max(1, (total > 0).sum()))
+    print(f"    {name:<13} {gz_bytes/1e6:7.1f} MB "
           f"(from {len(raw)/1e6:.1f} MB, {len(raw)/gz_bytes:.1f}x), "
-          f"{list(share.shape)} values, {100*icy:.2f}% of the cloudy blocks "
-          "carry ice", flush=True)
+          f"{list(share.shape)} values, {100*with_it:.2f}% of the cloudy blocks "
+          f"carry {what}", flush=True)
+    # Where a `split` case's ice came from: not a variable in the file but a
+    # partition of one, by temperature. Saying so here is the only record a reader
+    # of the deployed demo gets.
+    split = spec.get("split")
+    named = spec[what] or spec["liquid"]
+    ramp = {"ice": ("t_ice", "t_liquid"), "rain": ("t_snow", "t_rain")}[what]
     return {
         "format": "r8unorm",
         "compression": "gzip",
-        "file": "ice.bin.gz",
+        "file": name,
         "bytes": int(gz_bytes),
         "bytes_uncompressed": int(len(raw)),
         # The quantity, named. The viewer divides by this to recover the
         # fraction, and a bake that ever changed the scale would say so here
         # rather than tinting every cloud wrong.
-        "quantity": "ice_extinction_fraction",
+        "quantity": f"{what}_extinction_fraction",
         "scale": 1.0 / ice_share.QUANT,
         # What the file is: one value per voxels_per_value^3 voxels of the
         # volume, counted from its origin, the last of an odd axis partial
         # (cloudyview/ice_share.py). The viewer allocates from these.
         "shape_xyz": [int(n) for n in share.shape],
         "voxels_per_value": ice_share.VOXELS_PER_VALUE,
-        "source": Path(spec["ice"][0] if spec["ice"]
-                       else spec["liquid"][0]).name,
-        # Where the ice came from. On a `split` case that is not a variable
-        # in the file but a partition of one, and saying so here is the only
-        # record a reader of the deployed demo gets.
-        **({"variable": spec["ice"][1]} if spec["ice"] else {
-            "variable": spec["liquid"][1],
-            "split": {"by": spec["split"]["var"],
-                      "t_ice": spec["split"]["t_ice"],
-                      "t_liquid": spec["split"]["t_liquid"]},
-        }),
+        "source": Path(named[0]).name,
+        "variable": named[1],
+        **({"split": {"by": split["var"], **{t: split[t] for t in ramp}}}
+           if split else {}),
     }
 
 
@@ -925,8 +968,7 @@ def render_still(spec: dict, out: Path, size, spp: int, quality: int) -> dict:
     t0 = time.time()
     haze = scene.DEFAULT_HAZE
     result = trace_volume(
-        (field["sigma"], field["ice_fraction"], field["bmin"], field["bmax"],
-         field["z_levels"]), camera, spp=spp, size=size,
+        field["volume"], camera, spp=spp, size=size,
         sun_azimuth=spec["sun"]["azimuth"],
         sun_elevation=spec["sun"]["elevation"],
         air=Air(haze_dry=haze,
@@ -1024,18 +1066,16 @@ def write_index(strict: bool) -> None:
     print(f"\n{path} — {count} demos ({shape}), {total/1e6:.0f} MB of volume")
 
 
-def bake_ice_only(only) -> None:
-    """--ice-only: add ice.bin.gz to demos that are already baked.
+def bake_shares_only(only) -> None:
+    """--shares-only: add ice.bin.gz and rain.bin.gz to demos that are already
+    baked, from an extinction that has them in it.
 
-    Deliberately additive. The extinction volume, the minimap and the still
-    are not touched and meta.json gains exactly one key, so an existing
-    deployment can be given the ice-detection mode without re-uploading (or
-    re-rendering) anything it already ships. The index is not rewritten
-    either: no row of it names the ice volume.
+    The extinction volume, the minimap and the still are not touched. The index is
+    not rewritten either: no row of it names these files.
 
-    A demo whose spec carries no ice variable is reported rather than
-    skipped in silence — that is a fact about the case (DYCOMS is liquid
-    only), and the reader of the log should see which cases got nothing.
+    A demo whose spec carries neither is reported rather than skipped in silence —
+    that is a fact about the case (DYCOMS is cloud water only), and the reader of
+    the log should see which cases got nothing.
     """
     for spec in DEMOS:
         if only and spec["id"] not in only:
@@ -1044,19 +1084,22 @@ def bake_ice_only(only) -> None:
         demovolume.refuse_links(out)
         meta_path = out / "meta.json"
         print(f"\n=== {spec['id']}: {spec['title']} ===", flush=True)
-        if not has_ice(spec):
-            print("    no ice phase in the spec — nothing to bake")
+        if not share_parts(spec):
+            print("    no ice and no rain in the spec — nothing to bake")
             continue
         if not meta_path.exists():
             raise FileNotFoundError(
-                f"{meta_path} — {spec['id']} has no extinction bake for an "
-                "ice volume to line up with; run a full bake first")
+                f"{meta_path} — {spec['id']} has no extinction bake for the "
+                "shares to line up with; run a full bake first")
         meta = demovolume.read_meta(out)
         t0 = time.time()
         field = load_demo(spec)
-        print(f"    loaded {field.lwc.shape} + ice in {time.time()-t0:.0f}s",
-              flush=True)
-        meta["ice"] = bake_ice(spec, field, meta, out)
+        print(f"    loaded {field.lwc.shape} in {time.time()-t0:.0f}s", flush=True)
+        if "rain" in share_parts(spec) and "rain" not in meta:
+            raise ValueError(
+                f"{spec['id']}: the baked extinction was made without the rain; "
+                "bake the volume again too")
+        bake_shares(spec, field, meta, out)
         meta_path.write_text(json.dumps(meta, indent=1))
         del field
 
@@ -1082,9 +1125,7 @@ def render_backdrop(spec: dict, size, quality: int) -> None:
         raise KeyError(f"{spec['id']} stands on demo '{spec['field_demo']}', "
                        "which DEMOS does not declare")
     field = demo_field(OUT / demo["id"])
-    held = Held(None, True, False, volume=(
-        field["sigma"], field["ice_fraction"], field["bmin"], field["bmax"],
-        field["z_levels"]))
+    held = Held(None, True, False, volume=field["volume"])
     world = city_camera_world(spec["camera_city_m"], spec["city_offset"])
     print(f"    over {demo['id']}'s bake; city camera "
           f"{tuple(spec['camera_city_m'])} m is world "
@@ -1127,13 +1168,12 @@ def main() -> None:
                          "to reshuffle grouping without the sources or a GPU")
     ap.add_argument("--skip-still", action="store_true")
     ap.add_argument("--skip-volume", action="store_true")
-    ap.add_argument("--skip-ice", action="store_true",
-                    help="leave the ice-fraction volume alone")
-    ap.add_argument("--ice-only", action="store_true",
-                    help="bake ONLY the ice-fraction volume, adding its block "
-                         "to the existing meta.json and touching nothing else "
-                         "on disk; the way to give already-baked demos ice "
-                         "without re-baking gigabytes of extinction")
+    ap.add_argument("--skip-shares", action="store_true",
+                    help="leave the shares of ice and rain alone")
+    ap.add_argument("--shares-only", action="store_true",
+                    help="bake ONLY the shares of ice and rain, writing their "
+                         "blocks into the existing meta.json and touching "
+                         "nothing else on disk")
     ap.add_argument("--size", type=int, nargs=2, default=[3840, 2160],
                     help="still resolution (default 4K)")
     ap.add_argument("--spp", type=int, default=512,
@@ -1143,7 +1183,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT,
                     help=f"the demo set to write (default {OUT}, the "
                          "site's, through the symlink): a scratch set for a "
-                         "trial. --ice-only reads the meta.json already there")
+                         "trial. --shares-only reads the meta.json already there")
     ap.add_argument("--src", type=Path, default=SRC,
                     help=f"where the demos that are not STEAM's are read "
                          f"from (default {SRC})")
@@ -1165,10 +1205,10 @@ def main() -> None:
         write_index(strict=True)
         return
 
-    if args.ice_only:
-        if args.skip_ice:
-            ap.error("--ice-only --skip-ice asks for nothing")
-        bake_ice_only(args.only)
+    if args.shares_only:
+        if args.skip_shares:
+            ap.error("--shares-only --skip-shares asks for nothing")
+        bake_shares_only(args.only)
         return
 
     for spec in DEMOS:
@@ -1184,12 +1224,12 @@ def main() -> None:
         # Only when a product needs it: the source files are not in the repo,
         # and neither a still nor a one-word edit to a card needs them.
         field = None
-        wants_ice = has_ice(spec) and not args.skip_ice
-        if wants_ice or not args.skip_volume:
+        wants_shares = bool(share_parts(spec)) and not args.skip_shares
+        if wants_shares or not args.skip_volume:
             t0 = time.time()
             field = load_demo(spec)
             print(f"    loaded {field.lwc.shape}"
-                  f"{' + ice' if field.iwc is not None else ''} "
+                  f"{''.join(f' + {what}' for what in share_parts(spec))} "
                   f"in {time.time()-t0:.0f}s", flush=True)
 
         meta_path = out / "meta.json"
@@ -1197,11 +1237,11 @@ def main() -> None:
         # one of today's format to add to.
         meta = {}
         if meta_path.exists() and (args.skip_volume or args.skip_still
-                                   or args.skip_ice):
+                                   or args.skip_shares):
             meta = demovolume.read_meta(out)
         if not args.skip_volume:
             previous_still = meta.get("still")
-            previous_ice = meta.get("ice")
+            previous = {what: meta.get(what) for what in share_parts(spec)}
             meta = bake_volume(spec, field, out)
             # bake_volume writes the meta from scratch, which drops the still
             # block. still.webp is on disk either way, and the landing page
@@ -1209,21 +1249,20 @@ def main() -> None:
             # rather than silently shipping a demo that starts nowhere.
             if args.skip_still and previous_still is not None:
                 meta["still"] = previous_still
-            # Same for the ice block, and with a sharper edge: a re-baked
-            # extinction volume and a kept ice.bin.gz are only aligned if the
-            # crop came out the same, so carrying it over is allowed ONLY
+            # Same for the ice's and rain's blocks, and with a sharper edge: a
+            # re-baked extinction volume and kept shares are only aligned if the
+            # crop came out the same, so carrying them over is allowed ONLY
             # when the shape still matches what is on disk.
-            if args.skip_ice and previous_ice is not None:
+            for what, block in previous.items() if args.skip_shares else ():
                 wanted = list(ice_share.coarse_shape(
                     meta["volume"]["shape_xyz"]))
-                if previous_ice["shape_xyz"] != wanted:
+                if block is None or block["shape_xyz"] != wanted:
                     raise ValueError(
-                        f"{spec['id']}: --skip-ice would keep an ice volume of "
-                        f"{previous_ice['shape_xyz']} "
-                        f"beside a freshly baked "
-                        f"{meta['volume']['shape_xyz']} field, whose share is "
-                        f"{wanted}. Re-bake the ice too.")
-                meta["ice"] = previous_ice
+                        f"{spec['id']}: --skip-shares would keep a share of {what} "
+                        f"of {block and block['shape_xyz']} beside a freshly baked "
+                        f"{meta['volume']['shape_xyz']} field, whose shares are "
+                        f"{wanted}. Re-bake them too.")
+                meta[what] = block
         else:
             # --skip-volume keeps the baked arrays, but everything in the meta
             # that is simply a copy of the spec has to follow the spec anyway
@@ -1247,17 +1286,8 @@ def main() -> None:
             meta["sun"] = dict(spec["sun"])
             meta["periodic"] = bool(spec.get("periodic", True))
             meta["surface"] = spec.get("surface", "ocean")
-        if wants_ice:
-            meta["ice"] = bake_ice(spec, field, meta, out)
-        elif not has_ice(spec):
-            # A demo whose spec drops the ice variable must lose the block and
-            # the file with it: leaving either behind offers the viewer a
-            # fraction that no longer belongs to this field.
-            meta.pop("ice", None)
-            stale = out / "ice.bin.gz"
-            if stale.exists():
-                stale.unlink()
-                print("    removed ice.bin.gz (this demo has no ice variable)")
+        if not args.skip_shares:
+            bake_shares(spec, field, meta, out)
         del field
         meta_path.write_text(json.dumps(meta, indent=1))
         if not args.skip_still:

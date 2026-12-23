@@ -239,11 +239,7 @@ fn lm_even(@builtin(global_invocation_id) gid: vec3<u32>) {
                 } else {
                     tau = textureLoad(light_tau, vec3<i32>(j.zyx), 0).r;
                 }
-                var ice = 0.0;
-                if (lm.has_ice != 0u) {
-                    ice = clamp(ice_fraction_at(at), 0.0, 1.0);
-                }
-                beam = beam + exp(-lm_thin(ice) * tau) - exp(-tau);
+                beam = beam + exp(-lm_thin(lm_kinds(at)) * tau) - exp(-tau);
                 count = count + 1.0;
             }
         }

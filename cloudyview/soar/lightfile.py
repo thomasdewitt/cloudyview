@@ -98,13 +98,13 @@ def gzip_trailer(path) -> dict:
 
 
 def demo_files(demo_dir) -> dict:
-    """What a soar demo's field was read from: its volume's and ice's
-    files, each as meta.json names it with its gzip trailer. A field stored
+    """What a soar demo's field was read from: its volume's, ice's and rain's
+    files (without rain, no word of it), each as meta.json names it with its gzip trailer. A field stored
     as bricks is named by its atlas file."""
     demo_dir = Path(demo_dir)
     meta = demovolume.read_meta(demo_dir)
     out = {"id": meta["id"]}
-    for key in ("volume", "ice"):
+    for key in ("volume", "ice", *(["rain"] if meta.get("rain") else [])):
         block = meta.get(key)
         if block is None:
             out[key] = None
@@ -139,6 +139,7 @@ def header_of(light: BakedLight, *, z_levels=None,
              "bmax": [float(v) for v in light.bmax],
              "periodic": bool(light.periodic),
              "has_ice": light.ice is not None,
+             "has_rain": light.rain,
              "fingerprint": light.fingerprint}
     if z_levels is not None:
         field["z_levels"] = [float(v) for v in z_levels]

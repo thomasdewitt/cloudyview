@@ -8,7 +8,7 @@
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
 // sigma, ice, bricks, zLevels, brick, sea, state, view, peakShare, trace } ] },
-// with sigma the field's halves and ice its eight-bit fraction (or null), both
+// with sigma the field's halves and shares the bytes of its kinds (or null), both
 // base64 in (x, y, z) order, z fastest (the texture's (nz, ny, nx)), bricks
 // whether the field is stored as its bricks (true or false; null for
 // web/soar/fieldbricks.js's rule), and phase.data the package's rows, base64. `trace` is trace()'s options but
@@ -42,6 +42,19 @@ async (input) => {
   const { acquireAdapter, acquireDevice } = await import("/soar/gpu.js");
   const { loadOceanTile } = await import("/soar/scene.js");
   const K = await import("/soar/constants.js");
+  const { ALL_DROPLETS, sharesFormat } = await import("/soar/iceshare.js");
+  const { createVolumeTexture, writeVolumeSlab } = await import("/soar/volumetexture.js");
+  // The shares of ice and rain, per block or per voxel (cloudyview/ice_share.py):
+  // their own shape.
+  const sharesOf = async (device, s) => {
+    if (!s) return ALL_DROPLETS;
+    const [ix, iy, iz] = s.shape, bytes = b64(s.data);
+    const texture = await createVolumeTexture(device, [ix, iy, iz], "the shares",
+                                              sharesFormat(s.rain));
+    writeVolumeSlab(device, texture, s.rain ? new Uint16Array(bytes.buffer) : bytes,
+                    [0, 0, 0], [iz, iy, ix]);
+    return { view: texture.createView(), ice: s.ice, rain: s.rain, texture };
+  };
   const device = await acquireDevice(await acquireAdapter());
   const errors = [];
   device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
@@ -57,17 +70,7 @@ async (input) => {
     const tracer = await PT.PathTracer.create(
       device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels,
                          nested: c.nest !== null, fieldBricks: store.bricks });
-    let iceView = null;
-    if (c.ice) {
-      // Per block or per voxel (cloudyview/ice_share.py): its own shape.
-      const [ix, iy, iz] = c.iceShape;
-      const ice = device.createTexture({
-        size: [iz, iy, ix], dimension: "3d", format: "r8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-      device.queue.writeTexture({ texture: ice }, b64(c.ice),
-                                { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
-      iceView = ice.createView();
-    }
+    const shares = await sharesOf(device, c.shares);
     let nest = null;
     if (c.nest) {
       const { sigma, ...where } = c.nest;
@@ -76,7 +79,7 @@ async (input) => {
         c.label + ", nest", { bricks: false });
       nest = { ...where, view: whole.view };
     }
-    tracer.setField({ store, zLevels: c.zLevels, iceView, brick: c.brick, nest,
+    tracer.setField({ store, zLevels: c.zLevels, shares, brick: c.brick, nest,
                       box: { bmin: c.state.bmin, bmax: c.state.bmax } });
     if (c.sea) {
       ocean ??= await loadOceanTile(device, new URL("/soar/ocean", location.href).href,

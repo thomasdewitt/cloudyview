@@ -425,7 +425,7 @@ export class Renderer {
     const u = packUniforms(screen.sceneState(), {
       ...view, outputSize, renderSize, filterFootprint,
       cloudStride: this.cloudStride, liveSteam: steamLive,
-      iceMode: this.iceMode && screen.field.iceView !== null });
+      iceMode: this.iceMode && screen.field.shares.ice });
     // The march at another sampling or on another grid (a hold rung, a grid
     // filled) under a parked camera restarts the average instead of blending
     // into it. Any scene-key change with a still camera takes the one-frame

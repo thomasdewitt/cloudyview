@@ -52,13 +52,13 @@ export class QuickScreen extends WitnessScreen {
   /**
    * glimpse's march on `scene`, tiled as `periodic`, over `floor` (or the
    * city, where the scene has one), lit for `view`'s sun, haze and crystals
-   * (_askedBy); `sharing` where frames are drawn meanwhile. The ice fraction
-   * must be on the scene already where it has one.
+   * (_askedBy); `sharing` where frames are drawn meanwhile. The shares of ice
+   * and rain must be on the scene already where it has any.
    */
   static async create(device, scene, view, { periodic, floor = "sea", sharing = false,
                                              onProgress = null }) {
     const w = new QuickScreen();
-    w._stand(device, scene, { periodic, floor, hasIce: scene.hasIce });
+    w._stand(device, scene, { periodic, floor });
     const progress = (share) => onProgress?.(share);
     try {
       const sources = await loadMarchShaders();
@@ -99,7 +99,8 @@ export class QuickScreen extends WitnessScreen {
    *  lightingRecipe). */
   async _outline({ sunAzimuth, sunElevation, haze, crystals }) {
     const f = this.field;
-    const phase = await loadPhase(f.iceView === null ? null : requireCrystals(crystals));
+    const phase = await loadPhase(f.shares.ice ? requireCrystals(crystals) : null,
+                                  f.shares.rain);
     if (this.night) {
       const light = await this.quick.nightOutline({
         moonAzimuth: sunAzimuth, moonElevation: sunElevation, phase });

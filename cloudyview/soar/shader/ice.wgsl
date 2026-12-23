@@ -1,13 +1,22 @@
-// The ice in the cloud: its share of the extinction, and the false-colour view
-// of it (u.ice_mode), in which cloud keeps its brightness and takes its hue
-// from the share, over a green sky and sea. Cloud mirrored in the sea is green
-// with it: the table of what the sea mirrors (lightmarch/seasky.wgsl) is made
-// once, whether or not the view is on.
+// What the cloud is made of, droplets, ice and rain, by their shares of the
+// extinction; and the false-colour view of the ice's share (u.ice_mode), in which
+// cloud keeps its brightness and takes its hue from it, over a green sky and sea.
+// Cloud mirrored in the sea is green with it: the table of what the sea mirrors
+// (lightmarch/seasky.wgsl) is made once, whether or not the view is on.
 
-// Ice fraction of extinction at a world point, from the outer level's grid.
+// The three kinds, in the order of their phase tables, and of the columns of the
+// matrices that hold a value of each: times the shares, such a matrix is the
+// value of the mixture.
+const KIND_DROPLETS: u32 = 0u;
+const KIND_ICE: u32 = 1u;
+const KIND_RAIN: u32 = 2u;
+const ALL_DROPLETS: vec3<f32> = vec3<f32>(1.0, 0.0, 0.0);
+
+// The kinds' shares of the extinction at a world point, which sum to 1, from
+// the outer level's grid: the texture has the ice's and the rain's.
 // The outer box covers any nest, so one texture serves both levels.
 // Coordinates as in sample_sun_places: lateral wrap in a periodic domain,
-// clamp on the vertical, and no edge taper (a fraction is not extinction,
+// clamp on the vertical, and no edge taper (a share is not extinction,
 // and ramping it to zero at the boundary would colour the domain's edge as
 // liquid).
 //
@@ -17,11 +26,11 @@
 // ceil(voxels / values), which is that whole number for both and for the
 // 1-texel stand-in, so the position is measured on the FIELD's grid
 // (u.field_dims, and on uneven levels its levels) and divided by it, never
-// on the ice texture's own dims: 495 levels are 248 values, and 495 / 248 is
+// on the shares' own dims: 495 levels are 248 values, and 495 / 248 is
 // not 2.
-fn ice_fraction_at(p: vec3<f32>) -> f32 {
+fn kinds_at(p: vec3<f32>) -> vec3<f32> {
     let q = wrap_to_domain(p);
-    let tex_dims = vec3<f32>(textureDimensions(ice_frac, 0));
+    let tex_dims = vec3<f32>(textureDimensions(kind_shares, 0));
     let field = u.field_dims;
     let per = ceil(field / vec3<f32>(tex_dims.z, tex_dims.y, tex_dims.x));
     var data_g = (((q - u.bmin) / (u.bmax - u.bmin)) * field) / per - 0.5;
@@ -33,10 +42,27 @@ fn ice_fraction_at(p: vec3<f32>) -> f32 {
         data_g.y + 0.5,
         data_g.x + 0.5
     ) / tex_dims;
+    var shares: vec2<f32>;
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(ice_frac, vol_wrap_samp, tex_coord, 0.0).r;
+        shares = textureSampleLevel(kind_shares, vol_wrap_samp, tex_coord, 0.0).rg;
+    } else {
+        shares = textureSampleLevel(kind_shares, vol_samp, tex_coord, 0.0).rg;
     }
-    return textureSampleLevel(ice_frac, vol_samp, tex_coord, 0.0).r;
+    shares = clamp(shares, vec2<f32>(0.0), vec2<f32>(1.0));
+    return vec3<f32>(max(1.0 - shares.x - shares.y, 0.0), shares);
+}
+
+// One kind drawn by the shares, by a uniform draw in [0, 1).
+fn kind_drawn(shares: vec3<f32>, draw: f32) -> u32 {
+    if (draw < shares.y) {
+        return KIND_ICE;
+    }
+    return select(KIND_DROPLETS, KIND_RAIN, draw < shares.y + shares.z);
+}
+
+// The shares where all is of one kind.
+fn kind_alone(kind: u32) -> vec3<f32> {
+    return vec3<f32>(vec3<u32>(kind) == vec3<u32>(KIND_DROPLETS, KIND_ICE, KIND_RAIN));
 }
 
 // The false-colour ramp: liquid crimson, ice cyan, mixed phase through

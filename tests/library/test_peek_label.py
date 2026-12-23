@@ -249,8 +249,9 @@ def test_descending_coords_keep_east_right_north_up(monkeypatch, tmp_path: Path)
             "z_coord": np.array([0.0, 100.0]),
         }
 
-    def fake_vertically_integrated_optical_depth(lwc, z_coord, iwc=None):
-        assert iwc is None
+    def fake_vertically_integrated_optical_depth(lwc, z_coord, iwc=None,
+                                                 rwc=None):
+        assert iwc is None and rwc is None
         assert lwc.shape == (2, 2, 2)
         assert z_coord.shape == (2,)
         return np.array([[0.1, 0.2], [0.3, 0.4]], dtype=np.float64)

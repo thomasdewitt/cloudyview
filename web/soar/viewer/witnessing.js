@@ -75,12 +75,12 @@ export const witnessing = {
   /**
    * A WitnessScreen of `scene` lit by `light` (the march's light), tiled as
    * the lighting was made, over the floor the page asks for; not held yet.
-   * The scene's ice fraction is read first where the lighting has ice.
+   * The scene's shares of ice and rain are read first where it has any.
    * `progress(message, share)`.
    */
   async _screenFor(scene, light, progress = null) {
-    if (light.hasIce && !scene.iceTexture) {
-      await this.readIceFraction(scene, (message, share) => progress?.(message, share));
+    if (scene.sharesUnread) {
+      await this.readShares(scene, (message, share) => progress?.(message, share));
     }
     progress?.("Preparing the lighting…", null);
     return scene.readBy(WitnessScreen.create(this.device, scene, light, {
@@ -184,16 +184,16 @@ export const witnessing = {
 
   /**
    * glimpse's light of the scene, made for the view (quickscreen.js), for
-   * which the scene's ice is read where it has any. `sharing` where frames are
+   * which the scene's ice and rain are read where it has any. `sharing` where frames are
    * drawn meanwhile. `progress(message, share)`.
    */
   async _makeGlimpseLight(progress = null, {
     sharing = false, onShare = null, scene = this.scene, renderer: r = this.renderer,
     view = null, wanted = () => this.renderer === r } = {}) {
     view ??= this._viewKwargs();
-    if (scene.hasIce && !scene.iceTexture) {
-      await this.readIceFraction(scene, (message, share) => progress?.(message, share),
-                                 { wanted });
+    if (scene.sharesUnread) {
+      await this.readShares(scene, (message, share) => progress?.(message, share),
+                            { wanted });
     }
     if (!wanted()) return;
     await r.lightGlimpse(view, {

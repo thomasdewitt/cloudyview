@@ -13,7 +13,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional, Sequence
 
 import numpy as np
 
@@ -45,12 +45,21 @@ Camera and sun conventions:
   - Azimuths are bearings: 0 north, 90 east."""
 
 
+class Volume(NamedTuple):
+    """An extinction field as the GPU holds it."""
+    sigma: np.ndarray                   # (nx, ny, nz), m^-1
+    ice: Optional[np.ndarray]           # its share of sigma (ice_share.py)
+    bmin: Sequence[float]
+    bmax: Sequence[float]
+    z_levels: Optional[np.ndarray] = None
+    rain: Optional[np.ndarray] = None   # its share, as the ice's
+
+
 def cloud(field: CloudField, level, humidity,
           per: int = ice_share.VOXELS_PER_VALUE):
     """The cloud on the field's own levels, cropped as `level` is: its
-    extinction, the ice's share of it (ice_share.ice_share: one value per
-    `per`^3 voxels; None where the cloud is all liquid), and the humidity, a
-    number or a field."""
+    Volume, with one value of each share per `per`^3 voxels (None for a kind
+    there is none of), and the humidity, a number or a field."""
     z = np.asarray(field.z)
     inside = np.nonzero((z > level.bmin[2]) & (z < level.bmax[2]))[0]
     band = slice(inside[0], inside[-1] + 1)
@@ -65,22 +74,29 @@ def cloud(field: CloudField, level, humidity,
             raise ValueError(f"relative_humidity has the field's shape "
                              f"{field.shape}; got {humidity.shape}")
         humidity = np.ascontiguousarray(humidity[..., band])
-    if field.iwc is None:
-        return sigma, None, humidity
+    bare = Volume(sigma, None, level.bmin, level.bmax, level.z)
+    if field.iwc is None and field.rwc is None:
+        return bare, humidity
 
     def read(i0, i1):
-        # The ice's part: the extinction less the droplets', held within
-        # [0, sigma], since sigma is the extinction as stored and the
-        # droplets' is computed again here.
+        # The parts lie within [0, sigma], since sigma is the extinction as
+        # stored and theirs is computed again here. The ice's is what the
+        # droplets and the rain leave.
         total = np.asarray(sigma[i0:i1], np.float64)
+        rain = np.zeros_like(total)
+        if field.rwc is not None:
+            rain = np.minimum(total, optical_depth.rain_extinction(
+                field.rwc[i0:i1, :, band] * optical_depth.air_density(z[band])))
+        if field.iwc is None:
+            return total, rain * 0.0, rain
         liquid = optical_depth.compute_extinction_field(
             field.lwc[i0:i1, :, band], z[band], re=RE_LIQUID_UM)
-        return total, np.clip(total - liquid, 0.0, total)
+        return total, np.clip(total - liquid - rain, 0.0, total), rain
 
-    sums = ice_share.block_sums(read, sigma.shape, per)
-    if not sums[1].any():
-        return sigma, None, humidity
-    return sigma, ice_share.share_of_sums(*sums), humidity
+    total, *parts = ice_share.block_sums(read, sigma.shape, per)
+    ice, rain = (ice_share.share_of_sums(total, part) if part.any() else None
+                 for part in parts)
+    return bare._replace(ice=ice, rain=rain), humidity
 
 
 def view_of(camera: Camera, bmin, bmax, size, sun_azimuth: float,
@@ -98,10 +114,11 @@ def view_of(camera: Camera, bmin, bmax, size, sun_azimuth: float,
 
 def metadata(renderer: str, field: CloudField, camera: Camera, *,
              sun_azimuth: float, sun_elevation: float, haze: float,
-             relative_humidity, ice, periodic: bool,
+             relative_humidity, ice, rain: bool, periodic: bool,
              nest: Optional[CloudField], **own) -> dict:
     """The metadata behold and witness both record, then the renderer's
     own. `ice` is None for a field without ice, else (habit, roughness);
+    `rain` says whether it has rain;
     `nest` is the finer field rendered inside it, or None."""
     return {
         "renderer": renderer,
@@ -115,6 +132,7 @@ def metadata(renderer: str, field: CloudField, camera: Camera, *,
         "relative_humidity": (float(relative_humidity)
                               if np.ndim(relative_humidity) == 0 else "field"),
         "ice": None if ice is None else list(ice),
+        "rain": bool(rain),
         "periodic": bool(periodic),
         "nest": None if nest is None else {"source": nest.source,
                                            "shape": list(nest.shape)},

@@ -39,7 +39,7 @@ import { thinnest, uneven } from "./levels.js";
 import { brickBuilder } from "./bricks.js";
 import { marchPrograms, screenPipeline } from "./marchprograms.js";
 import { SEA_SKY, fillSeaSky, seaSkyParams } from "./seasky.js";
-import { BUDGET_S, COX_MUNK, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
+import { BUDGET_S, COX_MUNK, KINDS, LUM, WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { MU_BINS, PHI_BINS, cellGeometry, describePhase, dot3, fieldForm,
          requireFloor, sunDirection } from "./lightbake.js";
 
@@ -476,7 +476,8 @@ export function paramsLayout(source) {
 export function marchParams(layout, {
   size, sub, seed, cellDims, cellSize, cellVoxels, tauDivisor, stepVoxel,
   stepVoxels, nearVoxels, tauSteps, sunIrradiance, sunHalfAngleDeg, skyOn,
-  liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
+  liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry,
+  rainCoalbedo = null, rainAsymmetry = null, mixed, through,
   sunDisc, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
   seaSky = null, tauLines = null,
@@ -498,10 +499,14 @@ export function marchParams(layout, {
   v.sun_irradiance = sunIrradiance;
   v.flux_scale = dot3(sunIrradiance, LUM);
   v.liquid_albedo = Array.from(liquidCoalbedo, (c) => 1.0 - c);
-  v.has_ice = hasIce ? 1 : 0;
+  v.mixed = mixed ? 1 : 0;
   if (iceCoalbedo !== null) {
     v.ice_albedo = Array.from(iceCoalbedo, (c) => 1.0 - c);
     v.ice_g = iceAsymmetry;
+  }
+  if (rainCoalbedo !== null) {
+    v.rain_albedo = Array.from(rainCoalbedo, (c) => 1.0 - c);
+    v.rain_g = rainAsymmetry;
   }
   v.through = through;
   v.liquid_g = liquidAsymmetry;
@@ -684,7 +689,7 @@ export function marchLightOf(light) {
     header: null, field: light.field,
     shape: light.shape, bmin: light.bmin, bmax: light.bmax,
     periodic: light.periodic, zLevels: light.field.zLevels,
-    hasIce: light.ice !== null, nested: Boolean(light.field.nest), demo: null,
+    hasIce: light.ice !== null, hasRain: light.rain, nested: Boolean(light.field.nest), demo: null,
     floor: floorOf(light.windSpeed),
     sunAzimuth: light.sunAzimuth, sunElevation: light.sunElevation,
     sunHalfAngleDeg: light.sunHalfAngleDeg, sunIrradiance: light.sunIrradiance,
@@ -724,7 +729,7 @@ function halfTexture(device, label, texels, [w, h, depth]) {
 
 /** Raise unless the march's light `light` was made for `field` (a
  *  FieldOnDevice): the field itself where the light still holds it, else its
- *  shape, box, tiling, levels and ice, and whether it has a nest (a file's
+ *  shape, box, tiling, levels, ice and rain, and whether it has a nest (a file's
  *  light says nothing of one, and is of a field without). */
 export function requireField(light, field) {
   if (light.field) {
@@ -739,18 +744,18 @@ export function requireField(light, field) {
   const zl = uneven(light.zLevels) ? Array.from(light.zLevels) : null;
   if (!same(light.shape, field.shape) || !same(light.bmin, field.bmin) ||
       !same(light.bmax, field.bmax) || light.periodic !== field.periodic ||
-      light.hasIce !== (field.iceView !== null) ||
+      light.hasIce !== field.shares.ice || light.hasRain !== field.shares.rain ||
       Boolean(light.nested) !== field.nested ||
       (z === null) !== (zl === null) || (z && !same(z, zl))) {
     throw new Error("this lighting was made for another field (its shape, box, " +
-                    "tiling, levels, nest or ice differ)");
+                    "tiling, levels, nest, ice or rain differ)");
   }
 }
 
 /** What a marcher keeps whatever light its field is in, and shares with the
  *  marchers made beside it. */
 const OF_THE_FIELD = [
-  "field", "device", "sources", "paramsLayout", "geom", "hasIce",
+  "field", "device", "sources", "paramsLayout", "geom",
   "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
   "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "linesPipeline",
   "upPipeline",
@@ -826,7 +831,6 @@ export class LightMarcher {
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
     m.geom = geom;
-    m.hasIce = f.iceView !== null;
     const bricks = await brickBuilder(d, sources.bricks, fieldForm(f), f.layouts.scene);
     openAllocations(d);
     // The majorants are wanted only for how far a ray may hop.
@@ -867,15 +871,16 @@ export class LightMarcher {
   async _takePhase(light, phase) {
     const m = this;
     const d = m.device;
-    if (await describePhase(phase, m.hasIce) !== light.phase) {
+    const { shares } = m.field;
+    if (await describePhase(phase, shares) !== light.phase) {
       throw new Error("this phase package is not the one the lighting was made with");
     }
     m.meta = phase.meta;
     // The march's tables: the functions averaged over the sun's disc, then
     // their rests without the peak.
-    const tables = phaseBufferOf(phase, [
-      "liquid_disc", m.hasIce ? "ice_disc" : null, "liquid_rest",
-      m.hasIce ? "ice_rest" : null]);
+    const kinds = KINDS.filter((kind) => kind === "liquid" || shares[kind]);
+    const tables = phaseBufferOf(phase, ["disc", "rest"].flatMap((table) =>
+      KINDS.map((kind) => (kinds.includes(kind) ? `${kind}_${table}` : null))));
     openAllocations(d);
     m.phaseBuf = d.createBuffer({ label: "witness-march-phase", size: tables.byteLength,
                                   usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -1049,6 +1054,7 @@ export class LightMarcher {
       const table = this.seaSky;
       seaSky ??= seaSkyParams(mode, table);
     }
+    const { shares } = this.field;
     const b = this.geom;
     let air = null;
     if (light.air) {
@@ -1074,9 +1080,11 @@ export class LightMarcher {
       sunHalfAngleDeg: light.sunHalfAngleDeg, skyOn: Boolean(light.air) && up,
       liquidCoalbedo: this.meta.liquid_coalbedo,
       liquidAsymmetry: this.meta.liquid_asymmetry,
-      iceCoalbedo: this.hasIce ? this.meta.ice_coalbedo : null,
-      iceAsymmetry: this.hasIce ? this.meta.ice_asymmetry : null,
-      hasIce: this.hasIce, through: THROUGH.indexOf(through), sunDisc,
+      iceCoalbedo: shares.ice ? this.meta.ice_coalbedo : null,
+      iceAsymmetry: shares.ice ? this.meta.ice_asymmetry : null,
+      rainCoalbedo: shares.rain ? this.meta.rain_coalbedo : null,
+      rainAsymmetry: shares.rain ? this.meta.rain_asymmetry : null,
+      mixed: shares.view !== null, through: THROUGH.indexOf(through), sunDisc,
       beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),

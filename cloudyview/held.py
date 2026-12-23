@@ -31,9 +31,9 @@ class Held:
                  verbose: bool, volume: Optional[tuple] = None,
                  nest: Optional[CloudField] = None):
         """Of `field`, with a finer one inside it or without; or of `volume`
-        (sigma, ice share or None, bmin, bmax, z_levels or None): an
-        extinction field as the GPU holds it. (A nest's own ice scatters as
-        the ice of the coarser field about it.)"""
+        (scene.Volume's members), an extinction field as the GPU holds it.
+        (What a nest's own cloud is made of is read from the coarser field about
+        it.)"""
         self.nest = lambda: None
         fine = None
         if nest is not None:
@@ -42,21 +42,20 @@ class Held:
             self.nest = weakref.ref(nest)
         if field is not None:
             level, fine = field_pair(field, nest, verbose=verbose)
-            sigma, share, _ = scene.cloud(field, level,
-                                          scene.DEFAULT_RELATIVE_HUMIDITY)
-            volume = (sigma, share, level.bmin, level.bmax, level.z)
+            volume, _ = scene.cloud(field, level,
+                                    scene.DEFAULT_RELATIVE_HUMIDITY)
             self.field = weakref.ref(field)
         else:
             self.field = lambda: None
-        sigma, share, bmin, bmax, z_levels = volume
+        volume = scene.Volume(*volume)
         self.periodic = bool(periodic)
-        self.bmin = tuple(float(v) for v in bmin)
-        self.bmax = tuple(float(v) for v in bmax)
-        self.shape = sigma.shape
-        self.has_ice = share is not None
-        self.device = FieldOnDevice(sigma, bmin=self.bmin, bmax=self.bmax,
-                                    periodic=periodic, ice_fraction=share,
-                                    z_levels=z_levels, nest=fine)
+        self.bmin = tuple(float(v) for v in volume.bmin)
+        self.bmax = tuple(float(v) for v in volume.bmax)
+        self.shape = volume.sigma.shape
+        self.device = FieldOnDevice(
+            volume.sigma, bmin=self.bmin, bmax=self.bmax, periodic=periodic,
+            ice_fraction=volume.ice, rain_fraction=volume.rain,
+            z_levels=volume.z_levels, nest=fine)
         self.baker = LightBaker(self.device)
         # The quick light's programs, the day's and the night's, and the
         # city's, each made for its first picture.
@@ -81,12 +80,11 @@ class Held:
             return 0.0
         return self.bmax[2] / math.tan(math.radians(sun_elevation))
 
-    def march_of(self, light: BakedLight, liquid, ice) -> LightMarcher:
+    def march_of(self, light: BakedLight, kinds) -> LightMarcher:
         """The march of `light`, built when it is not the last one's."""
         if self.light is not light:
             self.light, self.march = None, None
-            self.march = LightMarcher(self.baker, light, liquid=liquid,
-                                      ice=ice)
+            self.march = LightMarcher(self.baker, light, **kinds)
             self.light = light
         return self.march
 
@@ -99,9 +97,9 @@ class Held:
         (phases()) over the sea: made when it is not the last one's."""
         return self._quick_march(
             False, (float(haze), float(wind_speed)), sun_azimuth, sun_elevation,
-            ice, tau_divisor, lambda quick, liquid, crystals: quick.outline(
+            ice, tau_divisor, lambda quick, kinds: quick.outline(
                 sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
-                sun_irradiance=SUN_IRRADIANCE, liquid=liquid, ice=crystals,
+                sun_irradiance=SUN_IRRADIANCE, **kinds,
                 air=Air(haze_dry=haze, relative_humidity=(
                     scene.DEFAULT_RELATIVE_HUMIDITY)),
                 wind_speed=wind_speed, margin=self.margin(sun_elevation)))
@@ -114,9 +112,9 @@ class Held:
         lies."""
         return self._quick_march(
             True, (), moon_azimuth, moon_elevation, ice, tau_divisor,
-            lambda quick, liquid, crystals: quick.night_outline(
+            lambda quick, kinds: quick.night_outline(
                 moon_azimuth=moon_azimuth, moon_elevation=moon_elevation,
-                liquid=liquid, ice=crystals))
+                **kinds))
 
     def _quick_march(self, night: bool, more: tuple, azimuth: float,
                      elevation: float, ice, tau_divisor: int,
@@ -128,12 +126,11 @@ class Held:
             if night not in self.quick:
                 self.quick[night] = QuickLight(self.baker, night=night)
             quick = self.quick[night]
-            liquid, crystals = phases(self.has_ice, ice)
-            light = outline(quick, liquid, crystals)
-            march = LightMarcher(self.baker, light, liquid=liquid,
-                                 ice=crystals, tau_divisor=tau_divisor,
-                                 lit=False)
-            march.take(quick.fill(light, march, liquid=liquid, ice=crystals))
+            kinds = phases(self.device, ice)
+            light = outline(quick, kinds)
+            march = LightMarcher(self.baker, light, **kinds,
+                                 tau_divisor=tau_divisor, lit=False)
+            march.take(quick.fill(light, march, **kinds))
             self.light, self.march = asked, march
         return self.march
 
@@ -169,12 +166,12 @@ def release() -> None:
     gc.collect()
 
 
-def phases(has_ice: bool, ice: Optional[Tuple[str, str]]):
-    """What the cloud scatters with: the droplets' phase function, and the
-    ice's where the field has ice."""
-    liquid = scattering.liquid()
-    if not has_ice:
-        return liquid, None
-    if ice is None:
+def phases(field: FieldOnDevice, ice: Optional[Tuple[str, str]]) -> dict:
+    """What the cloud scatters with, as the bake and the march take it: the
+    droplets' phase function, and the ice's (these crystals') and the rain's
+    where the field has them."""
+    if field.has_ice and ice is None:
         raise ValueError("the field has ice, and no crystals are named for it")
-    return liquid, scattering.ice(*ice)
+    return {"liquid": scattering.liquid(),
+            "ice": scattering.ice(*ice) if field.has_ice else None,
+            "rain": scattering.rain() if field.has_rain else None}

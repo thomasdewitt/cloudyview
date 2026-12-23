@@ -81,7 +81,7 @@ def peek(field: CloudField) -> np.ndarray:
         consistent with the glimpse/behold map orientation.
     """
     tau = optical_depth.vertically_integrated_optical_depth(
-        field.lwc, field.z, iwc=field.iwc
+        field.lwc, field.z, iwc=field.iwc, rwc=field.rwc
     )
     return _orient_east_right_north_up(_two_stream_albedo(tau), field.x, field.y)
 
@@ -188,6 +188,8 @@ def main(
     z_first: str = None,
     ice: str = None,
     no_ice: bool = False,
+    rain_water_var: str = None,
+    no_rain: bool = False,
     coarsen: int = None,
 ) -> None:
     """
@@ -269,6 +271,8 @@ def main(
             grid_spacing=grid_spacing,
             z_first=z_first,
             no_ice=no_ice,
+            rain_water_var=rain_water_var,
+            no_rain=no_rain,
             coarsen=coarsen,
         )
 
@@ -278,6 +282,8 @@ def main(
             print(f"✓ Loaded {field.ice_var} variable (ice water)")
         else:
             print("⚠ No ice water variable found (only liquid water will be used)")
+        if field.rwc is not None:
+            print(f"✓ Loaded {field.rain_var} variable (rain water)")
 
         # Informational lines for the CLI: the optical-depth library logs
         # rather than prints.
@@ -289,12 +295,11 @@ def main(
         # Liquid is geometric optics with Q_ext = 2, ice is Ebert & Curry
         # (1992) band 1 — see cloudyview/optical_depth.py.
         od_col = optical_depth.vertically_integrated_optical_depth(
-            field.lwc, field.z, iwc=field.iwc)
+            field.lwc, field.z, iwc=field.iwc, rwc=field.rwc)
 
-        if field.iwc is not None:
-            print(f"✓ Optical depth (liquid + ice) range: {od_col.min():.4f} - {od_col.max():.4f}")
-        else:
-            print(f"✓ Optical depth (liquid only) range: {od_col.min():.4f} - {od_col.max():.4f}")
+        of = " + ".join(["liquid"] + ["ice"] * (field.iwc is not None)
+                        + ["rain"] * (field.rwc is not None))
+        print(f"✓ Optical depth ({of}) range: {od_col.min():.4f} - {od_col.max():.4f}")
 
         # Two-stream visual albedo, then glimpse/behold-compatible map
         # orientation: east-right (+x), north-up (+y). Same code path as

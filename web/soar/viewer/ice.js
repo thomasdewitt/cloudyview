@@ -4,47 +4,47 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { loadDemoIceVolume } from "../scene.js";
+import { loadDemoShares } from "../scene.js";
 import { retireAfterSubmittedWork } from "../gpu.js";
-import { rhoAirAt } from "../optical.js";
+import { rainWaterGm3, rhoAirAt } from "../optical.js";
 import { fromHalf } from "../half.js";
 import { coordZ, uneven } from "../levels.js";
 
 export const ice = {
   /**
-   * Read `scene`'s ice fraction and attach it, unless it is there already.
-   * The read takes seconds and the menu is right there, so the field can
-   * change under it: the fraction belongs to the scene it was read from and
-   * to no other — attaching it to whatever is loaded when it lands would
+   * Read `scene`'s shares of ice and rain and attach them, unless they are there
+   * already. The read takes seconds and the menu is right there, so the field
+   * can change under it: the shares belong to the scene they were read from and
+   * to no other — attaching them to whatever is loaded when they land would
    * tint one field by another's ice — so the texture is given back if the
    * scene is no longer the one being flown. Throws when the read fails.
    * `progress(message, done)` hears how it goes. Used by ice detection and
    * by all that lights the field or traces it.
    */
-  async readIceFraction(scene, progress, { wanted = () => this.scene === scene } = {}) {
-    if (scene.iceTexture) return;
+  async readShares(scene, progress, { wanted = () => this.scene === scene } = {}) {
+    if (!scene.sharesUnread) return;
     if (this._iceLoadingFor === scene) {
-      throw new Error("the ice fraction is already being read; wait for it");
+      throw new Error("the ice and rain are already being read; wait for it");
     }
     this._iceLoadingFor = scene;
     try {
-      // A demo's ice file keeps its gzip trailer beside the volume's, for
-      // checking a lighting against it (lightfile.js requireDemo).
+      // A demo's ice and rain files keep their gzip trailers beside the
+      // volume's, for checking a lighting against them (lightfile.js requireDemo).
       const options = {
         progress,
-        onTrailer: (trailer) => {
-          if (scene.demoTrailers) scene.demoTrailers.ice = trailer;
+        onTrailer: (what, trailer) => {
+          if (scene.demoTrailers) scene.demoTrailers[what] = trailer;
         },
       };
-      // Two sources, one shape of load: a demo's fraction is a prebaked
-      // file beside its volume, a file's is a second pass over the NetCDF.
+      // Two sources, one shape of load: a demo's shares are prebaked files
+      // beside its volume, a file's are a second pass over the NetCDF.
       // The demo path deliberately does not import ./ingest — a baked
       // field needs no HDF5 reader, and pulling one in would be megabytes
       // of wasm to tint a volume that is already quantized.
-      const texture = scene.iceSource.kind === "demo"
-        ? await loadDemoIceVolume(this.device, scene.iceSource, options)
+      const texture = scene.sharesSource.kind === "demo"
+        ? await loadDemoShares(this.device, scene.sharesSource, options)
         : await (await import("../ingest/index.js"))
-            .loadIceVolume(this.device, scene.iceSource, options);
+            .loadSharesVolume(this.device, scene.sharesSource, options);
       // Fenced: the upload's writes for this texture may still be queued,
       // and destroying under them crashes GPU processes rather than
       // raising (see gpu.retireAfterSubmittedWork).
@@ -52,7 +52,7 @@ export const ice = {
         retireAfterSubmittedWork(this.device, texture);
         return;
       }
-      scene.attachIce(texture);
+      scene.attachShares(texture);
     } finally {
       // Only this request's own claim is released. A read that outlived its
       // field must not clear the flag a later scene's read set.
@@ -94,9 +94,9 @@ export const ice = {
       return;
     }
     const scene = this.scene;
-    if (!this.scene.iceTexture) {
+    if (this.scene.sharesUnread) {
       try {
-        await this.readIceFraction(
+        await this.readShares(
           scene, (message, done) => this._sayShare(message, done));
       } catch (err) {
         this.ui.say(
@@ -144,7 +144,7 @@ export const ice = {
   },
 
   /**
-   * Rate-limited dart-tip probe: two texels — extinction and ice fraction —
+   * Rate-limited dart-tip probe: two texels — extinction and the shares —
    * read back from the resident volumes at the flyer's position and inverted
    * through the extinction prefactors to mixing ratios. Nearest voxel, on
    * the shader's own world-to-grid map: along z, the level nearest the
@@ -154,13 +154,12 @@ export const ice = {
     if (!this.iceModeOn || this._iceProbePending || this._capturing) return;
     if (now - this._iceProbeAt < 200) return;
     const scene = this.scene;
-    if (!scene?.iceTexture) return;
+    if (!scene?.sharesTexture) return;
     const [nx, ny, nz] = scene.shape;
     // The ice holds one value per `per` voxels along each axis, counted
     // from the field's origin (cloudyview/ice_share.py): per = ceil(voxels
-    // / values), as ice.wgsl ice_fraction_at takes it. Texture is (w=z,
-    // h=y, d=x).
-    const ice = scene.iceTexture;
+    // / values), as ice.wgsl kinds_at takes it. Texture is (w=z, h=y, d=x).
+    const ice = scene.sharesTexture;
     const iceDims = [ice.depthOrArrayLayers, ice.height, ice.width];
     const per = [nx, ny, nz].map((n, a) => Math.ceil(n / iceDims[a]));
     // The 2-texel copies need the room, in both fields.
@@ -216,28 +215,30 @@ export const ice = {
       this._iceProbeBuf.unmap();
       this._iceProbePending = false;
       // Two texels of each texture, in the two formats they are stored in:
-      // fp16 extinction from byte 0, uint8 ice fraction from byte 8. The
-      // fraction comes back through the same 1/255 the write quantized with,
-      // so the readout is what the shader is sampling rather than what the
-      // file said.
+      // fp16 extinction from byte 0, uint8 shares from byte 8, the ice's and,
+      // with rain, the rain's after it. They come back through the same 1/255
+      // the write quantized with, so the readout is what the shader is sampling
+      // rather than what the file said.
       const sigma = fromHalf(new Uint16Array(raw, 0, 2)[pair.at]);
-      const f = new Uint8Array(raw, 8, 2)[jz - jz0] / 255.0;
-      // sigma = (P_liq * lwc + P_ice * iwc) * rho_air, f = ice share of it.
+      const channels = scene.hasRain ? 2 : 1;
+      const share = new Uint8Array(raw, 8 + channels * (jz - jz0), channels);
+      const f = share[0] / 255.0, r = (share[1] ?? 0) / 255.0;
+      // sigma = (P_liq * lwc + P_ice * iwc) * rho_air + the rain's.
       const rho = rhoAirAt(zCentre);
       const iwc = f * sigma / (K.SIGMA_ICE_PREFACTOR * rho);
-      const lwc = (1.0 - f) * sigma / (K.SIGMA_LIQUID_PREFACTOR * rho);
-      this._setIceReadout(iwc, lwc);
+      const lwc = (1.0 - f - r) * sigma / (K.SIGMA_LIQUID_PREFACTOR * rho);
+      this._setIceReadout(iwc, lwc, rainWaterGm3(r * sigma) / rho);
     }).catch(() => { this._iceProbePending = false; });
   },
 
-  _setIceReadout(iwcGkg, lwcGkg) {
+  _setIceReadout(iwcGkg, lwcGkg, rwcGkg = 0.0) {
     const el = this._iceReadoutEl();
     if (!el) return;
-    // Only while inside cloud: both values rounding to zero (clear air, or
+    // Only while inside cloud: every value rounding to zero (clear air, or
     // outside the domain) hides the readout rather than reporting nothing.
     // A non-finite value still shows — NaN condensate is worth seeing.
     const seen = (v) => !Number.isFinite(v) || Math.abs(v) >= 5e-4;
-    const show = this.iceModeOn && (seen(iwcGkg) || seen(lwcGkg));
+    const show = this.iceModeOn && [iwcGkg, lwcGkg, rwcGkg].some(seen);
     el.hidden = !show;
     if (!show) return;
     const where = this.flyer && this.flyerEnabled
@@ -245,6 +246,7 @@ export const ice = {
     const fmt = (v) => (Number.isFinite(v)
       ? (Math.abs(v) < 5e-4 ? "0.000" : v.toFixed(3)) : "?");
     el.textContent =
-      `${where}: ${fmt(iwcGkg)} g/kg ice, ${fmt(lwcGkg)} g/kg liquid`;
+      `${where}: ${fmt(iwcGkg)} g/kg ice, ${fmt(lwcGkg)} g/kg liquid` +
+      (this.scene.hasRain ? `, ${fmt(rwcGkg)} g/kg rain` : "");
   },
 };

@@ -305,7 +305,8 @@ def params_layout():
 
 
 def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
-                liquid_coalbedo, ice_coalbedo, peak_share: float, sea: bool,
+                liquid_coalbedo, ice_coalbedo, rain_coalbedo,
+                peak_share: float, sea: bool,
                 wind_speed, air: dict, sun_irradiance, escape_radiance,
                 sun_half_angle_deg: float, shadow_roulette: float,
                 weight_roulette: float, aim: float, sun_roulette: float,
@@ -315,7 +316,8 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     tickets and sample_base, and the scale the radiances were divided by:
     (the block, scale). PathTracer.render says
     what each argument is; `air` is air_numbers'. `ice_coalbedo` None is a
-    field without ice, whose ice slot holds the droplets'. `z_levels` is
+    field without ice, whose ice slot holds the droplets', and so with
+    `rain_coalbedo`. `z_levels` is
     brick_geometry's.
     web/soar/pathtracer.js's pathParams is the twin, pinned by test."""
     sun = np.asarray(sun_irradiance, np.float64)
@@ -341,8 +343,8 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
                                                    z_levels)
     w, h = (int(v) for v in render_size)
     liquid = np.asarray(liquid_coalbedo, np.float64)
-    ice = liquid if ice_coalbedo is None else np.asarray(ice_coalbedo,
-                                                         np.float64)
+    ice, rain = (liquid if c is None else np.asarray(c, np.float64)
+                 for c in (ice_coalbedo, rain_coalbedo))
     v = {}
     v["brick_dims"] = brick_dims(shape, brick)
     v["steps"] = steps
@@ -354,6 +356,7 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     v["liquid_albedo"] = 1.0 - liquid
     v["shadow_roulette"] = shadow_roulette
     v["ice_albedo"] = 1.0 - ice
+    v["rain_albedo"] = 1.0 - rain
     v["seed"] = seed
     v["image_size"] = (w, h)
     v["nudge"] = nudge
@@ -362,8 +365,9 @@ def path_params(*, shape, bmin, bmax, brick: int, render_size, fov: float,
     v["aim"] = aim
     v["peak_share"] = peak_share
     # A shadow ray's optical depth is scaled by 1 - albedo * share. The
-    # albedos differ from 1 and from each other by a few parts in a million,
-    # so one albedo stands for all: the droplets' mean.
+    # droplets' and the ice's albedos differ from 1 by a few parts in a million,
+    # the rain's by two in ten thousand at most, so one albedo stands for all: the
+    # droplets' mean.
     v["shadow_scale"] = 1.0 - (1.0 - (liquid[0] + liquid[1] + liquid[2]) / 3.0) \
         * peak_share
     v["walk"] = walk
@@ -635,7 +639,7 @@ class PathTracer:
         self._majorant_buf = None
         self._brick = None
         self._shape = None
-        self._ice_tex = None
+        self._shares_tex = None
         self._phase_buf = None
         self._scatterers = {}
         self._peak_share = 0.0
@@ -679,6 +683,7 @@ class PathTracer:
 
     def upload_volume(self, sigma: np.ndarray, *,
                       ice_fraction: Optional[np.ndarray] = None,
+                      rain_fraction: Optional[np.ndarray] = None,
                       z_levels=None, brick: int = 4, bricks=None,
                       nest=None, box=None) -> None:
         """Upload the (nx, ny, nz) extinction field (m^-1) and the majorant
@@ -687,8 +692,9 @@ class PathTracer:
         The majorants are taken from the field as the texture holds it, in
         half precision, so they bound what the shader reads. `ice_fraction`
         is the ice's share of the extinction, one value per block of voxels
-        or per voxel, uint8 or a float in [0, 1] (ice_share.texels); without
-        it the field scatters as liquid. It is stored in eight bits, the form
+        or per voxel, uint8 or a float in [0, 1] (ice_share.texels), and
+        `rain_fraction` the rain's; what is neither scatters as droplets.
+        They are stored in eight bits, the form
         the browser holds it in. `z_levels` are the heights of its levels
         (cloudyview/levels.py), None for even ones over the scene's box.
 
@@ -744,21 +750,12 @@ class PathTracer:
         self._shape = (nx, ny, nz)
         self._brick_dims = brick_dims((nx, ny, nz), brick)
         self._guide = None
-        self._ice_tex = None
-        if ice_fraction is not None:
-            ice = ice_share.texels(ice_fraction, sigma.shape)
-            ix, iy, iz = ice.shape
-            self._ice_tex = self.device.create_texture(
-                size=(iz, iy, ix), dimension="3d", format="r8unorm",
-                usage=(wgpu.TextureUsage.TEXTURE_BINDING
-                       | wgpu.TextureUsage.COPY_DST))
-            step = max(1, (1 << 24) // max(1, iy * iz))
-            for i0 in range(0, ix, step):
-                slab = np.ascontiguousarray(ice[i0:i0 + step])
-                self.device.queue.write_texture(
-                    {"texture": self._ice_tex, "origin": (0, 0, i0)}, slab,
-                    {"bytes_per_row": iz, "rows_per_image": iy},
-                    (iz, iy, slab.shape[0]))
+        self._has = {"ice": ice_fraction is not None,
+                     "rain": rain_fraction is not None}
+        shares = ice_share.shares_texels(ice_fraction, rain_fraction,
+                                         sigma.shape)
+        self._shares_tex = (None if shares is None else
+                            ice_share.upload_shares(self.device, shares))
         # The majorants, from the field as the shader reads it
         # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
         builder = self._bricks
@@ -792,12 +789,13 @@ class PathTracer:
             state, view, field=self._store.shape).tobytes())
 
     def set_phase(self, liquid: "scattering.PhaseFunction",
-                  ice: Optional["scattering.PhaseFunction"] = None, *,
+                  ice: Optional["scattering.PhaseFunction"] = None,
+                  rain: Optional["scattering.PhaseFunction"] = None, *,
                   peak_share: float = 0.0) -> None:
         """What the cloud scatters with: the droplets' phase function and
-        albedo, and the ice crystals' (scattering.liquid() and
-        scattering.ice(...)). `ice` is needed by a field uploaded with an
-        ice fraction, and unused by any other.
+        albedo, the ice crystals' and the rain's (scattering.liquid(),
+        scattering.ice(...) and scattering.rain()). `ice` and `rain` are needed
+        by a field uploaded with a share of them, and unused by any other.
 
         `peak_share` > 0 turns on the shader's treatment of the forward
         peak (the top of pathtrace.wgsl), with each function's peak holding
@@ -806,13 +804,13 @@ class PathTracer:
         """
         if not 0.0 <= peak_share < 1.0:
             raise ValueError(f"peak_share is in [0, 1); got {peak_share}")
-        for name, p in (("liquid", liquid), ("ice", ice)):
+        for name, p in (("liquid", liquid), ("ice", ice), ("rain", rain)):
             if p is not None and not isinstance(p, scattering.PhaseFunction):
                 raise TypeError(f"{name} is a scattering.PhaseFunction; got "
                                 f"{type(p).__name__}")
         if liquid is None:
             raise ValueError("the droplets' phase function is needed")
-        self._scatterers = {"liquid": liquid, "ice": ice}
+        self._scatterers = {"liquid": liquid, "ice": ice, "rain": rain}
         self._peak_share = float(peak_share)
         self._phase_buf = None
 
@@ -828,7 +826,7 @@ class PathTracer:
 
     def _scene_group(self, sea: bool = False):
         """Group 0 as the tracer binds it: the uniform block, the field and
-        its nest, the ice fraction, and with `sea` the sea's wave tile;
+        its nest, the kinds' shares, and with `sea` the sea's wave tile;
         stand-ins for the rest."""
         nest = self._nest
         return self.device.create_bind_group(
@@ -847,7 +845,7 @@ class PathTracer:
                                             ).create_view()},
                 {"binding": 6, "resource": self._wrap_sampler},
                 {"binding": 7, "resource": self._dummy_3d.create_view()},
-                {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
+                {"binding": 8, "resource": (self._shares_tex or self._dummy_3d
                                             ).create_view()},
                 {"binding": 9, "resource": (self._level_z_tex
                                             or self._dummy_table
@@ -1064,28 +1062,27 @@ class PathTracer:
                 f"floor to be outside the scene")
         if spp < 1:
             raise ValueError(f"spp must be at least 1; got {spp}")
-        mixed = self._ice_tex is not None
-        liquid, ice = self._scatterers["liquid"], self._scatterers["ice"]
-        if mixed and ice is None:
-            raise RuntimeError(
-                "the field was uploaded with an ice fraction: set_phase() "
-                "needs the ice crystals too")
-        if not mixed:
-            ice = None
-        # The tables this field reads, in the shader's order: liquid, ice,
-        # liquid's rest, ice's rest. Ice's are left out for a field with no
-        # ice fraction to mix by, and the rests without the peak treatment.
-        share = self._peak_share
+        for name, has in self._has.items():
+            if has and self._scatterers[name] is None:
+                raise RuntimeError(
+                    f"the field was uploaded with a share of {name}: "
+                    f"set_phase() needs the {name} too")
+        # The tables this field reads, in the shader's order: the kinds'
+        # (shader/ice.wgsl), then their rests. Those of a kind the field has
+        # not are left out, and the rests without the peak treatment.
+        liquid = self._scatterers["liquid"]
+        ice, rain = (self._scatterers[name] if has else None
+                     for name, has in self._has.items())
+        kinds, share = (liquid, ice, rain), self._peak_share
         held = self._phase_buf
-        if held is None or not (held[0] is liquid and held[1] is ice
-                                and held[2] == share):
-            tables = [liquid, ice,
-                      liquid.without_peak(share) if share > 0 else None,
-                      ice.without_peak(share) if share > 0 and ice else None]
-            self._phase_buf = (liquid, ice, share, d.create_buffer_with_data(
+        if (held is None or held[1] != share
+                or any(a is not b for a, b in zip(held[0], kinds))):
+            tables = [*kinds, *(p.without_peak(share) if share > 0 and p
+                                else None for p in kinds)]
+            self._phase_buf = kinds, share, d.create_buffer_with_data(
                 data=phase_buffer(tables).tobytes(),
-                usage=wgpu.BufferUsage.STORAGE))
-        phase_buf = self._phase_buf[3]
+                usage=wgpu.BufferUsage.STORAGE)
+        phase_buf = self._phase_buf[2]
         w, h = (int(v) for v in view.render_size)
         d.queue.write_buffer(self._uniform_buf, 0,
                              pack_uniforms(
@@ -1105,6 +1102,7 @@ class PathTracer:
             brick=self._brick, render_size=(w, h), fov=view.fov,
             liquid_coalbedo=liquid.coalbedo,
             ice_coalbedo=None if ice is None else ice.coalbedo,
+            rain_coalbedo=None if rain is None else rain.coalbedo,
             peak_share=share, sea=bool(state.ocean_enabled),
             wind_speed=wind_speed, air=air_numbers(air),
             sun_irradiance=sun_irradiance, escape_radiance=escape_radiance,

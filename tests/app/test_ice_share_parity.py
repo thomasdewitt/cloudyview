@@ -35,17 +35,17 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None,
 
 _JS = textwrap.dedent("""
     import { readFileSync } from "node:fs";
-    import { IceBlockSums } from "%s";
-    const { shape, sigma, ice } = JSON.parse(
+    import { BlockSums } from "%s";
+    const { shape, sigma, ice, rain } = JSON.parse(
       readFileSync(process.env.FIELD_FILE, "utf8"));
-    const sums = new IceBlockSums(shape);
+    const sums = new BlockSums(shape);
     const [nx, ny, nz] = shape;
     // Voxel by voxel, z fastest, as the worker's tiles deliver them.
     for (let x = 0, i = 0; x < nx; x++)
       for (let y = 0; y < ny; y++)
         for (let z = 0; z < nz; z++, i++)
-          sums.add(x, y, z, sigma[i], ice[i]);
-    process.stdout.write(JSON.stringify(Array.from(sums.share())));
+          sums.add(x, y, z, sigma[i], ice[i], rain ? rain[i] : 0);
+    process.stdout.write(JSON.stringify(Array.from(sums.texels(rain !== null))));
 """)
 
 
@@ -80,11 +80,13 @@ CASES = {
 }
 
 
-def _js_share(tmp_path, sigma, ice):
+def _js_share(tmp_path, sigma, ice, rain=None):
     path = tmp_path / "field.json"
     path.write_text(json.dumps({"shape": list(sigma.shape),
                                 "sigma": sigma.ravel().tolist(),
-                                "ice": ice.ravel().tolist()}))
+                                "ice": ice.ravel().tolist(),
+                                "rain": None if rain is None
+                                else rain.ravel().tolist()}))
     run = subprocess.run(
         ["node", "--input-type=module", "-e",
          _JS % ICESHARE_JS.as_uri()],
@@ -92,7 +94,7 @@ def _js_share(tmp_path, sigma, ice):
         env={"FIELD_FILE": str(path), "PATH": shutil.os.environ["PATH"]})
     assert run.returncode == 0, run.stderr
     return np.array(json.loads(run.stdout), np.uint8).reshape(
-        ice_share.coarse_shape(sigma.shape))
+        *ice_share.coarse_shape(sigma.shape), *(() if rain is None else (2,)))
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -105,6 +107,16 @@ def test_the_browser_and_python_make_the_same_share(tmp_path, case):
         f"{len(bad)} of {want.size} values differ; first at block "
         f"{bad[0].tolist()}: browser {got[tuple(bad[0])]}, Python "
         f"{want[tuple(bad[0])]}")
+
+
+def test_the_browser_and_python_pair_rain_with_ice_the_same(tmp_path):
+    sigma, ice = CASES["even, dense"]
+    rain = np.floor(1024 * (sigma - ice) * np.random.default_rng(9).uniform(
+        size=sigma.shape)) / 1024.0
+    want = ice_share.shares_texels(*(
+        ice_share.ice_share(sigma, part) for part in (ice, rain)), sigma.shape)
+    assert want[..., 1].any() and want.astype(int).sum(-1).max() == 255
+    np.testing.assert_array_equal(_js_share(tmp_path, sigma, ice, rain), want)
 
 
 def test_the_cases_exercise_the_fill():

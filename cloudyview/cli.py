@@ -86,6 +86,16 @@ def add_dataset_selection_arguments(parser: argparse.ArgumentParser) -> None:
         "--ice-water-group",
         help="NetCDF group containing the ice water variable.",
     )
+    rain = parser.add_mutually_exclusive_group()
+    rain.add_argument(
+        "--rain-water-var",
+        help="Explicit rain water variable name, in the liquid's group. "
+             "Overrides autodetection.",
+    )
+    rain.add_argument(
+        "--no-rain", action="store_true",
+        help="Leave the rain out even when its variable could be inferred.",
+    )
     parser.add_argument(
         "--coords-group",
         help="NetCDF group containing the x/y/z coordinate arrays.",
@@ -183,7 +193,8 @@ LOAD_KEYWORDS = (
     "liquid_water_group", "ice_water_group", "coords_group",
     "x_coord_name", "y_coord_name", "z_coord_name", "x_dim", "y_dim", "z_dim",
     "timestep", "fallback_units", "fallback_ice_units", "fallback_coord_units",
-    "ice", "no_ice", "grid_spacing", "z_first", "coarsen",
+    "ice", "no_ice", "rain_water_var", "no_rain", "grid_spacing", "z_first",
+    "coarsen",
 )
 
 
@@ -208,6 +219,8 @@ def dataset_selection_kwargs(args: argparse.Namespace) -> dict:
         "fallback_coord_units": args.coord_units,
         "ice": args.ice_file,
         "no_ice": args.no_ice,
+        "rain_water_var": args.rain_water_var,
+        "no_rain": args.no_rain,
         "grid_spacing": {axis: getattr(args, f"d{axis}")
                          for axis in ("x", "y", "z")
                          if getattr(args, f"d{axis}") is not None} or None,

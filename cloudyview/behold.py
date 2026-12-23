@@ -144,9 +144,9 @@ def behold(
     spp = int(spp)
 
     level, fine = field_pair(field, nest, verbose=verbose)
-    sigma, share, humidity = scene.cloud(field, level, relative_humidity)
+    volume, humidity = scene.cloud(field, level, relative_humidity)
     result = trace_volume(
-        (sigma, share, level.bmin, level.bmax, level.z), camera, spp=spp,
+        volume, camera, spp=spp,
         size=size, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
         air=Air(haze_dry=haze, relative_humidity=humidity),
         ice_habit=ice_habit, ice_roughness=ice_roughness, ocean=ocean,
@@ -157,7 +157,8 @@ def behold(
         "behold", field, camera, sun_azimuth=sun_azimuth,
         sun_elevation=sun_elevation, haze=haze,
         relative_humidity=relative_humidity,
-        ice=None if share is None else (ice_habit, ice_roughness),
+        ice=None if volume.ice is None else (ice_habit, ice_roughness),
+        rain=volume.rain is not None,
         periodic=periodic, nest=nest, spp=spp, seed=int(seed),
         ocean=bool(ocean),
         wind_speed=float(wind_speed) if ocean else None,
@@ -175,19 +176,20 @@ def trace_volume(volume: tuple, camera: Camera, *, spp: int,
                  progress: Optional[Callable[[float, float], None]] = None,
                  verbose: bool = False):
     """behold()'s tracing (a PathTraceResult) of an extinction field as the
-    GPU holds it: (sigma, the ice's share of it or None, bmin, bmax, z_levels
-    or None), as held.Held takes one; `nest` a finer one inside it
-    (PathTracer.upload_volume's)."""
+    GPU holds it (scene.Volume's members), as held.Held takes one; `nest` a
+    finer one inside it (PathTracer.upload_volume's)."""
     from .soar.pathtracer import PathTracer
 
-    sigma, share, bmin, bmax, z_levels = volume
+    volume = scene.Volume(*volume)
     width, height = (int(n) for n in size)
     tracer = PathTracer(periodic=periodic)
-    tracer.upload_volume(sigma, ice_fraction=share, z_levels=z_levels,
-                         nest=nest, box=(bmin, bmax))
+    tracer.upload_volume(volume.sigma, ice_fraction=volume.ice,
+                         rain_fraction=volume.rain, z_levels=volume.z_levels,
+                         nest=nest, box=(volume.bmin, volume.bmax))
     tracer.set_phase(
         scattering.liquid(),
-        None if share is None else scattering.ice(ice_habit, ice_roughness),
+        None if volume.ice is None else scattering.ice(ice_habit, ice_roughness),
+        None if volume.rain is None else scattering.rain(),
         peak_share=peak_share)
 
     sea = {}
@@ -197,18 +199,18 @@ def trace_volume(volume: tuple, camera: Camera, *, spp: int,
                    ocean_fif_dx=surface_cell_m("ocean", meta),
                    ocean_tile_extent=float(meta["tile_extent_m"]),
                    ocean_max_lod=int(meta["mips"]) - 1)
-    state = SceneState(bmin=[float(v) for v in bmin],
-                       bmax=[float(v) for v in bmax],
+    state = SceneState(bmin=[float(v) for v in volume.bmin],
+                       bmax=[float(v) for v in volume.bmax],
                        periodic=periodic, ocean_enabled=ocean, **sea,
                        **({} if nest is None else dict(
                            nested=True, nest_bmin=[float(v) for v in nest.bmin],
                            nest_bmax=[float(v) for v in nest.bmax])))
-    view = scene.view_of(camera, bmin, bmax, (width, height), sun_azimuth,
-                         sun_elevation)
+    view = scene.view_of(camera, volume.bmin, volume.bmax, (width, height),
+                         sun_azimuth, sun_elevation)
     if verbose:
         position = np.asarray(view.camera_position)
         inside = "" if nest is None else f" with {nest.sigma.shape} inside it"
-        print(f"  Grid {sigma.shape}{inside}, camera at "
+        print(f"  Grid {volume.sigma.shape}{inside}, camera at "
               f"{np.round(position / 1e3, 2)} km; {width} x {height} pixels, "
               f"{spp} samples each")
 

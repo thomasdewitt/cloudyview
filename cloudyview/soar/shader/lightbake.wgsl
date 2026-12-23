@@ -175,18 +175,19 @@ struct LbParams {
     // number of this round's first photon.
     sun_weight: vec3<f32>,
     photon_base: u32,
-    // The single-scattering albedo of the droplets and of the ice, per
+    // The single-scattering albedo of the droplets, the ice and the rain, per
     // channel. Then the seed of every stream, and which light this run
     // carries (0 the sun, 1 the sky).
     liquid_albedo: vec3<f32>,
     seed: u32,
     ice_albedo: vec3<f32>,
     source: u32,
-    // 1 when the field has an ice fraction and mc_phase an ice table. 1, for
+    rain_albedo: vec3<f32>,
+    // 1 when the field has shares of ice or rain (kinds_at). 1, for
     // a test, to tally the sun's beam alone, each photon ending at its first
     // real collision. The roulette's threshold on a photon's largest
     // channel (0 for none). Tally integers per weight metre.
-    has_ice: u32,
+    mixed: u32,
     band0_only: u32,
     weight_roulette: f32,
     unit: f32,
@@ -327,7 +328,7 @@ struct LbStatus {
 @group(2) @binding(4) var<storage, read_write> lb_tally_0: array<atomic<u32>>;
 @group(2) @binding(5) var<storage, read_write> lb_tally_1: array<atomic<u32>>;
 @group(2) @binding(6) var<storage, read_write> lb_tally_2: array<atomic<u32>>;
-// The phase tables (transport.wgsl): table 0 the droplets', 1 the ice's.
+// The phase tables (transport.wgsl), one a kind (ice.wgsl).
 @group(2) @binding(7) var<storage, read> mc_phase: array<vec4<f32>>;
 // The sky's radiance over the upper hemisphere (PathTracer.set_sky's table)
 // and its sampler (repeat in u, clamp in v).
@@ -973,26 +974,25 @@ fn lb_start_sky(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> boo
 
 // --- the walk ----------------------------------------------------------------------
 
-// A real collision at the lane's position: the kind of scatterer by the ice's
+// A real collision at the lane's position: the kind of scatterer by its
 // share of the extinction there, its albedo, and a new direction from the
 // mean of its three channels' phase functions (Colour, at the top). Returns
 // the weight it goes on with.
 fn lb_scatter(ln: ptr<function, LbLane>, rng: ptr<function, vec4<u32>>) -> vec3<f32> {
-    var is_ice = false;
-    if (lb.has_ice != 0u) {
-        let ice = clamp(ice_fraction_at((*ln).pos), 0.0, 1.0);
-        is_ice = mc_rand(rng) < ice;
+    var kind = KIND_DROPLETS;
+    if (lb.mixed != 0u) {
+        kind = kind_drawn(kinds_at((*ln).pos), mc_rand(rng));
     }
-    let table = select(0u, 1u, is_ice);
     (*ln).air_kind = (*ln).air_kind | LB_OFF_CLOUD;
     if (lb.air_on != 0u) {
         (*ln).w = lb_weight_at(ln, (*ln).s, false);
     }
     // A channel at even odds: the angle then follows the mean of the three
     // phase functions, which every channel takes as its own (Colour, above).
-    let drawn = mc_phase_sample(table, min(u32(mc_rand(rng) * 3.0), 2u), rng);
+    let drawn = mc_phase_sample(kind, min(u32(mc_rand(rng) * 3.0), 2u), rng);
     (*ln).dir = mc_about((*ln).dir, drawn.x, MC_TWO_PI * mc_rand(rng));
-    return (*ln).w * select(lb.liquid_albedo, lb.ice_albedo, is_ice);
+    let albedo = mat3x3<f32>(lb.liquid_albedo, lb.ice_albedo, lb.rain_albedo);
+    return (*ln).w * (albedo * kind_alone(kind));
 }
 
 // A scattering in air at the lane's position, by the molecules (Rayleigh's

@@ -112,9 +112,10 @@ export function multigridLevels(dims) {
 
 /**
  * QlParams for the outline `light`, but for the members each pass sets:
- * quicklight.py's quick_params, word for word. `meta` is the phase package's.
+ * quicklight.py's quick_params, word for word. `meta` is the phase package's and
+ * `shares` the field's (iceshare.js).
  */
-export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tauLines,
+export function quickParams(layout, light, { dims, bmin, bmax, meta, shares, tauLines,
                                             directions: [bands, azimuths] = DIRECTIONS }) {
   if (tauLines === undefined) throw new Error("quickParams: give the marcher's tauLines");
   const extent = bmax.map((v, k) => v - bmin[k]);
@@ -131,9 +132,10 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tau
     haze_albedo: air.haze_albedo, haze: air.haze, haze_height: air.haze_height,
     haze_g: air.haze_g, level_dz: light.levelDz, levels: light.levels,
     liquid_scaled: scaled(meta.liquid_coalbedo, meta.liquid_asymmetry),
-    ice_scaled: hasIce ? scaled(meta.ice_coalbedo, meta.ice_asymmetry) : 0.0,
+    ice_scaled: shares.ice ? scaled(meta.ice_coalbedo, meta.ice_asymmetry) : 0.0,
+    rain_scaled: shares.rain ? scaled(meta.rain_coalbedo, meta.rain_asymmetry) : 0.0,
     cell_dims: light.cellDims, cell_voxels: light.cellVoxels,
-    has_ice: hasIce ? 1 : 0,
+    mixed: shares.view === null ? 0 : 1,
     sea_alpha2: wind === null ? 0.0 : COX_MUNK[0] + COX_MUNK[1] * wind,
     grid_lo: light.airGridLo, grid_cell: light.airGridCell,
     grid_dims: light.airGridDims, profile_points: PROFILE_POINTS,
@@ -330,16 +332,16 @@ export class QuickLight {
     const period = [0, 1].map((k) => f.bmax[k] - f.bmin[k] + 2.0 * about);
     const columns = period.map((v) =>
       Math.min(Math.max(roundHalfEven(v / GRID_M), 1), COLUMNS_MOST));
-    const hasIce = f.iceView !== null;
+    const { ice, rain } = f.shares;
     return {
       header: null, field: null, quick: true,
       shape: f.shape, bmin: f.bmin, bmax: f.bmax, periodic: f.periodic, nested: f.nested,
-      zLevels: f.zLevels, hasIce, demo: null, floor: floorOf(windSpeed),
+      zLevels: f.zLevels, hasIce: ice, hasRain: rain, demo: null, floor: floorOf(windSpeed),
       sunAzimuth, sunElevation, sunHalfAngleDeg: meta.sun_half_angle_deg,
       sunIrradiance: [...sunIrradiance],
       cellVoxels: this.geom.cellVoxels, cellDims: this.geom.cellDims,
-      phase: await describePhase(phase, hasIce),
-      ice: hasIce ? [meta.ice.habit, meta.ice.roughness] : null, air, margin: about,
+      phase: await describePhase(phase, f.shares),
+      ice: ice ? [meta.ice.habit, meta.ice.roughness] : null, air, margin: about,
       levelDz: LEVEL_DZ, levels: LEVELS,
       airGridDims: [...columns, Math.min(LEVELS, Math.ceil(
         (f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ))],
@@ -378,7 +380,7 @@ export class QuickLight {
     const { cellDims } = light;
     const gridDims = light.airGridDims;
     const params = quickParams(this.layout, light, {
-      dims, bmin: f.bmin, bmax: f.bmax, meta, hasIce: light.hasIce, tauLines,
+      dims, bmin: f.bmin, bmax: f.bmax, meta, shares: f.shares, tauLines,
       directions });
     const cells = product(dims);
     const every = multigridLevels(dims).reduce((n, l) => n + product(l), 0);

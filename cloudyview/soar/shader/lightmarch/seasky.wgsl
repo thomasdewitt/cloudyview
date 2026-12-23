@@ -175,7 +175,7 @@ fn lm_sea_sky_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
                  * (at * (1.0 + 2.0 * lm.sea_sky_margin) - lm.sea_sky_margin);
         let origin = vec3<f32>(over - dir.xy * (lm.sea_sky_height / up),
                                u.surface_z);
-        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),
+        var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0),
                             vec3<f32>(0.0), 1.0);
         lm_ray(origin, dir, MC_FAR, mc_rand(&rng), false, 0.0, &carry);
         sum = sum + carry.radiance;

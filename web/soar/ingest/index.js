@@ -13,6 +13,7 @@ import { Scene } from "../scene.js";
 import { createFieldStore } from "../fieldstore.js";
 import { createVolumeTexture, writeVolumeSlab, UPLOAD_DRAIN_BYTES }
   from "../volumetexture.js";
+import { sharesFormat } from "../iceshare.js";
 import { volumeAABB, domainExtent, nestablePairs } from "../field.js";
 import { SPEC_FLOOR_TEXTURE_3D, retireAfterSubmittedWork } from "../gpu.js";
 import { T } from "./strings.js";
@@ -85,16 +86,16 @@ class WorkerLink {
  * voxel (state.texture). Otherwise the worker says how the field is stored
  * and it arrives in a FieldStore (state.store; state.texture is its texture).
  *
- * `iceOnly` is the deferred ice-fraction pass (loadIceVolume): the same
- * stream carrying only slabs tagged field:"ice", so no extinction texture is
- * allocated and no minimap arrives.
+ * `sharesOnly` is the deferred pass for the shares of ice and rain
+ * (loadSharesVolume): the same stream carrying only slabs tagged
+ * field:"shares", so no extinction texture is allocated and no minimap arrives.
  */
 function levelReceiver(device, label, onProgress, ack,
-                       { nest = false, iceOnly = false } = {}) {
+                       { nest = false, sharesOnly = false } = {}) {
   const state = { store: null, texture: null, dims: null, geometry: null,
                   volume: null, tiles: 0, slabsDone: 0, error: null,
                   queuedBytes: 0,
-                  iceTexture: null, iceSlabs: 0, iceSlabsDone: 0 };
+                  sharesTexture: null, shareSlabs: 0, shareSlabsDone: 0 };
 
   const step = async (message) => {
     if (message.type === "geometry") {
@@ -123,10 +124,9 @@ function levelReceiver(device, label, onProgress, ack,
       }
       // The read stages the complete uncropped volume in host RAM until the
       // last tile lands (see worker.js `staged`) — bound that before any of
-      // it is decompressed. fp16 for the field; for an ice-only pass the
-      // block sums, two float64 a block of eight voxels (iceshare.js), which
-      // is two bytes a voxel too.
-      const stagedBytes = nx * ny * nz * 2;
+      // it is decompressed. fp16 for the field; for the shares' pass the
+      // block sums, three float64 a block of eight voxels (iceshare.js).
+      const stagedBytes = nx * ny * nz * (sharesOnly ? 3 : 2);
       if (stagedBytes > MAX_STAGED_HOST_BYTES) {
         const gb = (n) => (n / 2 ** 30).toFixed(1);
         throw new Error(
@@ -164,24 +164,23 @@ function levelReceiver(device, label, onProgress, ack,
       if (nest) {
         state.texture = await createVolumeTexture(
           device, state.dims, `the field in ${label}`);
-      } else if (!iceOnly) {
+      } else if (!sharesOnly) {
         state.store = await createFieldStore(
           device, state.dims, message.bricks, `the field in ${label}`);
         state.texture = state.store.texture;
       }
-      // Ice-detection mode: the ice's share, one value per 2 x 2 x 2 voxels
-      // of the field (iceshare.js), a sixteenth of the field's bytes. r8unorm
-      // because the fraction is a [0, 1] quantity read through a color ramp,
-      // where 1/255 steps are invisible. The same share the demo bake writes
+      // The shares, one value of each per 2 x 2 x 2 voxels of the field
+      // (iceshare.js), in eight bits. The same the demo bake writes
       // (tools/prebake_demos.py), so both paths give the same picture.
-      state.iceSlabs = message.iceSlabs ?? 0;
-      if (state.iceSlabs > 0) {
-        state.iceTexture = await createVolumeTexture(
-          device, message.iceShape, `the ice fraction in ${label}`,
-          "r8unorm");
+      state.shareSlabs = message.shareSlabs ?? 0;
+      if (state.shareSlabs > 0) {
+        state.sharesTexture = await createVolumeTexture(
+          device, message.sharesShape, `the ice and rain in ${label}`,
+          sharesFormat(message.rain));
       }
     } else if (message.type === "slab") {
-      const target = message.field === "ice" ? state.iceTexture : state.texture;
+      const target = message.field === "shares"
+        ? state.sharesTexture : state.texture;
       if (!target) {
         throw new Error(
           "A slab arrived before the volume texture existed — the upload " +
@@ -189,7 +188,7 @@ function levelReceiver(device, label, onProgress, ack,
       }
       writeVolumeSlab(device, target, message.data,
                       message.origin, message.size);
-      if (message.field === "ice") state.iceSlabsDone += 1;
+      if (message.field === "shares") state.shareSlabsDone += 1;
       else state.slabsDone += 1;
       state.queuedBytes += message.data.byteLength;
 
@@ -200,11 +199,11 @@ function levelReceiver(device, label, onProgress, ack,
         state.queuedBytes = 0;
         await device.queue.onSubmittedWorkDone();
       }
-      // The ice-only pass counts its own slabs — the extinction counters stay
+      // The shares' pass counts its own slabs — the extinction counters stay
       // at zero there, and reporting them read as "part 0 of 0".
       onProgress?.(message.done,
-                   iceOnly ? state.iceSlabsDone : state.slabsDone,
-                   iceOnly ? state.iceSlabs : state.slabs, "upload");
+                   sharesOnly ? state.shareSlabsDone : state.slabsDone,
+                   sharesOnly ? state.shareSlabs : state.slabs, "upload");
     } else if (message.type === "map") {
       state.albedo = message.data;
       state.albedoShape = message.shape;
@@ -467,13 +466,14 @@ export async function loadFileScene(
     }
 
     // Units, once, covering every condensate variable of every level chosen —
-    // ice as well as liquid. A variable whose units the file does not declare
+    // ice and rain as well as liquid. A variable whose units the file does not declare
     // is a question, never an inference from its neighbour.
     let units = null;
     const unknown = [];
     for (const g of chosen) {
       if (!g.unitsKnown) unknown.push(g.liquidVar);
       if (g.iceVar && !g.iceUnitsKnown) unknown.push(g.iceVar);
+      if (g.rainVar && !g.rainUnitsKnown) unknown.push(g.rainVar);
     }
     if (unknown.length) {
       units = (await ask({
@@ -628,10 +628,9 @@ export async function loadFileScene(
       // was allocated while `finally` terminates the worker mid-read — which
       // is the whole point, since there is nothing left to receive its output.
       const read = await Promise.race([
-        // No ice FRACTION here. It is a second volume the size of this one
-        // and most flights never ask for it, so it is read on demand
-        // (loadIceVolume) rather than paid for by everybody at load. The ice
-        // itself is read now either way — it is part of the extinction.
+        // No SHARES of ice and rain here: they are read when first wanted
+        // (loadSharesVolume). The ice and the rain themselves are read now
+        // either way — they are part of the extinction.
         link.call("extinction", {
           group: level.path, units, label, slabBudget, choice, cover,
           // Only the outer level. iceFrom is offered for single-level loads
@@ -737,6 +736,7 @@ export async function loadFileScene(
       title: outer.level.path ? `group ${outer.level.path}` : null,
       liquidVar: outer.level.liquidVar,
       iceVar: outer.level.iceVar,
+      rainVar: outer.level.rainVar,
       // The rest of the resolved selection — which storage dimension and
       // which coordinate variable each axis came from, the timestep, the
       // units the user supplied, the attached ice file. Carried out so
@@ -760,22 +760,23 @@ export async function loadFileScene(
         ? { spacing: choice.gridSpacing, zFirst: choice.zFirst ?? null }
         : null,
       iceFrom,
-      // Ice-detection mode: what it would take to read the ice fraction, not
-      // the fraction itself. Null when the field carries no ice variable, and
-      // then the viewer says so instead of offering the mode. Holding the
-      // File is holding a handle, not the bytes — the same one this load
-      // already streamed through.
+      // What it would take to read the shares of ice and rain, not the shares
+      // themselves. Null when the field has neither. Holding the File is
+      // holding a handle, not the bytes — the same one this load already
+      // streamed through.
       // A second file attached at load counts exactly as much as the field's
       // own ice variable: the extinction on screen already includes it, so
-      // the mode is available and the fraction is one more pass — over two
+      // the mode is available and the shares are one more pass — over two
       // files instead of one. `kind` is what tells the viewer which loader
-      // to use; a demo's prebaked fraction needs no HDF5 reader at all.
-      iceSource: (outer.level.iceVar || iceFrom)
+      // to use; a demo's prebaked shares need no HDF5 reader at all.
+      sharesSource: (outer.level.iceVar || iceFrom || outer.level.rainVar)
         ? { kind: "netcdf", file, iceFile, iceFrom, choice,
+            ice: Boolean(outer.level.iceVar || iceFrom),
+            rain: Boolean(outer.level.rainVar),
             group: outer.level.path, units,
             label: outer.level.path || "(root)",
-            // The z band the field was cropped to: the ice pass's blocks
-            // start at its floor (worker.js extinction, iceCrop).
+            // The z band the field was cropped to: the shares' blocks
+            // start at its floor (worker.js extinction, sharesCrop).
             zCrop: outer.receiver.state.volume.zCrop, zCover: cover }
         : null,
       // Why the mode is not on offer, when it is not. Distinguishes "this
@@ -825,7 +826,7 @@ export async function loadFileScene(
       await receiver.settled().catch(() => {});
       retireAfterSubmittedWork(
         device, receiver.state.store ?? receiver.state.texture,
-        receiver.state.iceTexture);
+        receiver.state.sharesTexture);
     }
     throw err;
   } finally {
@@ -834,20 +835,21 @@ export async function loadFileScene(
 }
 
 /**
- * Read just the ice-fraction volume of a field already on screen.
+ * Read just the shares of ice and rain of a field already on screen.
  *
- * The deferred half of the ice-detection mode: nothing about it is paid for
- * until somebody asks for it, and the price when they do is one more pass
- * over the same file. The extinction's z crop is passed in, because the
- * share's blocks start at its floor; the pass re-derives the crop from the
- * same occupancy test the extinction read used and refuses to post if the
- * two disagree, so the share lines up with the field it tints.
+ * Nothing about them is paid for until something wants them, and the price then
+ * is one more pass over the same file. The extinction's z crop is passed in,
+ * because the shares' blocks start at its floor; the pass re-derives the crop
+ * from the same occupancy test the extinction read used and refuses to post if
+ * the two disagree, so the shares line up with the field they are of.
  *
- * `source` is the scene's `iceSource`. Returns the texture; the caller owns
+ * `source` is the scene's `sharesSource`. Returns the texture; the caller owns
  * it from then on.
  */
-export async function loadIceVolume(device, source, { progress, slabBudget } = {}) {
+export async function loadSharesVolume(device, source, { progress, slabBudget } = {}) {
   const { file, iceFile, iceFrom, choice, group, units, label } = source;
+  const what = [source.ice && "ice", source.rain && "rain"].filter(Boolean)
+    .join(" and ");
   const receivers = new Map();
   const link = new WorkerLink((message) => {
     receivers.get(message.label)?.handle(message);
@@ -856,12 +858,12 @@ export async function loadIceVolume(device, source, { progress, slabBudget } = {
     device, label,
     (done, n, of, phase) => progress?.(
       phase === "read"
-        ? `Reading the ice fraction — part ${Math.round(done * (of || 1))}` +
+        ? `Reading the ${what} — part ${Math.round(done * (of || 1))}` +
           ` of ${of || "?"}`
-        : `Uploading the ice fraction — part ${n} of ${of}`,
+        : `Uploading the ${what} — part ${n} of ${of}`,
       phase === "read" ? 0.5 * done : 0.5 + 0.5 * done),
     (bytes) => link.notify("ack", { bytes }),
-    { iceOnly: true });
+    { sharesOnly: true });
   receivers.set(label, receiver);
 
   try {
@@ -877,28 +879,26 @@ export async function loadIceVolume(device, source, { progress, slabBudget } = {
     await Promise.race([
       link.call("extinction",
                 { group, units, label, slabBudget, choice, iceFrom,
-                  iceOnly: true, iceCrop: source.zCrop,
+                  sharesOnly: true, sharesCrop: source.zCrop,
                   cover: source.zCover ?? null }),
       receiver.failed,
     ]);
     await receiver.settled();
     if (receiver.state.error) throw receiver.state.error;
-    if (!receiver.state.iceTexture) {
-      throw new Error(
-        `No ice fraction ever arrived for '${label}', so there is nothing to ` +
-        "show. The field's ice variable read as empty.");
+    if (!receiver.state.sharesTexture) {
+      throw new Error(`The ${what} of '${label}' never arrived.`);
     }
-    if (receiver.state.iceSlabsDone !== receiver.state.iceSlabs) {
+    if (receiver.state.shareSlabsDone !== receiver.state.shareSlabs) {
       throw new Error(
-        `Only ${receiver.state.iceSlabsDone} of ${receiver.state.iceSlabs} ` +
-        `ice-fraction parts of '${label}' reached the GPU. The ice field ` +
-        "would have holes in it.");
+        `Only ${receiver.state.shareSlabsDone} of ${receiver.state.shareSlabs} ` +
+        `parts of the ${what} of '${label}' reached the GPU. They would have ` +
+        "holes in them.");
     }
-    return receiver.state.iceTexture;
+    return receiver.state.sharesTexture;
   } catch (err) {
     // Same drain-then-fence as loadFileScene's cleanup, same reasons.
     await receiver.settled().catch(() => {});
-    retireAfterSubmittedWork(device, receiver.state.iceTexture);
+    retireAfterSubmittedWork(device, receiver.state.sharesTexture);
     throw err;
   } finally {
     link.close();

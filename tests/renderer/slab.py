@@ -89,6 +89,33 @@ def radiance(one_minus_mu, values, albedo, tau, mu_sun, streams=STREAMS,
     return mu_sun / np.pi * r[-1, -2], mu_sun / np.pi * t[-1, -2]
 
 
+def radiance_of(p, channel, tau, mu_sun, straight_on=0.0, streams=STREAMS):
+    """radiance() of a slab of `p` (a scattering.PhaseFunction) in one channel, for
+    a function with a forward peak or features too narrow for the series.
+
+    `straight_on` is the share of each scattering that is the forward peak
+    (PhaseFunction.without_peak) and counts as not scattered: right as far as the
+    peak is narrow against everything the light meets. Of the rest, light scattered
+    once is taken in closed form from the function itself, and only what is
+    scattered more often from the series (Nakajima and Tanaka 1988)."""
+    albedo = 1.0 - p.coalbedo[channel]
+    if straight_on:
+        p = p.without_peak(straight_on)
+    kept = 1.0 - albedo * straight_on
+    albedo, tau = albedo * (1.0 - straight_on) / kept, kept * tau
+    x, values = p.one_minus_mu, p.values[:, channel]
+    light = np.array(radiance(x, values, albedo, tau, mu_sun, streams))
+    # Looking down, the light has turned back; looking up, gone on.
+    turn = np.array([1.0 + mu_sun, 1.0 - mu_sun])
+    degree = 2 * streams - 1
+    series = (moments(np.asarray(x, float), np.asarray(values, float), degree)
+              * (2 * np.arange(degree + 1) + 1)) @ legendre(degree, 1.0 - turn)
+    once = albedo * mu_sun * np.array([
+        -np.expm1(-tau * (1.0 + 1.0 / mu_sun)) / (1.0 + mu_sun),
+        (np.exp(-tau) - np.exp(-tau / mu_sun)) / (1.0 - mu_sun)])
+    return light + once * (np.interp(turn, x, values) - series / (4.0 * np.pi))
+
+
 @lru_cache(maxsize=None)
 def h_function(albedo, mu, points=200):
     """Chandrasekhar's H function for isotropic scattering, at mu."""

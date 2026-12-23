@@ -15,7 +15,7 @@ For rendering with more fine-grained control, `cloudyview` may be installed to g
 - **Peek** (`peek`): Quick optical depth calculation + 2D visualization from above, like a satellite image
 - **Glimpse** (`glimpse`): Ray marching on the GPU in a second or two, in a light that is worked out without photons
 - **Witness** (`witness`): A Monte Carlo light bake on the GPU, then a ray march through it, in physical radiance; one bake serves any number of views
-- **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, air, haze and sea, in colour
+- **Behold** (`behold`): Monte Carlo path tracing on the GPU, with droplets, ice crystals, rain, air, haze and sea, in colour
 
 The source code for Soar is in `web/soar`.
 
@@ -153,8 +153,8 @@ darkest bases too bright. The air has one relative humidity throughout.
 behold example_cloud.nc
 ```
 
-Follows light paths back from every pixel, through droplets, ice crystals, air
-and haze and off the sea, and writes `behold_example_cloud.png`. With
+Follows light paths back from every pixel, through droplets, ice crystals, rain,
+air and haze and off the sea, and writes `behold_example_cloud.png`. With
 `--radiance` it also saves the light itself, as `.npz`; `develop` makes more
 pictures from that file without tracing again.
 
@@ -217,6 +217,7 @@ field = cv.load("..._QC_0000000600.nc",
 field = cv.load("cloud.nc", liquid_water_var="QC")   # explicit overrides
 
 field.lwc, field.iwc      # (nx, ny, nz) float32 g/kg; iwc may be None
+field.rwc                 # the rain's, or None
 field.x, field.y, field.z # 1D coords, meters
 
 cam = cv.Camera(position=(0, -0.8, -0.95),  # relative coords, ±1 = domain edge
@@ -257,8 +258,8 @@ Notes:
 - A finer field nested inside a coarser one renders as
   `cv.glimpse(field, camera, nest=fine_field)`, and the same in `cv.witness`,
   `cv.bake` and `cv.behold`. It is placed by the two fields' own metres, must lie
-  inside the coarser one, and its cloud scatters with the coarser one's share of
-  ice.
+  inside the coarser one, and its cloud scatters with the coarser one's shares of
+  ice and rain.
 - `cloudyview.image.read_metadata("still.png")` returns what soar embedded
   in a still: the source file, camera, sun and the command that reproduces
   it.
@@ -269,13 +270,14 @@ NetCDF files must contain:
 
 - **Liquid water variable** (required): One of `qc`, `QC`, `ql`, `QL`, `LWC`, `clw`, `cloud_liquid_water_mixing_ratio`, `liquid_water_content`, `q_liquid`, or `lwc`
 - **Ice water variable** (optional): One of `qi`, `QI`, `qice`, `QICE`, `IWC`, `cli`, `cloud_ice_mixing_ratio`, `ice_water_content`, `q_ice`, or `iwc`
+- **Rain water variable** (optional): One of `qr`, `QR`, `qrain`, `QRAIN`, `plw`, `RWC`, `rain_water_mixing_ratio`, `rain_water_content`, `q_rain`, or `rwc`, in the liquid's group. `--no-rain` leaves it out. SAM's `QP` is rain, snow and graupel together, and is not read as rain
 - **Spatial dimensions**: Must be 3D, with physical x/y/z coordinates
 - **Temporal dimension**: One timestep is rendered; pick it with `--timestep N` on a multi-step file
 
 When autodetection is not enough — non-standard names, variables inside
 NetCDF groups, unusual dimension names — all the commands accept the same
 override flags: `--group`, `--liquid-water-var`, `--liquid-water-group`,
-`--ice-water-var`, `--ice-water-group`, `--coords-group`,
+`--ice-water-var`, `--ice-water-group`, `--rain-water-var`, `--coords-group`,
 `--x-coord`/`--y-coord`/`--z-coord`, and `--x-dim`/`--y-dim`/`--z-dim`.
 Physical x/y/z coordinates are always required (index axes are not enough:
 optical depth and rendering depend on grid spacing). See `glimpse --help`
@@ -380,14 +382,14 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 
 - Automatic variable name inference (tries common naming conventions)
 - Comprehensive validation (checks dimensions, units and coordinates)
-- Support for both liquid and ice water phases
+- Cloud water, cloud ice and rain
 - Works with different coordinate systems
 - Uneven vertical levels, each read at its own height
 
 ### Radiative Transfer (Behold)
 
 - Unlimited scattering in cloud, air and haze, on the GPU
-- Phase functions and albedos of droplets and ice crystals per colour channel
+- Phase functions and albedos of droplets, ice crystals and raindrops per colour channel
 - Rayleigh scattering by the air, and haze that thickens with humidity
 - A sea with waves, roughened by the wind
 - Radiance out, for any number of pictures

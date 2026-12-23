@@ -103,7 +103,7 @@ export const beholding = {
       this.device, this._beholdSources,
       { periodic, unevenLevels, nested, fieldBricks: bricks });
     tracer.setField({
-      store: scene.store, zLevels: scene.zLevels, iceView: scene.iceView,
+      store: scene.store, zLevels: scene.zLevels, shares: scene.shares,
       nest: scene.nest, box: { bmin: scene.bmin, bmax: scene.bmax },
     });
     tracer.setOcean(scene.oceanView);
@@ -227,12 +227,12 @@ export const beholding = {
     };
     say("Behold: getting ready…", 0);
     try {
-      if (this.scene.hasIce && !this.scene.iceTexture) {
-        say("Behold: reading the ice fraction…", 0);
-        await this.readIceFraction(this.scene, () => {});
+      if (this.scene.sharesUnread) {
+        say("Behold: reading the ice and rain…", 0);
+        await this.readShares(this.scene, () => {});
       }
       const tracer = await this._beholdTracer();
-      const phase = await loadPhase(run.crystals);
+      const phase = await loadPhase(run.crystals, this.scene.hasRain);
       run.peakShare = phase.meta.peak_share;
       tracer.setPhase(phase, { peakShare: run.peakShare });
       const pixels = run.size[0] * run.size[1];

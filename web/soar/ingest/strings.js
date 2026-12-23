@@ -199,6 +199,10 @@ export const T = {
   /** Negative condensate clamped on the way in. */
   negativeClamped: (name, count) =>
     `${count} negative values of '${name}' clamped to zero.`,
+  /** DRAFT. A rain variable that cannot be read beside the liquid one. */
+  rainLeftOut: (name, why) =>
+    `Left out the rain in '${name}': it is not stored as the cloud water is ` +
+    `(${why}).`,
   /** An assumption made about the attached ice file rather than the field. */
   inFile: (filename, note) => `In ${filename}: ${note}`,
 

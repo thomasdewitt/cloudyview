@@ -47,7 +47,7 @@ fn fs_clouds(@builtin(position) frag_pos: vec4<f32>)
     let px = cloud_layer_pixel(vec2<i32>(frag_pos.xy), i32(u.cloud_stride));
     let cr = camera_ray(vec4<f32>(vec2<f32>(px) + vec2<f32>(0.5), frag_pos.zw));
     let stretch = cloud_stretch(cr.dir, textureLoad(surface_buf, px, 0).w);
-    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),
+    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0),
                         vec3<f32>(0.0), 1.0);
     if (stretch.x < stretch.y) {
         let pixel = u32(px.y) * u32(u.image_width) + u32(px.x);
@@ -57,7 +57,7 @@ fn fs_clouds(@builtin(position) frag_pos: vec4<f32>)
         lm_ray(u.cam_origin, cr.dir, stretch.y, jitter, true, 0.0, &carry);
     }
     let soft = 1.0 - dot(carry.scaled, vec3<f32>(1.0 / 3.0));
-    let sharp = 1.0 - exp(-(carry.cloud.x + carry.cloud.y));
+    let sharp = 1.0 - exp(-lm_depth(carry));
     let end = clamp(stretch.y / GUIDE_UNIT_M, 0.0, 6e4);
     return vec4<u32>(pack2x16float(carry.radiance.rg),
                      pack2x16float(vec2<f32>(carry.radiance.b, soft)),

@@ -25,6 +25,7 @@ import { gzipTrailerTap } from "./lightfile.js";
 import { BRICK_SIDE, BRICK_VOXELS, brickCounts, checkIndex }
   from "./fieldbricks.js";
 import { createFieldStore } from "./fieldstore.js";
+import { pairShares, sharesFormat } from "./iceshare.js";
 import { VOLUME_TEXEL_BYTES, createVolumeTexture, streamWholeVolume }
   from "./volumetexture.js";
 
@@ -377,16 +378,24 @@ export class Scene {
 
   get nested() { return this.nest !== null; }
 
-  /**
-   * The ice-fraction volume for the ice-detection mode, or null until
-   * somebody asks for it. A getter, not a view kept beside its texture: the
-   * bind group is rebuilt from the scene, and a view cached beside a texture
-   * that has since been attached is a frame sampling the stand-in.
-   */
-  get iceView() { return this.iceTexture?.createView() ?? null; }
+  /** Whether the field has ice and rain, their shares read already or not. */
+  get hasIce() { return Boolean(this.sharesSource?.ice); }
+  get hasRain() { return Boolean(this.sharesSource?.rain); }
 
-  /** Whether the field has ice, its fraction read already or not. */
-  get hasIce() { return Boolean(this.iceTexture || this.iceSource); }
+  /** Whether the shares of ice and rain are still to be read (viewer/ice.js
+   *  readShares): what draws the field needs them first. */
+  get sharesUnread() { return Boolean(this.sharesSource && !this.sharesTexture); }
+
+  /**
+   * What the field is made of but droplets, for the hosts (iceshare.js
+   * ALL_DROPLETS). A getter, not a view kept beside its texture: the bind group
+   * is rebuilt from the scene, and a view cached beside a texture that has since
+   * been attached is a frame sampling the stand-in.
+   */
+  get shares() {
+    return { view: this.sharesTexture?.createView() ?? null,
+             ice: this.hasIce, rain: this.hasRain };
+  }
 
   /** Why the ice fraction is not on offer, or null when it is. */
   get iceNote() {
@@ -409,10 +418,10 @@ export class Scene {
         "ratio variable (QI / IWC) and this file carries none.";
   }
 
-  /** Take ownership of a lazily-read ice-fraction volume (loadIceVolume). */
-  attachIce(texture) {
-    this.iceTexture?.destroy();
-    this.iceTexture = texture;
+  /** Take ownership of the shares of ice and rain, lazily read. */
+  attachShares(texture) {
+    this.sharesTexture?.destroy();
+    this.sharesTexture = texture;
   }
 
   /**
@@ -481,7 +490,7 @@ export class Scene {
   async release() {
     while (this._readers.size) await this.readersDone();
     this.store?.destroy();
-    this.iceTexture?.destroy();
+    this.sharesTexture?.destroy();
     this.nest?.texture.destroy();
   }
 }
@@ -696,23 +705,14 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       // than inferred from an absent variable name, because the ice-detection
       // mode has to tell the two cases apart to explain either.
       prebaked: true,
-      // …which is why the phase split ships as its OWN file when the source
-      // had one. What it takes to fetch, not the fraction itself: it is a
-      // third of a gigabyte on the larger cases and most flights never press
-      // I. `kind` is what tells toggleIceMode which loader to hand this to —
-      // a demo needs no NetCDF reader, and pulling h5wasm in to tint a baked
-      // field would be the download all over again. Absent `ice` block means
-      // the source carried no ice variable (DYCOMS), and the menu then says
-      // so (iceNote).
-      iceSource: meta.ice ? {
-        kind: "demo",
-        url: demoFile(baseUrl, meta.ice.file),
-        shape,
-        // What the file holds: one value per voxelsPerValue^3 voxels of
-        // the volume (cloudyview/ice_share.py). Checked when it is loaded.
-        iceShape: meta.ice.shape_xyz,
-        voxelsPerValue: meta.ice.voxels_per_value,
-      } : null,
+      // …which is why the shares of ice and rain ship as their OWN files when
+      // the source had them. What it takes to fetch them, not the shares
+      // themselves. `kind` is what tells the viewer which loader to hand this
+      // to — a demo needs no NetCDF reader, and pulling h5wasm in to tint a
+      // baked field would be the download all over again. Absent `ice` block
+      // means the source carried no ice variable (DYCOMS), and the menu then
+      // says so (iceNote).
+      sharesSource: demoShares(meta, baseUrl),
       // Under a forced city the demo's sun is a daylight sun and the
       // scene's light is a moon, so the mode's moon replaces it. A demo that
       // asked for the city itself carries a moon in this field already.
@@ -735,10 +735,10 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
         ? cityStartCamera(bmin, bmax) : (meta.still?.camera ?? null),
       // What a lighting of this demo is checked against (lightfile.js
       // requireDemo): its meta.json and where it is, and the trailers of
-      // the gzip files read so far (the ice's is added when it is read).
+      // the gzip files read so far (the ice's and rain's are added when read).
       demoMeta: meta,
       demoBase: baseUrl,
-      demoTrailers: { volume: volumeTap.trailer(), ice: null },
+      demoTrailers: { volume: volumeTap.trailer(), ice: null, rain: null },
     });
     return scene;
   } catch (err) {
@@ -747,55 +747,101 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
   }
 }
 
+/** What it takes to fetch a demo's shares of ice and rain (loadDemoShares), from
+ *  its meta.json, or null where it has neither. */
+function demoShares(meta, baseUrl) {
+  if (!meta.ice && !meta.rain) return null;
+  const part = (block) => block && {
+    url: demoFile(baseUrl, block.file),
+    // What the file holds: one value per voxelsPerValue^3 voxels of the volume
+    // (cloudyview/ice_share.py). Checked when it is loaded.
+    shape: block.shape_xyz, voxelsPerValue: block.voxels_per_value,
+  };
+  return { kind: "demo", shape: meta.volume.shape_xyz,
+           ice: part(meta.ice ?? null), rain: part(meta.rain ?? null) };
+}
+
+/** The bytes of two streams side by side (iceshare.js pairShares), as one; `ice`
+ *  null where there is only the rain. */
+function pairedStream(ice, rain) {
+  const readers = [ice, rain].map((stream) => stream?.getReader() ?? null);
+  const held = readers.map(() => new Uint8Array(0));
+  return new ReadableStream({
+    async pull(controller) {
+      const ended = await Promise.all(readers.map(async (reader, k) => {
+        while (reader && !held[k].length) {
+          const { done, value } = await reader.read();
+          if (done) return true;
+          held[k] = value;
+        }
+        return false;
+      }));
+      if (ended.some(Boolean)) {
+        if (ended[1] && (ended[0] || !ice)) { controller.close(); return; }
+        throw new Error("the ice's file and the rain's are not of one length");
+      }
+      const n = ice ? Math.min(held[0].length, held[1].length) : held[1].length;
+      controller.enqueue(pairShares(ice && held[0].subarray(0, n),
+                                    held[1].subarray(0, n)));
+      held.forEach((bytes, k) => { held[k] = bytes.subarray(n); });
+    },
+  });
+}
+
 /**
- * Fetch a demo's prebaked ice fraction and upload it.
+ * Fetch a demo's prebaked shares of ice and rain and upload them.
  *
- * The demo counterpart of ingest's loadIceVolume, and the same bargain: a
- * second volume, one value per 2 x 2 x 2 voxels of the field, paid for only
- * when it is wanted (the ice-detection mode, or witness's light). `source`
- * is the scene's `iceSource` when its kind is "demo". Returns the texture;
- * the caller owns it from then on.
+ * The demo counterpart of ingest's loadSharesVolume, and the same bargain: a
+ * second volume, one value of each per 2 x 2 x 2 voxels of the field, paid for
+ * only when it is wanted. `source` is the scene's `sharesSource` when its kind is
+ * "demo". Returns the texture; the caller owns it from then on.
  *
- * No crop is negotiated and none is possible: the bake wrote this volume
- * from the same array the extinction came out of, with the same window and
- * the same z band, its blocks counted from the volume's origin. The shape is
- * meta.json's, checked against the scene's here — and if the file behind
- * the URL disagrees with it, streamWholeVolume says so rather than
- * uploading a shifted field.
+ * No crop is negotiated and none is possible: the bake wrote these files from
+ * the same arrays the extinction came out of, with the same window and flips.
+ * `onTrailer(what, trailer)` hears each gzip file's trailer, as loadDemoScene
+ * keeps the volume's.
  */
-export async function loadDemoIceVolume(device, source,
-                                        { progress, onTrailer = null } = {}) {
-  // The share is stored one value per block of voxels, and meta.json says
-  // the block and the shape. A shape that is not the field's would tint it
-  // with a scrambled share.
-  const per = source.voxelsPerValue;
-  const want = source.shape.map((n) => Math.ceil(n / per));
-  if (String(source.iceShape) !== String(want)) {
-    throw new Error(
-      `This demo's ice is [${source.iceShape}], but one value per ${per} ` +
-      `voxels of its [${source.shape}] volume is [${want}]. Remake it with ` +
-      "tools/prebake_demos.py --ice-only.");
+export async function loadDemoShares(device, source,
+                                     { progress, onTrailer = null } = {}) {
+  const parts = ["ice", "rain"].filter((what) => source[what]);
+  // The shares are stored one value per block of voxels, and meta.json says the
+  // block and the shape. A shape that is not the field's would tint it with
+  // scrambled shares.
+  for (const what of parts) {
+    const { shape, voxelsPerValue: per } = source[what];
+    const want = source.shape.map((n) => Math.ceil(n / per));
+    if (String(shape) !== String(want)) {
+      throw new Error(
+        `This demo's ${what} is [${shape}], but one value per ${per} ` +
+        `voxels of its [${source.shape}] volume is [${want}]. Remake it with ` +
+        "tools/prebake_demos.py --shares-only.");
+    }
   }
-  progress?.("Downloading the ice fraction…", 0);
+  const { shape } = source[parts[0]];
+  const all = parts.join(" and ");
+  const format = sharesFormat(Boolean(source.rain));
+  progress?.(`Downloading the ${all}…`, 0);
   const texture = await createVolumeTexture(
-    device, source.iceShape, "the demo ice fraction", "r8unorm");
-  // `onTrailer` hears the gzip file's trailer, as loadDemoScene keeps the
-  // volume's.
-  const tap = onTrailer ? gzipTrailerTap() : null;
+    device, shape, `the demo's ${all}`, format);
+  const taps = parts.map(() => (onTrailer ? gzipTrailerTap() : null));
+  const done = parts.map(() => 0);
   try {
+    const streams = await Promise.all(parts.map((what, k) =>
+      fetchDecompressedStream(source[what].url, (f) => {
+        done[k] = f;
+        progress?.(`Downloading the ${all}…`,
+                   0.9 * done.reduce((a, b) => a + b) / done.length);
+      }, "gzip", taps[k]?.stream ?? null)));
     await streamWholeVolume(
       device, texture,
-      await fetchDecompressedStream(
-        source.url,
-        (f) => progress?.("Downloading the ice fraction…", f * 0.9),
-        "gzip", tap?.stream ?? null),
-      source.iceShape,
-      (f) => progress?.("Uploading the ice fraction…", 0.9 + 0.1 * f),
-      VOLUME_TEXEL_BYTES.r8unorm);
+      source.rain ? pairedStream(source.ice ? streams[0] : null, streams.at(-1))
+                  : streams[0],
+      shape, (f) => progress?.(`Uploading the ${all}…`, 0.9 + 0.1 * f),
+      VOLUME_TEXEL_BYTES[format]);
   } catch (err) {
     texture.destroy();
     throw err;
   }
-  if (tap) onTrailer(tap.trailer());
+  parts.forEach((what, k) => { if (taps[k]) onTrailer(what, taps[k].trailer()); });
   return texture;
 }

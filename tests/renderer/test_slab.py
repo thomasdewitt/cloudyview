@@ -7,7 +7,7 @@ from cloudyview import scattering
 from cloudyview.atmosphere import Air
 from cloudyview.soar.uniforms import SceneState, ViewState
 from tests.conftest import soar_gpu_adapter
-from tests.renderer.slab import h_function, radiance
+from tests.renderer.slab import h_function, radiance, radiance_of
 
 ISOTROPIC = (np.array([0.0, 2.0]), np.full(2, 1 / (4 * np.pi)))
 
@@ -40,6 +40,21 @@ def test_the_numerical_choices_do_not_show():
     np.testing.assert_allclose(base, finer, rtol=2e-4)
 
 
+def test_rain_is_solved_with_its_peak_taken_as_straight_on():
+    """The rain's peak is far too narrow for the series, whose answer to the whole
+    function is negative. Without it, and with the rainbow (looking down, the light
+    has turned by 140 degrees) in closed form, the number of angles does not show;
+    and droplets, solved both ways, say what the peak's half costs."""
+    mu, rain, droplets = np.sin(np.radians(50.0)), scattering.rain(), scattering.liquid()
+    for c in range(3):
+        base = radiance_of(rain, c, 3.0, mu, 0.5)
+        assert np.all(base > 0)
+        np.testing.assert_allclose(base, radiance_of(rain, c, 3.0, mu, 0.5, 360),
+                                   rtol=2e-3)
+    np.testing.assert_allclose(radiance_of(droplets, 1, 3.0, mu, 0.5),
+                               radiance_of(droplets, 1, 3.0, mu), rtol=0.02)
+
+
 CELLS = (8, 8, 64)
 DEPTH = 1600.0
 
@@ -47,24 +62,29 @@ DEPTH = 1600.0
 @pytest.mark.skipif(soar_gpu_adapter() is None,
                     reason="needs a real GPU adapter")
 @pytest.mark.parametrize("looking", ["down", "up"])
-@pytest.mark.parametrize("peak_share", [0.0, 0.5])
-def test_the_path_tracer_finds_the_same_light(peak_share, looking):
-    """Droplets, optical depth 3, the sun 40 degrees from the vertical. With
-    the forward peak traced whole the tracer is exact, to its noise; with
-    half of each scattering taken as straight on it is within 1.2 %."""
+@pytest.mark.parametrize("peak_share, kind", [(0.0, "liquid"), (0.5, "liquid"),
+                                              (0.5, "rain")])
+def test_the_path_tracer_finds_the_same_light(peak_share, looking, kind):
+    """Droplets or rain, optical depth 3, the sun 40 degrees from the
+    vertical. With the forward peak traced whole the tracer is exact, to its
+    noise; with half of each scattering taken as straight on it is within
+    1.2 %. (The rain's half is its forward peak, 0.04 degrees wide, which the
+    solution takes as straight on too.)"""
     from cloudyview.soar.pathtracer import PathTracer
     tau, elevation = 3.0, 50.0
-    p = scattering.liquid()
-    exact = np.array([radiance(p.one_minus_mu, p.values[:, c],
-                               1 - p.coalbedo[c], tau,
-                               np.sin(np.radians(elevation)))
+    p = getattr(scattering, kind)()
+    exact = np.array([radiance_of(p, c, tau, np.sin(np.radians(elevation)),
+                                  0.5 if kind == "rain" else 0.0)
                       for c in range(3)])[:, 0 if looking == "down" else 1]
     pt = PathTracer(periodic=True)
     # The field fades to half across the outer half cell of the box
     # (volume.wgsl, edge_taper), which takes a quarter of a cell from a column.
     sigma = tau / DEPTH / (1 - 0.25 / CELLS[2])
-    pt.upload_volume(np.full(CELLS, sigma, np.float32))
-    pt.set_phase(p, peak_share=peak_share)
+    raining = kind == "rain"
+    pt.upload_volume(np.full(CELLS, sigma, np.float32),
+                     rain_fraction=np.ones(CELLS, np.float32) if raining else None)
+    pt.set_phase(scattering.liquid(), rain=p if raining else None,
+                 peak_share=peak_share)
     state = SceneState(bmin=[0.0, 0.0, 1000.0],
                        bmax=[800.0, 800.0, 1000.0 + DEPTH],
                        periodic=True, ocean_enabled=False)

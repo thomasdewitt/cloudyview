@@ -339,7 +339,7 @@ try {
       };
       const key = (k) => document.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
       const state = () => ({ kind: s.renderer.rendererKind, ice: s.iceModeOn,
-                             drawn: s.renderer.iceMode && s.renderer.screen.field.iceView !== null,
+                             drawn: s.renderer.iceMode && s.renderer.screen.field.shares.ice,
                              said: toast() });
       const picture = async () => {
         await new Promise((r) => setTimeout(r, 1500));

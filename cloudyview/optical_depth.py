@@ -86,12 +86,13 @@ def rain_extinction(rwc_g_m3) -> np.ndarray:
 
 
 def compute_extinction_field(lwc: np.ndarray, z: np.ndarray, re: float = 10.0,
-                            iwc: np.ndarray = None, re_ice: float = 30.0) -> np.ndarray:
+                            iwc: np.ndarray = None, re_ice: float = 30.0,
+                            rwc: np.ndarray = None) -> np.ndarray:
     """
-    Compute extinction coefficient field from liquid and ice water content.
+    Compute extinction coefficient field from liquid, ice and rain water content.
 
     Uses standard relationships for cloud optics with effective radius parameter.
-    Total extinction is the sum of liquid and ice contributions.
+    Total extinction is the sum of the contributions.
 
     Parameters
     ----------
@@ -105,11 +106,14 @@ def compute_extinction_field(lwc: np.ndarray, z: np.ndarray, re: float = 10.0,
         Ice water content (g/kg). If None, only liquid extinction is computed.
     re_ice : float, optional
         Ice effective radius (microns, default: 30.0)
+    rwc : ndarray (nx, ny, nz), optional
+        Rain water content (g/kg), whose drops' sizes follow from how much there
+        is (rain_extinction).
 
     Returns
     -------
     sigma_ext : ndarray (nx, ny, nz)
-        Total extinction coefficient (m^-1) from liquid + ice
+        Total extinction coefficient (m^-1) from liquid + ice + rain
     """
     # Atmospheric properties
     R, T = AIR_R, AIR_T
@@ -136,6 +140,10 @@ def compute_extinction_field(lwc: np.ndarray, z: np.ndarray, re: float = 10.0,
     else:
         logger.info("No ice water content detected; using liquid-only extinction.")
         sigma_ext = sigma_ext_liquid
+
+    if rwc is not None:
+        sigma_ext = sigma_ext + rain_extinction(
+            rwc * rho_air[np.newaxis, np.newaxis, :]).astype(sigma_ext.dtype)
 
     return sigma_ext
 
@@ -198,7 +206,8 @@ def optical_depth_from_water_paths(
 
 def vertically_integrated_optical_depth(lwc: np.ndarray, z: np.ndarray,
                            iwc: Optional[np.ndarray] = None,
-                           swc: Optional[np.ndarray] = None) -> np.ndarray:
+                           swc: Optional[np.ndarray] = None,
+                           rwc: Optional[np.ndarray] = None) -> np.ndarray:
     """
     Calculate optical depth from 3D water content fields using SAM relationships.
 
@@ -214,6 +223,9 @@ def vertically_integrated_optical_depth(lwc: np.ndarray, z: np.ndarray,
         Ice water content (g/kg)
     swc : ndarray, optional
         Snow water content (g/kg)
+    rwc : ndarray, optional
+        Rain water content (g/kg). Its extinction is integrated, not its water:
+        the size of its drops changes with height.
 
     Returns
     -------
@@ -258,5 +270,7 @@ def vertically_integrated_optical_depth(lwc: np.ndarray, z: np.ndarray,
 
     # Use generic optical depth relationships
     tau = optical_depth_from_water_paths(water_path_ice, water_path_liquid, water_path_snow)
+    if rwc is not None:
+        tau = tau + (rain_extinction(rwc * rho_air) * dz).sum(axis=-1).astype(tau.dtype)
 
     return tau

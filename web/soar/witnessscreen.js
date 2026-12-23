@@ -78,11 +78,12 @@ function keep(key, load) {
 /** The shaders' sources every screen is made with. */
 export const loadMarchShaders = () => keep("shaders", () => loadWitnessSources(SHADERS));
 
-/** The phase package of the droplets and `crystals` (crystals.js; null for a
- *  field with no ice), which behold's tracer reads too. */
-export const loadPhase = (crystals) =>
-  keep(crystals ? `${crystals.habit}|${crystals.roughness}` : "no ice",
-       () => loadPhasePackage(PHASE, crystals));
+/** The phase package of the droplets, `crystals` (crystals.js; null for a
+ *  field with no ice) and, for a field with `rain`, the rain, which behold's
+ *  tracer reads too. */
+export const loadPhase = (crystals, rain) =>
+  keep(`${crystals ? `${crystals.habit}|${crystals.roughness}` : "no ice"}|${rain}`,
+       () => loadPhasePackage(PHASE, crystals, rain));
 
 // The photons the sun screen offers a lighting, the reader's choice: a
 // million for a slow machine, a hundred million for a fast one. The demos'
@@ -221,35 +222,40 @@ export function browserTurn() {
   });
 }
 
+/** Raise unless what `scene` is made of has been read. */
+function requireShares(scene) {
+  if (scene.sharesUnread) {
+    throw new Error("this field has ice or rain, and their shares of it have " +
+                    "not been read");
+  }
+}
+
 /**
  * witness's lighting of `scene`, tiled as `periodic`, computed in the page
  * from `recipe` (lightingRecipe's): { light, seconds, stats }, the march's
  * light (checked against a field as a file's is), the walk's time and its
- * statistics. The ice fraction must be on the scene already where the case
- * has one. onProgress(share) after every batch; `signal` stops the walk
+ * statistics. The shares of ice and rain must be on the scene already where the
+ * case has any. onProgress(share) after every batch; `signal` stops the walk
  * after the batch in flight, and the call then throws its reason.
  */
 export async function computeLighting(device, scene, recipe,
                                       { periodic, signal = null, onProgress = null }) {
   const problem = witnessProblem(scene);
   if (problem) throw new Error(problem);
-  const hasIce = scene.hasIce;
-  if (hasIce && !scene.iceTexture) {
-    throw new Error("this case has an ice fraction, and it has not been read");
-  }
+  requireShares(scene);
   if (recipe.windSpeed !== null && !scene.oceanView) {
     throw new Error("the lighting is made over the sea, and the scene holds no " +
                     "wave tile");
   }
   const field = new FieldOnDevice(device, {
     store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
-    zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null,
-    nest: scene.nest });
+    zLevels: scene.zLevels, shares: scene.shares, nest: scene.nest });
   if (recipe.windSpeed !== null) field.setSurface(scene.oceanView);
   let baker = null;
   try {
     const { crystals, ...how } = recipe;
-    const [sources, phase] = await Promise.all([loadMarchShaders(), loadPhase(crystals)]);
+    const [sources, phase] = await Promise.all([
+      loadMarchShaders(), loadPhase(crystals, scene.hasRain)]);
     baker = await LightBaker.create(field, sources);
     const t0 = performance.now();
     const baked = await baker.bake({
@@ -267,8 +273,8 @@ export async function computeLighting(device, scene, recipe,
     await browserTurn();
     signal?.throwIfAborted();
     // The field it was computed on is let go here: the march holds its own,
-    // and checks this light against it by shape, box, tiling, levels and
-    // ice, as it does a file's.
+    // and checks this light against it by shape, box, tiling, levels, ice
+    // and rain, as it does a file's.
     const light = { ...marchLightOf(baked), field: null };
     return { light, seconds, stats: baked.stats };
   } finally {
@@ -286,8 +292,8 @@ export class WitnessScreen {
    * witness on `scene` (a Scene) lit by `light` (lightfile.js parseLight's,
    * or lightmarch.js marchLightOf's), tiled as `periodic`, over `floor`
    * (WITNESS_FLOORS), its grid of the depth toward the sun made as `grid`
-   * (K.WITNESS_GRID_RULES: the tier's) asks of this field. The ice fraction
-   * must be on the scene already where the light has ice. onProgress(share)
+   * (K.WITNESS_GRID_RULES: the tier's) asks of this field. The shares of ice
+   * and rain must be on the scene already where it has any. onProgress(share)
    * as that grid is filled; what it throws ends the making.
    */
   static async create(device, scene, light,
@@ -297,12 +303,12 @@ export class WitnessScreen {
     // Before anything is built: a lighting made over another floor.
     requireFloor(floorWind(light.floor), witnessWind(floor));
     const w = new WitnessScreen();
-    w._stand(device, scene, { periodic, floor, hasIce: light.hasIce });
+    w._stand(device, scene, { periodic, floor });
     w.light = light;
     const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
     try {
       const [sources, phase] = await Promise.all([
-        loadMarchShaders(), loadPhase(crystalsOf(light))]);
+        loadMarchShaders(), loadPhase(crystalsOf(light), scene.hasRain)]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
                                             { tauDivisor, onProgress });
       await w._firstSea(w.marcher, () => onProgress?.(1));
@@ -316,25 +322,21 @@ export class WitnessScreen {
 
   /** The field this screen draws, on the graphics card: `scene`'s, tiled as
    *  `periodic`, over `floor`, or over the city where that is what the scene
-   *  stands on, with its ice where `hasIce`. */
-  _stand(device, scene, { periodic, floor, hasIce }) {
+   *  stands on. */
+  _stand(device, scene, { periodic, floor }) {
     const w = this;
     if (scene.city) floor = "city";
     const windSpeed = scene.city ? null : witnessWind(floor);
     if (floor !== "black" && !scene.oceanView) {
       throw new Error(`the floor is the ${floor}, and the scene holds no tile of it`);
     }
-    if (hasIce && !scene.iceTexture) {
-      throw new Error("this lighting has ice, and the scene's ice fraction " +
-                      "has not been read");
-    }
+    requireShares(scene);
     w.device = device;
     w.scene = scene;
     w.voxels = scene.shape.reduce((a, n) => a * n, 1);
     w.field = new FieldOnDevice(device, {
       store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
-      zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null,
-      nest: scene.nest });
+      zLevels: scene.zLevels, shares: scene.shares, nest: scene.nest });
     w.floor = floor;
     w.windSpeed = windSpeed;
     if (floor === "sea") w.field.setSurface(scene.oceanView);

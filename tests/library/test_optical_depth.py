@@ -10,6 +10,7 @@ from cloudyview.optical_depth import (
     ice_mass_extinction,
     liquid_mass_extinction,
     vertically_integrated_optical_depth,
+    rain_extinction,
 )
 
 
@@ -116,19 +117,23 @@ def test_the_browser_and_the_demo_baker_use_the_same_coefficients():
     import subprocess
     import sys
     from tests.conftest import REPO as repo
-    script = ('import * as K from "%s"; import { sigmaAt } from "%s";'
+    script = ('import * as K from "%s"; import * as O from "%s";'
               "console.log(JSON.stringify([K.RE_LIQUID_UM, K.RE_ICE_UM,"
               " K.SIGMA_LIQUID_PREFACTOR, K.SIGMA_ICE_PREFACTOR,"
-              " sigmaAt(0.3, 0.0, 1.0), sigmaAt(0.0, 0.3, 1.0)]));"
+              " O.sigmaAt(0.3, 0, 0, 1.0), O.sigmaAt(0, 0.3, 0, 1.0),"
+              " O.sigmaAt(0, 0, 0.3, 1.1), O.rainWaterGm3(O.rainExtinction(0.7))]));"
               % ((repo / "web/soar/constants.js").as_uri(),
                  (repo / "web/soar/optical.js").as_uri()))
-    re_liquid, re_ice, k_liquid, k_ice, sigma_liquid, sigma_ice = json.loads(
+    (re_liquid, re_ice, k_liquid, k_ice, sigma_liquid, sigma_ice, sigma_rain,
+     rain_back) = json.loads(
         subprocess.run(["node", "--input-type=module", "-e", script],
                        capture_output=True, text=True, check=True).stdout)
     assert k_liquid == pytest.approx(float(liquid_mass_extinction(re_liquid)))
     assert k_ice == pytest.approx(float(ice_mass_extinction(re_ice)))
     assert sigma_liquid == pytest.approx(0.3 * k_liquid)
     assert sigma_ice == pytest.approx(0.3 * k_ice)
+    assert sigma_rain == pytest.approx(float(rain_extinction(0.3 * 1.1)))
+    assert rain_back == pytest.approx(0.7)
 
     sys.path.insert(0, str(repo / "tools"))
     import prebake_demos
@@ -154,7 +159,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
         iwc=np.full((n, n, n), 1.0, dtype=np.float32),
         x=coords, y=coords, z=coords + 1000.0)
 
-    _, ice_fraction, _ = _cloud(field, _field_level(field, "single"), 0.8)
+    ice_fraction = _cloud(field, _field_level(field, "single"), 0.8)[0].ice
     k_liq = float(liquid_mass_extinction(10.0))
     k_ice = float(ice_mass_extinction(30.0))
     expected = k_ice / (k_liq + k_ice)
@@ -166,7 +171,7 @@ def test_behold_ice_fraction_is_extinction_weighted():
 
 
 def test_rain_is_geometric_optics_at_marshall_and_palmers_size():
-    from cloudyview.optical_depth import rain_effective_radius, rain_extinction
+    from cloudyview.optical_depth import rain_effective_radius
     w = np.array([0.01, 0.1, 1.0, 5.0])                      # g/m^3
     np.testing.assert_allclose(rain_extinction(w),
                                liquid_mass_extinction(1.0) * w

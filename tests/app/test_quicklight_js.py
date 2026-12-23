@@ -82,7 +82,8 @@ def test_the_light_is_taken_for_the_field_it_was_made_for_with_its_nest_or_witho
         const phase = {{ meta: INPUT.meta, data: new Float32Array(
           Uint8Array.from(atob(INPUT.data), (c) => c.charCodeAt(0)).buffer) }};
         const field = (nested) => ({{ shape: [16, 16, 8], bmin: [0, 0, 500],
-          bmax: [1600, 1600, 1300], periodic: true, zLevels: null, iceView: null, nested }});
+          bmax: [1600, 1600, 1300], periodic: true, zLevels: null, nested,
+          shares: {{ view: null, ice: false, rain: false }} }});
         const said = [];
         for (const nested of [false, true]) {{
           const quick = Object.assign(Object.create(QL.QuickLight.prototype), {{

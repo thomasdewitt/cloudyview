@@ -1,16 +1,17 @@
-// Load the ice's share in a real Chrome by both of the app's ways, a dropped
-// netCDF file (web/soar/ingest) and a demo's ice.bin.gz (web/soar/scene.js
-// loadDemoIceVolume), and write back the bytes each texture holds on the
+// Load the shares of ice and rain in a real Chrome by both of the app's ways, a dropped
+// netCDF file (web/soar/ingest) and a demo's files (web/soar/scene.js
+// loadDemoShares), and write back the bytes each texture holds on the
 // GPU: the browser's half of tests/renderer/test_ice_share_browser.py.
 //
 //   node tools/ice_share_parity.mjs --web web --cdp 9333 \
 //       --input in.json --output out.json
 //
-// in.json: { file: { name, data }, demo: { source, data }, refused: [source] }
-// with data base64, `source` loadDemoIceVolume's but for its url, and
-// `refused` sources it should throw on.
-// out.json: { adapter, file: { zCrop, shape, data }, demo: { shape, data },
-// refused: [message or null], errors }; shapes are (x, y, z), data z fastest.
+// in.json: { files: [{ name, data }], demos: [source], refused: [source] } with
+// data base64, a `source` loadDemoShares's but for its parts' `data` in place of
+// their urls, and `refused` sources it should throw on.
+// out.json: { adapter, files: [{ zCrop, shape, data }], demos: [{ shape, data }],
+// refused: [message or null], errors }; shapes are (x, y, z) and, with rain, 2;
+// data z fastest but for that.
 //
 // Needs a Chrome started with --remote-debugging-port (tools/tint_check.mjs
 // gives the command). Exit code 2: it could not run (no Chrome, a software
@@ -44,7 +45,8 @@ async (input) => {
 
   const read = async (texture) => {
     const [nz, ny, nx] = [texture.width, texture.height, texture.depthOrArrayLayers];
-    const row = Math.ceil(nz / 256) * 256;
+    const channels = texture.format === "rg8unorm" ? 2 : 1, wide = nz * channels;
+    const row = Math.ceil(wide / 256) * 256;
     const buffer = device.createBuffer({
       size: row * ny * nx, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const encoder = device.createCommandEncoder();
@@ -53,31 +55,33 @@ async (input) => {
     device.queue.submit([encoder.finish()]);
     await buffer.mapAsync(GPUMapMode.READ);
     const padded = new Uint8Array(buffer.getMappedRange());
-    const out = new Uint8Array(nz * ny * nx);
+    const out = new Uint8Array(wide * ny * nx);
     for (let i = 0; i < ny * nx; i++) {
-      out.set(padded.subarray(i * row, i * row + nz), i * nz);
+      out.set(padded.subarray(i * row, i * row + wide), i * wide);
     }
     buffer.destroy();
-    return { shape: [nx, ny, nz], data: toB64(out) };
+    return { shape: [nx, ny, nz, ...(channels > 1 ? [channels] : [])], data: toB64(out) };
   };
 
   const ocean = await SC.loadOceanTile(device, "/soar/ocean", undefined,
                                        { schema: K.SURFACE_TILE_SCHEMAS.ocean });
-  const file = new File([b64(input.file.data)], input.file.name);
-  const scene = await IN.loadFileScene(device, file, {
-    ocean: async () => ocean, progress: () => {},
-    ask: async (q) => { throw new Error("the load asked about " + q.panel); } });
-  const dropped = await IN.loadIceVolume(device, scene.iceSource, {});
-
-  const url = URL.createObjectURL(new Blob([b64(input.demo.data)]));
-  const demo = await SC.loadDemoIceVolume(device, { ...input.demo.source, url });
-  const refused = [];
-  for (const source of input.refused) {
-    refused.push(await SC.loadDemoIceVolume(device, { ...source, url })
-      .then(() => null, (err) => err.message));
+  const files = [];
+  for (const { name, data } of input.files) {
+    const scene = await IN.loadFileScene(device, new File([b64(data)], name), {
+      ocean: async () => ocean, progress: () => {},
+      ask: async (q) => { throw new Error("the load asked about " + q.panel); } });
+    files.push({ zCrop: scene.sharesSource.zCrop,
+                 ...await read(await IN.loadSharesVolume(device, scene.sharesSource, {})) });
   }
-  return { file: { zCrop: scene.iceSource.zCrop, ...await read(dropped) },
-           demo: await read(demo), refused, errors };
+  const load = (source) => SC.loadDemoShares(device, { ...source,
+    ...Object.fromEntries(["ice", "rain"].map((what) => [what, source[what] && {
+      ...source[what], url: URL.createObjectURL(new Blob([b64(source[what].data)])) }])) });
+  const demos = [], refused = [];
+  for (const source of input.demos) demos.push(await read(await load(source)));
+  for (const source of input.refused) {
+    refused.push(await load(source).then(() => null, (err) => err.message));
+  }
+  return { files, demos, refused, errors };
 }`;
 
 async function main() {

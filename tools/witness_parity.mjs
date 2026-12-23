@@ -8,7 +8,7 @@
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
 // bmin, bmax, zLevels, sigma, ice, bricks, nest, bake, views } ] }, with sigma the
-// field's halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
+// field's halves and shares the bytes of its kinds (or null), both base64 in (x, y, z)
 // order, z fastest (the texture's (nz, ny, nx)), bricks whether the field is
 // stored as its bricks (true or false; null for web/soar/fieldbricks.js's
 // rule), nest the finer field inside ({ sigma, shape, bmin, bmax, zLevels }) or
@@ -54,6 +54,19 @@ async (input) => {
   const BR = await import("/soar/bricks.js");
   const FS = await import("/soar/fieldstore.js");
   const BD = await import("/soar/bands.js");
+  const { ALL_DROPLETS, sharesFormat } = await import("/soar/iceshare.js");
+  const { createVolumeTexture, writeVolumeSlab } = await import("/soar/volumetexture.js");
+  // The shares of ice and rain, per block or per voxel (cloudyview/ice_share.py):
+  // their own shape.
+  const sharesOf = async (device, s) => {
+    if (!s) return ALL_DROPLETS;
+    const [ix, iy, iz] = s.shape, bytes = b64(s.data);
+    const texture = await createVolumeTexture(device, [ix, iy, iz], "the shares",
+                                              sharesFormat(s.rain));
+    writeVolumeSlab(device, texture, s.rain ? new Uint16Array(bytes.buffer) : bytes,
+                    [0, 0, 0], [iz, iy, ix]);
+    return { view: texture.createView(), ice: s.ice, rain: s.rain, texture };
+  };
   const sameBytes = (a, b) => {
     const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
     const y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
@@ -238,16 +251,7 @@ async (input) => {
     const store = await FS.storeField(
       device, c.shape, new Uint16Array(b64(c.sigma).buffer), c.label,
       { bricks: c.bricks });
-    let ice = null;
-    if (c.ice) {
-      // Per block or per voxel (cloudyview/ice_share.py): its own shape.
-      const [ix, iy, iz] = c.iceShape;
-      ice = device.createTexture({
-        size: [iz, iy, ix], dimension: "3d", format: "r8unorm",
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-      device.queue.writeTexture({ texture: ice }, b64(c.ice),
-                                { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
-    }
+    const shares = await sharesOf(device, c.shares);
     let nest = null;
     if (c.nest) {
       const { sigma, ...where } = c.nest;
@@ -258,7 +262,7 @@ async (input) => {
     }
     const field = new LB.FieldOnDevice(device, {
       store, bmin: c.bmin, bmax: c.bmax, nest,
-      periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
+      periodic: c.periodic, zLevels: c.zLevels, shares });
     if (ocean) field.setSurface(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
     // The majorant grid again, each pass cut into submits of one workgroup
@@ -351,7 +355,7 @@ async (input) => {
     baker.destroy();
     field.destroy();
     store.destroy();
-    ice?.destroy();
+    shares.texture?.destroy();
   }
   ocean?.texture.destroy();
   return { results: out, errors };

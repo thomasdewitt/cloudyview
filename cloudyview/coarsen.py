@@ -101,7 +101,8 @@ def grow_band(lo: int, hi: int, top: int, f: int) -> tuple:
     return lo, hi
 
 
-def extinction_peaks(lwc: np.ndarray, z: np.ndarray, iwc=None) -> np.ndarray:
+def extinction_peaks(lwc: np.ndarray, z: np.ndarray, iwc=None,
+                     rwc=None) -> np.ndarray:
     """Per-plane maximum of the extinction a band is judged on (float64).
 
     What the renderers march, at glimpse's effective radii. Ice counts even
@@ -112,7 +113,7 @@ def extinction_peaks(lwc: np.ndarray, z: np.ndarray, iwc=None) -> np.ndarray:
     from .glimpse import RE_ICE_UM, RE_LIQUID_UM
     sigma = optical_depth.compute_extinction_field(
         lwc, np.asarray(z, dtype=np.float64), re=RE_LIQUID_UM, iwc=iwc,
-        re_ice=RE_ICE_UM)
+        re_ice=RE_ICE_UM, rwc=rwc)
     return np.nanmax(sigma, axis=(0, 1)).astype(np.float64)
 
 
@@ -128,7 +129,7 @@ def band_of_peaks(peaks: np.ndarray, z: np.ndarray) -> tuple:
     return lo, hi + 1
 
 
-def occupied_band(lwc: np.ndarray, z: np.ndarray, iwc=None,
+def occupied_band(lwc: np.ndarray, z: np.ndarray, iwc=None, rwc=None,
                   slab: int = 256) -> tuple:
     """The z planes [lo, hi) that hold cloud, by glimpse's crop_empty_z rule.
 
@@ -139,7 +140,8 @@ def occupied_band(lwc: np.ndarray, z: np.ndarray, iwc=None,
     for i0 in range(0, lwc.shape[0], slab):
         sl = slice(i0, i0 + slab)
         peak = np.maximum(peak, extinction_peaks(
-            lwc[sl], z, None if iwc is None else iwc[sl]))
+            lwc[sl], z, None if iwc is None else iwc[sl],
+            None if rwc is None else rwc[sl]))
     return band_of_peaks(peak, z)
 
 
@@ -149,8 +151,9 @@ def coarsened(field, f: int):
     z is cut to the occupied band grown to a multiple of `f` (see the module
     docstring); x and y must divide as they are, since nothing crops them.
     The mixing ratios are averaged, not the extinction: sigma is linear in
-    each at fixed r_eff, but the ice fraction is a ratio of the two and is
-    not.
+    cloud water and in ice, but the ice fraction is a ratio of the two and is
+    not. (In rain it is not linear, but goes as the 3/4 power: a coarse rain
+    shaft is up to a little thicker than the mean of its fine one's.)
     """
     from .field import CloudField
 
@@ -166,7 +169,8 @@ def coarsened(field, f: int):
             raise ValueError(
                 f"cannot coarsen by {f}: the {axis} axis has {n} cells, "
                 f"which {f} does not divide")
-    lo, hi = grow_band(*occupied_band(field.lwc, field.z, field.iwc),
+    lo, hi = grow_band(*occupied_band(field.lwc, field.z, field.iwc,
+                                      field.rwc),
                        nz, f)
     z = slice(lo, hi)
     return CloudField(

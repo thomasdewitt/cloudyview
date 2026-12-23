@@ -59,7 +59,7 @@ _JS = textwrap.dedent("""
 
     // The light a renderer draws in, as far as a frame asks (WitnessScreen).
     const screen = {
-      frames: 0, seaRevision: 0, field: { iceView: null },
+      frames: 0, seaRevision: 0, field: { shares: { view: null, ice: false, rain: false } },
       frameUniformBuf: { label: "uniform" },
       setSettings: () => false,
       litFor: () => true,

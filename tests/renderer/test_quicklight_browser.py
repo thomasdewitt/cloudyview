@@ -36,19 +36,19 @@ def cases():
     shape = (48, 40, 24)
     z = 410.0 + np.cumsum(np.r_[0.0, 20.0 * 1.095 ** np.arange(23)])
     bottom, top = z[0] - 0.5 * (z[1] - z[0]), z[-1] + 0.5 * (z[-1] - z[-2])
-    ice = np.random.default_rng(4).integers(
-        0, 256, ice_share.coarse_shape(shape), dtype=np.uint8)
+    ice, rain = np.random.default_rng(4).integers(
+        0, 256, (2, *ice_share.coarse_shape(shape)), dtype=np.uint8)
     return {
         "open": dict(
             periodic=False, shape=shape, bmin=[0.0, 0.0, 500.0],
             bmax=[4800.0, 4000.0, 2900.0], z_levels=None,
-            sigma=clouds(shape, 1), ice=None,
+            sigma=clouds(shape, 1), ice=None, rain=None,
             asks=[(160.0, 30.0, 4e-5, ql.DIRECTIONS), (200.0, 55.0, 1e-5, DRAFT)],
             camera=([2400.0, -3500.0, 700.0], 5.0, 8.0, 60.0)),
-        "tiled, uneven levels, ice": dict(
+        "tiled, uneven levels, ice and rain": dict(
             periodic=True, shape=shape, bmin=[0.0, 0.0, float(bottom)],
             bmax=[4800.0, 4000.0, float(top)], z_levels=z.tolist(),
-            sigma=clouds(shape, 4), ice=ice,
+            sigma=clouds(shape, 4), ice=ice, rain=rain,
             asks=[(250.0, 45.0, 5e-5, ql.DIRECTIONS), (80.0, 12.0, 5e-5, DRAFT),
                   (80.0, 12.0, 2e-5, ql.DIRECTIONS)],
             camera=([1000.0, 200.0, 2600.0], 40.0, -35.0, 80.0))}
@@ -69,11 +69,13 @@ def margin(c, elevation) -> float:
 def python_lights(c):
     field = lb.FieldOnDevice(c["sigma"], bmin=c["bmin"], bmax=c["bmax"],
                              periodic=c["periodic"], ice_fraction=c["ice"],
+                             rain_fraction=c["rain"],
                              z_levels=c["z_levels"])
     baker = lb.LightBaker(field)
     quick = ql.QuickLight(baker)
     phases = dict(liquid=scattering.liquid(),
-                  ice=scattering.ice() if c["ice"] is not None else None)
+                  ice=scattering.ice() if c["ice"] is not None else None,
+                  rain=scattering.rain() if c["rain"] is not None else None)
     out = []
     for azimuth, elevation, haze, directions in c["asks"]:
         light = quick.outline(
@@ -85,7 +87,7 @@ def python_lights(c):
         params = ql.quick_params(
             light, dims=ql.volume_dims(field.shape,
                                        np.subtract(field.bmax, field.bmin)),
-            bmin=field.bmin, bmax=field.bmax, has_ice=c["ice"] is not None,
+            bmin=field.bmin, bmax=field.bmax, mixed=c["ice"] is not None,
             tau_lines=march.tau_lines, directions=directions,
             **{f"{k}_{what}": getattr(v, what, None)
                for k, v in phases.items() for what in ("coalbedo", "asymmetry")})
@@ -104,14 +106,14 @@ def both(tmp_path_factory):
     work = tmp_path_factory.mktemp("quicklight")
 
     def browser_case(label, c):
-        ice = (None if c["ice"] is None
-               else ice_share.texels(c["ice"], c["shape"]))
+        shares = ice_share.shares_texels(c["ice"], c["rain"], c["shape"])
         return dict(
             label=label, periodic=c["periodic"], shape=list(c["shape"]),
             bmin=c["bmin"], bmax=c["bmax"], zLevels=c["z_levels"],
             sigma=b64(c["sigma"].astype(np.float16)),
-            ice=None if ice is None else b64(ice),
-            iceShape=None if ice is None else list(ice.shape), windSpeed=WIND,
+            shares=shares if shares is None else dict(
+                ice=c["ice"] is not None, rain=c["rain"] is not None,
+                data=b64(shares), shape=list(shares.shape)), windSpeed=WIND,
             asks=[dict(sunAzimuth=a, sunElevation=e, hazeDry=h,
                        margin=margin(c, e), directions=d)
                   for a, e, h, d in c["asks"]],

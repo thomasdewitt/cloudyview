@@ -2,7 +2,7 @@
 
 // What a ray carries along: its radiance; its transmittance, the
 // similarity-scaled cloud's times the air's; the cloud's optical depth it has
-// come through, its droplets' part and its crystals', which tells the
+// come through, each kind's part (ice.wgsl), which tells the
 // transmittance the first scattering is seen through from that one
 // (lm_first_more); and, with MOTION_GUIDE, the motion guide of what the
 // camera's leg sees (guide.wgsl's: sum w / t, sum w / t^2, sum w, t in
@@ -18,10 +18,15 @@
 struct LmCarry {
     radiance: vec3<f32>,
     scaled: vec3<f32>,
-    cloud: vec2<f32>,
+    cloud: vec3<f32>,
     guide: vec3<f32>,
     share: f32,
 };
+
+// The cloud's optical depth so far, of every kind.
+fn lm_depth(carry: LmCarry) -> f32 {
+    return carry.cloud.x + carry.cloud.y + carry.cloud.z;
+}
 
 // By how much the cloud's extinction for the first scattering is over the
 // similarity-scaled one, over the exact one: for the cloud thinned by c
@@ -32,6 +37,14 @@ fn lm_first_more(albedo: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
         return albedo * (g - lm.peak_share);
     }
     return select(albedo * g, vec3<f32>(0.0), lm.through == 1u);
+}
+
+// Table k's phase function at 1 - cos x; nothing for a kind the field has not.
+fn lm_phase(k: u32, x: f32) -> vec3<f32> {
+    if (!mc_phase_present(k)) {
+        return vec3<f32>(0.0);
+    }
+    return mc_phase_eval(k, x);
 }
 
 // One ray, carrying `held_carry` in and out: what it gathers is added to
@@ -75,21 +88,24 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
     // peak (the head of the file).
     let x = mc_one_minus_dot(dir, u.sun_dir);
     let rest = !camera && lm.beam_thinned != 0u;
-    let table = select(0u, 2u, rest);
+    let table = select(0u, LM_REST, rest);
     let share = select(1.0, 1.0 - lm.peak_share, rest);
-    let p_liquid = lm.liquid_albedo * share * mc_phase_eval(table, x);
-    var p_ice = vec3<f32>(0.0);
-    if (lm.has_ice != 0u) {
-        p_ice = lm.ice_albedo * share * mc_phase_eval(table + 1u, x);
-    }
-    let even_liquid = lm.liquid_albedo * (1.0 - lm.liquid_g);
-    let even_ice = lm.ice_albedo * (1.0 - lm.ice_g);
-    let forward_liquid = lm.liquid_albedo * lm.liquid_g;
-    let forward_ice = lm.ice_albedo * lm.ice_g;
+    // Of each kind, a column: its albedo times its phase function, and times
+    // the parts of a scattering that are even and forward.
+    let albedo = lm_albedos();
+    let phase = mat3x3<f32>(albedo[0] * share * lm_phase(table, x),
+                            albedo[1] * share * lm_phase(table + 1u, x),
+                            albedo[2] * share * lm_phase(table + 2u, x));
+    let even = mat3x3<f32>(albedo[0] * (1.0 - lm.liquid_g),
+                           albedo[1] * (1.0 - lm.ice_g),
+                           albedo[2] * (1.0 - lm.rain_g));
+    let forward = mat3x3<f32>(albedo[0] * lm.liquid_g, albedo[1] * lm.ice_g,
+                              albedo[2] * lm.rain_g);
     // What the first scattering is seen through is thinner than what the ray
-    // carries by this, times the cloud's extinction, for droplets and crystals.
-    let more_liquid = lm_first_more(lm.liquid_albedo, lm.liquid_g);
-    let more_ice = lm_first_more(lm.ice_albedo, lm.ice_g);
+    // carries by this, times the kind's extinction.
+    let more = mat3x3<f32>(lm_first_more(albedo[0], lm.liquid_g),
+                           lm_first_more(albedo[1], lm.ice_g),
+                           lm_first_more(albedo[2], lm.rain_g));
     // Where the air's J is read along this ray, and its open cell.
     let air_uv = lm_air_uv(dir);
     var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), bitcast<u32>(jitter),
@@ -247,17 +263,13 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                 here = lm_air_here(p.z);
             }
             let k_air = here.k;
-            var ice = 0.0;
-            if (lm.has_ice != 0u) {
-                ice = clamp(ice_fraction_at(p), 0.0, 1.0);
-            }
-            let c = lm_thin(ice);
-            let k = sigma * (1.0 - mix(forward_liquid, forward_ice, ice)) + k_air;
-            let k_first = k + sigma * mix(more_liquid, more_ice, ice);
+            let kinds = lm_kinds(p);
+            let c = lm_thin(kinds);
+            let k = sigma * (1.0 - forward * kinds) + k_air;
+            let k_first = k + sigma * (more * kinds);
             // What the step holds of each: its length seen through itself,
             // times what the ray carries.
-            let seen = exp(-(more_liquid * carry.cloud.x
-                             + more_ice * carry.cloud.y));
+            let seen = exp(-(more * carry.cloud));
             var held = carry.scaled * lm_held(k, dt);
             var held_first = carry.scaled * seen * lm_held(k_first, dt);
             let spent = exp(-k * dt);
@@ -267,12 +279,12 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
             if (MOTION_GUIDE && camera) {
                 // The step's opacity, the cloud's alone, at its sample's
                 // distance.
-                let depth = carry.cloud.x + carry.cloud.y;
+                let depth = lm_depth(carry);
                 let w = exp(-depth) - exp(-(depth + sigma * dt));
                 let rho = guide_rho(t);
                 carry.guide = carry.guide + vec3<f32>(w * rho, w * rho * rho, w);
             }
-            carry.cloud = carry.cloud + sigma * dt * vec2<f32>(1.0 - ice, ice);
+            carry.cloud = carry.cloud + sigma * dt * kinds;
             a = a + dt;
             aired = a;
             stage = LM_SEEK;
@@ -304,9 +316,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
             }
             // What the step sends on for a flux of 1, and for the whole beam.
             var of_flux = held * (lm.even_gain * sigma / LM_FOUR_PI)
-                        * mix(even_liquid, even_ice, ice);
+                        * (even * kinds);
             var of_beam = held_first * (lm.first_gain * sigma)
-                        * mix(p_liquid, p_ice, ice) * exp(-here.sun);
+                        * (phase * kinds) * exp(-here.sun);
             if (CITY) {
                 // The night's air before the step, over what of the picture
                 // the step takes up.
@@ -338,7 +350,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                 }
                 var sends = of_flux * flux + of_beam * beam * exp(-thin * tau_sun);
                 if (camera && u.ice_mode > 0.5) {
-                    sends = ice_hue(sends, ice);
+                    sends = ice_hue(sends, kinds.y);
                 }
                 carry.radiance = carry.radiance + sends / share;
             }
@@ -381,7 +393,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
     if (lm.sky_on != 0u && !air) {
         carry.radiance = carry.radiance + carry.scaled * lm_sky_radiance(dir);
     }
-    let depth = carry.cloud.x + carry.cloud.y;
+    let depth = lm_depth(carry);
     if (camera && lm.sun_disc != 0u
         && mc_one_minus_dot(dir, u.sun_dir) <= lm.sun_one_minus_cos) {
         // The disc is some 46000 times as bright as a sunlit white wall, so

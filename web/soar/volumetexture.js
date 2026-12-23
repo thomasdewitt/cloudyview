@@ -13,7 +13,7 @@ import { guardAllocation, volumeFits } from "./gpu.js";
 // extinction rather than replacing it. Both the demo bake
 // (tools/prebake_demos.py) and the NetCDF ingest quantize the same way, so a
 // field flown as a demo and the same field opened from disk agree.
-export const VOLUME_TEXEL_BYTES = { r16float: 2, r8unorm: 1 };
+export const VOLUME_TEXEL_BYTES = { r16float: 2, r8unorm: 1, rg8unorm: 2 };
 
 // When a volume texture is made able to be a render target, which nothing
 // ever draws to.

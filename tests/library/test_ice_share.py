@@ -114,3 +114,27 @@ def test_bad_input_is_refused(bad):
         ice = ice[:, :, :3]
     with pytest.raises(ValueError):
         ish.ice_share(sigma, ice)
+
+
+def test_the_ice_and_the_rain_are_summed_together_and_fit_in_the_whole():
+    """Each part's sums are what it has alone; and two shares that round up
+    past the whole between them (127.5 and 127.5 of 255) are held as 255."""
+    rng = np.random.default_rng(4)
+    sigma = rng.uniform(0.1, 1, (6, 4, 5))
+    ice = sigma * rng.uniform(0, 0.5, sigma.shape)
+    rain = sigma * rng.uniform(0, 0.5, sigma.shape)
+    total, i, r = ish.block_sums(
+        lambda a, b: (sigma[a:b], ice[a:b], rain[a:b]), sigma.shape)
+    for part, summed in ((ice, i), (rain, r)):
+        alone = ish.block_sums(lambda a, b: (sigma[a:b], part[a:b]),
+                               sigma.shape)
+        np.testing.assert_array_equal(summed, alone[1])
+    half = ish.share_of_sums(np.ones((2, 2, 2)), np.full((2, 2, 2), 0.5))
+    assert half[0, 0, 0] == 128
+    both = ish.shares_texels(half, half, (4, 4, 4))
+    assert both.shape == (2, 2, 2, 2)
+    assert both[0, 0, 0].tolist() == [128, 127]
+    assert ish.shares_texels(None, half, (4, 4, 4))[..., 0].max() == 0
+    assert ish.shares_texels(None, None, (4, 4, 4)) is None
+    np.testing.assert_array_equal(ish.shares_texels(half, None, (4, 4, 4)),
+                                  half)

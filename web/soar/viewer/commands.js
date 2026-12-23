@@ -196,6 +196,7 @@ export const commands = {
       ice_path: s.iceFrom?.filename ?? null,
       liquid_var: s.liquidVar ?? null,
       ice_var: s.iceFrom?.iceVar ?? s.iceVar ?? null,
+      rain_var: s.rainVar ?? null,
       ...(s.coarsen ? { coarsen: s.coarsen } : {}),
     };
   },
@@ -244,6 +245,8 @@ export const commands = {
       // keeps it that way even for a file the CLI could infer ice from.
       flags.push("--no-ice");
     }
+    if (s?.rainVar) flags.push("--rain-water-var", quote(s.rainVar));
+    else if (s?.liquidVar) flags.push("--no-rain");
     // Emitted only when the file has several steps — exactly when the CLI
     // demands the flag and the loader asked the question.
     if (s?.timeDim) flags.push("--timestep", String(s.timestep ?? 0));

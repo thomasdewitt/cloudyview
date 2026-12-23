@@ -471,12 +471,12 @@ export const sunscreen = {
     const t0 = performance.now();
     let screen = null;
     try {
-      if (scene.hasIce && !scene.iceTexture) {
-        await this.readIceFraction(scene, (message, share) => progress(message, share));
+      if (scene.sharesUnread) {
+        await this.readShares(scene, (message, share) => progress(message, share));
       }
       abort.signal.throwIfAborted();
       // The wait from here on is the one a next sun for this case waits:
-      // the ice is read once.
+      // the ice and rain are read once.
       const t1 = performance.now();
       progress("Computing photon density", 0);
       const made = await scene.readBy(computeLighting(this.device, scene, recipe, {

@@ -81,7 +81,7 @@ fn ql_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
 // The mean of ql_scaled_share over the cloud from p toward the sun, at points
 // evenly spread on the way.
 fn ql_share_toward_sun(p: vec3<f32>) -> f32 {
-    if (ql.has_ice == 0u) {
+    if (ql.mixed == 0u) {
         return ql.liquid_scaled;
     }
     var span = ray_box(p, safe_inv_dir(u.sun_dir)).y;
@@ -128,12 +128,12 @@ fn ql_stays(cloud: vec4<f32>) -> f32 {
     return 1.0 - 0.36 * exp(-m / 0.18);
 }
 
-// 1 - omega g at p, by the ice's share there.
+// 1 - omega g at p, by the kinds' shares there.
 fn ql_scaled_share(p: vec3<f32>) -> f32 {
-    if (ql.has_ice == 0u) {
+    if (ql.mixed == 0u) {
         return ql.liquid_scaled;
     }
-    return mix(ql.liquid_scaled, ql.ice_scaled, clamp(ice_fraction_at(p), 0.0, 1.0));
+    return dot(vec3<f32>(ql.liquid_scaled, ql.ice_scaled, ql.rain_scaled), kinds_at(p));
 }
 
 // Level 0's conductances and right-hand side. The answer starts where it is.

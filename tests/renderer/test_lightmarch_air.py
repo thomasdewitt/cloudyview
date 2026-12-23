@@ -313,7 +313,7 @@ def _march_words(**over):
         sun_irradiance=[1588.0, 1859.0, 1891.0], sun_half_angle_deg=0.2665,
         sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
         liquid_asymmetry=[0.86, 0.857, 0.853], ice_coalbedo=None,
-        ice_asymmetry=None, has_ice=False, through=0, sun_disc=True,
+        ice_asymmetry=None, mixed=False, through=0, sun_disc=True,
         beam_thinned=True, even_gain=1.0, first_gain=1.0,
         air={"desc": lbk.air_description(atmosphere.Air(
                  haze_dry=4e-5, relative_humidity=0.85)),

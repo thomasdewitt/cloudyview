@@ -244,7 +244,7 @@ def test_settings_come_from_the_header(tmp_path):
     assert s.exposure == 3.88 and s.haze == 3e-5
     assert s.ice == ("plate", "smooth")
     assert s.lens_water is True
-    assert s.liquid_var == "QC" and s.ice_var is None
+    assert s.liquid_var == "QC" and s.ice_var is None and s.rain_var is None
     assert s.surface == "city"
 
 

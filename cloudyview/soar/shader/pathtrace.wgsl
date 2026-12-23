@@ -13,10 +13,11 @@
 //
 // The scene, in three colour channels:
 //   - the field's extinction (sample_sigma), the same in every channel, and
-//     what it is made of: droplets and ice crystals, mixed at each point by
-//     the ice's share of the extinction there (ice_fraction_at; all droplets
-//     where there is no ice table), each with an albedo (pp.liquid_albedo,
-//     pp.ice_albedo) and a tabulated phase function (binding 4) per channel;
+//     what it is made of: droplets, ice crystals and raindrops, mixed at each
+//     point by their shares of the extinction there (ice.wgsl kinds_at; all
+//     droplets where there is no table but theirs), each with an albedo
+//     (pp.liquid_albedo, pp.ice_albedo, pp.rain_albedo) and a tabulated phase
+//     function (binding 4) per channel;
 //   - the air, everywhere above the floor (below);
 //   - the sun, a uniform disc about u.sun_dir, of angular radius theta with
 //     1 - cos(theta) = pp.sun_one_minus_cos, that delivers irradiance
@@ -176,9 +177,11 @@ struct PathParams {
     // shadow-ray roulette's threshold (see the ratio tracking in pt_step).
     liquid_albedo: vec3<f32>,
     shadow_roulette: f32,
-    // The same for the ice crystals. Then the seed of every random stream.
+    // The same for the ice crystals and the rain. Then the seed of every
+    // random stream.
     ice_albedo: vec3<f32>,
     seed: u32,
+    rain_albedo: vec3<f32>,
     // The image size (px): pixel = y * width + x. Then the distance (m) a
     // brick lookup is taken ahead of the ray's position, so that a point on
     // a brick's face reads the brick being entered. Then the throughput
@@ -338,14 +341,11 @@ struct PathStatus {
 @group(2) @binding(1) var<storage, read> pt_majorant: array<f32>;
 @group(2) @binding(2) var<storage, read_write> pt_lanes: array<Lane>;
 @group(2) @binding(3) var<storage, read_write> pt_film: array<atomic<u32>>;
-// The phase tables (transport.wgsl says how they are laid out): table 0
-// liquid's whole function, 1 ice's (absent for a field with no ice), and
-// where pp.peak_share > 0, 2 and 3 the two functions' rests.
+// The phase tables (transport.wgsl says how they are laid out): each kind's
+// whole function (ice.wgsl's order; ice's or rain's absent for a field without
+// it), and where pp.peak_share > 0, from PT_REST on, the functions' rests.
 @group(2) @binding(4) var<storage, read> mc_phase: array<vec4<f32>>;
-const PT_LIQUID: u32 = 0u;
-const PT_ICE: u32 = 1u;
-const PT_LIQUID_REST: u32 = 2u;
-const PT_ICE_REST: u32 = 3u;
+const PT_REST: u32 = 3u;
 // The haze's share of its most, over the box, stored like the field
 // (width = z, height = y, depth = x). Read only where pp.haze_field is on.
 @group(2) @binding(5) var pt_haze: texture_3d<f32>;
@@ -383,9 +383,9 @@ fn pt_sun_direction(s: ptr<function, vec4<u32>>) -> vec3<f32> {
     return mc_cone(u.sun_dir, pp.sun_one_minus_cos, s);
 }
 
-// Whether the field has ice, and so an ice fraction and an ice table.
-fn pt_has_ice() -> bool {
-    return mc_phase_present(PT_ICE);
+// Whether the field has ice or rain, and so shares of them.
+fn pt_mixed() -> bool {
+    return mc_phase_present(KIND_ICE) || mc_phase_present(KIND_RAIN);
 }
 
 // Whether unit direction d points into the sun's disc. For unit vectors
@@ -851,12 +851,14 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             ln.thr = mc_molecule_weight(
                 ln.thr, pp.rayleigh,
                 mc_air_mass(ln.o.z, ln.d.z, pp.rayleigh_height, ln.t), false);
-            // What scatters here is liquid and ice in the proportion of their
+            // What scatters here is of each kind in the proportion of its
             // extinction.
-            var ice = 0.0;
-            if (pt_has_ice()) {
-                ice = clamp(ice_fraction_at(here), 0.0, 1.0);
+            var kinds = ALL_DROPLETS;
+            if (pt_mixed()) {
+                kinds = kinds_at(here);
             }
+            let albedo = mat3x3<f32>(pp.liquid_albedo, pp.ice_albedo,
+                                     pp.rain_albedo);
             // The sunlight it scatters toward the path, per channel: each
             // kind's albedo times its phase function, in that proportion.
             // Toward the sun the function is the whole one at a camera ray's
@@ -865,31 +867,22 @@ fn pt_step(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sun = pt_sun_direction(&rng);
             let turn = mc_one_minus_dot(ln.d, sun);
             let rest = !first_event && pp.peak_share > 0.0;
-            var phase: vec3<f32>;
-            if (rest) {
-                phase = (1.0 - pp.peak_share) * mc_phase_eval(PT_LIQUID_REST, turn);
-            } else {
-                phase = mc_phase_eval(PT_LIQUID, turn);
-            }
-            phase = phase * pp.liquid_albedo;
-            if (pt_has_ice()) {
-                var ice_phase: vec3<f32>;
-                if (rest) {
-                    ice_phase = (1.0 - pp.peak_share)
-                              * mc_phase_eval(PT_ICE_REST, turn);
-                } else {
-                    ice_phase = mc_phase_eval(PT_ICE, turn);
+            let whole = select(0u, PT_REST, rest);
+            var phase = vec3<f32>(0.0);
+            for (var k = 0u; k < 3u; k = k + 1u) {
+                if (kinds[k] > 0.0) {
+                    phase = phase + mc_phase_eval(whole + k, turn)
+                          * (albedo * (kinds * kind_alone(k)));
                 }
-                phase = mix(phase, ice_phase * pp.ice_albedo, ice);
             }
+            phase = phase * select(1.0, 1.0 - pp.peak_share, rest);
             let gain = ln.thr * phase * pp.sun_irradiance
                      * pt_air_to_sun(here, sun);
 
             // The path goes on from one kind of scatterer, chosen by the same
             // proportion, and takes its albedo.
-            let table = select(PT_LIQUID, PT_ICE, mc_rand(&rng) < ice);
-            ln.thr = ln.thr * select(pp.liquid_albedo, pp.ice_albedo,
-                                     table == PT_ICE);
+            let table = kind_drawn(kinds, mc_rand(&rng));
+            ln.thr = ln.thr * (albedo * kind_alone(table));
 
             var d_next = vec3<f32>(0.0);
             if (pt_goes_on(&ln, &rng)) {

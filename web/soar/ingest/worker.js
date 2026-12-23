@@ -21,11 +21,11 @@ import {
 import { assertHdf5 } from "./signature.js";
 import { T } from "./strings.js";
 import {
-  rhoAirTable, sigmaAt, cellThickness, opticalDepthFromWaterPaths,
-  twoStreamAlbedo,
+  rainExtinction, rhoAirTable, sigmaAt, cellThickness,
+  opticalDepthFromWaterPaths, twoStreamAlbedo,
 } from "../optical.js";
 import { SIGMA_ICE_PREFACTOR } from "../constants.js";
-import { IceBlockSums, iceShareShape } from "../iceshare.js";
+import { BlockSums, iceShareShape } from "../iceshare.js";
 import {
   BRICK_SIDE, atlasLayers, brickIndex, occupancy, storeAsBricks,
 } from "../fieldbricks.js";
@@ -54,8 +54,8 @@ const ICE_MOUNT = "/local-ice";
 // 16.4 MB, under MAX_OUTSTANDING_BYTES, so two are still in flight at once.
 const SLAB_BUDGET_BYTES = 64 * 1024 * 1024;
 
-// The most one part of the ice pass's share carries (whole x planes).
-const ICE_PART_BYTES = 16 * 1024 * 1024;
+// The most one part of the shares' pass carries (whole x planes).
+const SHARES_PART_BYTES = 16 * 1024 * 1024;
 
 // The most a single chunk may drag the budget up to (see `chunkFloor` below).
 // A file chunked larger than this gets split and re-inflated, because a
@@ -162,6 +162,38 @@ function readSlice(dataset, ranges, expected, name) {
       "this large in the browser's memory.");
   }
   return values;
+}
+
+/**
+ * One condensate variable of the read: its values from the file's, in g/kg.
+ *
+ * Fills are matched on the RAW stored value, before scale/offset — that is
+ * what the attribute declares — and become zero, not NaN: a fill means "no
+ * cloud here", and a NaN would store as a nonzero fp16 bit pattern, defeat
+ * the z-crop's occupancy test, and bleed through trilinear filtering.
+ *
+ * Fill-as-zero and the negative clamp are assumptions the load states; a
+ * non-finite value that is NOT a declared fill has no honest reading at all and
+ * refuses the file after the counts are complete.
+ */
+class Condensate {
+  constructor(dataset, name, multiplier) {
+    this.dataset = dataset;
+    this.name = name;
+    this.multiplier = multiplier;
+    this.isFill = fillMatcher(dataset.attrs);
+    this.decode = decoderFor(dataset.attrs);
+    this.fills = this.negatives = this.bad = 0;
+  }
+
+  /** The mixing ratio of the stored value `q`. */
+  gkg(q) {
+    if (this.isFill && this.isFill(q)) { this.fills += 1; return 0.0; }
+    if (this.decode) q = this.decode(q);
+    if (!Number.isFinite(q)) { this.bad += 1; return 0.0; }
+    if (q < 0.0) { this.negatives += 1; return 0.0; }
+    return q * this.multiplier;
+  }
 }
 
 let installedPlugins = new Set();
@@ -344,18 +376,19 @@ async function open({ file, choice = null }) {
  * fieldbricks.js says so of the field as cropped, and the slabs are then the
  * layers of the bricks' atlas. Null for a level always stored whole.
  *
- * `iceOnly` runs the same read for the ice-fraction volume alone (the
- * ice-detection mode, loaded on demand rather than with the field): the
- * ice's share per 2 x 2 x 2 block of the field's voxels (iceshare.js), and
- * no minimap. The blocks start at the floor of the z crop, which the voxels
- * stream past before the crop can be known, so the extinction pass's crop
- * comes in as `iceCrop` [zLo, zHi]. The pass still computes sigma per voxel
- * and derives the crop from it again, and refuses to post if the two
- * disagree: the band the share is posted into is the extinction's.
+ * `sharesOnly` runs the same read for the shares of ice and rain alone (loaded
+ * when something first wants them rather than with the field): one value of
+ * each per 2 x 2 x 2 block of the field's voxels (iceshare.js), and no minimap.
+ * The blocks start at the floor of the z crop, which the voxels stream past
+ * before the crop can be known, so the extinction pass's crop comes in as
+ * `sharesCrop` [zLo, zHi]. The pass still computes sigma per voxel and derives
+ * the crop from it again, and refuses to post if the two disagree: the band the
+ * shares are posted into is the extinction's.
  */
 async function extinction({ group, units, label, slabBudget, choice = null,
                             iceFrom = null, brickTextureLimit = null,
-                            iceOnly = false, iceCrop = null, cover = null }) {
+                            sharesOnly = false, sharesCrop = null,
+                            cover = null }) {
   const description = describeGroup(root, group, choice);
   // The loader asks this question before any read; reaching here without an
   // answer is a bug in the asking, and reading anyway would place the field
@@ -402,19 +435,17 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     iceVarName = attached.iceVar;
     iceDeclaredUnits = attached.iceUnits ?? iceFrom.units ?? null;
   }
-  // Ice-detection mode: a volume of per-voxel ice extinction fraction, which
-  // only the on-demand pass produces. The extinction itself always includes
-  // ice, whoever is reading. The caller checks for the variable before it
-  // gets here, so an ice-only pass over a group without one is a bug rather
-  // than a fact about the file.
-  if (iceOnly && !iceDataset) {
+  // The shares are what only the on-demand pass produces. The extinction itself
+  // always includes the ice and the rain, whoever is reading. The caller checks
+  // for the variables before it gets here, so a pass over a group with neither is
+  // a bug rather than a fact about the file.
+  if (sharesOnly && !iceDataset && !description.rainVar) {
     throw new Error(
-      `'${label}' has no ice mixing ratio variable, so there is no ice ` +
-      "fraction to read.");
+      `'${label}' has no ice or rain variable, so there are no shares to read.`);
   }
-  if (iceOnly && !(Array.isArray(iceCrop) && iceCrop.length === 2)) {
+  if (sharesOnly && !(Array.isArray(sharesCrop) && sharesCrop.length === 2)) {
     throw new Error(
-      `The ice pass over '${label}' was not told the extinction's z crop, ` +
+      `The shares' pass over '${label}' was not told the extinction's z crop, ` +
       "which its blocks start from. This is a bug in the caller.");
   }
 
@@ -427,25 +458,17 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     if (m === null) throw new Error(`No units on ${name} and none supplied.`);
     return m;
   };
-  const multiplier = multiplierFor(description.units, description.liquidVar);
-  const iceMultiplier = iceDataset
-    ? multiplierFor(iceDeclaredUnits, iceVarName)
-    : 0.0;
-
-  assertFiltersSupported(dataset.filters, installedPlugins, description.liquidVar);
-  if (iceDataset) {
-    assertFiltersSupported(
-      iceDataset.filters, installedPlugins, iceVarName);
-  }
-
-  const decode = decoderFor(dataset.attrs);
-  const decodeIce = iceDataset ? decoderFor(iceDataset.attrs) : null;
-  // Fills are matched on the RAW stored value, before scale/offset — that is
-  // what the attribute declares — and become zero, not NaN: a fill means "no
-  // cloud here", and a NaN would store as a nonzero fp16 bit pattern, defeat
-  // the z-crop's occupancy test, and bleed through trilinear filtering.
-  const fillLiquid = fillMatcher(dataset.attrs);
-  const fillIce = iceDataset ? fillMatcher(iceDataset.attrs) : null;
+  const condensate = (set, name, declared) => {
+    assertFiltersSupported(set.filters, installedPlugins, name);
+    return new Condensate(set, name, multiplierFor(declared, name));
+  };
+  const liquid = condensate(dataset, description.liquidVar, description.units);
+  const ice = iceDataset
+    ? condensate(iceDataset, iceVarName, iceDeclaredUnits) : null;
+  const rain = description.rainVar
+    ? condensate(handle.get(description.rainVar), description.rainVar,
+                 description.rainUnits) : null;
+  const all = [liquid, ice, rain].filter(Boolean);
 
   const [nx, ny, nz] = description.shape;
   const axis = description.storageAxis;         // field axis -> storage axis
@@ -479,6 +502,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   const dz = cellThickness(coords.z);
   const lwpColumn = new Float32Array(nx * ny);
   const iwpColumn = new Float32Array(nx * ny);
+  const rainColumn = new Float32Array(nx * ny);     // its optical depth
 
   // Read in TILES aligned to the file's own HDF5 chunking.
   //
@@ -537,12 +561,6 @@ async function extinction({ group, units, label, slabBudget, choice = null,
 
   let finiteNonZero = 0;
   let nonFinite = 0;
-  // Per-variable repairs and refusals. Fill-as-zero and the negative clamp
-  // are assumptions the load states; a non-finite value that is NOT a
-  // declared fill has no honest reading at all and refuses the file after
-  // the counts are complete.
-  const fixed = { fillLiquid: 0, fillIce: 0, negLiquid: 0, negIce: 0,
-                  badLiquid: 0, badIce: 0 };
 
   // Which z planes hold anything at all, and the slabs waiting on the answer.
   //
@@ -564,11 +582,10 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // case this crop exists to rescue.
   const zOccupied = new Uint8Array(nz);
   const staged = [];
-  // The ice pass's block sums, over the extinction's crop (iceCrop): 16
-  // bytes a block, two bytes a voxel.
-  const [iceLo, iceHi] = iceOnly ? iceCrop : [0, -1];
-  const iceSums = iceOnly
-    ? new IceBlockSums([nx, ny, iceHi - iceLo + 1]) : null;
+  // The shares' block sums, over the extinction's crop (sharesCrop).
+  const [cropLo, cropHi] = sharesOnly ? sharesCrop : [0, -1];
+  const sums = sharesOnly
+    ? new BlockSums([nx, ny, cropHi - cropLo + 1]) : null;
 
   post({ type: "geometry", label, description,
          coords: { x: Array.from(coords.x), y: Array.from(coords.y),
@@ -613,8 +630,10 @@ async function extinction({ group, units, label, slabBudget, choice = null,
 
     const expected = slabVoxels(storageShape, ranges);
     const raw = readSlice(dataset, ranges, expected, description.liquidVar);
-    const rawIce = iceDataset
-      ? readSlice(iceDataset, ranges, expected, iceVarName) : null;
+    const rawIce = ice
+      ? readSlice(ice.dataset, ranges, expected, ice.name) : null;
+    const rawRain = rain
+      ? readSlice(rain.dataset, ranges, expected, rain.name) : null;
 
     const slabShape = storageShape.slice();
     for (const a of AXES) slabShape[axis[a]] = local[a];
@@ -642,39 +661,25 @@ async function extinction({ group, units, label, slabBudget, choice = null,
           let flat = 0;
           for (let i = 0; i < idx.length; i++) flat += idx[i] * strides[i];
 
-          let q = raw[flat];
-          if (fillLiquid && fillLiquid(q)) { q = 0.0; fixed.fillLiquid += 1; }
-          else {
-            if (decode) q = decode(q);
-            if (!Number.isFinite(q)) { q = 0.0; fixed.badLiquid += 1; }
-            else if (q < 0.0) { q = 0.0; fixed.negLiquid += 1; }
-          }
-          let qi = 0.0;
-          if (rawIce) {
-            qi = rawIce[flat];
-            if (fillIce && fillIce(qi)) { qi = 0.0; fixed.fillIce += 1; }
-            else {
-              if (decodeIce) qi = decodeIce(qi);
-              if (!Number.isFinite(qi)) { qi = 0.0; fixed.badIce += 1; }
-              else if (qi < 0.0) { qi = 0.0; fixed.negIce += 1; }
-            }
-          }
-          const lwc = q * multiplier;
-          const iwc = qi * iceMultiplier;
-          const sigma = sigmaAt(lwc, iwc, rhoAir[gz]);
+          const lwc = liquid.gkg(raw[flat]);
+          const iwc = rawIce ? ice.gkg(rawIce[flat]) : 0.0;
+          const rwc = rawRain ? rain.gkg(rawRain[flat]) : 0.0;
+          const sigma = sigmaAt(lwc, iwc, rwc, rhoAir[gz]);
+          const sigmaRain = rainExtinction(rwc * rhoAir[gz]);
           if (Number.isFinite(sigma)) { if (sigma !== 0) finiteNonZero += 1; }
           else nonFinite += 1;
-          // The ice's part as tools/prebake_demos.py takes it, so a demo and
-          // a dropped copy of its field make the same share.
-          if (iceSums && gz >= iceLo && gz <= iceHi) {
-            iceSums.add(gx, gy, gz - iceLo, sigma,
-                        (SIGMA_ICE_PREFACTOR * iwc) * rhoAir[gz]);
+          // The parts as tools/prebake_demos.py takes them, so a demo and
+          // a dropped copy of its field make the same shares.
+          if (sums && gz >= cropLo && gz <= cropHi) {
+            sums.add(gx, gy, gz - cropLo, sigma,
+                     (SIGMA_ICE_PREFACTOR * iwc) * rhoAir[gz], sigmaRain);
           }
           out.set(o++, sigma);
 
           const thickness = rhoAir[gz] * dz[gz];
           lwpColumn[column] += lwc * thickness;
           iwpColumn[column] += iwc * thickness;
+          rainColumn[column] += sigmaRain * dz[gz];
         }
       }
     }
@@ -688,24 +693,21 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     // z is the fastest axis of `out` — o = (lx * local.y + ly) * local.z + lz
     // — so the plane a texel belongs to is its index modulo the tile depth.
     markOccupiedPlanes(bytes, z0, local.z, zOccupied);
-    // The occupancy above is the last thing an ice-only pass wants sigma for;
+    // The occupancy above is the last thing the shares' pass wants sigma for;
     // holding on to the buffer as well would double the staged heap to carry
     // slabs nobody is going to send.
     staged.push({ x0, y0, z0, local: { ...local },
-                  bytes: iceOnly ? null : bytes });
+                  bytes: sharesOnly ? null : bytes });
     post({ type: "read", label, done: (++tilesDone) / tileCount });
   } } }
 
   // Non-finite values the file did NOT declare as fills are a refusal, not a
   // repair: zeroing them silently would render a hole where the data is
   // broken. Counted through the whole read so the message can say how much.
-  const bad = [
-    [fixed.badLiquid, description.liquidVar],
-    [fixed.badIce, iceVarName],
-  ].filter(([n]) => n > 0);
-  if (bad.length) {
+  const broken = all.filter(({ bad }) => bad > 0);
+  if (broken.length) {
     throw new Error(
-      bad.map(([n, name]) => `'${name}' holds ${n} non-finite values`)
+      broken.map(({ bad, name }) => `'${name}' holds ${bad} non-finite values`)
          .join(" and ") +
       " that the file does not declare as fill values. NaN or infinite " +
       "condensate cannot be rendered; clean the variable or declare a " +
@@ -713,15 +715,11 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   }
   // Repairs with a defensible reading, stated rather than silent: the load
   // toast carries these alongside the axis and coordinate assumptions.
-  const readNotes = [];
-  if (fixed.fillLiquid) {
-    readNotes.push(T.fillAsZero(description.liquidVar, fixed.fillLiquid));
-  }
-  if (fixed.fillIce) readNotes.push(T.fillAsZero(iceVarName, fixed.fillIce));
-  if (fixed.negLiquid) {
-    readNotes.push(T.negativeClamped(description.liquidVar, fixed.negLiquid));
-  }
-  if (fixed.negIce) readNotes.push(T.negativeClamped(iceVarName, fixed.negIce));
+  const readNotes = [
+    ...all.filter(({ fills }) => fills)
+      .map(({ name, fills }) => T.fillAsZero(name, fills)),
+    ...all.filter(({ negatives }) => negatives)
+      .map(({ name, negatives }) => T.negativeClamped(name, negatives))];
 
   // A field that is entirely zero apart from a scattering of infinities is
   // not a cloud field, it is a failed read. Say so instead of rendering it.
@@ -741,23 +739,24 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   const cloudy = occupiedBand(zOccupied);
   const { lo: zLo, hi: zHi, count: zCount, cropped } =
     cover ? coverBand(cloudy, coords.z, cover) : cloudy;
-  if (iceOnly && (zLo !== iceLo || zHi !== iceHi)) {
+  if (sharesOnly && (zLo !== cropLo || zHi !== cropHi)) {
     throw new Error(
-      `The ice pass found '${label}' occupied from plane ${zLo} to ${zHi}, ` +
-      `and the extinction was cropped to ${iceLo} to ${iceHi}: the share ` +
-      "would be misregistered against the field it tints. Was the file " +
+      `The shares' pass found '${label}' occupied from plane ${zLo} to ${zHi}, ` +
+      `and the extinction was cropped to ${cropLo} to ${cropHi}: the shares ` +
+      "would be misregistered against the field they are of. Was the file " +
       "changed since it was loaded? Load it again.");
   }
-  const iceShape = iceOnly ? iceShareShape([nx, ny, zCount]) : null;
-  // Posted a few x planes at a time, each part at most ICE_PART_BYTES.
-  const icePlanes = iceOnly
-    ? Math.max(1, Math.floor(ICE_PART_BYTES / (iceShape[1] * iceShape[2])))
+  const sharesShape = sharesOnly ? iceShareShape([nx, ny, zCount]) : null;
+  // Posted a few x planes at a time, each part at most SHARES_PART_BYTES.
+  const sharesPlanes = sharesOnly
+    ? Math.max(1, Math.floor(SHARES_PART_BYTES /
+                             (sharesShape[1] * sharesShape[2] * (rain ? 2 : 1))))
     : 0;
 
   // How the cropped field is stored: whole, or as its bricks that hold cloud.
   const shape = [nx, ny, zCount];
   let plane = null, held = null, packing = null, atlasSlabs = 0;
-  if (!iceOnly && brickTextureLimit !== null) {
+  if (!sharesOnly && brickTextureLimit !== null) {
     plane = stagedPlanes(staged, shape, zLo);
     held = occupancy(shape, plane);
     if (storeAsBricks(held.share)) {
@@ -782,11 +781,12 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     coords: { x: Array.from(coords.x), y: Array.from(coords.y), z: zCoords },
     // Only the slabs that survive the crop are sent, so this is the count the
     // receiver checks against — not the tile count of the read.
-    slabs: iceOnly ? 0 : packing ? atlasSlabs : keptSlabs,
-    // The ice pass's share, per block, in parts of a few x planes tagged
-    // field: "ice"; the receiver allocates its texture at iceShape.
-    iceSlabs: iceOnly ? Math.ceil(iceShape[0] / icePlanes) : 0,
-    iceShape,
+    slabs: sharesOnly ? 0 : packing ? atlasSlabs : keptSlabs,
+    // The shares, per block, in parts of a few x planes tagged field:
+    // "shares"; the receiver allocates their texture at sharesShape, for the
+    // ice's alone or, with `rain`, the two side by side.
+    shareSlabs: sharesOnly ? Math.ceil(sharesShape[0] / sharesPlanes) : 0,
+    sharesShape, rain: rain !== null,
   });
 
   // The atlas, a layer of bricks at a time. The tiles are all held until the
@@ -832,7 +832,7 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     if (hi < lo) continue;
     const depth = hi - lo + 1;
     sent += 1;
-    if (iceOnly) continue;
+    if (sharesOnly) continue;
     const bytes = trimZ(slab.bytes, slab, lo, depth);
     // Read before the transfer: posting detaches the buffer, and the ack
     // that comes back has to be able to name the same number.
@@ -850,23 +850,27 @@ async function extinction({ group, units, label, slabBudget, choice = null,
     }, [bytes.buffer]);
   }
 
-  // The ice pass: the share per block, filled (iceshare.js), posted in parts
-  // of whole x planes. Value i is texel i, z from the crop's floor.
-  if (iceOnly) {
-    const share = iceSums.share();
-    const [cx, cy, cz] = iceShape;
-    const parts = Math.ceil(cx / icePlanes);
+  // The shares per block, filled (iceshare.js), posted in parts of whole x
+  // planes. Element i is texel i, z from the crop's floor: with rain a texel is
+  // two bytes, and an element both.
+  if (sharesOnly) {
+    let texels = sums.texels(rain !== null);
+    if (rain) texels = new Uint16Array(texels.buffer);
+    const [cx, cy, cz] = sharesShape;
+    const parts = Math.ceil(cx / sharesPlanes);
     for (let part = 0; part < parts; part++) {
-      const x0 = part * icePlanes;
-      const n = Math.min(icePlanes, cx - x0);
-      const data = share.slice(x0 * cy * cz, (x0 + n) * cy * cz);
-      await spendCredit(data.byteLength);
+      const x0 = part * sharesPlanes;
+      const n = Math.min(sharesPlanes, cx - x0);
+      const data = texels.slice(x0 * cy * cz, (x0 + n) * cy * cz);
+      // Read before the transfer, as above.
+      const bytes = data.byteLength;
+      await spendCredit(bytes);
       post({
-        type: "slab", label, field: "ice",
+        type: "slab", label, field: "shares",
         origin: [0, 0, x0],
         size: [cz, cy, n],
         done: (part + 1) / parts,
-        bytes: data.byteLength,
+        bytes,
         data,
       }, [data.buffer]);
     }
@@ -880,15 +884,16 @@ async function extinction({ group, units, label, slabBudget, choice = null,
   // The minimap image, in peek's orientation: (ny, nx) with east to the
   // right and north up. The read already delivered ascending coordinates, so
   // peek's conditional flips are behind us and only the transpose is left.
-  // An ice-only pass is a second read of a field already on screen, minimap
+  // The shares' pass is a second read of a field already on screen, minimap
   // and all; rebuilding the same image to throw it away is the one piece of
   // work it can honestly skip.
-  if (!iceOnly) {
+  if (!sharesOnly) {
     const albedo = new Float32Array(ny * nx);
     for (let ix = 0; ix < nx; ix++) {
       for (let iy = 0; iy < ny; iy++) {
         albedo[iy * nx + ix] = twoStreamAlbedo(opticalDepthFromWaterPaths(
-          lwpColumn[ix * ny + iy], iwpColumn[ix * ny + iy]));
+          lwpColumn[ix * ny + iy], iwpColumn[ix * ny + iy]) +
+          rainColumn[ix * ny + iy]);
       }
     }
     post({ type: "map", label, shape: [ny, nx], data: albedo }, [albedo.buffer]);

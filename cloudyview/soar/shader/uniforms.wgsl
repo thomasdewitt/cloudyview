@@ -173,11 +173,11 @@ struct Uniforms {
 // (sample_sun_grid). Always bound: a 1x1x1 zero texture while it is being
 // filled.
 @group(0) @binding(7) var light_tau: texture_3d<f32>;
-// The ice fraction of extinction, sigma_ice / (sigma_liq + sigma_ice), one
-// value per block of the outer level's voxels, laid out as a field is (z
-// fastest); ice.wgsl ice_fraction_at reads it. Always bound: a 1x1x1 zero
-// texture when the field has no ice variable.
-@group(0) @binding(8) var ice_frac: texture_3d<f32>;
+// The ice's share of the extinction (r) and the rain's (g; 0 where the texture
+// has one channel), one value per block of the outer level's voxels, laid out as
+// a field is (z fastest); ice.wgsl kinds_at reads it. Always bound: a 1x1x1 zero
+// texture when the field is all droplets.
+@group(0) @binding(8) var kind_shares: texture_3d<f32>;
 // The heights of the levels, where they are uneven: the outer level's
 // height table and the nest's (cloudyview/levels.py height_table says what
 // they hold; volume.wgsl level_coord_z reads them). rgba32float, read with

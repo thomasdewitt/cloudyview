@@ -36,11 +36,12 @@ def device():
 
 def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
             photons=1 << 16, bmin=(0.0, 0.0, 0.0), z_levels=None,
-            bricks=None, air=None):
+            bricks=None, air=None, raining=False):
     """`z_levels`: the heights of uneven levels, whose box the levels set
     (voxel's z is then not used). `bricks`: the stored form, by the rule
     if None. `air`: the air the light is baked in and the march goes
-    through (an atmosphere.Air; with it there is no sky)."""
+    through (an atmosphere.Air; with it there is no sky). `raining`: all
+    of the cloud is rain."""
     shape = np.array(sigma.shape)
     bmin = np.asarray(bmin, np.float64)
     bmax = bmin + shape * np.asarray(voxel)
@@ -49,13 +50,15 @@ def marcher(device, sigma, voxel, periodic, sun_az, sun_el, sky=None,
     field = lbk.FieldOnDevice(
         sigma, bmin=tuple(bmin), bmax=tuple(bmax),
         periodic=periodic, ice_fraction=None, device=device,
+        rain_fraction=np.ones(sigma.shape, np.float32) if raining else None,
         z_levels=z_levels, bricks=bricks)
     baker = lbk.LightBaker(field)
-    liquid = scattering.liquid()
+    kinds = dict(liquid=scattering.liquid(),
+                 rain=scattering.rain() if raining else None)
     light = baker.bake(sun_azimuth=sun_az, sun_elevation=sun_el,
-                       sun_irradiance=SUN, liquid=liquid, sky=sky, air=air,
+                       sun_irradiance=SUN, **kinds, sky=sky, air=air,
                        photons=photons, rounds=2)
-    return lmh.LightMarcher(baker, light, liquid=liquid, sky=sky), light
+    return lmh.LightMarcher(baker, light, **kinds, sky=sky), light
 
 
 def view(position, azimuth, elevation, fov, size, sun_az, sun_el):
@@ -147,8 +150,9 @@ def single_scattering(p_value, mu, mu0, tau):
 
 
 @gpu
-@pytest.mark.parametrize("direct_tau", [True, False])
-def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau):
+@pytest.mark.parametrize("direct_tau, kind", [
+    (True, "liquid"), (False, "liquid"), (True, "rain")])
+def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau, kind):
     """The first scattering alone (no even part), the exact beam seen
     through the exact transmittance, below a uniform tiled slab: the closed
     form, which depends on the slab's profile only through its depth, so
@@ -162,7 +166,8 @@ def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau):
     sigma[:, :, 6:18] = 2e-4                # tau 0.12 over 12 voxels
     tau = 2e-4 * 12 * voxel
     az, el = 0.0, 55.0
-    m, light = marcher(device, sigma, voxel, True, az, el)
+    m, light = marcher(device, sigma, voxel, True, az, el,
+                       raining=kind == "rain")
     v = view((400.0, 400.0, 100.0), 180.0, 60.0, 4.0, (32, 32), az, el)
     got = m.render(v, sub=16, even_gain=0.0, through="exact",
                    beam_thinned=False, direct_tau=direct_tau,
@@ -170,7 +175,8 @@ def test_single_scattering_in_a_thin_tiled_slab(device, direct_tau):
     ys, xs = np.mgrid[0:32, 0:32] + 0.5
     d = ray_directions(v, np.stack([xs, ys], axis=-1))
     sun = np.asarray(lbk.sun_direction(az, el), np.float64)
-    p = lmh.disc_averaged(scattering.liquid(), light.sun_half_angle_deg)
+    p = lmh.disc_averaged(getattr(scattering, kind)(),
+                          light.sun_half_angle_deg)
     albedo = 1.0 - np.asarray(p.coalbedo, np.float64)
     x = 1.0 - d @ sun
     want = np.zeros(d.shape)

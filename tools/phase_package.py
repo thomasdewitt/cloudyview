@@ -1,13 +1,13 @@
 #!/usr/bin/env python
-"""Write what the browser's renderers know of droplets and ice crystals
+"""Write what the browser's renderers know of droplets, rain and ice crystals
 (web/soar/phase), from cloudyview/phase_tables.npz:
 
     uv run python tools/phase_package.py [--out web/soar/phase]
 
-One gzipped file of tables for the droplets and one for each kind of crystal
+One gzipped file of tables for the droplets, one for the rain and one for each kind of crystal
 (scattering.py's habits at its roughnesses), each pathtracer.phase_part's, and
-phase.json, which says what each holds. The page fetches the droplets' and the
-one kind it draws (web/soar/pathtracer.js loadPhasePackage). They are in git,
+phase.json, which says what each holds. The page fetches the droplets', the rain's
+where the field has any, and the one kind of crystal it draws (web/soar/pathtracer.js loadPhasePackage). They are in git,
 as the ocean tile is, so a checkout runs as it stands;
 tests/app/test_pathtracer_js.py holds them to phase_tables.npz. Run this again
 after the tables change.
@@ -46,6 +46,7 @@ def main():
         "peak_share": scattering.PEAK_SHARE,
         "sun_half_angle_deg": SUN_HALF_ANGLE_DEG,
         "liquid": write("liquid", scattering.liquid()),
+        "rain": write("rain", scattering.rain()),
         "ice": [{"habit": habit, "roughness": roughness,
                  **write(f"ice-{habit}-{roughness}".replace(" ", "-"),
                          scattering.ice(habit, roughness))}

@@ -1,5 +1,5 @@
 """The phase package a page holds, made in Python: what web/soar/pathtracer.js
-joinPhase makes of the droplets' tables and one kind of ice crystal's
+joinPhase makes of the droplets' tables, one kind of ice crystal's and the rain's
 (tests/app/test_pathtracer_js.py holds the two to be the same), for the tests
 that hand a page its package."""
 
@@ -11,13 +11,15 @@ from cloudyview.soar import pathtracer as pt
 
 def phase_package(habit=scattering.DEFAULT_HABIT,
                   roughness=scattering.DEFAULT_ROUGHNESS) -> tuple:
-    """(data, meta) of the droplets and the ice of `habit` and `roughness`."""
+    """(data, meta) of the droplets, the ice of `habit` and `roughness`, and the
+    rain."""
     meta = {"peak_share": scattering.PEAK_SHARE,
             "sun_half_angle_deg": pt.SUN_HALF_ANGLE_DEG, "tables": [],
             "ice": {"habit": habit, "roughness": roughness}}
     parts, rows = [], 0
     for what, function in (("liquid", scattering.liquid()),
-                           ("ice", scattering.ice(habit, roughness))):
+                           ("ice", scattering.ice(habit, roughness)),
+                           ("rain", scattering.rain())):
         data, part = pt.phase_part(function, scattering.PEAK_SHARE)
         for table in part["tables"]:
             name = table["name"]

@@ -61,10 +61,12 @@ _JS = textwrap.dedent("""
       Viewer.prototype._selectionFlags.call({ scene }, q).join(" ");
     const scene = %s;
     const noIce = { ...scene, iceFrom: null };
+    const raining = { ...scene, rainVar: "plw" };
     const bare = { ...scene, iceFrom: null, iceVar: "qi" };
     process.stdout.write(JSON.stringify({
       full: flags(scene),
       noIce: flags(noIce),
+      raining: flags(raining),
       sameFileIce: flags(bare),
       demo: flags({}),            // a demo scene carries no selection
       coarseDemo: flags({ coarsen: 2 }),   // ...but a coarsened bake's grid
@@ -114,7 +116,7 @@ def test_a_header_names_the_attached_ice(emitted):
     would draw the liquid alone, and say nothing."""
     assert emitted["source"] == {
         "path": "DALES clw.nc", "ice_path": "DALES cli.nc",
-        "liquid_var": "clw", "ice_var": "cli"}
+        "liquid_var": "clw", "ice_var": "cli", "rain_var": None}
 
 
 def test_full_selection_round_trips(monkeypatch, emitted):
@@ -148,6 +150,15 @@ def test_answered_units_are_emitted_at_all(emitted):
     assert "--ice-units" not in emitted["noIce"]
     assert "--ice-units" not in emitted["sameFileIce"]
     assert "--coord-units" not in emitted["spaced"]
+
+
+def test_a_view_has_the_rain_it_had(monkeypatch, emitted):
+    """Named where there was some; else kept out, as the ice is below."""
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["raining"])
+    assert kwargs["rain_water_var"] == "plw" and kwargs["no_rain"] is False
+    kwargs = _parse_with_glimpse_cli(monkeypatch, emitted["full"])
+    assert kwargs["rain_water_var"] is None and kwargs["no_rain"] is True
+    assert "rain" not in emitted["demo"]
 
 
 def test_a_view_without_ice_stays_without_ice(monkeypatch, emitted):

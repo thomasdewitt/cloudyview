@@ -189,9 +189,22 @@ fn lm_held(k: vec3<f32>, dt: f32) -> vec3<f32> {
                   dt * (1.0 - x * (0.5 - x / 6.0)), x < vec3<f32>(1e-2));
 }
 
-// c = 1 - omega f per channel, for a point whose ice share is `ice`.
-fn lm_thin(ice: f32) -> vec3<f32> {
-    return 1.0 - mix(lm.liquid_albedo, lm.ice_albedo, ice) * lm.peak_share;
+// The kinds' albedos, a column each.
+fn lm_albedos() -> mat3x3<f32> {
+    return mat3x3<f32>(lm.liquid_albedo, lm.ice_albedo, lm.rain_albedo);
+}
+
+// c = 1 - omega f per channel, for a point with these shares of the kinds.
+fn lm_thin(kinds: vec3<f32>) -> vec3<f32> {
+    return 1.0 - lm_albedos() * kinds * lm.peak_share;
+}
+
+// The kinds' shares at p.
+fn lm_kinds(p: vec3<f32>) -> vec3<f32> {
+    if (lm.mixed == 0u) {
+        return ALL_DROPLETS;
+    }
+    return kinds_at(p);
 }
 
 // How far back along a step that ended with `left`, under extinction `k`,

@@ -30,7 +30,7 @@ from . import shader
 from .lightbake import (GRID_HEADROOM_M, GRID_M, LEVEL_DZ, LEVELS, LUM, MU_BINS,
                         PHI_BINS, BakedLight, LightBaker,
                         air_description, describe_phase, ice_name)
-from .pathtracer import COX_MUNK, SUN_HALF_ANGLE_DEG, phase_buffer
+from .pathtracer import COX_MUNK, SUN_HALF_ANGLE_DEG
 
 # The volume's cells along x and y (each 2^k or 3 2^k, so that multigrid can
 # halve them), and the most it has along z and in all.
@@ -136,7 +136,8 @@ def multigrid_levels(dims) -> list:
 
 def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
                  liquid_asymmetry, ice_coalbedo, ice_asymmetry,
-                 has_ice: bool, tau_lines, directions=DIRECTIONS) -> np.ndarray:
+                 mixed: bool, tau_lines, rain_coalbedo=None,
+                 rain_asymmetry=None, directions=DIRECTIONS) -> np.ndarray:
     """QlParams for the outline `light`, but for the members each pass sets
     (first, level, colour), from plain numbers alone, so that the browser can
     be held to it word for word. `tau_lines` is LightMarcher.tau_lines."""
@@ -158,8 +159,9 @@ def quick_params(light: BakedLight, *, dims, bmin, bmax, liquid_coalbedo,
         level_dz=light.level_dz, levels=LEVELS,
         liquid_scaled=scaled(liquid_coalbedo, liquid_asymmetry),
         ice_scaled=scaled(ice_coalbedo, ice_asymmetry),
+        rain_scaled=scaled(rain_coalbedo, rain_asymmetry),
         cell_dims=light.sun.shape[:3], cell_voxels=light.cell_voxels,
-        has_ice=1 if has_ice else 0,
+        mixed=1 if mixed else 0,
         sea_alpha2=(0.0 if light.wind_speed is None
                     else COX_MUNK[0] + COX_MUNK[1] * light.wind_speed),
         grid_lo=light.air_grid_lo, grid_cell=light.air_grid_cell,
@@ -304,7 +306,7 @@ class QuickLight:
 
     def outline(self, *, sun_azimuth: float, sun_elevation: float,
                 sun_irradiance, liquid: "scattering.PhaseFunction", ice, air,
-                wind_speed, margin: float,
+                wind_speed, margin: float, rain=None,
                 sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG) -> BakedLight:
         """What fill() is to make, as LightBaker.bake() takes it: a light
         that says all of what it is for and holds no light yet."""
@@ -329,9 +331,10 @@ class QuickLight:
             sun_half_angle_deg=sun_half_angle_deg,
             sun_irradiance=tuple(float(v) for v in sun_irradiance),
             sky_fingerprint=None,
-            phase=describe_phase(liquid, ice, phase_buffer([liquid, ice])),
+            phase=describe_phase((liquid, ice, rain)),
             photons={"sun": 0}, stats={"seed": 0, "rounds": 0},
-            ice=ice_name(ice), air=air_description(air), margin=float(margin),
+            ice=ice_name(ice), rain=rain is not None,
+            air=air_description(air), margin=float(margin),
             level_dz=LEVEL_DZ, profile=none(LEVELS, 3),
             profile_radiance=none(LEVELS, MU_BINS, PHI_BINS, 3),
             air_grid=none(*columns, tops, 3),
@@ -340,15 +343,16 @@ class QuickLight:
             wind_speed=wind_speed, made_by="quick")
 
     def night_outline(self, *, moon_azimuth: float, moon_elevation: float,
-                      liquid: "scattering.PhaseFunction", ice) -> BakedLight:
+                      liquid: "scattering.PhaseFunction", ice,
+                      rain=None) -> BakedLight:
         """What fill() is to make of the night's three lights."""
         return self.outline(
             sun_azimuth=moon_azimuth, sun_elevation=moon_elevation,
-            sun_irradiance=NIGHT_IRRADIANCE, liquid=liquid, ice=ice,
+            sun_irradiance=NIGHT_IRRADIANCE, liquid=liquid, ice=ice, rain=rain,
             air=NIGHT_AIR, wind_speed=None, margin=0.0)
 
     def fill(self, light: BakedLight, march, *,
-             liquid: "scattering.PhaseFunction", ice,
+             liquid: "scattering.PhaseFunction", ice, rain=None,
              directions=DIRECTIONS) -> BakedLight:
         """The outline `light` with its light in it. `march` is the outline's
         LightMarcher, whose grid of the optical depth toward the sun this
@@ -364,7 +368,9 @@ class QuickLight:
             liquid_coalbedo=liquid.coalbedo, liquid_asymmetry=liquid.asymmetry,
             ice_coalbedo=None if ice is None else ice.coalbedo,
             ice_asymmetry=None if ice is None else ice.asymmetry,
-            has_ice=f.ice_tex is not None, tau_lines=march.tau_lines,
+            rain_coalbedo=None if rain is None else rain.coalbedo,
+            rain_asymmetry=None if rain is None else rain.asymmetry,
+            mixed=f.shares_tex is not None, tau_lines=march.tau_lines,
             directions=directions)
         cells = math.prod(dims)
         every = sum(math.prod(n) for n in multigrid_levels(dims))

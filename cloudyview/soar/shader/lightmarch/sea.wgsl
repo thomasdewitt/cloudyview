@@ -21,7 +21,7 @@ fn lm_meet_sea(at_sea: vec3<f32>, dir: vec3<f32>, carry: ptr<function, LmCarry>,
                             sea.w);
     var c = vec3<f32>(1.0);
     if (lm.beam_thinned != 0u) {
-        c = lm_thin(0.0);
+        c = lm_thin(ALL_DROPLETS);
     }
     (*carry).radiance = (*carry).radiance + (*carry).scaled * lm.sun_irradiance
         * lm_air_sun(at_sea.z) * exp(-c * lm_tau_from_outside(at_sea)) * lit;

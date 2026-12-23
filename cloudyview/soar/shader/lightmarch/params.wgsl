@@ -156,9 +156,10 @@ struct LmParams {
     // of the flux texture (it holds flux / flux_scale).
     sun_irradiance: vec3<f32>,
     flux_scale: f32,
-    // The albedos per channel; whether the field has ice.
+    // The kinds' albedos (ice.wgsl) per channel; whether the field has shares
+    // of ice or rain.
     liquid_albedo: vec3<f32>,
-    has_ice: u32,
+    mixed: u32,
     ice_albedo: vec3<f32>,
     // What the first scattering is seen through: 0 the cloud thinned by c,
     // 1 the similarity-scaled cloud, 2 the exact transmittance.
@@ -167,6 +168,8 @@ struct LmParams {
     // sun's disc.
     liquid_g: vec3<f32>,
     sun_disc: u32,
+    rain_albedo: vec3<f32>,
+    rain_g: vec3<f32>,
     ice_g: vec3<f32>,
     // Whether the sky is behind the cloud (else black).
     sky_on: u32,
@@ -265,9 +268,9 @@ struct LmParams {
 @group(2) @binding(1) var lm_flux: texture_3d<f32>;
 @group(2) @binding(2) var lm_flux_samp: sampler;
 // The phase functions averaged over the sun's disc (transport.wgsl's
-// layout): 0 the droplets', 1 the ice's; and 2 and 3 their rests without
-// the forward peak (scattering.PhaseFunction.without_peak), for the ray on
-// from the sea.
+// layout), one a kind; and from LM_REST on their rests without the forward
+// peak (scattering.PhaseFunction.without_peak), for the ray on from the sea.
+const LM_REST: u32 = 3u;
 @group(2) @binding(3) var<storage, read> mc_phase: array<vec4<f32>>;
 // How far a ray may hop from each of the bake's cells, by the octant of its
 // direction (bricks.wgsl's head); texel (z, y, x).

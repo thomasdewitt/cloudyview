@@ -85,6 +85,8 @@ CASES = [
     ("default", {}),
     ("tiled_sea", {"sea": True, "wind_speed": 6.5}),
     ("ice", {"ice_coalbedo": "ice"}),
+    ("rain", {"rain_coalbedo": "rain"}),
+    ("ice_and_rain", {"ice_coalbedo": "ice", "rain_coalbedo": "rain"}),
     ("no_peak", {"peak_share": 0.0}),
     ("hazy", {"air": "hazy", "sea": True, "wind_speed": 2.52}),
     ("haze_field", {"air": "field", "sun_roulette": 0.0}),
@@ -106,6 +108,7 @@ CASES = [
 BASE = dict(shape=(64, 48, 40), bmin=(-3200.0, -2400.0, 35.0),
             bmax=(3200.0, 2400.0, 4035.0), brick=4, render_size=(320, 200),
             fov=60.0, liquid_coalbedo="liquid", ice_coalbedo=None,
+            rain_coalbedo=None,
             peak_share=scattering.PEAK_SHARE, sea=False, wind_speed=None,
             air="none", sun_irradiance=radiance.SUN_IRRADIANCE,
             escape_radiance=(0.0, 0.0, 0.0),
@@ -117,15 +120,17 @@ BASE = dict(shape=(64, 48, 40), bmin=(-3200.0, -2400.0, 35.0),
 
 def case_arguments(extra):
     args = {**BASE, **extra}
-    args["liquid_coalbedo"] = [float(v) for v in scattering.liquid().coalbedo]
-    if args["ice_coalbedo"] == "ice":
-        args["ice_coalbedo"] = [float(v) for v in scattering.ice().coalbedo]
+    for kind in ("liquid", "ice", "rain"):
+        if args[f"{kind}_coalbedo"] == kind:
+            args[f"{kind}_coalbedo"] = [
+                float(v) for v in getattr(scattering, kind)().coalbedo]
     args["air"] = pt.air_numbers(AIRS[args["air"]])
     return args
 
 
 CAMEL = {"render_size": "renderSize", "liquid_coalbedo": "liquidCoalbedo",
-         "ice_coalbedo": "iceCoalbedo", "peak_share": "peakShare",
+         "ice_coalbedo": "iceCoalbedo", "rain_coalbedo": "rainCoalbedo",
+         "peak_share": "peakShare",
          "wind_speed": "windSpeed", "sun_irradiance": "sunIrradiance",
          "escape_radiance": "escapeRadiance",
          "sun_half_angle_deg": "sunHalfAngleDeg",
@@ -174,29 +179,29 @@ def test_the_wind_is_required_with_the_sea_in_both():
 
 
 @pytest.mark.parametrize("ice", [False, True])
+@pytest.mark.parametrize("rain", [False, True])
 @pytest.mark.parametrize("rests", [False, True])
-def test_the_phase_buffer_is_pythons(ice, rests):
-    liquid, crystals = scattering.liquid(), scattering.ice()
+def test_the_phase_buffer_is_pythons(ice, rain, rests):
+    kinds = (scattering.liquid(), scattering.ice() if ice else None,
+             scattering.rain() if rain else None)
     share = scattering.PEAK_SHARE
     data, meta = phase_package()
     got = run_node("""
         const data = new Float32Array(
           Buffer.from(INPUT.data, "base64").buffer.slice(0));
         const rows = PT.phaseBuffer({ meta: INPUT.meta, data },
-                                    { ice: INPUT.ice, rests: INPUT.rests });
+                                    INPUT.what);
         console.log(JSON.stringify(Buffer.from(rows.buffer).toString("base64")));
     """, {"data": base64.b64encode(data.tobytes()).decode(), "meta": meta,
-          "ice": ice, "rests": rests})
-    want = pt.phase_buffer([
-        liquid, crystals if ice else None,
-        liquid.without_peak(share) if rests else None,
-        crystals.without_peak(share) if ice and rests else None])
+          "what": {"ice": ice, "rain": rain, "rests": rests}})
+    want = pt.phase_buffer([*kinds, *(
+        p.without_peak(share) if p and rests else None for p in kinds)])
     assert base64.b64decode(got) == want.tobytes()
 
 
 def test_the_shipped_phase_package_is_the_tables():
     """web/soar/phase is what tools/phase_package.py makes from
-    phase_tables.npz today, a file for the droplets and one for each kind of
+    phase_tables.npz today, a file for the droplets, one for the rain and one for each kind of
     crystal the app offers, and nothing else."""
     folder = REPO / "web/soar/phase"
     index = json.loads((folder / "phase.json").read_text())
@@ -207,11 +212,12 @@ def test_the_shipped_phase_package_is_the_tables():
     kinds = [(habit, roughness) for habit in scattering.HABITS
              for roughness in scattering.ROUGHNESS]
     assert [(b["habit"], b["roughness"]) for b in index["ice"]] == kinds
-    blocks = [index["liquid"], *index["ice"]]
+    blocks = [index["liquid"], index["rain"], *index["ice"]]
     assert {p.name for p in folder.iterdir()} == {"phase.json"} | {
         b["file"] for b in blocks}
     for block, function in zip(blocks, [
-            scattering.liquid(), *(scattering.ice(*kind) for kind in kinds)]):
+            scattering.liquid(), scattering.rain(),
+            *(scattering.ice(*kind) for kind in kinds)]):
         data, meta = pt.phase_part(function, scattering.PEAK_SHARE)
         assert {k: block[k] for k in meta} == meta
         packed = (folder / block["file"]).read_bytes()
@@ -227,11 +233,12 @@ def test_the_app_offers_the_crystals_there_are():
                    [scattering.DEFAULT_HABIT, scattering.DEFAULT_ROUGHNESS]]
 
 
+@pytest.mark.parametrize("rain", [False, True])
 @pytest.mark.parametrize("crystals", [
     None, {"habit": "plate", "roughness": "smooth"}])
-def test_a_page_holds_the_droplets_and_one_kind_of_crystal(crystals):
-    """loadPhasePackage from the files as they ship: the package the other
-    tests hand a page (tests/phase_package.py), and with no ice its droplets."""
+def test_a_page_holds_the_droplets_and_what_else_the_field_has(crystals, rain):
+    """loadPhasePackage from the files as they ship: of the package the other
+    tests hand a page (tests/phase_package.py), the parts asked for."""
     got = run_node("""
         const read = [];
         globalThis.location = { href: INPUT.url };
@@ -239,21 +246,28 @@ def test_a_page_holds_the_droplets_and_one_kind_of_crystal(crystals):
           read.push(String(url).split("/").at(-1));
           return new Response(readFileSync(new URL(url)));
         };
-        const { meta, data } = await PT.loadPhasePackage(INPUT.url, INPUT.crystals);
+        const { meta, data } = await PT.loadPhasePackage(
+          INPUT.url, INPUT.crystals, INPUT.rain);
         console.log(JSON.stringify({ meta, read,
           data: Buffer.from(data.buffer).toString("base64") }));
     """, {"url": (REPO / "web/soar/phase/phase.json").as_uri(),
-          "crystals": crystals})
+          "crystals": crystals, "rain": rain})
     data, meta = phase_package(**(crystals or {}))
+    left = [kind for kind, there in (("ice", crystals), ("rain", rain))
+            if not there]
+    meta = {k: v for k, v in meta.items()
+            if not k.startswith(tuple(f"{kind}_" for kind in left))}
     if crystals is None:
-        meta = {k: v for k, v in meta.items() if not k.startswith("ice_")}
-        meta["tables"] = meta["tables"][:3]
         meta["ice"] = None
-        last = meta["tables"][-1]
-        data = data[:last["row"] + last["rows"]]
-        assert got["read"] == ["phase.json", "liquid.bin.gz"]
-    else:
-        assert sorted(got["read"]) == ["ice-plate-smooth.bin.gz", "liquid.bin.gz",
-                                       "phase.json"]
+    tables, parts, row = [], [], 0
+    for t in meta["tables"]:
+        if t["name"].split("_")[0] not in left:
+            parts.append(data[t["row"]:t["row"] + t["rows"]])
+            tables.append({**t, "row": row})
+            row += t["rows"]
+    meta["tables"], data = tables, np.concatenate(parts)
+    assert sorted(got["read"]) == [
+        *(["ice-plate-smooth.bin.gz"] if crystals else []), "liquid.bin.gz",
+        "phase.json", *(["rain.bin.gz"] if rain else [])]
     assert got["meta"] == meta
     assert base64.b64decode(got["data"]) == data.tobytes()

@@ -26,8 +26,9 @@ _JS = """
     const uneven = [20, 60, 107, 180];
     const box = { shape: [8, 8, 4], bmin: [0, 0, 25], bmax: [160, 160, 105],
                   periodic: true };
-    const light = (zLevels) => ({ ...box, hasIce: false, zLevels });
-    const field = (zLevels) => ({ ...box, iceView: null, zLevels, nested: false });
+    const light = (zLevels) => ({ ...box, hasIce: false, hasRain: false, zLevels });
+    const field = (zLevels) => ({ ...box, zLevels,
+      shares: { view: null, ice: false, rain: false }, nested: false });
     const taken = (l, f) => {
       try { requireField(l, f); return true; } catch (e) { return e.message; }
     };

@@ -335,6 +335,7 @@ class TrackSettings:
     ice_path: Optional[str]
     liquid_var: Optional[str]
     ice_var: Optional[str]
+    rain_var: Optional[str]
     # The block average the flown field was made with from field_path (the
     # coarse marine demo is that file at 2), or None: the file as read.
     coarsen: Optional[int]
@@ -429,6 +430,7 @@ def settings_from_header(header: dict, *, track_path=None,
         ice_path=source.get("ice_path"),
         liquid_var=source.get("liquid_var"),
         ice_var=source.get("ice_var"),
+        rain_var=source.get("rain_var"),
         coarsen=source.get("coarsen"),
         size=even_size(size),
         fps=float(fps),
@@ -559,6 +561,9 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     kwargs.setdefault("ice_water_var", s.ice_var)
     kwargs.setdefault("coarsen", s.coarsen)
     kwargs["ice"] = kwargs.get("ice") or s.ice_path
+    kwargs.setdefault("rain_water_var", s.rain_var)
+    if s.liquid_var and not kwargs["rain_water_var"]:
+        kwargs["no_rain"] = True        # flown from this file without rain
     print(f"soar: loading {s.field_path}", flush=True)
     field, nest = load_pair(s.field_path, nest_group, kwargs)
 

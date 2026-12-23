@@ -18,7 +18,7 @@ SCENE = f'''
 const {{ Scene }} = await import("{(WEB / "scene.js").as_uri()}");
 const log = [];
 const gone = (name) => ({{ destroy() {{ log.push(name); }} }});
-const scene = new Scene(null, {{ store: gone("cloud"), iceTexture: gone("ice"),
+const scene = new Scene(null, {{ store: gone("cloud"), sharesTexture: gone("ice"),
                                  nest: {{ texture: gone("nest") }} }});
 const turn = () => new Promise((go) => setTimeout(go, 0));
 const work = () => {{ let end; const p = new Promise((yes, no) => {{ end = {{ yes, no }}; }});

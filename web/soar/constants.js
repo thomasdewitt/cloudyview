@@ -1211,6 +1211,12 @@ export const SIGMA_LIQUID_PREFACTOR = TAU_PER_LWP_UM / RE_LIQUID_UM;  // 0.15 m^
 export const SIGMA_ICE_PREFACTOR =
   EC92_BAND1_A + EC92_BAND1_B / RE_ICE_UM;                   // 0.0845 m^2/g
 
+// Rain is geometric optics too, but its drops grow with how much of it there is:
+// Marshall & Palmer (1948), J. Meteor. 5, 165-166, as cloudyview/optical_depth.py
+// says at its RAIN_N0.
+export const RAIN_N0 = 8e6;              // m^-4
+export const RHO_WATER = 1e6;            // g/m^3
+
 // Conservative-scattering two-stream reflectance, A = tau / (tau + 2/(1-g)).
 // Exactly Eq. 5.51 of Bohren & Clothiaux (2006), "Fundamentals of
 // Atmospheric Radiation".

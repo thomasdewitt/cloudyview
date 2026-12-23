@@ -22,7 +22,7 @@ struct LmSample {
 };
 
 fn lm_sample(dir: vec3<f32>, draws: LmDraws) -> LmSample {
-    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec2<f32>(0.0),
+    var carry = LmCarry(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0),
                         vec3<f32>(0.0), 1.0);
     var depth = 0.0;
     var origin = u.cam_origin;
@@ -36,7 +36,7 @@ fn lm_sample(dir: vec3<f32>, draws: LmDraws) -> LmSample {
         let t_sea = lm_ray(origin, d, MC_FAR, jitter, leg == 0u, before,
                            &carry);
         if (leg == 0u) {
-            depth = carry.cloud.x + carry.cloud.y;
+            depth = lm_depth(carry);
         }
         if (t_sea < 0.0) {
             break;

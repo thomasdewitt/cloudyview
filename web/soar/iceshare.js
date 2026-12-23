@@ -1,9 +1,9 @@
-// The ice's share of the extinction, one value per 2 x 2 x 2 voxels of the
+// The ice's and the rain's shares of the extinction, one value per 2 x 2 x 2 voxels of the
 // field, in eight bits: cloudyview/ice_share.py for a file dropped on the
 // browser (ingest/worker.js), where that file says why and how. The same
 // arithmetic, value for value (tests/app/test_ice_share_parity.py):
 //
-//   a block's value is its summed ice extinction over its summed total,
+//   a block's value is its summed ice (or rain) extinction over its summed total,
 //   quantized as floor(255 f + 0.5); blocks start at the field's origin, an
 //   odd axis ending in a partial block;
 //
@@ -16,6 +16,30 @@
 
 export const ICE_VOXELS_PER_VALUE = 2;
 export const ICE_QUANT = 255;
+
+/**
+ * What a field is made of but droplets, as every host here takes it: whether it
+ * has `ice` and `rain`, and `view`, the texture of their shares (uniforms.wgsl
+ * kind_shares; sharesFormat). This is a field with neither.
+ */
+export const ALL_DROPLETS = Object.freeze({ view: null, ice: false, rain: false });
+
+/** The texture's format: the ice's share alone, or with rain the two side by
+ *  side. */
+export const sharesFormat = (rain) => (rain ? "rg8unorm" : "r8unorm");
+
+/** The two shares (Uint8Array) side by side, as ice_share.py's shares_texels:
+ *  the rain's is cut where rounding took the two past the whole. `ice` null for
+ *  a field without. */
+export function pairShares(ice, rain) {
+  const out = new Uint8Array(2 * rain.length);
+  for (let i = 0; i < rain.length; i++) {
+    const f = ice ? ice[i] : 0;
+    out[2 * i] = f;
+    out[2 * i + 1] = Math.min(rain[i], ICE_QUANT - f);
+  }
+  return out;
+}
 
 /** The share's [x, y, z] shape for a field of `shape`. */
 export function iceShareShape(shape, per = ICE_VOXELS_PER_VALUE) {
@@ -34,25 +58,29 @@ const RINGS = [1, 2, 3].map((k) => {
 });
 
 /**
- * Each block's total and ice extinction, summed in float64 as the voxels
- * arrive in any order. 16 bytes a block: two bytes a voxel of the field.
+ * Each block's total, ice and rain extinction, summed in float64 as the voxels
+ * arrive in any order. 24 bytes a block: three bytes a voxel of the field.
  */
-export class IceBlockSums {
+export class BlockSums {
   constructor(shape, per = ICE_VOXELS_PER_VALUE) {
     this.per = per;
     this.shape = iceShareShape(shape, per);
     const n = this.shape[0] * this.shape[1] * this.shape[2];
     this.total = new Float64Array(n);
     this.ice = new Float64Array(n);
+    this.rain = new Float64Array(n);
   }
 
-  /** Voxel (x, y, z) of the field: its extinction and the ice's part. */
-  add(x, y, z, sigma, sigmaIce) {
-    if (!(sigma >= 0 && sigmaIce >= 0 && sigmaIce <= sigma)) {
-      throw new Error(
-        `The ice's extinction at voxel (${x}, ${y}, ${z}) is ${sigmaIce} of ` +
-        `a total ${sigma}: both must be finite and non-negative, the first ` +
-        "no more than the second.");
+  /** Voxel (x, y, z) of the field: its extinction and the ice's and rain's
+   *  parts. */
+  add(x, y, z, sigma, sigmaIce, sigmaRain) {
+    for (const [what, part] of [["ice", sigmaIce], ["rain", sigmaRain]]) {
+      if (!(sigma >= 0 && part >= 0 && part <= sigma)) {
+        throw new Error(
+          `The ${what}'s extinction at voxel (${x}, ${y}, ${z}) is ${part} of ` +
+          `a total ${sigma}: both must be finite and non-negative, the first ` +
+          "no more than the second.");
+      }
     }
     const p = this.per;
     const [, cy, cz] = this.shape;
@@ -60,23 +88,26 @@ export class IceBlockSums {
             + Math.floor(z / p);
     this.total[i] += sigma;
     this.ice[i] += sigmaIce;
+    this.rain[i] += sigmaRain;
   }
 
-  /** The share, [x][y][z] with z fastest, as the texture takes it. */
-  share() {
-    return shareOfSums(this.total, this.ice, this.shape);
+  /** The shares, [x][y][z] with z fastest, as the texture takes them
+   *  (sharesFormat). */
+  texels(rain) {
+    const of = (part) => shareOfSums(this.total, part, this.shape);
+    return rain ? pairShares(of(this.ice), of(this.rain)) : of(this.ice);
   }
 }
 
 /** The eight-bit share of each block from its sums, the empty ones filled. */
-export function shareOfSums(total, ice, shape) {
+export function shareOfSums(total, part, shape) {
   const n = total.length;
   const q = new Uint8Array(n);
   const full = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     if (total[i] > 0) {
       full[i] = 1;
-      const f = Math.min(Math.max(ice[i] / total[i], 0.0), 1.0);
+      const f = Math.min(Math.max(part[i] / total[i], 0.0), 1.0);
       q[i] = Math.floor(f * ICE_QUANT + 0.5);
     }
   }

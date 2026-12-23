@@ -324,7 +324,8 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     assert level.uneven
     np.testing.assert_array_equal(level.z, field.z[10:24])
     humidity = np.linspace(0.1, 0.9, field.lwc.size).reshape(field.shape)
-    sigma, share, rh = scene.cloud(field, level, humidity)
+    (sigma, share, *_, rain), rh = scene.cloud(field, level, humidity)
+    assert rain is None
     assert sigma is level.sigma
     np.testing.assert_array_equal(rh, humidity[..., 10:24])
     # The share is one value per 2 x 2 x 2 voxels of the band, counted from
@@ -345,7 +346,41 @@ def test_behold_keeps_the_cloud_on_its_own_levels():
     assert np.all(share[0, 0] == 0)
 
     field.iwc[:] = 0
-    assert scene.cloud(field, level_of(field, "single"), 0.8)[1] is None
+    assert scene.cloud(field, level_of(field, "single"), 0.8)[0].ice is None
+
+
+@pytest.mark.parametrize("with_ice", [False, True])
+def test_rain_is_drawn_and_has_its_share(with_ice):
+    """Rain adds its own extinction to the cloud's, is looked for where it
+    falls below the cloud, and is told from droplets and ice in each block."""
+    import importlib
+    from cloudyview import optical_depth, scene
+    level_of = importlib.import_module("cloudyview.glimpse")._field_level
+    field = _small_cloud()
+    if not with_ice:
+        field.iwc = None
+    dry = level_of(field, "single")
+    lowest = int(np.argmax(field.lwc.any(axis=(0, 1))))
+    field.rwc = np.zeros_like(field.lwc)
+    field.rwc[6:10, 6:10, lowest - 6:lowest + 2] = 1.5      # g/kg
+    level = level_of(field, "single")
+    assert level.bmin[2] < dry.bmin[2] - 4 * (field.z[1] - field.z[0])
+    volume, _ = scene.cloud(field, level, 0.8)
+    assert (volume.ice is None) == (not with_ice)
+    # The cloud was cropped to the rain's foot: find the band by its floor.
+    k0 = int(np.argmin(np.abs(field.z - (level.bmin[2]
+                                         + 0.5 * (field.z[1] - field.z[0])))))
+    k = lowest - 4 - k0
+    air = optical_depth.air_density(field.z[lowest - 4])
+    np.testing.assert_allclose(
+        np.asarray(volume.sigma, np.float64)[7, 7, k],
+        optical_depth.rain_extinction(1.5 * air), rtol=2e-3)
+    blocks = np.arange(volume.rain.shape[2]) * 2 + k0
+    column = volume.rain[3, 3]
+    assert np.all(column[(blocks >= lowest - 6) & (blocks + 2 <= lowest)] == 255)
+    within = column[(blocks >= lowest) & (blocks + 2 <= lowest + 2)]
+    assert np.all((within > 0) & (within < 255))
+    assert np.all(column[blocks >= lowest + 4] == 0)
 
 
 def test_even_levels_need_no_table():

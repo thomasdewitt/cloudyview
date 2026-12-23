@@ -63,16 +63,17 @@ struct QlParams {
     haze_g: f32,
     level_dz: f32,
     levels: u32,
-    // The cloud: 1 - omega g of droplets and of ice, the mean over channels.
+    // The cloud: 1 - omega g of each kind (ice.wgsl), the mean over channels.
     liquid_scaled: f32,
     ice_scaled: f32,
+    rain_scaled: f32,
     // The march's cells (LmParams): how many, and their side in voxels.
     cell_dims: vec3<u32>,
     cell_voxels: u32,
-    // Whether the field has ice; the sea's slopes' mean square (0: a black
+    // Whether the field has ice or rain; the sea's slopes' mean square (0: a black
     // floor); the first of a slab of field-x planes; the level of the
     // volume a multigrid pass works on.
-    has_ice: u32,
+    mixed: u32,
     sea_alpha2: f32,
     // The air's grid (LmParams): low corner, columns' size, dims, points
     // averaged per level in its profile.

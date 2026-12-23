@@ -68,7 +68,7 @@ export function parseLight(bytes) {
     field: null,
     shape: h.field.shape, bmin: h.field.bmin, bmax: h.field.bmax,
     periodic: h.field.periodic, zLevels: h.field.z_levels ?? null,
-    hasIce: h.field.has_ice, demo: h.demo ?? null, floor: h.floor,
+    hasIce: h.field.has_ice, hasRain: h.field.has_rain ?? false, demo: h.demo ?? null, floor: h.floor,
     sunAzimuth: h.sun.azimuth, sunElevation: h.sun.elevation,
     sunHalfAngleDeg: h.sun.half_angle_deg, sunIrradiance: h.sun.irradiance,
     cellVoxels: h.cell_voxels, cellDims: h.cell_dims, phase: h.phase,
@@ -162,8 +162,8 @@ export function demoLights(meta) {
 /**
  * Raise unless `light` (parseLight's) was made for the demo whose meta.json
  * is `meta`, read from the files whose gzip trailers were `trailers`
- * ({volume, ice}: {bytes, crc32}; ice null when it was not fetched, as it
- * is not until it is needed). The field's file is the one the page
+ * ({volume, ice, rain}: {bytes, crc32}; ice and rain null when not fetched, as
+ * they are not until they are needed). The field's file is the one the page
  * downloads: for a demo stored as bricks, their atlas (meta.volume.bricks).
  */
 export function requireDemo(light, meta, trailers) {
@@ -174,6 +174,7 @@ export function requireDemo(light, meta, trailers) {
   if (!same(light.bmin, v.bmin) || !same(light.bmax, v.bmax)) why.push("box");
   if (light.periodic !== meta.periodic) why.push("tiling");
   if (light.hasIce !== Boolean(meta.ice)) why.push("ice");
+  if (light.hasRain !== Boolean(meta.rain)) why.push("rain");
   // Even heights are the box's own, whether the light spells them out or not.
   const [z, zl] = [v.z_levels, light.zLevels].map((l) => (uneven(l) ? l : null));
   if ((z === null) !== (zl === null) || (z && !same(z, zl))) why.push("levels");
@@ -181,8 +182,8 @@ export function requireDemo(light, meta, trailers) {
   if (!files) {
     why.push("the light names no demo files");
   } else {
-    for (const key of ["volume", "ice"]) {
-      const want = files[key];
+    for (const key of ["volume", "ice", "rain"]) {
+      const want = files[key] ?? null;
       const block = (key === "volume" ? v.bricks : null) ?? meta[key] ?? null;
       if ((want === null) !== (block === null)) { why.push(key); continue; }
       if (want === null) continue;

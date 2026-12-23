@@ -1,4 +1,4 @@
-"""Where the shader reads the ice's share: ice.wgsl ice_fraction_at, lifted
+"""Where the shader reads the ice's and rain's shares: ice.wgsl kinds_at, lifted
 verbatim with the level mapping it uses (volume.wgsl), run on the card.
 
 The share is stored one value per 2 x 2 x 2 voxels of the field, counted from
@@ -24,12 +24,12 @@ from tests.renderer.test_soar_volume_sampling import (_extract_wgsl_function,
 HARNESS = """
 struct Box { bmin: vec3<f32>, bmax: vec3<f32>, field_dims: vec3<f32> }
 var<private> u: Box;
-@group(0) @binding(1) var ice_frac: texture_3d<f32>;
+@group(0) @binding(1) var kind_shares: texture_3d<f32>;
 @group(0) @binding(2) var vol_samp: sampler;
 @group(0) @binding(3) var vol_wrap_samp: sampler;
 @group(0) @binding(4) var level_z: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> queries: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read_write> results: array<f32>;
+@group(0) @binding(6) var<storage, read_write> results: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> box: array<vec4<f32>, 3>;
 const UNEVEN_LEVELS: bool = %s;
 const PERIODIC_DOMAIN: bool = false;
@@ -42,7 +42,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= arrayLength(&queries)) { return; }
     u = Box(box[0].xyz, box[1].xyz, box[2].xyz);
-    results[i] = ice_fraction_at(queries[i].xyz);
+    results[i] = vec4<f32>(kinds_at(queries[i].xyz), 0.0);
 }
 """
 
@@ -63,20 +63,13 @@ def probe():
     source = shader.assemble("lightmarch")
     functions = "\n\n".join(_extract_wgsl_function(source, name) for name in
                             ("table_coord_z", "level_coord_z", "level_frac_z",
-                             "ice_fraction_at"))
+                             "kinds_at"))
     modules = {uneven: device.create_shader_module(
         code=HARNESS % ("true" if uneven else "false", functions))
         for uneven in (False, True)}
 
     def run(field_shape, share, points, bmin, bmax, table):
-        ix, iy, iz = share.shape
-        ice = device.create_texture(
-            size=(iz, iy, ix), dimension="3d", format="r8unorm",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING
-            | wgpu.TextureUsage.COPY_DST)
-        device.queue.write_texture(
-            {"texture": ice}, np.ascontiguousarray(share).tobytes(),
-            {"bytes_per_row": iz, "rows_per_image": iy}, (iz, iy, ix))
+        shares = ice_share.upload_shares(device, share)
         rows, width = (1, 1) if table is None else table.shape[:2]
         tab = device.create_texture(
             size=(width, rows, 1), format="rgba32float",
@@ -98,7 +91,7 @@ def probe():
         boxes[:, :3] = bmin, bmax, field_shape
         bbuf = device.create_buffer_with_data(
             data=boxes.tobytes(), usage=wgpu.BufferUsage.STORAGE)
-        nbytes = 4 * len(points)
+        nbytes = 16 * len(points)
         rbuf = device.create_buffer(
             size=nbytes,
             usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC)
@@ -125,7 +118,7 @@ def probe():
             compute={"module": modules[table is not None],
                      "entry_point": "main"})
         group = device.create_bind_group(layout=layout, entries=[
-            {"binding": 1, "resource": ice.create_view()},
+            {"binding": 1, "resource": shares.create_view()},
             {"binding": 2, "resource": clamp},
             {"binding": 3, "resource": clamp},
             {"binding": 4, "resource": tab.create_view()},
@@ -145,9 +138,9 @@ def probe():
         out = np.frombuffer(bytearray(staging.read_mapped()),
                             np.float32).astype(np.float64)
         staging.unmap()
-        for t in (ice, tab):
+        for t in (shares, tab):
             t.destroy()
-        return out
+        return out.reshape(-1, 4)[:, :3]
 
     return run
 
@@ -168,21 +161,29 @@ def _points(rng, bmin, bmax, z_levels, n=400):
 
 
 def _model(share, field_shape, points, bmin, bmax, z_levels):
-    per = np.ceil(np.array(field_shape) / np.array(share.shape))
+    per = np.ceil(np.array(field_shape) / np.array(share.shape[:3]))
     voxels = (points - bmin) / (bmax - bmin) * np.array(field_shape)
     if z_levels is not None:
         voxels[:, 2] = np.interp(points[:, 2], z_levels,
                                  np.arange(z_levels.size)) + 0.5
     coords = voxels / per - 0.5
-    return np.array([trilinear_clamp(share / 255.0, c) for c in coords])
+    ice, rain = (np.array([trilinear_clamp(part / 255.0, c) for c in coords])
+                 for part in (np.moveaxis(share, -1, 0) if share.ndim == 4
+                              else (share, np.zeros_like(share))))
+    return np.stack([1.0 - ice - rain, ice, rain], axis=-1)
 
 
 @pytest.mark.parametrize("uneven", [False, True])
 @pytest.mark.parametrize("per", [2, 1])
-def test_the_share_is_read_where_its_blocks_are(probe, uneven, per):
+@pytest.mark.parametrize("raining", [False, True])
+def test_the_share_is_read_where_its_blocks_are(probe, uneven, per, raining):
     rng = np.random.default_rng(3 + per + 10 * uneven)
     share = rng.integers(0, 256, ice_share.coarse_shape(FIELD, per),
                          dtype=np.uint8)
+    if raining:
+        rain = rng.integers(0, 256, share.shape, dtype=np.uint8)
+        share = ice_share.shares_texels(share, rain, FIELD)
+        assert share.shape[3] == 2 and share.astype(int).sum(-1).max() == 255
     if uneven:
         bottom, top = levels.box_z(Z_UNEVEN)
         table = levels.height_table(Z_UNEVEN)
@@ -197,8 +198,8 @@ def test_the_share_is_read_where_its_blocks_are(probe, uneven, per):
     want = _model(share, FIELD, points, bmin, bmax, z_levels)
     worst = int(np.argmax(np.abs(got - want)))
     assert np.allclose(got, want, atol=TOLERANCE), (
-        f"at {points[worst].tolist()}: shader {got[worst]:.4f}, model "
-        f"{want[worst]:.4f}")
+        f"at {points[worst // 3].tolist()}: shader {got[worst // 3]}, model "
+        f"{want[worst // 3]}")
 
 
 def test_the_stand_in_reads_its_one_value_everywhere(probe):
@@ -207,4 +208,4 @@ def test_the_stand_in_reads_its_one_value_everywhere(probe):
     bmax = np.array([50.0, 40.0, 70.0])
     points = _points(np.random.default_rng(9), bmin, bmax, None, 64)
     got = probe(FIELD, share, points, bmin, bmax, None)
-    assert np.allclose(got, 200 / 255, atol=1e-6)
+    assert np.allclose(got, [55 / 255, 200 / 255, 0.0], atol=1e-6)

@@ -39,6 +39,12 @@ export const ICE_WATER_NAMES = [
   "qi", "QI", "qice", "QICE", "IWC", "cli",
   "cloud_ice_mixing_ratio", "ice_water_content", "q_ice", "iwc",
 ];
+// SAM's `QP` is absent for the reason `QN` is: it is all that falls, rain and
+// snow and graupel together.
+export const RAIN_WATER_NAMES = [
+  "qr", "QR", "qrain", "QRAIN", "plw", "RWC",
+  "rain_water_mixing_ratio", "rain_water_content", "q_rain", "rwc",
+];
 
 // Dimension matching, unlike variable matching, is case-insensitive.
 //
@@ -922,6 +928,34 @@ export function attrString(attrs, name) {
 }
 
 /**
+ * How `other`, a condensate variable, is stored otherwise than `dataset`, whose
+ * axes are `resolved`: a list of sentences, empty where it can be read with the
+ * same ranges, strides and flat index. Resolved with the same hints and the same
+ * override: a manual assignment that applied to one and not the other would make
+ * the two disagree by construction and report it as the file's fault.
+ */
+function storedOtherwise(group, root, other, dataset, resolved, choice) {
+  const dimNames = datasetDimNames(other);
+  const own = resolveSpatialDims(
+    dimNames, other.shape,
+    { hints: dimHints(group, root, dimNames), override: choice?.axes ?? null });
+  const differences = [];
+  if (String(other.shape) !== String(dataset.shape)) {
+    differences.push(
+      `stored shape [${other.shape}] against [${dataset.shape}]`);
+  }
+  for (const axis of ["x", "y", "z"]) {
+    const a = own.resolved[axis], b = resolved[axis];
+    if (a.axis !== b.axis || a.size !== b.size) {
+      differences.push(
+        `${axis} is storage axis ${a.axis} of length ${a.size} against ` +
+        `axis ${b.axis} of length ${b.size}`);
+    }
+  }
+  return differences;
+}
+
+/**
  * Everything needed to load one group, without reading any field data.
  * Cheap enough to run on every candidate group when offering a choice.
  */
@@ -1021,28 +1055,8 @@ export function describeGroup(root, path, choice = null) {
   const iceDataset = iceVar ? group.get(iceVar) : null;
   let iceUnits = null;
   if (iceDataset) {
-    const iceDimNames = datasetDimNames(iceDataset);
-    // Resolved with the same hints and the same override as the liquid
-    // variable: a manual assignment that applied to one and not the other
-    // would make the two disagree by construction and report it as the
-    // file's fault.
-    const ice = resolveSpatialDims(
-      iceDimNames, iceDataset.shape,
-      { hints: dimHints(group, root, iceDimNames),
-        override: choice?.axes ?? null });
-    const differences = [];
-    if (String(iceDataset.shape) !== String(dataset.shape)) {
-      differences.push(
-        `stored shape [${iceDataset.shape}] against [${dataset.shape}]`);
-    }
-    for (const axis of ["x", "y", "z"]) {
-      const a = ice.resolved[axis], b = resolved[axis];
-      if (a.axis !== b.axis || a.size !== b.size) {
-        differences.push(
-          `${axis} is storage axis ${a.axis} of length ${a.size} against ` +
-          `axis ${b.axis} of length ${b.size}`);
-      }
-    }
+    const differences = storedOtherwise(
+      group, root, iceDataset, dataset, resolved, choice);
     if (differences.length) {
       throw new Error(
         `'${iceVar}' and '${liquidVar}' in ${where} ` +
@@ -1052,6 +1066,20 @@ export function describeGroup(root, path, choice = null) {
     }
     iceUnits = attrString(iceDataset.attrs, "units");
   }
+
+  // The rain, where the file has it beside the liquid. Not asked for where it
+  // is not found: most files have none. Rain stored otherwise is left out and
+  // said to be, since a file with it was always read without it.
+  let rainVar = inferCondensate(group, RAIN_WATER_NAMES);
+  if (rainVar) {
+    const differences = storedOtherwise(
+      group, root, group.get(rainVar), dataset, resolved, choice);
+    if (differences.length) {
+      assumptions.push(T.rainLeftOut(rainVar, differences.join("; ")));
+      rainVar = null;
+    }
+  }
+  const rainUnits = rainVar ? attrString(group.get(rainVar).attrs, "units") : null;
 
   // Coordinates without units, or with some nothing recognized — the state
   // the coordinate-units question exists for — and axes with no meters at
@@ -1065,6 +1093,7 @@ export function describeGroup(root, path, choice = null) {
     path,
     liquidVar,
     iceVar,
+    rainVar,
     // Carried out so the caller can put a question on screen. The worker
     // cannot ask anything itself — it has no DOM — so every "we do not know
     // which one" has to travel as data.
@@ -1115,6 +1144,8 @@ export function describeGroup(root, path, choice = null) {
     // and still looks entirely like a cloud.
     iceUnits,
     iceUnitsKnown: iceVar === null || condensateUnitsKnown(iceUnits),
+    rainUnits,
+    rainUnitsKnown: rainVar === null || condensateUnitsKnown(rainUnits),
     // Coordinates without a unit this knows — the caller asks and
     // re-describes with `choice.coordUnits`; until then the coords above are
     // the raw numbers and must not place a field.

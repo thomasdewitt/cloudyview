@@ -116,54 +116,53 @@ def test_the_constants_are_pythons():
     assert got["defaults"] == [witness.DEFAULT_PHOTONS, witness.DEFAULT_ROUNDS]
 
 
+# What a field is made of but droplets: (ice, rain).
+MIXES = [(False, False), (True, False), (False, True), (True, True)]
+
+
 @pytest.fixture(scope="module")
 def package():
     data, meta = phase_package()
     return {"data": base64.b64encode(data.tobytes()).decode(), "meta": meta}
 
 
-@pytest.mark.parametrize("ice", [False, True])
-def test_the_phase_tables_are_pythons(package, ice):
-    """The bake's tables, and the march's: the droplets' and the ice's
-    averaged over the sun's disc, then their rests."""
+def scatterers(ice, rain):
+    return (scattering.liquid(), scattering.ice() if ice else None,
+            scattering.rain() if rain else None)
+
+
+@pytest.mark.parametrize("ice, rain", MIXES)
+def test_the_phase_tables_are_pythons(package, ice, rain):
+    """The march's tables: each kind's averaged over the sun's disc, then their
+    rests. The bake's are in the hash of the test below."""
     got = run_node("""
         const data = new Float32Array(
           Buffer.from(INPUT.data, "base64").buffer.slice(0));
         const pkg = { meta: INPUT.meta, data };
-        const ice = INPUT.ice;
-        console.log(JSON.stringify([
-          out(PT.phaseBufferOf(pkg, ["liquid", ice ? "ice" : null])),
-          out(PT.phaseBufferOf(pkg, ["liquid_disc", ice ? "ice_disc" : null,
-                                     "liquid_rest", ice ? "ice_rest" : null]))]));
-    """, {**package, "ice": ice})
-    liquid = scattering.liquid()
-    crystals = scattering.ice() if ice else None
+        console.log(JSON.stringify(out(PT.phaseBufferOf(pkg, INPUT.wanted))));
+    """, {**package, "wanted": [
+        f"{kind}_{table}" if there else None for table in ("disc", "rest")
+        for kind, there in (("liquid", True), ("ice", ice), ("rain", rain))]})
+    kinds = scatterers(ice, rain)
     half = package["meta"]["sun_half_angle_deg"]
     assert half == pt.SUN_HALF_ANGLE_DEG
-    assert base64.b64decode(got[0]) == pt.phase_buffer([liquid, crystals]).tobytes()
-    want = pt.phase_buffer([
-        lm.disc_averaged(liquid, half),
-        None if crystals is None else lm.disc_averaged(crystals, half),
-        liquid.without_peak(scattering.PEAK_SHARE),
-        None if crystals is None else crystals.without_peak(
-            scattering.PEAK_SHARE)])
-    assert base64.b64decode(got[1]) == want.tobytes()
+    want = pt.phase_buffer(
+        [p and lm.disc_averaged(p, half) for p in kinds]
+        + [p and p.without_peak(scattering.PEAK_SHARE) for p in kinds])
+    assert base64.b64decode(got) == want.tobytes()
 
 
-@pytest.mark.parametrize("ice", [False, True])
-def test_the_phase_is_named_as_python_names_it(package, ice):
+@pytest.mark.parametrize("ice, rain", MIXES)
+def test_the_phase_is_named_as_python_names_it(package, ice, rain):
     """describePhase is lightbake.describe_phase: a lighting made by either
     host is read by the other's march."""
     got = run_node("""
         const data = new Float32Array(
           Buffer.from(INPUT.data, "base64").buffer.slice(0));
         console.log(JSON.stringify(await LB.describePhase(
-          { meta: INPUT.meta, data }, INPUT.ice)));
-    """, {**package, "ice": ice})
-    liquid = scattering.liquid()
-    crystals = scattering.ice() if ice else None
-    assert got == lb.describe_phase(liquid, crystals,
-                                    pt.phase_buffer([liquid, crystals]))
+          { meta: INPUT.meta, data }, INPUT.shares)));
+    """, {**package, "shares": {"ice": ice, "rain": rain}})
+    assert got == lb.describe_phase(scatterers(ice, rain))
 
 
 def test_a_missing_table_is_named(package):
@@ -185,13 +184,14 @@ def test_the_package_carries_the_asymmetry(package):
     assert meta["ice_asymmetry"] == scattering.ice().asymmetry.tolist()
 
 
+RAIN_COALBEDO, RAIN_G = [1.7e-4, 2.5e-5, 1.5e-5], [0.88, 0.881, 0.883]
 AIR_DESC = lb.air_description(Air(haze_dry=4e-5, relative_humidity=0.85))
 
 
-@pytest.mark.parametrize("ice", [False, True])
+@pytest.mark.parametrize("ice, rain", MIXES)
 @pytest.mark.parametrize("air", [None, "profile", "grid"])
 @pytest.mark.parametrize("sea", [False, True])
-def test_the_march_parameters_are_pythons(ice, air, sea):
+def test_the_march_parameters_are_pythons(ice, rain, air, sea):
     """marchParams against lightmarch.march_params, word for word, on the
     same plain numbers (odd ones, so that no word is right by accident).
     Over the sea, the light into the water comes with air and only then, in
@@ -206,7 +206,9 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         sky_on=True, liquid_coalbedo=[1e-4, 3e-4, 7e-4],
         liquid_asymmetry=[0.86, 0.857, 0.853],
         ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None,
-        ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, has_ice=ice,
+        ice_asymmetry=[0.75, 0.76, 0.77] if ice else None, mixed=ice or rain,
+        rain_coalbedo=RAIN_COALBEDO if rain else None,
+        rain_asymmetry=RAIN_G if rain else None,
         through=2, sun_disc=False, beam_thinned=False,
         even_gain=0.93, first_gain=1.07,
         sea={"wind_speed": 6.3, "fov": 57.0, "down": down} if sea else None,
@@ -232,7 +234,9 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
         "skyOn": True, "liquidCoalbedo": args["liquid_coalbedo"],
         "liquidAsymmetry": args["liquid_asymmetry"],
         "iceCoalbedo": args["ice_coalbedo"],
-        "iceAsymmetry": args["ice_asymmetry"], "hasIce": ice, "through": 2,
+        "iceAsymmetry": args["ice_asymmetry"], "mixed": ice or rain, "through": 2,
+        "rainCoalbedo": args["rain_coalbedo"],
+        "rainAsymmetry": args["rain_asymmetry"],
         "sunDisc": False, "beamThinned": False,
         "evenGain": 0.93, "firstGain": 1.07,
         "peakShare": scattering.PEAK_SHARE,
@@ -269,9 +273,9 @@ def test_the_march_parameters_are_pythons(ice, air, sea):
             "light into the water" in got["wrong"]
 
 
-@pytest.mark.parametrize("ice", [False, True])
+@pytest.mark.parametrize("ice, rain", MIXES)
 @pytest.mark.parametrize("wind_speed", [None, 5.0, 11.25])
-def test_the_bake_parameters_are_pythons(ice, wind_speed):
+def test_the_bake_parameters_are_pythons(ice, rain, wind_speed):
     """bakeParams and roundParams against lightbake.bake_params and
     round_params, word for word: over a black floor and over the sea."""
     air = {"desc": AIR_DESC, "margin": 4321.5, "period": [25600.0, 12800.0],
@@ -281,7 +285,8 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         cell_dims=[17, 13, 9], cell_size=[61.7, 59.3, 47.1], cells=1989,
         cell_voxels=8, sun_irradiance=[1588.0, 1859.0, 1891.0],
         liquid_coalbedo=[1e-4, 3e-4, 7e-4],
-        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None, has_ice=ice,
+        ice_coalbedo=[2e-4, 5e-4, 9e-4] if ice else None, mixed=ice or rain,
+        rain_coalbedo=RAIN_COALBEDO if rain else None,
         seed=4242, band0_only=False, weight_roulette=0.125,
         sun_half_angle_deg=0.2665, sky_area=6.5536e8, sun_area=7.1e8,
         air=air, wind_speed=wind_speed)
@@ -301,7 +306,8 @@ def test_the_bake_parameters_are_pythons(ice, wind_speed):
         "cells": 1989, "cellVoxels": 8,
         "sunIrradiance": [1588.0, 1859.0, 1891.0],
         "liquidCoalbedo": [1e-4, 3e-4, 7e-4],
-        "iceCoalbedo": [2e-4, 5e-4, 9e-4] if ice else None, "hasIce": ice,
+        "iceCoalbedo": [2e-4, 5e-4, 9e-4] if ice else None, "mixed": ice or rain,
+        "rainCoalbedo": RAIN_COALBEDO if rain else None,
         "seed": 4242, "weightRoulette": 0.125, "sunHalfAngleDeg": 0.2665,
         "skyArea": 6.5536e8, "sunArea": 7.1e8, "air": AIR_DESC,
         "margin": 4321.5, "period": [25600.0, 12800.0],
@@ -682,7 +688,7 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     assert rest["seaDown"] == header["sea_down"] == [
         float(v) for v in lm.sea_down(light.profile_radiance)]
     assert (rest["photons"], rest["rounds"], rest["seed"]) == (1 << 20, 8, 3)
-    assert rest["hasIce"] is True
+    assert (rest["hasIce"], rest["hasRain"]) == (True, False)
     assert rest["demo"] == DEMO
 
 
@@ -690,6 +696,7 @@ def test_a_light_file_reads_back_in_both_hosts(tmp_path, wind_speed):
     (None, None),
     (("volume", "bytes", 1235), "volume file"),
     (("ice", None, None), "ice"),
+    (("rain", {"file": "rain.bin.gz"}, None), "rain"),
     (("trailer", "volume", 1), "volume CRC-32"),
     (("periodic", None, True), "tiling"),
     # Even heights say what the box says already; others are another field's.
@@ -732,8 +739,8 @@ def test_a_light_names_its_demo(tmp_path, change, why):
             meta["volume"]["z_levels"] = [
                 float(v) + (value == "uneven" and k == n // 2)
                 * 0.3 * (z[1] - z[0]) for k, v in enumerate(z)]
-        elif field is None:
-            meta[key] = None
+        elif value is None:
+            meta[key] = field
         else:
             meta[key][field] = value
     got = run_node("""

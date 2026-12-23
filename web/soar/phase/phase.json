@@ -5,7 +5,7 @@
  "sun_half_angle_deg": 0.2665,
  "liquid": {
   "file": "liquid.bin.gz",
-  "sha256": "9b0267155561f8f8c24c6a4816c7206f513e23d34d66d543308455dbc7230274",
+  "sha256": "ce60aeb2889b3810c04829084fceb931abef6333cb1357f4e0f5c1f2205f3298",
   "rows": 19552,
   "tables": [
    {
@@ -38,12 +38,47 @@
    0.8669419467493404
   ]
  },
+ "rain": {
+  "file": "rain.bin.gz",
+  "sha256": "09b916414b0139303c04959139f83736d716df9e57236a9178b03894d5fd9db0",
+  "rows": 19230,
+  "tables": [
+   {
+    "name": "whole",
+    "row": 0,
+    "nodes": 2041,
+    "rows": 6130
+   },
+   {
+    "name": "rest",
+    "row": 6130,
+    "nodes": 2062,
+    "rows": 6172
+   },
+   {
+    "name": "disc",
+    "row": 12302,
+    "nodes": 2440,
+    "rows": 6928
+   }
+  ],
+  "coalbedo": [
+   0.0001695116641035055,
+   2.5455124946227592e-05,
+   1.531885431294011e-05
+  ],
+  "asymmetry": [
+   0.8843886838538269,
+   0.8837783026057956,
+   0.8825549596683911
+  ]
+ },
  "ice": [
   {
    "habit": "column",
    "roughness": "smooth",
    "file": "ice-column-smooth.bin.gz",
-   "sha256": "78e371f046e36f55044ef7bcb8da64cffb306977e14c025acd7850941c03636c",
+   "sha256": "d817e2bc1cc381e8a09a307576fb6b8f16e8798c65cc517b51b129328417b999",
    "rows": 9934,
    "tables": [
     {
@@ -80,7 +115,7 @@
    "habit": "column",
    "roughness": "moderate",
    "file": "ice-column-moderate.bin.gz",
-   "sha256": "3aac5869cf3ac654ec739101e28ad92367d3f9c34c08406dcc25655c58898a96",
+   "sha256": "caeb48df21315b637378ad89155c8151e666286c5a9ff7604d7edee47bc81ae7",
    "rows": 9934,
    "tables": [
     {
@@ -117,7 +152,7 @@
    "habit": "column",
    "roughness": "severe",
    "file": "ice-column-severe.bin.gz",
-   "sha256": "0cc4851463c3e79e6f6063d3675b74e3cb3a4cf070595c1db20bf89c9524d121",
+   "sha256": "6e592c95484f6d72ccf13db20838a48fa981249b1c60898a9e92e458b4648a39",
    "rows": 9934,
    "tables": [
     {
@@ -154,7 +189,7 @@
    "habit": "hollow column",
    "roughness": "smooth",
    "file": "ice-hollow-column-smooth.bin.gz",
-   "sha256": "2c2d4166af5bfc3ce828e6d37bb3bbe5abce715fa58d9fd87342725bc8cddc06",
+   "sha256": "974b4ba1aaf26b8b7daab19cd32bb45dd5bda2f21db15267ed78f650fa3e68f8",
    "rows": 9934,
    "tables": [
     {
@@ -191,7 +226,7 @@
    "habit": "hollow column",
    "roughness": "moderate",
    "file": "ice-hollow-column-moderate.bin.gz",
-   "sha256": "afda545421514f31ccdb965d5b2ee1c6e5077d8360683ae96e4a79ae9499ae8e",
+   "sha256": "188d8a935e28a48b9f5728a1216b9e104403981ef1bca9eb18694771bc0b5b60",
    "rows": 9934,
    "tables": [
     {
@@ -228,7 +263,7 @@
    "habit": "hollow column",
    "roughness": "severe",
    "file": "ice-hollow-column-severe.bin.gz",
-   "sha256": "bf3666fce5b5b2ed9b719502a76c0f7b558a865fc2b56a5e28c13c273aaf2e36",
+   "sha256": "049c7a02400667e17e129d5f9887eb253266f35c77c20ffb4688ab50d8d6e108",
    "rows": 9934,
    "tables": [
     {
@@ -265,7 +300,7 @@
    "habit": "plate",
    "roughness": "smooth",
    "file": "ice-plate-smooth.bin.gz",
-   "sha256": "9d9201cf11a9b0b5bdc8b9a1d2173af9ff9a89398c538d4f2f8de174539a9e0f",
+   "sha256": "f3e73221a1bd87bc72e6a0f9bc3f97f8863413c46f491be1f5fe1785cdf0b245",
    "rows": 9934,
    "tables": [
     {
@@ -302,7 +337,7 @@
    "habit": "plate",
    "roughness": "moderate",
    "file": "ice-plate-moderate.bin.gz",
-   "sha256": "bd671e0a138e3113f5c5b1c43ce10dd67e1b0c80185b177c91e1835a88daf184",
+   "sha256": "4aaf31939a3d80be865bc1d28b8e633f07d91e1e749cad346a72d2d8158978a4",
    "rows": 9934,
    "tables": [
     {
@@ -339,7 +374,7 @@
    "habit": "plate",
    "roughness": "severe",
    "file": "ice-plate-severe.bin.gz",
-   "sha256": "2ed3849255b6819b3dcb100a0e83587693b63ebbbe8edecfe60b948bf97b87f4",
+   "sha256": "4794e6ff6fe73e2b9f3f6db1eb3cb1db759a7797a7dbb26b3f15eebb3c608fa0",
    "rows": 9934,
    "tables": [
     {
@@ -376,7 +411,7 @@
    "habit": "droxtal",
    "roughness": "smooth",
    "file": "ice-droxtal-smooth.bin.gz",
-   "sha256": "f1686ce52ba7211ad63c4005c5db17ec126bd095d99ed9de128f8b8223f355e3",
+   "sha256": "1f729c538e6c4e60a11102a510ee5812ba31e0971d121e54723dfcc3b5204385",
    "rows": 9934,
    "tables": [
     {
@@ -413,7 +448,7 @@
    "habit": "droxtal",
    "roughness": "moderate",
    "file": "ice-droxtal-moderate.bin.gz",
-   "sha256": "ccd6f63b40eefc328eab4e91a258a992b9cf5524d836b1ba2584c179dc4aef10",
+   "sha256": "ce4a9f094a767d511dfd0a235c17b126a18253a25adb9abc338d30e989d76b3b",
    "rows": 9934,
    "tables": [
     {
@@ -450,7 +485,7 @@
    "habit": "droxtal",
    "roughness": "severe",
    "file": "ice-droxtal-severe.bin.gz",
-   "sha256": "85cd2a42055c7375e80a34dacaea1d0ce35b2d29325dd1b3acf71b45f29108b9",
+   "sha256": "622400ef8e2d9fb17617b95a748aa433ab2e376649d63536f46bc7900aff6e6e",
    "rows": 9934,
    "tables": [
     {
@@ -487,7 +522,7 @@
    "habit": "bullet rosette",
    "roughness": "smooth",
    "file": "ice-bullet-rosette-smooth.bin.gz",
-   "sha256": "124289db5332e60cab32daf407166deb98c0f17846a6901c2bad6db1b1b008ce",
+   "sha256": "10274fa68dbcc38a80a59abd5e6d8f50f88ac86e1540eb9d31fc410128dcee93",
    "rows": 9934,
    "tables": [
     {
@@ -524,7 +559,7 @@
    "habit": "bullet rosette",
    "roughness": "moderate",
    "file": "ice-bullet-rosette-moderate.bin.gz",
-   "sha256": "1d9471b4057f207077d8cbf2c03165744270030ac1c789be36ef96ee43ab2281",
+   "sha256": "7f083400450459452307d0df7bda5376aba908071556ee25a70fbc27c844e689",
    "rows": 9934,
    "tables": [
     {
@@ -561,7 +596,7 @@
    "habit": "bullet rosette",
    "roughness": "severe",
    "file": "ice-bullet-rosette-severe.bin.gz",
-   "sha256": "c90ba9781499f9b0a2e51c5f23dde1cd9ef6e7318faf192715f382d14c6b9e35",
+   "sha256": "7d97f83b7e5a34254237b6dda5fad8f83881bbbff1c951c6c0790b2c735ef0e6",
    "rows": 9934,
    "tables": [
     {
@@ -598,7 +633,7 @@
    "habit": "hollow bullet rosette",
    "roughness": "smooth",
    "file": "ice-hollow-bullet-rosette-smooth.bin.gz",
-   "sha256": "c7bf33be2f13e77a340f62df94cdde4897fb0777caec1c070ff19890d0ae5857",
+   "sha256": "9657e87e341195f181392c5e288d1b9951208e0dd5a8ea64886e2be84f9d0250",
    "rows": 9934,
    "tables": [
     {
@@ -635,7 +670,7 @@
    "habit": "hollow bullet rosette",
    "roughness": "moderate",
    "file": "ice-hollow-bullet-rosette-moderate.bin.gz",
-   "sha256": "07b0c4ffac250fa7c10fb76d7687e4971bd3db3f8bf06dc45a0c2451e4e0e78a",
+   "sha256": "9d700dd7f6c5e7aba184122b1606427599ba193d52b6277d38f610d709a44d09",
    "rows": 9934,
    "tables": [
     {
@@ -672,7 +707,7 @@
    "habit": "hollow bullet rosette",
    "roughness": "severe",
    "file": "ice-hollow-bullet-rosette-severe.bin.gz",
-   "sha256": "056736e4dd6e52b00ed854a760115671eb5a51767d238b2c5e46d6b8d2ce4800",
+   "sha256": "7d0c4ba43b8d18f26be02c395176ca85e37326a1ffaad95b162c8a37e2ce3f64",
    "rows": 9934,
    "tables": [
     {
@@ -709,7 +744,7 @@
    "habit": "8 columns",
    "roughness": "smooth",
    "file": "ice-8-columns-smooth.bin.gz",
-   "sha256": "c33dacc54880975ea510dcb7b428e7b42addf0ca1fcf74605fa80ca85e9a3a43",
+   "sha256": "20b3192e4705a9fa9ebe245945c6d44734105746d2aae38f313d94e91e8131d3",
    "rows": 9934,
    "tables": [
     {
@@ -746,7 +781,7 @@
    "habit": "8 columns",
    "roughness": "moderate",
    "file": "ice-8-columns-moderate.bin.gz",
-   "sha256": "fb62a3d779599b32a023c201fcc532eae0a003c5828b159ac08830a36890ff97",
+   "sha256": "ec430844b9a04eac761016151c21775239a5955dd77b1acf8fb2d84eba3b4025",
    "rows": 9934,
    "tables": [
     {
@@ -783,7 +818,7 @@
    "habit": "8 columns",
    "roughness": "severe",
    "file": "ice-8-columns-severe.bin.gz",
-   "sha256": "12c52eadd86b27a36ae3258cfe207e38fd7b9f82a712f32ad26c0efe8a88002b",
+   "sha256": "0a5a90517c5e0b52ff1d1d4360200d96cdf423fffd54624f2923d0036fc9549e",
    "rows": 9934,
    "tables": [
     {
@@ -820,7 +855,7 @@
    "habit": "5 plates",
    "roughness": "smooth",
    "file": "ice-5-plates-smooth.bin.gz",
-   "sha256": "91d7adffc6e4e483c751d94aa7f01ca01b040ba6aa1b58c7751c008a687c2dde",
+   "sha256": "7230f756f37f0390aaae6d0c375ee22110cf78ae56e61ae723447689e5649570",
    "rows": 9934,
    "tables": [
     {
@@ -857,7 +892,7 @@
    "habit": "5 plates",
    "roughness": "moderate",
    "file": "ice-5-plates-moderate.bin.gz",
-   "sha256": "7934de8ab14c968942aa038785434bcee8125b92d655a1d579555300ba92b551",
+   "sha256": "a9f29ccef94be0502abd7bb9a8932edeab4f2b30dcd4d54d6b9bab57ddf0d2a3",
    "rows": 9934,
    "tables": [
     {
@@ -894,7 +929,7 @@
    "habit": "5 plates",
    "roughness": "severe",
    "file": "ice-5-plates-severe.bin.gz",
-   "sha256": "eb6535e4be7f688623384c49d58e293a9f2ffec21475f60df014d64d1bd085ab",
+   "sha256": "68446a9eedab11038a889aacae758d3cec257dfc62d7fa885fed8425d2514e61",
    "rows": 9934,
    "tables": [
     {
@@ -931,7 +966,7 @@
    "habit": "10 plates",
    "roughness": "smooth",
    "file": "ice-10-plates-smooth.bin.gz",
-   "sha256": "5f513f3e841343222bf4522809c754a2090856f5c26f133a825db2b05b034c10",
+   "sha256": "ae52105d689477e6fa11dc5bbb445ba9d0f8679d8f01b2361d95bffec649aff0",
    "rows": 9934,
    "tables": [
     {
@@ -968,7 +1003,7 @@
    "habit": "10 plates",
    "roughness": "moderate",
    "file": "ice-10-plates-moderate.bin.gz",
-   "sha256": "e91d1e91b11b0e34acf9aa4e2ceb1ec5d02507d6600647bdb0ac960aa21a3d31",
+   "sha256": "25f6d5faacadbb1fb4c3ee67d77a031118797cb95e69edc1aaf5a0061c362526",
    "rows": 9934,
    "tables": [
     {
@@ -1005,7 +1040,7 @@
    "habit": "10 plates",
    "roughness": "severe",
    "file": "ice-10-plates-severe.bin.gz",
-   "sha256": "bb7e071f608e3e762bdd58893e21754b717b92f14f3108e34b6a05af1c1369dc",
+   "sha256": "3acea95554dddef47f64d62f6c7aae48eca48b0ff1f67caa1b15b881465f3142",
    "rows": 9934,
    "tables": [
     {

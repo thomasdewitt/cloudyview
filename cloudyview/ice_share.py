@@ -1,18 +1,19 @@
-"""The ice's share of the extinction, as the renderers hold it.
+"""The ice's and the rain's shares of the extinction, as the renderers hold them.
 
-One value per block of 2 x 2 x 2 voxels of the field it tints, in eight bits
-(r8unorm on the GPU). The extinction stays at the field's resolution; only
+One value of each per block of 2 x 2 x 2 voxels of the field, in eight bits
+(r8unorm on the GPU, or rg8unorm where there is rain; the rest is droplets).
+The extinction stays at the field's resolution; only
 the share is coarse. It is the largest thing held beside the extinction: in
 the page, witness keeps it whenever a demo has one, and on utah-convection
 the full-resolution share was 1980 MiB of the page's 7195.
 
-A block's value is its ice extinction over its total extinction, the sums
+A block's value is its ice's (or rain's) extinction over its total, the sums
 over its voxels, not the mean of their eight shares: a voxel with a trace of
 cloud would otherwise count as much as the densest one beside it. Blocks start
 at the array's origin; an axis of odd length ends in a partial block, whose
 sums are over the voxels it has.
 
-The renderers read the share trilinearly (ice.wgsl ice_fraction_at), and only
+The renderers read the share trilinearly (ice.wgsl kinds_at), and only
 where there is cloud. A block with no extinction would hold 0, all droplets,
 and a read at the edge of a cloud would blend toward it: the edge of an
 all-ice cloud would read as partly liquid. (The full-resolution file did
@@ -42,7 +43,7 @@ value.
 """
 
 import itertools
-from typing import Callable, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 
@@ -65,52 +66,55 @@ def coarse_shape(shape, per: int = VOXELS_PER_VALUE) -> tuple:
     return tuple(-(-int(n) // per) for n in shape)
 
 
-def block_sums(read: Callable[[int, int], Tuple[np.ndarray, np.ndarray]],
+def block_sums(read: Callable[[int, int], Tuple[np.ndarray, ...]],
                shape, per: int = VOXELS_PER_VALUE,
                slab_voxels: int = _SLAB_VOXELS):
-    """Each block's total extinction and ice extinction, in float64.
+    """Each block's total extinction and a part's (the ice's), or several
+    parts' (the ice's and the rain's), in float64.
 
-    `read(i0, i1)` gives the extinction and the ice's extinction of the
+    `read(i0, i1)` gives the extinction and the parts' extinction of the
     field's x planes i0 to i1 (any float type, the same shape), so a field
     too large to hold twice in float64 is summed a slab at a time. Slabs
     start at multiples of `per`, so each block is summed within one slab.
     """
     nx, ny, nz = (int(n) for n in shape)
     cx, cy, cz = coarse_shape(shape, per)
-    total = np.zeros((cx, cy, cz))
-    ice = np.zeros((cx, cy, cz))
+    sums = None
     step = per * max(1, slab_voxels // max(1, ny * nz * per))
     for i0 in range(0, nx, step):
         i1 = min(i0 + step, nx)
-        sigma, sigma_ice = (np.asarray(a, dtype=np.float64)
-                            for a in read(i0, i1))
-        for name, a in (("extinction", sigma), ("ice extinction", sigma_ice)):
+        given = [np.asarray(a, dtype=np.float64) for a in read(i0, i1)]
+        if sums is None:
+            sums = [np.zeros((cx, cy, cz)) for _ in given]
+        names = ("extinction", "ice extinction", "rain extinction")
+        for name, a in zip(names, given):
             if a.shape != (i1 - i0, ny, nz):
                 raise ValueError(f"x planes {i0}..{i1} of the {name} are "
                                  f"{a.shape}, not {(i1 - i0, ny, nz)}")
             if not np.all(np.isfinite(a)) or np.any(a < 0):
                 raise ValueError(f"the {name} must be finite and non-negative "
                                  f"(x planes {i0}..{i1})")
-        if np.any(sigma_ice > sigma):
-            raise ValueError(f"the ice extinction exceeds the total in x "
-                             f"planes {i0}..{i1}")
+        for name, a in zip(names[1:], given[1:]):
+            if np.any(a > given[0]):
+                raise ValueError(f"the {name} exceeds the total in x planes "
+                                 f"{i0}..{i1}")
         pad = ((0, -(i1 - i0) % per), (0, -ny % per), (0, -nz % per))
         b0, b1 = i0 // per, -(-i1 // per)
-        for out, a in ((total, sigma), (ice, sigma_ice)):
+        for out, a in zip(sums, given):
             a = np.pad(a, pad)
             out[b0:b1] = a.reshape(b1 - b0, per, cy, per, cz, per).sum(
                 axis=(1, 3, 5))
-    return total, ice
+    return tuple(sums)
 
 
-def share_of_sums(total: np.ndarray, ice: np.ndarray) -> np.ndarray:
-    """The eight-bit share of each block from its sums, the empty blocks
+def share_of_sums(total: np.ndarray, part: np.ndarray) -> np.ndarray:
+    """A part's eight-bit share of each block from its sums, the empty blocks
     filled from their neighbours (the head of the file)."""
-    if total.shape != ice.shape:
+    if total.shape != part.shape:
         raise ValueError(f"the sums disagree in shape: {total.shape} and "
-                         f"{ice.shape}")
+                         f"{part.shape}")
     full = total > 0
-    f = np.divide(ice, total, out=np.zeros(total.shape), where=full)
+    f = np.divide(part, total, out=np.zeros(total.shape), where=full)
     q = np.floor(np.clip(f, 0.0, 1.0) * QUANT + 0.5).astype(np.uint8)
     return _fill(q, full)
 
@@ -155,8 +159,45 @@ def _fill(q: np.ndarray, full: np.ndarray) -> np.ndarray:
     return out
 
 
+def shares_texels(ice: Optional[np.ndarray], rain: Optional[np.ndarray],
+                  field_shape) -> Optional[np.ndarray]:
+    """What the GPU holds of the two shares: None without either, the ice's
+    texels without rain, and with it both side by side, (x, y, z, 2). The rain's
+    is cut where rounding took the two past the whole."""
+    if rain is None:
+        return None if ice is None else texels(ice, field_shape)
+    rain = texels(rain, field_shape)
+    ice = np.zeros_like(rain) if ice is None else texels(ice, field_shape)
+    if ice.shape != rain.shape:
+        raise ValueError(f"the ice's share is {ice.shape} and the rain's "
+                         f"{rain.shape}")
+    return np.stack([ice, np.minimum(rain, QUANT - ice)], axis=-1)
+
+
+def upload_shares(device, texel: np.ndarray, on_slab=None):
+    """shares_texels' array as the texture the shaders read (uniforms.wgsl
+    kind_shares); `on_slab` is shown each part as it goes."""
+    import wgpu                                        # local: GPU only on use
+    nx, ny, nz = texel.shape[:3]
+    channels = texel.shape[3] if texel.ndim == 4 else 1
+    texture = device.create_texture(
+        size=(nz, ny, nx), dimension="3d",
+        format="rg8unorm" if channels == 2 else "r8unorm",
+        usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+    step = max(1, (1 << 24) // max(1, ny * nz * channels))
+    for i0 in range(0, nx, step):
+        slab = np.ascontiguousarray(texel[i0:i0 + step])
+        if on_slab is not None:
+            on_slab(slab)
+        device.queue.write_texture(
+            {"texture": texture, "origin": (0, 0, i0)}, slab,
+            {"bytes_per_row": nz * channels, "rows_per_image": ny},
+            (nz, ny, slab.shape[0]))
+    return texture
+
+
 def texels(share: np.ndarray, field_shape) -> np.ndarray:
-    """The share as the GPU holds it, for a field of `field_shape`: uint8,
+    """A share as the GPU holds it, for a field of `field_shape`: uint8,
     one value per block (coarse_shape) or, for comparison, one per voxel.
 
     A uint8 array is taken as it is (ice_share's own, or a demo's file); a

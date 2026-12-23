@@ -332,7 +332,8 @@ def _field_level(field: CloudField, name: str, verbose: bool = False,
     def extinction(xs, zs=slice(None)):
         sigma = optical_depth.compute_extinction_field(
             lwc[xs, :, zs], z[zs], re=RE_LIQUID_UM,
-            iwc=None if iwc is None else iwc[xs, :, zs], re_ice=RE_ICE_UM)
+            iwc=None if iwc is None else iwc[xs, :, zs], re_ice=RE_ICE_UM,
+            rwc=None if field.rwc is None else field.rwc[xs, :, zs])
         sigma *= multiplier
         return sigma
 

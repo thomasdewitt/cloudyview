@@ -132,7 +132,7 @@ def test_a_flight_is_glimpse_s_pictures_and_wets_its_lens(surface, over):
     field = cloud()
     camera = cv.Camera(position=(0.0, 0.0, 0.2), azimuth=30, elevation=10)
     s = TrackSettings(
-        field_path=None, ice_path=None, liquid_var=None, ice_var=None,
+        field_path=None, ice_path=None, liquid_var=None, ice_var=None, rain_var=None,
         coarsen=None, size=SIZE, fps=30.0, quality="low", periodic=False,
         exposure=4.0, tone_map_gamma=G.DEFAULT_TONE_MAP_GAMMA,
         tone_map_white_point=G.DEFAULT_TONE_MAP_WHITE_POINT, contrast=1.0,
