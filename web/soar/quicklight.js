@@ -333,7 +333,7 @@ export class QuickLight {
     const hasIce = f.iceView !== null;
     return {
       header: null, field: null, quick: true,
-      shape: f.shape, bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
+      shape: f.shape, bmin: f.bmin, bmax: f.bmax, periodic: f.periodic, nested: f.nested,
       zLevels: f.zLevels, hasIce, demo: null, floor: floorOf(windSpeed),
       sunAzimuth, sunElevation, sunHalfAngleDeg: meta.sun_half_angle_deg,
       sunIrradiance: [...sunIrradiance],
