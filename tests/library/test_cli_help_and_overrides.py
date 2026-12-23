@@ -221,36 +221,21 @@ def test_glimpse_main_forwards_image_controls_to_glimpse(monkeypatch, tmp_path):
     assert "contrast" not in captured
 
 
-def test_glimpse_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
-    """--nest-group renders two levels, nest first, camera on the outer box."""
-    import numpy as np
-
+def test_glimpse_main_nest_group_loads_both_fields(monkeypatch, tmp_path):
+    """--nest-group renders the group's field inside the outer one."""
     loads = []
+    drawn = {}
 
     def fake_load(filename, **kwargs):
         loads.append((filename, kwargs))
         return f"field{len(loads)}"
 
-    levels_seen = {}
-
-    def fake_field_level(field, name, verbose=False):
-        scale = 1.0 if field == "field1" else 0.25
-        return glimpse.NestedLevel(
-            sigma=np.zeros((2, 2, 2)),
-            bmin=np.array([-1000.0, -1000.0, 0.0]) * scale,
-            bmax=np.array([1000.0, 1000.0, 2000.0]) * scale,
-            name=name,
-        )
-
-    def fake_render_nested(levels, position, **kwargs):
-        levels_seen["levels"] = levels
-        levels_seen["position"] = position
-        levels_seen["kwargs"] = kwargs
+    def fake_glimpse(field, **kwargs):
+        drawn.update(kwargs, field=field)
         return _dummy_image()
 
     monkeypatch.setattr(glimpse, "_load_field", fake_load)
-    monkeypatch.setattr(glimpse, "_field_level", fake_field_level)
-    monkeypatch.setattr(glimpse, "render_nested", fake_render_nested)
+    monkeypatch.setattr(glimpse, "glimpse", fake_glimpse)
     monkeypatch.setattr(
         "cloudyview.image.save_image", lambda *a, **k: None)
 
@@ -268,12 +253,9 @@ def test_glimpse_main_nest_group_builds_finest_first(monkeypatch, tmp_path):
     assert nest_kwargs["liquid_water_var"] == "qc"
     assert nest_kwargs["x_dim"] == "ni"
 
-    names = [lvl.name for lvl in levels_seen["levels"]]
-    assert names == ["nest", "outer"], "finest level must come first"
-    assert levels_seen["kwargs"]["periodic"] is True
-    assert levels_seen["kwargs"]["tone_map_white_point"] == pytest.approx(11.0)
-    # Relative z=-0.999 resolves against the OUTER box (2 km deep here).
-    assert abs(levels_seen["position"][2]) < 100.0
+    assert (drawn["field"], drawn["nest"]) == ("field1", "field2")
+    assert drawn["periodic"] is True
+    assert drawn["tone_map_white_point"] == pytest.approx(11.0)
 
 
 def test_glimpse_main_nest_group_load_failure_is_loud(monkeypatch, tmp_path):
@@ -287,9 +269,7 @@ def test_glimpse_main_nest_group_load_failure_is_loud(monkeypatch, tmp_path):
 
     monkeypatch.setattr(glimpse, "_load_field", fake_load)
     monkeypatch.setattr(glimpse, "glimpse",
-                        lambda *a, **k: rendered.append("single"))
-    monkeypatch.setattr(glimpse, "render_nested",
-                        lambda *a, **k: rendered.append("nested"))
+                        lambda *a, **k: rendered.append("drawn"))
 
     with pytest.raises(SystemExit) as excinfo:
         glimpse.main("input.nc", str(tmp_path), nest_group="missing")

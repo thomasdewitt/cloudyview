@@ -64,8 +64,7 @@ _JS = _DOM + """
         sunAzimuth: 65, sunElevation: 45.5, haze: 0.04,
         beholdHazeKm: 160, beholdWind: 5,
         device: { limits: { maxStorageBufferBindingSize: 2 ** 31 } },
-        renderer: { rendererKind: flown, periodic: true, witness,
-                    glimpseIsQuick: !scene.nested } }, over);
+        renderer: { rendererKind: flown, periodic: true, witness } }, over);
       if (app.beholdRun) app.beholdRun.scene = app.scene;
       ui._panel_capture();
       const buttons = menu.all("button");
@@ -186,12 +185,12 @@ def test_a_power_typed_is_the_count_and_anything_else_is_not(out):
 
 
 def test_the_ice_crystals_are_the_stills_own_choice(out):
-    """In every renderer's Advanced where the field has ice, but over a nest,
-    whose march knows none. The view's until one is chosen, which is the
-    image's alone; and a lighting of other crystals does not light it."""
-    for name in ("icy", "icyWitness", "icyBehold"):
+    """In every renderer's Advanced where the field has ice. The view's until
+    one is chosen, which is the image's alone; and a lighting of other
+    crystals does not light it."""
+    for name in ("icy", "icyWitness", "icyBehold", "icyNest"):
         assert out[name]["crystals"] == ["8 columns", "Moderate"], name
-    assert out["icyNest"]["crystals"] == [] and out["ready"]["crystals"] == []
+    assert out["ready"]["crystals"] == []
     smooth, moderate = out["icy"]["picked"]
     assert smooth == [{"habit": "8 columns", "roughness": "smooth"}, "moderate", TIP]
     assert moderate == [None, "moderate", None]

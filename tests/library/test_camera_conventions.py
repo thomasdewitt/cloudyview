@@ -8,7 +8,6 @@ from the sea, not from the bottom of the data.
 import numpy as np
 import pytest
 
-from cloudyview.camera import Camera
 from cloudyview.domain import compute_domain_geometry
 from cloudyview.soar.uniforms import camera_world_origin
 

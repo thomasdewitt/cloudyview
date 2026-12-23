@@ -1,15 +1,14 @@
-// Every number the look depends on, ported one-for-one from Python.
-//
-// Sources: cloudyview/soar/look.py (shared with glimpse),
-// cloudyview/soar/uniforms.py, cloudyview/soar/surfaces.py and
-// cloudyview/soar/tiers.py. A value that drifts from its Python twin silently
-// changes the picture, so tests/app/test_uniform_parity.py runs this file under
-// node and diffs the packed uniform block against pack_uniforms. Change one,
-// change both.
+// Every number the browser draws with. Those with a Python twin
+// (cloudyview/soar/uniforms.py, surfaces.py and tiers.py) are held to it by
+// tests/app/test_uniform_parity.py, which runs this file under node. Change
+// one, change both.
 
 "use strict";
 
-// --- soar/look.py: the glimpse realism package --------------------------
+// --- the flyers' light ----------------------------------------------------
+//
+// What lights the flyer's model (flyer.js) at each hour of the day, by a fit
+// to the air's colours (spectral.js); the picture's own light is the march's.
 
 export const SUN_COLOR = [20.2, 21.0, 22.4];
 export const LEGACY_AMBIENT = [0.18, 0.225, 0.33];
@@ -26,57 +25,7 @@ export const ATMOSPHERE_AEROSOL_ANGSTROM = 1.3;
 export const ATMOSPHERE_RGB_WAVELENGTHS_NM = [680.0, 550.0, 460.0];
 export const SUNSET_HORIZON_RADIANCE = [0.42, 0.20, 0.055];
 
-export const LIGHT_TRANSFER_SPLIT_STRENGTH = 1.0;
-export const LIGHT_TRANSFER_FULL_ELEVATION_DEG = 45.0;
-export const LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG = 55.0;
-
-export const AERIAL_BETA_PER_KM = 0.035;
-export const AERIAL_SCALE_HEIGHT_M = 1500.0;
-// Whether the aerial haze thins with height at all. Off by default: at a
-// 1.5 km scale height an upward ray leaves the haze without ever reaching the
-// cutoff optical depth, so nothing bounds its march but the range ceiling.
-// Uniform haze is unphysical and caps every ray at one distance — the
-// cheapest range lever there is. Mirrors soar/uniforms.py ViewState.
-export const DEFAULT_HAZE_HEIGHT_DEPENDENT = false;
-
-export const OCEAN_HAZE_EXTINCTION_PER_KM = 0.012;
-
-// One knob for the whole aerosol story — aerial extinction, the horizon
-// wedge, the circumsolar lobe, the haze over the sea. Separate sliders would
-// let a viewer build a sky no photograph contains. Every haze-dependent term
-// is anchored here: at 0.35 each returns its tuned constant exactly, so the
-// default look is unchanged. See look.py for the physics of the ramp, and
-// spectral.js for the two functions that consume these.
-export const HAZE_ANCHOR = 0.35;
-export const DEFAULT_HAZE = 1.0;
-export const HAZE_MAX = 2.5;
-export const AERIAL_BETA_FLOOR_PER_KM = 0.015;
-// The clear end of the haze slider, in the distance a viewer reads rather
-// than in the aerosol coordinate: 200 km of e-folding, which is past haze 0
-// and so past a Rayleigh-limited sky. HAZE_MIN is derived from it in
-// spectral.js. The curve is EXTENDED, not rescaled — see look.py.
-export const HAZE_MAX_E_FOLDING_KM = 200.0;
-
-// Haze is also the cheapest performance lever there is, which is why the
-// lower tiers ask for more of it. In a periodic domain the view march ends
-// where the clear-air transmittance runs out (periodic_march_cap in the
-// shader), so thicker air is literally a shorter ray: at haze 1 the
-// sea-level e-folding length is 9.0 km, at haze 2 it is 3.5 km, and the cap
-// moves in proportion. A tier that cannot afford the distance buys the
-// atmosphere that hides it.
-//
-// The cost of this: tiers do not converge to the same picture. Convergence
-// across tiers is the Still mode's guarantee (see DEFAULT_HOLD_MODE) rather
-// than the app's, and two machines that auto-pick different tiers will show
-// different weather; that trade is deliberate. A hand-set haze is never
-// overridden in FLIGHT — no tier change moves it. A capture at a named tier
-// is the pure preset and takes this table's value regardless; a hand-set
-// haze rides into a capture only through the capture panels' "Custom" tier.
-// Values are the aerosol coordinate whose sea-level e-folding length is the
-// named distance (hazeFromEFoldingKm in spectral.js — not imported here,
-// that would be circular). The values were set by hand in the panel; max
-// mirrors high because whatever else max buys, it must never be hazier.
-// Per tier: QUALITY_PRESETS[tier].haze.
+export const DEFAULT_AMBIENT_STRENGTH = 0.15;
 
 // --- scene defaults -----------------------------------------------------
 
@@ -85,7 +34,7 @@ export const DEFAULT_SUN_ELEVATION = 55.0;
 
 // The lowest sun flight will OPEN at, in degrees above the horizon -- a
 // zenith of 60. It is a performance floor, not a look: a sun a few degrees
-// up makes every ray march the long way through the haze, and a demo lit
+// up makes every way to it through the cloud a long one, and a demo lit
 // that way opens slow enough to feel broken on modest hardware.
 //
 // It clamps only the STARTING sun, and only upward. A demo's own `sun` is
@@ -98,21 +47,9 @@ export const DEFAULT_SUN_ELEVATION = 55.0;
 // congestus are at 4.5 degrees); DYCOMS, at 30.5, is just clear of it.
 export const MIN_START_SUN_ELEVATION = 30.0;
 export const DEFAULT_EXPOSURE = 4.0;
-export const DEFAULT_AMBIENT_STRENGTH = 0.15;
 // Twin of soar/uniforms.py DEFAULT_OCEAN_REFLECTANCE; behold's sea uses the
 // same values.
 export const DEFAULT_OCEAN_REFLECTANCE = [0.0020, 0.0045, 0.0126];
-
-// The night city's five spectral rows. Fixed values, not the daytime
-// air-mass pipeline: the "sun" is a moon and the sky is dark — there is no
-// elevation-dependent spectrum to compute. Twins of soar/uniforms.py's
-// NIGHT_MOON_CLOUD_COLOR..NIGHT_MOON_DISC; the uniform parity test pins the
-// two lists to each other.
-export const NIGHT_MOON_CLOUD_COLOR = [0.34, 0.42, 0.60];
-export const NIGHT_AMBIENT_TINT = [0.020, 0.026, 0.044];
-export const NIGHT_SKY_HORIZON = [0.012, 0.014, 0.022];
-export const NIGHT_MOON_BLOOM = [0.20, 0.22, 0.26];
-export const NIGHT_MOON_DISC = [4.0, 4.2, 4.6];
 
 // Where cyberpunk mode stands the city under the field it is flying, and the
 // moon it flies under. Both are the mode's, not the demo's: the mode borrows
@@ -191,16 +128,11 @@ export const CITY_DEFAULT_SPEED = 20.0;
 
 export const PERIODIC_MAX_RANGE_M = 4.0e5;
 
-// The library defaults are 0.0 (exact legacy marching); the app opts in, and
-// the browser ships the app's values. The coarser light march is most of what
-// makes distance read as haze rather than as a hard dark wall.
-export const APP_LIGHT_MARCH_LOD_DEGREES = 1.4;
-export const APP_VIEW_STEP_LOD_DEGREES = 0.6;
+// The most light a channel of the camera holds, in units of a sunlit white
+// wall's: tonemap.wgsl's, which says why.
+export const SATURATION = 30.0;
 
-// Tone-map gamma. 1.4 is glimpse's reference.
-// The default is 1.66 — the gamma the look constants were tuned against a
-// real photo at; the look and the encode are a matched pair.
-export const TONE_MAP_GAMMA_WITNESS = 1.4;
+// The display gamma.
 export const DEFAULT_TONE_MAP_GAMMA = 1.66;
 export const TONE_MAP_GAMMA_LIMITS = [1.0, 4.0];
 
@@ -225,15 +157,12 @@ export const CONTRAST_LIMITS = [0.5, 1.6];
 
 // --- auto exposure --------------------------------------------------------
 //
-// The camera-side half of the forward-scattering lighting. The
-// diffraction spike puts thin cloud near the sun orders of magnitude above a
-// diffusely-lit base in linear radiance — which is physically right, and
-// useless under a fixed exposure, because the tone map clamps the veils to
-// white and shows the base at the same grey it always had. What a video
-// camera does with that scene is stop down for the highlights, and THAT is
-// what makes a toward-sun base read dark. So: meter the linear frame, place
-// a high percentile of its luminance just under the tone map's white point,
-// and glide the exposure there.
+// The light about the sun is orders of magnitude over a diffusely-lit base, so
+// under a fixed exposure it is white and the base is the grey it always was.
+// A video camera stops down for the highlights, and THAT is what makes a base
+// seen toward the sun read dark. So: meter the linear frame, place a high
+// percentile of its luminance just under the tone map's white point, and glide
+// the exposure there.
 //
 // This is HIGHLIGHT PROTECTION, not a full AE loop, and the difference was
 // measured before it was chosen: a mid-tone meter (key / log-average) drives
@@ -328,58 +257,17 @@ export function motionSmoothingForAlpha(alpha, tier) {
     1, (MOTION_ALPHA_AT_ZERO_SMOOTHING - Number(alpha)) / span));
 }
 
-// --- level of detail ------------------------------------------------------
+// --- the city's level of detail -------------------------------------------
 //
-// APP_LIGHT_MARCH_LOD_DEGREES and APP_VIEW_STEP_LOD_DEGREES are angular: a
-// step is allowed to subtend this much of the view, so it grows with distance
-// and the far field costs a fraction of the near one. This multiplies both,
-// and it is the second-cheapest tier lever after haze — coarser far-field
-// stepping is most of what makes distance read as haze rather than as a wall
-// (the note above APP_LIGHT_MARCH_LOD_DEGREES), so it degrades along the
-// grain of the look instead of against it. Past ~2.5 the far field starts to
-// band on high-contrast tops, which is why the slider stops where it does.
-// High and max fly at 0.5 — half the angular step, so the far field is
-// marched twice as finely as the tuned constants alone would ask for.
-// The two tiers are equal here on purpose: whatever
-// else max buys, it must never march more coarsely than high.
-// The lower tiers' values were set by hand in the panel. Minimal's
-// default sits ON the slider ceiling: coarser is off the table there,
-// finer is the only direction that changes anything.
-// Per tier: QUALITY_PRESETS[tier].lodStrength.
+// The night city dissolves detail that a view angle is too small for: windows
+// into rows, rows into a wall's mean light. The angle is a pixel's, or the
+// tier's where that is larger (camera.wgsl), so that the low tiers resolve no
+// more of a far wall than their frame has room for.
+// Per tier: QUALITY_PRESETS[tier].cityLodDegrees, in flight alone.
 
-// The night city's own tier defaults. A separate table rather than a shift of
-// the one above, because the two scenes want different things from the same
-// knob and the daytime numbers are tuned: over clouds this angle only sets
-// the far-field march, and below ~0.5 there is nothing left for it to buy
-// (the note above). Under CITY it also drives the window octave ladder — the
-// slider dissolves windows into blocks by the same degrees-not-meters law —
-// so the city keeps resolving detail far below where the cloud march stops
-// (night-city e3a593b, "one LOD law for clouds and city").
-//
-// The whole table is the city's, day values included, because none of the day
-// numbers survived contact with the scene: the tier that reads as "fine" over
-// clouds reads as a smear of blocks in a street. High's is 0.01 —
-// the slider floor, which under the packer's quarter-pixel clamp MEANS "march
-// at a quarter of the pixel angle" rather than any particular small number,
-// so it is resolution-independent rather than an extreme constant (e99cf3e,
-// 471b5bf). The rest step by a factor of ~3 down to minimal at 0.5, which is
-// the DAY default: the city's coarsest is the cloud scene's normal.
-//
-// These are the FLIGHT numbers only. A parked city view and a city capture march at
-// CITY_PARKED_LOD_STRENGTH below — nobody is holding a framerate there, and
-// the whole point of parking in a street is that the windows resolve.
-// Per tier: QUALITY_PRESETS[tier].cityLodStrength.
-
-// What a PARKED or captured city view marches at, whatever tier flew it
-// there: High's entry — the slider floor, which under the
-// packer's quarter-pixel clamp means "march at a quarter of the pixel angle"
-// rather than any particular small number, so it is resolution-independent.
-// City only, and only when the LOD slider is not hand-set and the hold mode
-// is not "live": over clouds the day tiers' own defaults already are the
-// parked numbers, but the city's lower tiers trade windows for frame rate,
-// and a parked view has no frame to protect. A hand-set slider is the
-// user's, moving or parked.
-export const CITY_PARKED_LOD_STRENGTH = 0.01;
+// What a parked or captured city view resolves, whatever tier flew it there:
+// High's. Twin of soar/uniforms.py STILL_CITY_LOD_DEGREES.
+export const CITY_STILL_LOD_DEGREES = 0.006;
 
 // The night city's roof clutter by quality tier, more where the tier can
 // afford it: a factor on rooftopworks' clutter families' slot
@@ -393,32 +281,6 @@ export const CITY_PARKED_LOD_STRENGTH = 0.01;
 // near roof the far mean does not stand for, so the packers refuse it.
 export const CITY_ROOF_DENSITY_RANGE = [0.5, 1.4];
 
-/** The LOD strength `tier` flies this scene with. */
-export function tierLodStrength(tier, city) {
-  const preset = QUALITY_PRESETS[tier];
-  return city ? preset.cityLodStrength : preset.lodStrength;
-}
-
-// The floor is below the default rather than equal to it: a slider whose
-// default sits on its own end stop cannot be used to ask for anything finer,
-// and finer is only ever slower — never wrong. The floor of 0.01 is for the
-// night city: the bottom of the slider is the packer's quarter-pixel
-// clamp at any fov and resolution, so it is a reachable "as fine as the
-// image can show" rather than a number. The day tiers do not move onto it —
-// only the city's max asks for it — but the slider is one control and a
-// research pilot over clouds may still drag it down.
-export const LOD_STRENGTH_LIMITS = [0.01, 3.0];
-
-// glimpse's default and the uniform block's own default. Captures do not
-// read it: a capture at tier T takes T's own parked look —
-// T's lodStrength over clouds, CITY_PARKED_LOD_STRENGTH over
-// the city — so what a still marches is what a parked T view marches.
-//
-// Mirrors soar/uniforms.py DEFAULT_LOD_STRENGTH, and
-// tests/app/test_uniform_parity.py compares the two hosts' defaults directly,
-// which is why this is one named constant rather than a 0.5 written into
-// three call sites.
-export const DEFAULT_LOD_STRENGTH = 0.5;
 export const DEFAULT_MOTION_JITTER_SCALE = 0.65;
 export const DEFAULT_MOTION_RESET_ANGLE_DEGREES = 8.0;
 export const DEFAULT_MOTION_RESET_TRANSLATION_FRACTION = 0.05;
@@ -497,89 +359,28 @@ export const REPROJECT_JITTER_SCALE = 1.0;
 
 // Rows of four floats in the uniform block; shader/uniforms.wgsl declares
 // what each holds.
-export const UNIFORM_ROWS = 23;
+export const UNIFORM_ROWS = 16;
 // DERIVED, never written out: as two independent literals, a row added to
 // one and not the other makes the packer and the buffer disagree, and every
 // draw fails validation with a black screen.
 export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 
-// --- the light cache --------------------------------------------------------
-//
-// Linear reduction of the cache grid against the volume grid. 2 costs an
-// eighth of the texels (and an eighth of full-res bake time and memory) and
-// is the resolution the A/B stills are judged at first; 1 is one texel per
-// voxel and on a gigaLES field is ~0.5 GB of f16, which is why it is not
-// the default.
-export const LIGHT_CACHE_DIVISOR = 2;
-// Field-x planes baked per frame while a bake is pending. Each plane is
-// (nz/d x ny/d) full sun marches; at divisor 2 on a 1024^2 x 206 field a
-// plane is ~26k marches, a few ms of GPU on weak hardware — so a bake rides
-// along at a handful of ms a frame and a 512-plane cache lands in a couple
-// of seconds without ever risking a watchdog-length pass.
-export const LIGHT_CACHE_BAKE_SLICES_PER_FRAME = 8;
-// The cache made again under witness, on the way back to glimpse, goes on
-// between witness's frames (lightcache.js shareLightBake), for this many times
-// as long as a frame takes. Measured at 1, 2 and 4 (2026-12-20,
-// benchmarking/2026-12-17-browser-lighting) on Utah on an integrated Radeon
-// 610M, witness at 50 ms a frame and the work itself 15 s: the change takes
-// 35.5 s at 12 frames a second, 23.7 s at 7.7, and 19.3 s at 4.6. One flight
-// each, in a headless page whose animation frames wait for the card, in a
-// Chrome up for hours (Utah's times there depend on that: the record's "Which
-// Chrome"); frames counted, pictures not looked at. 2 was picked from those,
-// and is Thomas's to change.
-export const LIGHT_CACHE_SHARE = 2;
-
 // --- quality ------------------------------------------------------------
 
-// A tier is four numbers, and only the first three vary.
-//
-// `renderScale` is the FLIGHT scale — what the march runs at while the camera
-// is moving. What a held view converges to is the hold ladder below.
-//
-// `stepFactor` is the view march's step, in voxels. `lightStepFactor` is the
-// light march's, and it is a separate axis because the two degrade very
-// differently. Measured on a 5080 against the TWPICE view at 640x360, taking
-// High as the reference picture:
-//
-//     light step 2x coarser   1.32x faster   RMSE 0.0011
-//     light step 4x coarser   1.51x faster   RMSE 0.0018
-//     light step 8x coarser   1.86x faster   RMSE 0.022
-//
-// The light march is about a third of the frame, and coarsening it costs
-// almost nothing visually until 8x. Capping the light march's step count
-// would buy a similar amount but TRUNCATES the integration rather than
-// coarsening it, so at a low sun the ray runs out of steps before it leaves
-// the cloud and the tier brightens in a way that depends on the viewing
-// direction. A coarse step integrates the whole path; a low cap integrates
-// part of it and stops. So the cap is a safety ceiling (the shader's
-// MAX_LIGHT_STEPS) for every tier, and the light march is made cheap by its
-// step instead.
-//
-// The step is a uniform, so it costs no compile. The shader is specialized
-// on the lighting method alone (see specializeShader), and every tier reads
-// the sun from the light cache: switching among them — which the startup probe
-// does several times in its first half second, and the quality panel does on a
-// click — compiles at most the two variants aheadMarch and fineGradient make.
-//
-// The lower tiers therefore do not look like High, on purpose. They are
-// allowed to: their job is to be much faster while the camera moves, and the
-// hold ladder converges every tier to High's own sampling the moment you stop,
-// so the picture you actually study is tier-independent.
 // One record per tier: everything that differs between tiers is here, and
 // each field is explained in the section of this file it belongs to.
 //
-//   flight           renderScale, stepFactor, lightStepFactor (above)
 //   held             holdRungs, holdRenderScale, parkedFrames (the hold
 //                    ladder and the capture sections)
-//   look defaults    haze, lodStrength, autoExposure, motionSmoothing,
-//                    motionAlphaFloor (their own sections)
-//   the night city   cityLodStrength, cityRoofDensity
+//   the camera       autoExposure
+//   the history      historyScale, motionSmoothing, motionAlphaFloor
+//   the night city   city*
+//   the march        witness
 //
 // A frame is one jittered march at every tier, and the noise is averaged over
-// frames. A capture at the tier chosen on its own panel marches what a parked
-// view at that tier converges to: the tier's lighting method, sample count and
-// look defaults, with the top hold rung's sampling (High's step factors),
-// never the flight stepping below. See Renderer.beginOffline.
+// frames. The lower tiers do not look like High in flight, and are allowed to:
+// their job is to be much faster while the camera moves, and the hold ladder
+// takes a held view on to High's own march, as far as the card can afford it.
 //
 // `cityRenderScale` and `cityHoldRenderScale` are the render scales over the
 // night city, flown and held, where the reprojected history is on (without it
@@ -593,24 +394,10 @@ export const LIGHT_CACHE_SHARE = 2;
 // marches them all. What each tier costs and how near its converged picture
 // it flies is in benchmarking/2026-12-21-overnight/city.md.
 //
-// `aheadMarch` is whether the tier runs the forward pre-march (the optical
-// depth still ahead on each sightline; clouds.wgsl premarch_tau_ahead). It
-// is part of the lighting method, so it holds parked and in captures too.
-// Low and Minimal leave it out: measured (tools/soar_menu.py), it was 27-31%
-// of their march-pass time and moved their converged picture by 0.15-0.26 of
-// 255 RMS, under their own sampling grain.
+// `cityLodDegrees` is the angle its detail is resolved at (above).
 //
-// `fineGradient` is whether the shading normal blends in the one-voxel
-// stencil (volume.wgsl sigma_gradient), also part of the lighting method.
-// Minimal leaves it out: 15.7% of its march-pass time for a change of 0.54
-// of 255 RMS, at its own sampling grain (0.63). At Low the same change is
-// 1.8 times the grain in the median view, a call for the eye; from Medium up
-// it shows.
-//
-// `haze` is the aerosol coordinate; the comment gives its sea-level
-// e-folding length.
-//
-// `witness` is the tier under witness (witnessscreen.js). Each tier marches at
+// `witness` is the tier's march, witness's and glimpse's alike, and over the
+// city its clouds'. Each tier marches at
 // half the scale of the one above it, a quarter of the rays, which spaces them
 // evenly in what a frame costs, about four times a tier, and leaves the
 // history to make up for the scale. What else differs was found not to show in
@@ -619,7 +406,7 @@ export const LIGHT_CACHE_SHARE = 2;
 // "The tiers"; the angles and the air's cells below High longer since
 // 2026-12-22, benchmarking/2026-12-22-lighter-flight/results.md).
 //
-//   renderScale    the march's scale in flight
+//   renderScale    the march's scale in flight, by day
 //   stepVoxels     the step through cloud
 //   onStepVoxels   the same for the ray on from a real facet of the sea, four
 //                  times the step in flight and the step itself in a still
@@ -654,61 +441,49 @@ export const LIGHT_CACHE_SHARE = 2;
 //   grid           what the tier asks of the grid of the optical depth toward
 //                  the sun (WITNESS_GRID_RULES); the field's size decides
 //                  (witnessGridDivisor)
-// Haze, smoothing, the hold scale and the parked frames are glimpse's.
 export const QUALITY_PRESETS = {
   high: {
     name: "high", label: "High",
-    renderScale: 1.0, cityRenderScale: 1.0, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.0, lightStepFactor: 2.0,
-    aheadMarch: true, fineGradient: true,
+    historyScale: 1.0,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 32,
-    haze: -0.0380,       // 70 km
-    lodStrength: 0.5, autoExposure: true,
+    autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
-    cityHoldRenderScale: 1.0, cityCloudStride: 2,
-    cityLodStrength: 0.01, cityRoofDensity: 1.4,
+    cityRenderScale: 1.0, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
+    cityCloudStride: 2, cityLodDegrees: 0.006, cityRoofDensity: 1.4,
     witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
   medium: {
     name: "medium", label: "Medium",
-    renderScale: 0.70, cityRenderScale: 0.5, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.5, lightStepFactor: 4.0,
-    aheadMarch: true, fineGradient: true,
+    historyScale: 1.0,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 24,
-    haze: 0.4027,        // 25.2 km
-    lodStrength: 1.05, autoExposure: true,
+    autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
-    cityHoldRenderScale: 1.0, cityCloudStride: 2,
-    cityLodStrength: 0.03, cityRoofDensity: 1.2,
+    cityRenderScale: 0.5, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
+    cityCloudStride: 2, cityLodDegrees: 0.018, cityRoofDensity: 1.2,
     witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 1500, sea: "table", grid: "half" },
   },
   low: {
     name: "low", label: "Low",
-    renderScale: 0.30, cityRenderScale: 0.4, historyScale: 0.6, cityHistoryScale: 1.0, stepFactor: 3.0, lightStepFactor: 8.0,
-    aheadMarch: false, fineGradient: true,
-    holdRungs: [{ scale: 0.50, sampling: "low" }],
+    historyScale: 0.6,
+    holdRungs: [0.50],
     holdRenderScale: 0.5, parkedFrames: 16,
-    haze: 0.6590,        // 15 km
-    lodStrength: 2.0, autoExposure: true,
+    autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
-    cityHoldRenderScale: 0.7, cityCloudStride: 3,
-    cityLodStrength: 0.1, cityRoofDensity: 0.7,
+    cityRenderScale: 0.4, cityHoldRenderScale: 0.7, cityHistoryScale: 1.0,
+    cityCloudStride: 3, cityLodDegrees: 0.06, cityRoofDensity: 0.7,
     witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half" },
   },
-  // Minimal flies at an eighth, not a quarter. A quarter was chosen against a
-  // 5080; a GPU sixty times slower renders minimal's own frame in ~30 ms, and
-  // an eighth is four times fewer pixels than a quarter, which brings that
-  // back inside a vsync. The name is plain "Minimal" because it is user-facing
+  // The name is plain "Minimal" because it is user-facing
   // in the startup toast, on exactly the machines a jokier name would insult.
   minimal: {
     name: "minimal", label: "Minimal",
-    renderScale: 0.125, cityRenderScale: 0.25, historyScale: 0.375, cityHistoryScale: 0.75, stepFactor: 4.0, lightStepFactor: 12.0,
-    aheadMarch: false, fineGradient: false,
-    holdRungs: [{ scale: 0.25, sampling: "minimal" }],
+    historyScale: 0.375,
+    holdRungs: [0.25],
     holdRenderScale: 0.25, parkedFrames: 8,
-    haze: 1.0905,        // 8 km
-    lodStrength: 3.0, autoExposure: false,
+    autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
-    cityHoldRenderScale: 0.5, cityCloudStride: 2,
-    cityLodStrength: 0.5, cityRoofDensity: 0.5,
+    cityRenderScale: 0.25, cityHoldRenderScale: 0.5, cityHistoryScale: 0.75,
+    cityCloudStride: 2, cityLodDegrees: 0.3, cityRoofDensity: 0.5,
     witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small" },
   },
 };
@@ -733,7 +508,7 @@ export const RENDERERS = ["glimpse", "witness"];
 export const RENDERER_NAMES = Object.freeze(
   { glimpse: "Glimpse", witness: "Witness", behold: "Behold" });
 // Cheapest first. This is the order the startup probe walks, and the order
-// matters for more than tidiness — see AUTO_TIER_COST_RATIO_TO_NEXT.
+// matters for more than tidiness — see WITNESS_COST_RATIO_TO_NEXT.
 export const QUALITY_TIERS_CHEAPEST_FIRST = ["minimal", "low", "medium", "high"];
 // The tier a Renderer is born with. In practice the startup probe replaces it
 // before the first frame is presented (viewer.loadField sets the probe's
@@ -815,15 +590,14 @@ export const RENDER_SCALE_SLIDER_STEP = 0.025;
 // full resolution, accumulating at each rung, so a held view converges to
 // something far better than the tier flew at.
 //
-// Each rung is {scale, sampling}: the render scale to march at, and the tier
-// whose step factors to sample with. A rung whose scale is not strictly above
-// the previous rung's is dropped when the ladder is built, so a hand-set
+// The ladder is the tier's own march at the hold scale, and there High's
+// march, the sea's facets real (renderer/holding.js). A rung whose scale is not
+// above the previous one's is dropped when the ladder is built, so a hand-set
 // render scale (the Quality panel's slider) simply shortens the ladder instead
-// of contradicting it. Rung 0 is always the flight configuration and is
-// implicit — it is not listed here.
+// of contradicting it.
 //
-// The top rung SAMPLES like High for every tier without exception — the tier
-// governs flight, and a parked picture is stepped and lit the same wherever
+// The top rung MARCHES like High for every tier without exception — the tier
+// governs flight, and a parked picture is made the same wherever
 // you flew in from. Its SCALE is capped per tier (0.25 on Minimal, 0.5 on
 // Low), so not every tier converges to the same still: those two settle to
 // a picture that is upscaled, not native.
@@ -837,23 +611,18 @@ export const RENDER_SCALE_SLIDER_STEP = 0.025;
 // a native still is far smaller than the difference between a settled picture
 // and one that never arrives.
 //
-// Under witness the stone at the hold scale itself is kept where it flies
-// with a distance step (Minimal and Low), and the top rung then only drops
-// that step: a card that cannot afford the top rung settles on the stone, so
-// at Minimal and Low a held picture may keep the distance step.
+// The rung at the hold scale itself is kept where the tier flies with a
+// distance step (Minimal and Low), and the top rung then only drops
+// that step: a card that cannot afford the top rung settles on the one below,
+// so at Minimal and Low a held picture may keep the distance step.
 //
-// Intermediate rungs keep the flight tier's sampling because they are meant to
-// be cheap stepping stones: their job is to put something settled on screen
-// while the expensive rung is still being paid for, not to be the answer.
-// The stepping stones only. The TOP rung is not listed here — it is the
-// hold render scale below, sampled like High, which the Quality panel
-// exposes as its own slider next to the flight one. Splitting the two is
-// what lets "how sharp it gets when I stop" be a number the user sets rather
-// than a table entry they cannot see.
-// Per tier: QUALITY_PRESETS[tier].holdRungs.
-// Where each tier converges when it is held: the top rung's scale, at High's
-// sampling. Equal to the flight scale on High, whose ladder is then one rung
-// under glimpse: a hold there merely accumulates.
+// Per tier: QUALITY_PRESETS[tier].holdRungs, the scales of stepping stones on
+// the way to a hold scale set higher by hand (the Quality panel): their job is
+// to put something settled on screen while the expensive rung is still being
+// paid for.
+// Where each tier converges when it is held: the top rung's scale, which
+// the Quality panel exposes as its own slider next to the flight one, so that
+// "how sharp it gets when I stop" is a number the user sets.
 // Per tier: QUALITY_PRESETS[tier].holdRenderScale.
 // Accumulated frames to spend on a rung before climbing to the next. Small,
 // because the point of the low rungs is to show *something* settled while the
@@ -909,8 +678,7 @@ export const AUTO_TIER_TARGET_MS = 1000.0 / 30.0;
 // just MEASURED predicts that the next tier up will still clear the target
 // with margin:
 //
-//     measured_ms * AUTO_TIER_COST_RATIO_TO_NEXT[tier]
-//         < AUTO_TIER_TARGET_MS * AUTO_TIER_MARGIN
+//     measured_ms * ratios[tier] < AUTO_TIER_TARGET_MS * AUTO_TIER_MARGIN
 //
 // so no tier is ever rendered without a measurement below it proving it has
 // room. That is not merely tidy on Apple silicon: Metal's GPU watchdog kills
@@ -919,72 +687,22 @@ export const AUTO_TIER_TARGET_MS = 1000.0 / 30.0;
 // back off" shortcut here and there must never be one — backing off would
 // mean having already submitted the frame that killed the device.
 //
-// The ratios are measured, not guessed. RTX 5080, 2560x1440 output, TWPICE
-// 256^3, two views (a thick one and an overview), at the tier configurations
-// defined above (tools/soar_bench.py --output 2560x1440):
+// The ratios are measured, not guessed, and rounded up, which makes the gate
+// harder to pass. They need not be exact: one rung too optimistic costs a
+// settle point that is sluggish, which the probe then steps back from, and not
+// a machine that freezes, because the tier above is still never rendered
+// without its own completed measurement. The catastrophic case, a High frame
+// on an M1 with nothing measured, is prevented by the walk being strictly one
+// rung at a time.
 //
-//     high     7.48 / 5.32 ms
-//     medium   2.52 / 2.35     -> high:   2.98x / 2.27x
-//     low      0.654 / 0.614   -> medium: 3.85x / 3.82x
-//     minimal  0.332 / 0.403   -> low:    1.97x / 1.52x
-//
-// The constants below round those UP, which makes the gate harder to pass,
-// not easier. Note how unequal the rungs are: a single flat threshold would
-// be either too timid at the top or reckless at the bottom, which is why the
-// gate is a per-tier ratio rather than one number.
-//
-// One honest caveat about minimal, and it is why its ratio is 4.0 and not the
-// ~2 that was measured. At 320x180 the frame stops being about the march at
-// all — command encoding, uniform upload and the blit dominate — so minimal
-// measures as barely cheaper than low on this card. That floor is CPU- and
-// driver-side, so it does NOT shrink on a slower GPU, where the true ratio is
-// nearer the work ratio: 5.8x the pixels times a finer step, call it 7x.
-// Taking the measured 2 at face value would let a weak machine escalate on
-// the strength of a number that describes this one. 4.0 is chosen from the
-// scales rather than from the measurement, deliberately.
-//
-// That weakness is bounded by the ordering rule rather than by these numbers:
-// being one rung too optimistic costs a settle point that is sluggish, not a
-// machine that freezes, because the tier above is still never rendered
-// without its own completed measurement. The catastrophic case — submitting a
-// High frame on an M1 having measured nothing — is prevented by the walk
-// being strictly one rung at a time, not by the accuracy of these ratios.
-//
-// Remeasured 2026-11-27 (benchmarking/2026-11-27-void-census/tier_cost.md:
-// nine fields, ten views each, every tier flown with its own haze and LOD,
-// the march pass by GPU timestamps). As flown on the 5080, mean and worst
-// field: minimal -> low 3.7 and 4.9, low -> medium 5.7 and 6.3, medium ->
-// high 2.6 and 3.7. Two things in that:
-//
-//   - Low -> medium rose from 4.9 to 5.7 when Low and Minimal stopped
-//     running the forward pre-march (aheadMarch), which made Low cheaper
-//     and left Medium alone. `low` is raised by that factor, so the gate
-//     decides as it did before.
-//   - The ratios a slower GPU sees are larger than these constants, and
-//     were before: with the GPU full, the same looks cost about 6 to 8
-//     times from Minimal to Low and from Low to Medium (the 5080 does not
-//     fill at their render sizes). The constants were never the true ratio
-//     there; with the 0.75 margin they have been the working gate on the
-//     machines it was tuned on, and what a machine measures also carries
-//     fixed costs the ratio does not multiply. They are left as that, not
-//     raised to the measured 6-8, which would hold machines a tier lower
-//     than they fly today. What it means for the ordering rule above: a
-//     climb can land on a tier up to about twice its predicted cost, which
-//     the probe then steps back from where it misses the rate, and not a
-//     frozen machine.
-export const AUTO_TIER_COST_RATIO_TO_NEXT = {
-  minimal: 4.0,
-  low: 4.6,
-  medium: 3.0,
-};
 // The night city's, whose tiers are scaled apart from the day's
-// (cityRenderScale): the most each step up cost over six views on an
-// integrated Radeon 610M at 1920 x 1080, by GPU timestamps
-// (benchmarking/2026-12-21-overnight/city.md).
+// (cityRenderScale): the most each step up cost over five views, a whole
+// frame in Chrome at 1920 x 1080, which is an integrated Radeon 610M's
+// (benchmarking/2026-12-23-one-march/results.md).
 export const CITY_COST_RATIO_TO_NEXT = {
-  minimal: 2.4,
-  low: 2.8,
-  medium: 3.9,
+  minimal: 2.5,
+  low: 2.0,
+  medium: 3.5,
 };
 // witness's: the whole frame in Chrome at 1920 x 1080, each tier's over the
 // one below it, over three views each of DYCOMS, stratified, congestus and
@@ -1125,17 +843,6 @@ export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
 // next, where witness might have been kept: a Chrome's first loads spread
 // by 1 to 2 % and a later load in the same Chrome moved one reading by 10
 // %. No margin is taken for it. Proposed (2026-12-20), from one card.
-//
-// The reading it is compared with is the start-up probe's, and at load
-// that is of glimpse marching its shadows live: the sun cache's bake is
-// held off while the probe runs (viewer/loop.js), and every frame after
-// the bake reads the cache. The live march is up to 3.5 times the cached
-// frame (Utah on that Radeon: 50 ms read, 14 with the cache; stratified 28
-// and 8; congestus 32 and 17; DYCOMS 15 and 15), so the line is in those
-// units and not in the frames a visitor then flies. Having the probe wait
-// for the bake was written and measured on 2026-12-20 and held back
-// (branch mc-probe-cached; the same record, "The probe and the sun
-// cache"): it moved no tier on that card and made both verdicts later.
 export const WITNESS_TRIED_UNDER_GLIMPSE_MS = WITNESS_HOLDS_RATE_MS;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
@@ -1200,17 +907,18 @@ export const AUTO_TIER_CADENCE_HOLD_MS = AUTO_TIER_TARGET_MS * 1.25;
 // rAF delta describes the previous frame), so a tier switch needs two
 // frames of warm-up before a sample describes the new tier in steady state:
 // one for the switch frame itself, one for the first new-tier frame and its
-// render-target reallocation.
-export const AUTO_TIER_WARMUP_FRAMES_CADENCE = 2;
-// The same under witness, where a slow card taken for a fast one can lose
-// the page (WITNESS_TRY_MAX_MS). A browser starts frames on the beat until as
+// render-target reallocation. The governor, whose clock is this one, drops as
+// many after each start of its window.
+export const GOVERNOR_WARMUP_FRAMES = 2;
+// The probe drops more, as a slow card taken for a fast one can lose the page
+// (WITNESS_TRY_MAX_MS). A browser starts frames on the beat until as
 // many wait for the card as it allows, and up to then this clock reads the
 // beat whatever the card does. With w frames of warm-up and the median of
 // three, the reading is the card's where no more than w + 1 may wait: 2 to 3
 // did in a real window of a Chromium (2026-12-17). Firefox, whose clock this
 // mostly is, has not been measured. Nothing here helps where any number may
 // wait, as in a headless Chrome.
-export const WITNESS_WARMUP_FRAMES_CADENCE = 6;
+export const AUTO_TIER_WARMUP_FRAMES_CADENCE = 6;
 // --- the in-flight tier governor ------------------------------------------
 //
 // The startup probe has two blind spots it cannot measure its way out of.
@@ -1480,8 +1188,6 @@ export const AIR_SCALE_HEIGHT_M = 7000.0;
 export const AIR_P0 = 101300.0;          // Pa
 export const RE_LIQUID_UM = 10.0;
 export const RE_ICE_UM = 30.0;
-// An ice field whose global maximum is below this is treated as no ice at all.
-export const ICE_NEGLIGIBLE_G_KG = 1e-6;
 
 // --- mass extinction --------------------------------------------------------
 //

@@ -43,21 +43,25 @@ def brick_dims(shape, brick_voxels: int) -> tuple:
 
 
 class BrickBuilder:
-    """bricks.wgsl's pipelines on one device, for a tiled field or not."""
+    """bricks.wgsl's pipelines on one device, for a tiled field or not. `scene`
+    is the field itself (lightbake.FieldOnDevice) where it has a nest: the
+    majorants are then of both, and its uniforms must have been written."""
 
-    def __init__(self, device, *, periodic: bool):
+    def __init__(self, device, *, periodic: bool, scene=None):
         import wgpu                                    # local: GPU only on use
         self.wgpu, self.device = wgpu, device
         self.periodic = bool(periodic)
         d = device
         self.module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("bricks"), periodic=self.periodic,
-            nested=False,
+            shader.assemble("bricks"), periodic=self.periodic,
+            nested=scene is not None,
+            uneven_levels=scene is not None and scene.uneven,
             # For either form of field: BrParams says which, build by build.
             field_bricks=False))
         vis = wgpu.ShaderStage.COMPUTE
         rw = {"buffer": {"type": "storage"}}
         uni = {"buffer": {"type": "uniform"}}
+        self.scene = scene
         self.field_layout = d.create_bind_group_layout(entries=[
             {"binding": 1, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
@@ -81,11 +85,14 @@ class BrickBuilder:
                 "access": "write-only", "format": "r32uint",
                 "view_dimension": "3d"}})),
         }
+        if scene is not None:
+            self.layouts["br_nest_max"] = self.layouts["br_brick_max"]
         self.pipelines = {
             name: d.create_compute_pipeline(
                 layout=d.create_pipeline_layout(bind_group_layouts=[
-                    empty if name.startswith("br_hop_") else self.field_layout,
-                    empty, lay]),
+                    empty if name.startswith("br_hop_") else
+                    scene.scene_layout if name == "br_nest_max" else
+                    self.field_layout, empty, lay]),
                 compute={"module": self.module, "entry_point": name})
             for name, lay in self.layouts.items()}
 
@@ -131,11 +138,17 @@ class BrickBuilder:
         per_brick = self._passes(params, layout, block, count, submit_reads,
                                  field_group)
         group = self._group
-        # What a thread reads: a brick's voxels and one beyond each face;
-        # the bricks along an axis out to the cap and one more, both ways;
-        # its own distance.
-        per_brick("br_brick_max", group("br_brick_max", {
-            0: params, 1: majorant_buf, 3: dist[0]}), (c + 2) ** 3)
+        # What a thread reads: a brick's voxels and one beyond each face, and
+        # as much of the nest; the bricks along an axis out to the cap and one
+        # more, both ways; its own distance.
+        first = group("br_brick_max", {
+            0: params, 1: majorant_buf, 3: dist[0]})
+        per_brick("br_brick_max", first, (c + 2) ** 3)
+        if self.scene is not None:
+            per_brick("br_nest_max", first, math.prod(
+                math.ceil(c * v / n) + 2 for v, n in zip(
+                    self.scene.voxel, self.scene.nest_voxel)),
+                scene=self.scene.scene_group())
         src, dst = dist
         for axis in range(3):
             per_brick("br_reach", group("br_reach", {
@@ -163,7 +176,7 @@ class BrickBuilder:
         with `words` of BrParams set."""
         d = self.device
 
-        def per_brick(name, grp, reads, axis=0, code=0):
+        def per_brick(name, grp, reads, axis=0, code=0, scene=None):
             per = submit_bricks(reads, submit_reads)
             for first in range(0, count, per):
                 layout.write(block, axis=axis, first=first, code=code)
@@ -171,7 +184,8 @@ class BrickBuilder:
                 enc = d.create_command_encoder()
                 cp = enc.begin_compute_pass()
                 cp.set_pipeline(self.pipelines[name])
-                cp.set_bind_group(0, field_group or self.empty_group)
+                cp.set_bind_group(0, scene or field_group
+                                  or self.empty_group)
                 cp.set_bind_group(1, self.empty_group)
                 cp.set_bind_group(2, grp)
                 cp.dispatch_workgroups(

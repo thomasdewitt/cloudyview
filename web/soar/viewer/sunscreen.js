@@ -24,14 +24,13 @@
 "use strict";
 
 import {
-  PHOTON_CHOICES, computeLighting, glimpsePreviewHaze, lightingHumidity,
-  lightingRecipe, lightingWait, witnessWind,
+  PHOTON_CHOICES, computeLighting, lightingHumidity, lightingRecipe,
+  lightingWait, witnessWind,
 } from "../witnessscreen.js";
 import { crystalsOf, requireCrystals, sameCrystals } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { keepRun, runsFor } from "../lightingtimes.js";
-import { hazeEFoldingKm, mod360 } from "../spectral.js";
-import { witnessAir } from "../lightbake.js";
+import { mod360 } from "../spectral.js";
 import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
@@ -49,13 +48,14 @@ export const sunKey = ({ azimuth, elevation }) =>
   `${Math.round(2 * elevation)} ${Math.round(azimuth) % 360}`;
 
 export const sunscreen = {
-  /** The open sun screen, or null: { aim, hazeDry, hazeKm, crystals, computing: null or
-   *  { abort, stage, share, recipe }, error, preview }. hazeDry is the air's
-   *  dry haze at the ground the screen would compute in (m^-1): the view's on
-   *  opening (flownAir). hazeKm is the distance glimpse is to keep: the
-   *  slider's, or that of witness's air once glimpse draws in its place;
-   *  else null. crystals are the ice crystals chosen. aim is a sun chosen while witness still draws (aimedSun),
-   *  else null. preview is the wait for glimpse's picture, else null. */
+  /** The open sun screen, or null: { aim, hazeDry, keepsHaze, crystals,
+   *  computing: null or { abort, stage, share, recipe }, error, preview }.
+   *  hazeDry is the dry haze at the ground the screen would compute in and
+   *  glimpse previews (m^-1): the view's on opening (flownAir). keepsHaze says
+   *  whether glimpse is to keep it: where it was the slider's, or witness's
+   *  once glimpse draws in its place. crystals are the ice crystals chosen.
+   *  aim is a sun chosen while witness still draws (aimedSun), else null.
+   *  preview is the wait for glimpse's picture, else null. */
   get sunScreen() { return this._sunScreen ?? null; },
 
   /** The sun being chosen, { azimuth, elevation }: the one the picture is
@@ -66,38 +66,28 @@ export const sunscreen = {
       ?? { azimuth: this.sunAzimuth, elevation: this.sunElevation };
   },
 
-  /** The air the sun screen would compute in (witnessAir's): its dry haze,
-   *  at the humidity of the lighting held, else behold's. null with the
-   *  screen shut. */
-  get sunScreenAir() {
-    const s = this._sunScreen;
-    if (!s) return null;
-    return witnessAir({ hazeDry: s.hazeDry,
-                        relativeHumidity: lightingHumidity(this.renderer.witness?.light ?? null) });
-  },
-
-  /** glimpse's haze for the sun screen's air (glimpsePreviewHaze of
-   *  sunScreenAir) and the crystals chosen, which _viewKwargs draws glimpse
-   *  with in place of the flyer's own, the haze thinning with height; null
+  /** What glimpse draws in while the sun screen is open, in place of the
+   *  flyer's own (_viewKwargs): { haze, crystals }, those chosen on it. null
    *  with the screen shut. */
   get sunScreenPreview() {
-    const air = this.sunScreenAir;
-    return air ? { ...glimpsePreviewHaze(air), crystals: this._sunScreen.crystals } : null;
+    const s = this._sunScreen;
+    return s ? { haze: s.hazeDry, crystals: s.crystals } : null;
   },
 
   /** The air the view is drawn in, as witness and behold take one: witness's
-   *  own where it draws, else glimpse's haze at its distance (hazescale.js)
-   *  and the humidity a lighting would be made at.
-   *  { hazeDry, relativeHumidity } */
+   *  own where it draws, else glimpse's haze and the humidity a lighting
+   *  would be made at. { hazeDry, relativeHumidity } */
   get flownAir() {
     const held = this.renderer.witness?.light ?? null;
-    if (this.renderer.witnessActive) {
-      return { hazeDry: held.air.haze_dry,
-               relativeHumidity: held.air.relative_humidity };
-    }
-    const relativeHumidity = lightingHumidity(held);
-    return { hazeDry: hazeDryOfKm(hazeEFoldingKm(this.haze), relativeHumidity),
-             relativeHumidity };
+    return { hazeDry: this.renderer.witnessActive ? held.air.haze_dry : this.haze,
+             relativeHumidity: lightingHumidity(held) };
+  },
+
+  /** The air the sun screen would compute in; null with it shut. */
+  get sunScreenAir() {
+    const s = this._sunScreen;
+    return s && { hazeDry: s.hazeDry,
+                  relativeHumidity: lightingHumidity(this.renderer.witness?.light ?? null) };
   },
 
   /** Choose the sun screen's haze by its distance (km), as its slider does.
@@ -106,17 +96,14 @@ export const sunscreen = {
   setSunScreenHazeKm(km) {
     const air = this.sunScreenAir;
     if (!air) throw new Error("the air's haze is chosen on the sun screen, which is not open");
-    this._sunScreen.hazeKm = km;
-    this.setSunScreenHaze(hazeDryOfKm(km, air.relative_humidity));
+    this._sunScreen.keepsHaze = true;
+    this.setSunScreenHaze(hazeDryOfKm(km, air.relativeHumidity));
   },
 
   /** The haze chosen on the sun screen `s` is glimpse's own, and chosen by
    *  hand where it is another than glimpse has. */
   _keepHaze(s) {
-    if (s.hazeKm === null) return;
-    if (Math.abs(hazeEFoldingKm(this.haze) / s.hazeKm - 1) > 1e-3) {
-      this.setHazeKm(s.hazeKm);
-    }
+    if (s.keepsHaze && s.hazeDry !== this.haze) this.setHaze(s.hazeDry);
   },
 
   /** Choose the dry haze at the ground (m^-1) the sun screen computes in;
@@ -175,7 +162,7 @@ export const sunscreen = {
       try {
         await this._showGlimpse(() => this._sunScreen === s && !s.computing);
         if (this._sunScreen !== s || this.renderer.witnessActive) return;
-        s.hazeKm ??= this.sunScreenPreview.eFoldingKm;
+        s.keepsHaze = true;
         if (s.aim) {
           const aim = s.aim;
           s.aim = null;
@@ -210,14 +197,9 @@ export const sunscreen = {
     }
     if (!this._sunScreen) {
       this._sunScreen = {
-        aim: null, hazeDry: this.flownAir.hazeDry, hazeKm: null, crystals: this.crystals,
+        aim: null, hazeDry: this.flownAir.hazeDry, keepsHaze: false, crystals: this.crystals,
         computing: null, error: null, preview: null,
       };
-      if (!this.renderer.witnessActive) {
-        // glimpse draws in the screen's air from here on (sunScreenPreview).
-        this.renderer.resetAccumulation();
-        this._wake("sun screen's haze");
-      }
     }
     if (this.renderer.witnessActive && periodic !== null
         && periodic !== this.renderer.periodic) {
@@ -442,7 +424,7 @@ export const sunscreen = {
         this.setSun({ azimuth: screen.sunAzimuth, elevation: screen.sunElevation });
         this.setSunScreenHaze(screen.light.air.haze_dry);
       }
-      s.hazeKm = null;                   // its own haze, not the slider's
+      s.keepsHaze = false;               // its own haze, not the slider's
       loaded = null;
       await this._leaveSunScreenWith(screen);
       this.ui.say("Lighting model set to Witness.", 5);
@@ -497,7 +479,7 @@ export const sunscreen = {
       // the ice is read once.
       const t1 = performance.now();
       progress("Computing photon density", 0);
-      const made = await computeLighting(this.device, scene, recipe, {
+      const made = await scene.readBy(computeLighting(this.device, scene, recipe, {
         periodic: this.renderer.periodic, signal: abort.signal,
         // From the last batch on, what is left is the lighting's
         // preparation, seconds to a minute of it: a bar of its own.
@@ -509,7 +491,7 @@ export const sunscreen = {
           }
           return share < 1 ? progress("Computing photon density", share)
                            : progress("Preparing the lighting…", null);
-        } });
+        } }));
       abort.signal.throwIfAborted();
       // A Cancel ends the preparing too, at its next step.
       screen = await this._screenFor(scene, made.light, (stage, share) => {
@@ -577,7 +559,6 @@ export const sunscreen = {
     if (s.computing) this._abortSunLighting(s);
     this._wake("sun screen left");
     if (this.renderer.witnessActive) return;
-    // From the screen's air to glimpse's own haze.
     this._keepHaze(s);
     this.crystals = s.crystals;
     this.renderer.resetAccumulation();

@@ -250,7 +250,7 @@ async (input) => {
     const field = new LB.FieldOnDevice(device, {
       store, bmin: c.bmin, bmax: c.bmax,
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
-    if (ocean) field.setSea(ocean.view);
+    if (ocean) field.setSurface(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
     // The majorant grid again, each pass cut into submits of one workgroup
     // of 64 cells: the same grid however it is cut.

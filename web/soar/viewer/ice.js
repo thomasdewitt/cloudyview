@@ -11,13 +11,6 @@ import { fromHalf } from "../half.js";
 import { coordZ, uneven } from "../levels.js";
 
 export const ice = {
-  /** Why ice detection cannot come on, for its row in the menu, or null
-   *  where it can: the field has no ice to show, or witness draws. */
-  get iceWhyNot() {
-    return this.scene.iceNote ??
-      (this.renderer.witnessActive ? "Requires Glimpse lighting model" : null);
-  },
-
   /**
    * Read `scene`'s ice fraction and attach it, unless it is there already.
    * The read takes seconds and the menu is right there, so the field can
@@ -26,10 +19,9 @@ export const ice = {
    * tint one field by another's ice — so the texture is given back if the
    * scene is no longer the one being flown. Throws when the read fails.
    * `progress(message, done)` hears how it goes. Used by ice detection and
-   * by behold's capture, which traces the ice where the field has it.
+   * by all that lights the field or traces it.
    */
-  async readIceFraction(scene, progress, { renderer = this.renderer,
-                                           wanted = () => this.scene === scene } = {}) {
+  async readIceFraction(scene, progress, { wanted = () => this.scene === scene } = {}) {
     if (scene.iceTexture) return;
     if (this._iceLoadingFor === scene) {
       throw new Error("the ice fraction is already being read; wait for it");
@@ -61,7 +53,6 @@ export const ice = {
         return;
       }
       scene.attachIce(texture);
-      renderer.refreshBindGroup();
     } finally {
       // Only this request's own claim is released. A read that outlived its
       // field must not clear the flag a later scene's read set.
@@ -81,9 +72,6 @@ export const ice = {
    * before — a half-uploaded fraction would paint the unread part liquid-red,
    * which is a picture rather than a wait. Every toggle after that is
    * immediate.
-   *
-   * The false colour is drawn by glimpse's march; witness's has none, so
-   * under witness the mode does not come on, and says why (iceWhyNot).
    */
   async toggleIceMode() {
     if (this.iceModeOn) {                 // off is always free
@@ -105,10 +93,6 @@ export const ice = {
       this.ui.say(this.scene.iceNote, 6);
       return;
     }
-    if (this.renderer.witnessActive) {
-      this.ui.say("Ice detection requires the Glimpse lighting model.", 5);
-      return;
-    }
     const scene = this.scene;
     if (!this.scene.iceTexture) {
       try {
@@ -122,26 +106,10 @@ export const ice = {
       if (this.scene !== scene) return;
     }
     // The activation can be cancelled while the volume is read: leaving
-    // research mode does that, and so does a switch to witness. The volume
+    // research mode does that. The volume
     // is kept (it was paid for and belongs to this scene); the mode does not
     // come on behind a menu that cannot turn it off again.
     if (request !== this._iceRequest) return;
-    // glimpse's own march draws the false colour, with its stored sun shadows:
-    // by day they are held for this alone.
-    if (!this.renderer.lightCacheHeld) {
-      try {
-        await this.renderer.allocateLightCache();
-      } catch (err) {
-        this.ui.say(`Ice detection could not come on: ${err.message}`, 8);
-        return;
-      }
-      if (this.scene !== scene) return;
-      if (request !== this._iceRequest) {
-        this.renderer.releaseLightCache();
-        return;
-      }
-      this.renderer.startLightBake(this._viewKwargs());
-    }
     this.iceModeOn = true;
     this.renderer.iceMode = true;
     this._syncIceReadout();
@@ -152,16 +120,14 @@ export const ice = {
   /**
    * Turn ice detection off and cancel any activation still waiting on a read.
    *
-   * Called by the toggle, by ui.setMode when the mode being entered has no
-   * ice control, and by a switch to witness, which draws no false colour.
-   * Says nothing.
+   * Called by the toggle, and by ui.setMode when the mode being entered has
+   * no ice control. Says nothing.
    */
   disableIceMode() {
     this._iceRequest += 1;         // discards a pending activation
     if (!this.iceModeOn) return;
     this.iceModeOn = false;
     this.renderer.iceMode = false;
-    if (this.renderer.glimpseIsQuick) this.renderer.releaseLightCache();
     this._syncIceReadout();
     this._wake("iceMode");
   },

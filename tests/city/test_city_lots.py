@@ -19,7 +19,8 @@ import sys
 import numpy as np
 import pytest
 
-from tests.conftest import REPO, ShaderModule
+from cloudyview.soar import shader
+from tests.conftest import REPO
 
 sys.path.insert(0, str(REPO / "tools"))
 import city_lots                                            # noqa: E402
@@ -28,7 +29,7 @@ from city_lots import (                                     # noqa: E402
     bake_lots, glow_weight,
 )
 TILE = REPO / "cloudyview" / "soar" / "city"
-WGSL = ShaderModule("city")
+WGSL = shader.assemble("city")
 
 
 def _mip(level):
@@ -205,16 +206,16 @@ _SHARED_INT = [
 @pytest.mark.parametrize("py_name,wgsl_name", _SHARED)
 def test_shared_float_constants_agree(py_name, wgsl_name):
     m = re.search(rf"const\s+{wgsl_name}\s*:\s*f32\s*=\s*([-\d.eE+]+)\s*;",
-                  WGSL.read_text())
-    assert m, f"{wgsl_name} is gone from raymarch.wgsl"
+                  WGSL)
+    assert m, f"{wgsl_name} is gone from the city's shader"
     assert float(m.group(1)) == getattr(city_lots, py_name)
 
 
 @pytest.mark.parametrize("py_name,wgsl_name", _SHARED_INT)
 def test_shared_int_constants_agree(py_name, wgsl_name):
     m = re.search(rf"const\s+{wgsl_name}\s*:\s*i32\s*=\s*(-?\d+)\s*;",
-                  WGSL.read_text())
-    assert m, f"{wgsl_name} is gone from raymarch.wgsl"
+                  WGSL)
+    assert m, f"{wgsl_name} is gone from the city's shader"
     assert int(m.group(1)) == getattr(city_lots, py_name)
 
 

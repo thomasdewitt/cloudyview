@@ -40,7 +40,7 @@ fn lm_tau(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn lm_tau_height(k: u32, n: u32) -> f32 {
     let f = (f32(k) + 0.5) / f32(n);
     if (UNEVEN_LEVELS) {
-        // Texels even in level index, as sample_light_cache reads them.
+        // Texels even in level index, as sample_sun_places reads them.
         return level_frac_height(f);
     }
     return u.bmin.z + f * (u.bmax.z - u.bmin.z);

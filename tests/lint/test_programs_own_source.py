@@ -30,15 +30,14 @@ _JS = textwrap.dedent("""
     import * as S from "%s";
     const dir = "%s/";
     const manifest = JSON.parse(readFileSync(dir + "manifest.json", "utf8"));
-    const spec = { periodic: true, nested: true, toneMap: true, lightCache: true,
-      motionGuide: true, aheadMarch: true, fineGradient: true,
-      unevenLevels: true, fieldBricks: true };
+    const spec = { periodic: true, nested: true, city: true, toneMap: true,
+      motionGuide: true, unevenLevels: true, fieldBricks: true, directTau: true };
     const switches = S.specializeShader("", spec).match(/(?<=const )\\w+/g);
-    const out = { switches, surfaces: {} };
-    for (const surface of Object.keys(manifest.surfaces)) {
-      const files = S.shaderFiles(manifest, surface);
-      const source = S.assembleShader(manifest, Object.fromEntries(
-        files.map((f) => [f, readFileSync(dir + f, "utf8")])), surface);
+    const out = { switches, programs: {} };
+    for (const program of ["city", "citymarch", "lensstate"]) {
+      const files = S.programFiles(manifest, program);
+      const source = S.assembleProgram(manifest, Object.fromEntries(
+        files.map((f) => [f, readFileSync(dir + f, "utf8")])), program);
       const all = S.declarationsOf(source);
       const entries = {};
       for (const [, entry] of source.matchAll(/^fn ((?:fs|cs|vs)_\\w+)/gm)) {
@@ -47,18 +46,19 @@ _JS = textwrap.dedent("""
           functions: [...text.matchAll(/\\bfn (\\w+)/g)].map((m) => m[1]),
           reads: switches.filter((s) => new RegExp(`\\\\b${s}\\\\b`).test(text)) };
       }
-      out.surfaces[surface] = { entries, names: all.map((d) => d.name),
+      out.programs[program] = { entries, files, names: all.map((d) => d.name),
         size: all.reduce((n, d) => n + d.text.length, 0) };
     }
     process.stdout.write(JSON.stringify(out));
 """)
 
-# specializeShader's names for the shader's switches.
+# specializeShader's names for the shader's switches a program of the renderer's
+# may be compiled either way of: whether it stands over the city is its
+# program's (Programs._module), and only a bake reads DIRECT_TAU.
 _SWITCH = {"periodic": "PERIODIC_DOMAIN", "nested": "NESTED",
-           "toneMap": "TONE_MAP", "lightCache": "LIGHT_CACHE",
-           "motionGuide": "MOTION_GUIDE", "aheadMarch": "AHEAD_MARCH",
-           "fineGradient": "FINE_GRADIENT", "unevenLevels": "UNEVEN_LEVELS",
-           "fieldBricks": "FIELD_BRICKS", "directTau": "DIRECT_TAU"}
+           "toneMap": "TONE_MAP", "motionGuide": "MOTION_GUIDE",
+           "unevenLevels": "UNEVEN_LEVELS", "fieldBricks": "FIELD_BRICKS"}
+_FIXED = {"CITY", "DIRECT_TAU"}
 
 
 @pytest.fixture(scope="module")
@@ -75,34 +75,32 @@ def got():
 
 
 def _entries(got):
-    for surface, s in got["surfaces"].items():
-        for name, entry in s["entries"].items():
-            yield surface, name, entry
+    for program, p in got["programs"].items():
+        for name, entry in p["entries"].items():
+            yield program, name, entry
 
 
 def test_every_declaration_is_found(got):
     """What the source is cut into is what its text declares, each once."""
-    for surface, s in got["surfaces"].items():
-        assert None not in s["names"], "a declaration without a name was cut"
-        assert len(set(s["names"])) == len(s["names"])
-        text = REPO / "cloudyview/soar/shader"
-        manifest = json.loads((text / "manifest.json").read_text())
-        files = manifest["core"] + manifest["surfaces"][surface]["files"]
-        declared = {n for f in files for n in re.findall(
+    text = REPO / "cloudyview/soar/shader"
+    for p in got["programs"].values():
+        assert None not in p["names"], "a declaration without a name was cut"
+        assert len(set(p["names"])) == len(p["names"])
+        declared = {n for f in p["files"] for n in re.findall(
             r"^(?:fn|struct|const|override|alias)\s+(\w+)",
             (text / f).read_text(), re.M)}
-        assert declared <= set(s["names"])
+        assert declared <= set(p["names"])
 
 
 def test_an_entry_point_reads_the_switches_it_is_said_to(got):
-    assert set(got["switches"]) == set(_SWITCH.values())
+    assert set(got["switches"]) == set(_SWITCH.values()) | _FIXED
     said = 0
-    for surface, name, entry in _entries(got):
+    for program, name, entry in _entries(got):
         if entry["says"] is None:
             continue
         said += 1
-        assert {_SWITCH[s] for s in entry["says"]} == set(entry["reads"]), (
-            f"{surface} {name}: shader.js switchesRead is not what its code reads")
+        assert {_SWITCH[s] for s in entry["says"]} == set(entry["reads"]) - _FIXED, (
+            f"{program} {name}: shader.js switchesRead is not what its code reads")
     assert said > 25
 
 
@@ -112,7 +110,7 @@ def test_a_shading_program_holds_its_own_class_alone(got):
         "city_shade_relief", "cc_skyway_shade", "cc_rooftopworks_shade",
         "cc_skybridges_shade", "cc_streetlife_shade", "cc_manholesteam_shade",
         "cc_industry_shade", "cc_streetfurniture_shade"}
-    city = got["surfaces"]["city"]
+    city = got["programs"]["city"]
     seen = set()
     for name, entry in city["entries"].items():
         if not re.match(r"fs_city_(shade|mirror)_", name):
@@ -128,4 +126,4 @@ def test_a_program_is_a_part_of_the_source(got):
     """The largest, the facade's relief, is under half of the city."""
     for _, name, entry in _entries(got):
         if name.startswith("fs_city_"):
-            assert entry["size"] < 0.5 * got["surfaces"]["city"]["size"], name
+            assert entry["size"] < 0.5 * got["programs"]["city"]["size"], name

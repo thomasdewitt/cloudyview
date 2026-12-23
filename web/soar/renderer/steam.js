@@ -4,7 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { SLOT, sceneClock } from "../uniforms.js";
+import { SLOT } from "../uniforms.js";
 import { guardAllocation } from "../gpu.js";
 import { ACCUM_FORMAT } from "./formats.js";
 
@@ -16,13 +16,6 @@ export const steam = {
   get liveSteamActive() {
     return Boolean(this.scene.city)
       && K.LIVE_STEAM_TIERS.includes(this.qualityTier);
-  },
-
-  /** The city's live steam pipeline for a lighting method. */
-  _steamPipeline(lighting) {
-    return this._pipeline("fs_steam_live", ACCUM_FORMAT,
-                          this._shaderSpec({ lighting }),
-                          { layout: this._programs.city.steamPipelineLayout });
   },
 
   /** Give a target set the live image the steam is composited into (the
@@ -52,7 +45,6 @@ export const steam = {
       label: "soar-live-steam", layout: this.surfaceLayout, entries: [
         { binding: 0, resource: targets.surface.views.surface },
         { binding: 1, resource: accTex.createView() },
-        { binding: 2, resource: this._veilDummy.createView() },
       ],
     });
     const p = encoder.beginRenderPass({
@@ -62,7 +54,7 @@ export const steam = {
       }],
     });
     p.setPipeline(pipeline);
-    p.setBindGroup(0, this.rayBindGroup);
+    p.setBindGroup(0, this.screen.frameScene);
     p.setBindGroup(1, group);
     p.setBindGroup(2, this.blockTable.group);
     p.draw(3);
@@ -86,7 +78,11 @@ export const steam = {
       label: "soar-steam-uniforms", size: K.UNIFORM_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this._steamRayGroup ??= this._rayGroup("soar-steam", this._steamUniformBuf);
+    const { screen } = this;
+    if (this._steamScene?.screen !== screen) {
+      this._steamScene = { screen, group: screen.field.sceneGroup(
+        null, this._steamUniformBuf, { surface: true }) };
+    }
     if (u) {
       const su = this._steamUniforms ??= new Float32Array(u.length);
       su.set(u);
@@ -109,7 +105,6 @@ export const steam = {
       label: "soar-live-steam-history", layout: this.surfaceLayout, entries: [
         { binding: 0, resource: targets.surface.views.surface },
         { binding: 1, resource: history.color[history.index].createView() },
-        { binding: 2, resource: this._veilDummy.createView() },
       ],
     });
     const p = encoder.beginRenderPass({
@@ -119,7 +114,7 @@ export const steam = {
       }],
     });
     p.setPipeline(pipeline);
-    p.setBindGroup(0, this._steamRayGroup);
+    p.setBindGroup(0, this._steamScene.group);
     p.setBindGroup(1, group);
     p.setBindGroup(2, this.blockTable.group);
     p.draw(3);

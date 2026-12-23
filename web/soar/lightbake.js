@@ -29,11 +29,11 @@
 import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
-import { loadPrograms, specializeShader } from "./shader.js";
+import { formSwitches, loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
-import { checkBox, heightAt, heightTable, heightTableDummy,
-         heightTableTexture, uneven } from "./levels.js";
+import { checkBox, evenLevels, heightAt, heightTable, heightTableDummy,
+         heightTableTexture, thinnest, uneven } from "./levels.js";
 import { DEFAULT_OCEAN_REFLECTANCE, SURFACE_FRAME_TILES,
          UNIFORM_NBYTES } from "./constants.js";
 import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
@@ -612,10 +612,13 @@ export function witnessLayouts(device) {
  * extinction as it is stored (fieldbricks.js FieldStore), `iceView` the ice
  * fraction (r8unorm) or null, `zLevels` the heights of the levels (each read
  * at its own where they are uneven; null for levels even over the box).
+ * `nest` is a finer field inside it, or null: { view, shape, bmin, bmax,
+ * zLevels }, every voxel in one texture. It tapers to nothing at its edges,
+ * also in a tiled field, whose every tile it stands in.
  */
 export class FieldOnDevice {
   constructor(device, { store, bmin, bmax, periodic,
-                        zLevels = null, iceView = null }) {
+                        zLevels = null, iceView = null, nest = null }) {
     this.device = device;
     this.store = store;
     const shape = this.shape = [...store.shape];
@@ -623,6 +626,7 @@ export class FieldOnDevice {
     this.bmax = [...bmax];
     this.periodic = Boolean(periodic);
     this.iceView = iceView;
+    this.nest = nest;
     if (!this.bmax.every((b, k) => b > this.bmin[k])) {
       throw new Error("bmax must exceed bmin on every axis");
     }
@@ -631,15 +635,24 @@ export class FieldOnDevice {
       throw new Error(`Volume ${shape.join("x")} exceeds this device's 3D ` +
                       `texture limit of ${limit} on one axis.`);
     }
-    this.zLevels = null;
-    if (zLevels != null) {
-      const z = checkBox(zLevels, this.bmin[2], this.bmax[2], shape[2]);
-      if (uneven(z)) this.zLevels = z;
-    }
+    [this.zLevels, this.nestZ] = unevenLevels({ shape, bmin: this.bmin, bmax: this.bmax,
+                                                zLevels, nest });
     this.uneven = this.zLevels !== null;
-    this.voxel = [0, 1, 2].map((k) => (this.bmax[k] - this.bmin[k]) / shape[k]);
-    this.stepVoxel = this.uneven ? Math.min(this.voxel[0], this.voxel[1])
-                                 : Math.min(...this.voxel);
+    const voxelOf = (f) => [0, 1, 2].map((k) => (f.bmax[k] - f.bmin[k]) / f.shape[k]);
+    this.voxel = voxelOf(this);
+    // What the march's steps are counted in: the smallest voxel side, on
+    // uneven levels the horizontal one (lightmarch/field.wgsl lm_step_near
+    // shortens the steps where the levels are closer than that).
+    const side = (voxel) => (this.uneven ? Math.min(voxel[0], voxel[1])
+                                         : Math.min(...voxel));
+    this.stepVoxel = side(this.voxel);
+    // The least a step is of that anywhere (volume.wgsl level_step_share).
+    this.finest = this.uneven ? Math.min(1.0, thinnest(this.zLevels) / this.stepVoxel) : 1.0;
+    if (nest) {
+      this.nestVoxel = voxelOf(nest);
+      const fine = Math.min(side(this.nestVoxel), this.uneven ? thinnest(this.nestZ) : Infinity);
+      this.finest = Math.min(this.finest, fine / this.stepVoxel);
+    }
     const d = device;
     const linear = { magFilter: "linear", minFilter: "linear" };
     this.clampSampler = d.createSampler({
@@ -648,12 +661,12 @@ export class FieldOnDevice {
     this.wrapSampler = d.createSampler({
       addressModeU: "clamp-to-edge", addressModeV: "repeat",
       addressModeW: "repeat", ...linear });
-    // The sea's wave tile (setSea) and its sampler, bound at 3 and 4 when
-    // the march's floor is the sea.
-    this.seaSampler = d.createSampler({
+    // What the field stands on (setSurface), and its tile's sampler, bound at
+    // 3 and 4 where a view stands on it.
+    this.surface = null;
+    this.tileSampler = d.createSampler({
       addressModeU: "repeat", addressModeV: "repeat", ...linear,
       mipmapFilter: "linear" });
-    this.seaView = null;
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
     this.dummy3d = d.createTexture({ label: "witness-dummy-3d", size: [1, 1, 1],
                                      dimension: "3d", format: "r16float", usage });
@@ -663,27 +676,37 @@ export class FieldOnDevice {
                                      dimension: "2d", format: "rgba16float", usage });
     d.queue.writeTexture({ texture: this.dummy2d }, new Uint16Array(4),
                          { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1]);
+    // Bindings 9 and 10, the levels' height tables (uniforms.wgsl), of the
+    // field and of its nest: stand-ins where levels are even.
     this.dummyTable = heightTableDummy(d);
-    this.levelTable = this.uneven
-      ? heightTableTexture(d, heightTable(this.zLevels), "witness-level-z")
-      : this.dummyTable;
+    const table = (z, label) =>
+      (z ? heightTableTexture(d, heightTable(z), label) : this.dummyTable);
+    this.levelTable = table(this.zLevels, "witness-level-z");
+    this.nestTable = table(this.nestZ, "witness-nest-level-z");
     this.layouts = witnessLayouts(d);
     this.uniformBuf = d.createBuffer({
       label: "witness-uniforms", size: UNIFORM_NBYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
-  /** The uniform block's field rows (FieldOnDevice.scene_state). */
+  get nested() { return this.nest !== null; }
+
+  /** What a view of this field may stand on: `view` its tile, the sea's waves
+   *  or the city's ground (scene.js), and `state` what the uniform block says
+   *  of it (packUniforms), which the march's own sea does not read. */
+  setSurface(view, state = {}) {
+    this.surface = { view, state };
+  }
+
+  /** The uniform block's scene (FieldOnDevice.scene_state): the box and the
+   *  nest's, and what the field stands on. */
   sceneState() {
-    const small = Math.min(...this.voxel);
-    return { bmin: this.bmin, bmax: this.bmax, dtView: 0.5 * small,
-             dtLight: 0.5 * small, periodic: this.periodic, oceanZ: 0.0,
+    return { bmin: this.bmin, bmax: this.bmax, periodic: this.periodic, oceanZ: 0.0,
              oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
              oceanTileExtent: 102.4,
-             surfacePeriodM: SURFACE_FRAME_TILES.ocean * 102.4,
-             oceanEnabled: false, oceanMaxLod: 10,
-             nested: false, clockPeriodS: null,
-             fieldShape: this.store.shape };
+             surfacePeriodM: SURFACE_FRAME_TILES.ocean * 102.4, oceanEnabled: false, oceanMaxLod: 10,
+             nested: this.nested, nestBmin: this.nest?.bmin, nestBmax: this.nest?.bmax,
+             clockPeriodS: null, fieldShape: this.store.shape, ...this.surface?.state };
   }
 
   /** The uniform block's words for this sun and `view` (packUniforms'
@@ -702,22 +725,14 @@ export class FieldOnDevice {
     return words;
   }
 
-  /** Group 0: the uniform block (this field's own, or `uniformBuf`), the
-   *  field, the ice, and the optical depth toward the sun at binding 7 when
-   *  given. */
-  /** The sea's wave tile (scene.js loadOceanTile's view), which the march
-   *  reads where its floor is the sea. */
-  setSea(view) {
-    this.seaView = view;
-  }
-
-  /** Group 0 (FieldOnDevice.scene_group): the uniform block, the field, the
-   *  ice, the optical depth toward the sun at binding 7 when given, and the
-   *  sea's wave tile at binding 3 with `sea`. */
-  sceneGroup(lightTauView = null, uniformBuf = this.uniformBuf, { sea = false } = {}) {
-    if (sea && !this.seaView) {
-      throw new Error("the floor is the sea, and the field holds no wave tile " +
-                      "(setSea)");
+  /** Group 0 (FieldOnDevice.scene_group): the uniform block (this field's own,
+   *  or `uniformBuf`), the field and its nest, the ice, the optical depth
+   *  toward the sun at binding 7 when given, and with `surface` the tile of
+   *  what the field stands on at binding 3. */
+  sceneGroup(lightTauView = null, uniformBuf = this.uniformBuf, { surface = false } = {}) {
+    if (surface && !this.surface) {
+      throw new Error("a view that stands on something, and the field holds no " +
+                      "tile of it (setSurface)");
     }
     return this.device.createBindGroup({
       label: "witness-scene", layout: this.layouts.scene,
@@ -725,33 +740,49 @@ export class FieldOnDevice {
         { binding: 0, resource: { buffer: uniformBuf } },
         { binding: 1, resource: this.store.view },
         { binding: 2, resource: this.clampSampler },
-        { binding: 3, resource: sea ? this.seaView : this.dummy2d.createView() },
-        { binding: 4, resource: sea ? this.seaSampler : this.clampSampler },
-        { binding: 5, resource: this.dummy3d.createView() },
+        { binding: 3, resource: surface ? this.surface.view : this.dummy2d.createView() },
+        { binding: 4, resource: surface ? this.tileSampler : this.clampSampler },
+        { binding: 5, resource: this.nest?.view ?? this.dummy3d.createView() },
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: lightTauView ?? this.dummy3d.createView() },
         { binding: 8, resource: this.iceView ?? this.dummy3d.createView() },
         { binding: 9, resource: this.levelTable.createView() },
-        { binding: 10, resource: this.dummyTable.createView() },
+        { binding: 10, resource: this.nestTable.createView() },
         { binding: 11, resource: this.store.indexView },
       ],
     });
   }
 
   destroy() {
-    const live = [this.dummy3d, this.dummy2d, this.dummyTable, this.uniformBuf];
-    if (this.levelTable !== this.dummyTable) live.push(this.levelTable);
-    retireAfterSubmittedWork(this.device, ...live);
+    retireAfterSubmittedWork(this.device, ...new Set([
+      this.dummy3d, this.dummy2d, this.dummyTable, this.levelTable, this.nestTable,
+      this.uniformBuf]));
   }
 }
 
-/** What of a field the programs that read it are specialized for (shader.js):
- *  its tiling, whether its levels are uneven, and whether it is stored as
- *  bricks. Of a FieldOnDevice, or of a scene drawn as `periodic`. */
+/** The heights of a field's levels and of its nest's where either's are
+ *  uneven, else [null, null]: one switch says how both are read, so then one
+ *  whose levels are even, or whose heights are not known, is given the even
+ *  ones of its box. */
+function unevenLevels({ shape, bmin, bmax, zLevels, nest }) {
+  const checked = (f, z) => (z == null ? null
+    : checkBox(z, f.bmin[2], f.bmax[2], f.shape[2]));
+  const outer = checked({ shape, bmin, bmax }, zLevels);
+  const inner = nest && checked(nest, nest.zLevels);
+  if (!((outer && uneven(outer)) || (inner && uneven(inner)))) return [null, null];
+  return [outer ?? evenLevels(shape[2], bmin[2], bmax[2]),
+          nest && (inner ?? evenLevels(nest.shape[2], nest.bmin[2], nest.bmax[2]))];
+}
+
+/** What of a field the programs that read it are specialized for (shader.js
+ *  formSwitches): its tiling, whether it has a nest, whether its levels are
+ *  uneven, and whether it is stored as bricks. Of a FieldOnDevice, or of a
+ *  scene drawn as `periodic`. */
 export function fieldForm(field, periodic = field.periodic) {
-  const { store, bmin, bmax, zLevels } = field;
-  const z = zLevels == null ? null : checkBox(zLevels, bmin[2], bmax[2], store.shape[2]);
-  return { periodic: Boolean(periodic), uneven: z !== null && uneven(z),
+  const { store, bmin, bmax, zLevels, nest } = field;
+  return { periodic: Boolean(periodic), nested: Boolean(nest),
+           uneven: unevenLevels({ shape: store.shape, bmin, bmax, zLevels,
+                                  nest })[0] !== null,
            bricks: store.bricks };
 }
 
@@ -820,10 +851,7 @@ export class LightBaker {
     requireBinding(d, b.cells * 4, `${b.cells} cells`);
     const module = d.createShaderModule({
       label: "lightbake",
-      code: specializeShader(sources.bake, { periodic: field.periodic,
-                                             nested: false, lightCache: false,
-                                             unevenLevels: field.uneven,
-                                             fieldBricks: field.store.bricks }),
+      code: specializeShader(sources.bake, formSwitches(fieldForm(field))),
     });
     const vis = GPUShaderStage.COMPUTE;
     const uni = { buffer: { type: "uniform" } };
@@ -862,11 +890,12 @@ export class LightBaker {
     b.storageUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
                      GPUBufferUsage.COPY_DST;
     const bricks = await BrickBuilder.create(d, sources.bricks,
-                                             { periodic: field.periodic });
+                                             fieldForm(field), field.layouts.scene);
     openAllocations(d);
     b.majorantBuf = d.createBuffer({ label: "lightbake-majorants",
                                      size: b.cells * 4, usage: b.storageUsage });
-    bricks.build(field.store, b.cellVoxels, b.majorantBuf);
+    field.writeUniforms(0.0, 90.0);         // the nest's box
+    bricks.build(field.store, b.cellVoxels, b.majorantBuf, { scene: field });
     await closeAllocations(d, "the photon walk's majorant grid", b.cells * 4 * 3,
                            [b.paramsBuf, b.majorantBuf]);
     b._majorants = null;
@@ -922,7 +951,7 @@ export class LightBaker {
    *   windSpeed — null for a black floor, else the sea at this wind (m/s at
    *     12.5 m, WIND_RANGE_M_S), the march's to draw at the same wind
    *     (BakedLight.requireFloor); the field must hold the wave tile
-   *     (FieldOnDevice.setSea);
+   *     (FieldOnDevice.setSurface);
    *   lanes — the most photons in flight at once (DEFAULT_LANES; fewer where
    *     the device's buffers are smaller, or one dispatch of them is over the
    *     budget): changes no photon;
@@ -1028,7 +1057,7 @@ export class LightBaker {
       gridDims: col.gridDims, windSpeed,
     });
     const uniforms = f.writeUniforms(sunAzimuth, sunElevation);
-    const scene = f.sceneGroup(null, f.uniformBuf, { sea: windSpeed !== null });
+    const scene = f.sceneGroup(null, f.uniformBuf, { surface: windSpeed !== null });
     const tables = phaseBufferOf(phase, ["liquid", hasIce ? "ice" : null]);
 
     const most32 = Math.floor(most / LANE_NBYTES / WORKGROUP) * WORKGROUP;

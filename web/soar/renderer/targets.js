@@ -1,11 +1,12 @@
 // Renderer methods (targets). The textures a march writes: the sample and
-// the two averages of a size, the motion guide, a traced surface's set.
+// the two averages of a size, and the motion guide. What a frame over the
+// night city writes besides is nightcity.js's.
 
 "use strict";
 
-import { guardAllocation, retireAfterSubmittedWork } from "../gpu.js";
+import { guardAllocation } from "../gpu.js";
 import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT, ACCUM_FORMAT, CLOUD_LAYER_FORMAT } from "./formats.js";
+import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
 
 export const targets = {
   /**
@@ -103,70 +104,5 @@ export const targets = {
       size: [targets.w, targets.h], format: GUIDE_FORMAT,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
-  },
-
-  /**
-   * Give a target set the cloud layer of a frame that marches a ray every
-   * `stride` pixels (city/cloudlayer.wgsl), and the group the picture is
-   * drawn with: the traced surface, its veil and the layer. The set's surface
-   * targets must be there (_ensureSurfaceTarget).
-   */
-  _ensureCloudLayer(targets, stride) {
-    if (targets.clouds?.stride === stride) return;
-    if (targets.clouds) {
-      retireAfterSubmittedWork(this.device, targets.clouds.texture);
-    }
-    const size = [Math.ceil(targets.w / stride), Math.ceil(targets.h / stride)];
-    const texture = this.device.createTexture({
-      label: `soar-clouds-${size[0]}x${size[1]}`, size,
-      format: CLOUD_LAYER_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    const view = texture.createView();
-    const { views } = targets.surface;
-    targets.clouds = {
-      stride, texture, view,
-      group: this.device.createBindGroup({
-        label: "soar-over-clouds",
-        layout: this._programs.city.overCloudsLayout,
-        entries: [{ binding: 0, resource: views.surface },
-                  { binding: 2, resource: views.veil },
-                  { binding: 7, resource: view }],
-      }),
-    };
-  },
-
-  /**
-   * Give a target set the textures the traced surface's passes write, and
-   * the march's group 1 over them (`targets.surface.group`). A set is pooled
-   * by size and made once. Allocated under the same out-of-memory guard as
-   * the rest of the set. Awaited by every caller BEFORE it resolves
-   * pipelines and encodes, so _encodeMarch only ever reads it.
-   */
-  async _ensureSurfaceTarget(targets) {
-    if (!this.surfaceGraph || targets.surface) return;
-    const { w, h } = targets;
-    const made = await guardAllocation(
-      this.device, `${w}x${h} surface target`,
-      w * h * this.surfaceGraph.bytesPerPixel, () => {
-        const set = this.surfaceGraph.makeTargets(w, h);
-        // The march reads the surface and the veil.
-        set.group = this.device.createBindGroup({
-          label: `soar-surface-${w}x${h}`, layout: this.surfaceLayout,
-          entries: [{ binding: 0, resource: set.views.surface },
-                    { binding: 1, resource: this._surfaceDummy.createView() },
-                    { binding: 2, resource: set.views.veil }],
-        });
-        return set;
-      });
-    // Another caller may have made the set during the await: keep the first,
-    // retire this one once the GPU is done with any frame that reads it.
-    if (targets.surface) {
-      for (const tex of made.textures) {
-        retireAfterSubmittedWork(this.device, tex);
-      }
-      return;
-    }
-    targets.surface = made;
   },
 };

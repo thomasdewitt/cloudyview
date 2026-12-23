@@ -307,12 +307,10 @@ export class PathTracer {
     t.fieldBricks = fieldBricks;
     const d = device;
     t.paramsLayout = paramsLayout(sources.tracer);
-    t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic });
+    t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic: t.periodic });
     const module = d.createShaderModule({
       label: "pathtrace",
       code: specializeShader(sources.tracer, { periodic: t.periodic,
-                                               nested: false,
-                                               lightCache: false,
                                                unevenLevels: t.unevenLevels,
                                                fieldBricks }),
     });

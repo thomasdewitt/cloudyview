@@ -1,21 +1,13 @@
 // The volume: the ray/box intersection, reading extinction from the field's
-// one or two levels by hardware trilinear filtering, reading the baked sun
-// optical depth, and the density gradient that the cloud shading uses as a
-// surface normal.
+// one or two levels by hardware trilinear filtering, and reading the grid of the
+// optical depth toward the sun.
 //
 // The density texture is r32float or filterable r16float. Either reads as
 // texture_3d<f32>; half floats change only storage and bandwidth.
-//
-// What sets the march's cost, for anyone changing it:
-// - It is bound by texture latency and by the size of the compiled fragment
-//   program, not by the number of fetches. fs_main compiles as one kernel,
-//   so code added to it costs every pixel whether or not its branch runs,
-//   and a change has to be timed on scenes it does not touch as well.
-// - Cloud fields are mostly empty, but skipping the empty samples does not
-//   pay: the per-step bookkeeping that finds out a sample is empty costs
-//   more than the fetch it saves.
-// - The sparseness is used at load instead, where the empty sky is cropped
-//   off the field (web/soar/zcrop.js) and nothing is asked per sample.
+
+// How far a ray is followed over a tiled field (m): beyond the geometric
+// horizon from any height a camera flies at.
+const PERIODIC_MAX_RANGE_M: f32 = 4.0e5;
 
 // Slab-method intersection of a ray with the outer box. Returns
 // (t_near, t_far); the ray misses when t_near > t_far.
@@ -39,14 +31,6 @@ fn safe_inv_dir(d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(select(1e30, 1.0 / d.x, abs(d.x) > 1e-9),
                      select(1e30, 1.0 / d.y, abs(d.y) > 1e-9),
                      select(1e30, 1.0 / d.z, abs(d.z) > 1e-9));
-}
-
-// One level's sample, with the march step sizes that level asks for.
-struct LevelSample {
-    sigma: f32,
-    dt_view: f32,
-    dt_light: f32,
-    in_nest: bool,
 }
 
 // A level's grid size in field axis order (nx, ny, nz). The texture is
@@ -119,7 +103,7 @@ fn level_height(g: f32) -> f32 {
 
 // The outer box's fraction along z counted in levels: 0 at the bottom face,
 // 1 at the top, each level's layer an equal share. A texture that covers
-// the outer box with texels even in level index (the light cache, the ice
+// the outer box with texels even in level index (the grid of places, the ice
 // fraction, the tracer's haze share) reads z at this times its depth.
 fn level_frac_z(z: f32) -> f32 {
     let n = u.field_dims.z;
@@ -146,24 +130,6 @@ fn level_cell_z(z: f32, per: u32) -> i32 {
 // outermost spacing carries.
 fn level_cell_face_z(k: i32, per: u32) -> f32 {
     return level_height(f32(k) * f32(per) - 0.5);
-}
-
-// Voxel size (m) of whichever level is active at the sample point p: along
-// z, the thickness of the layer p is in.
-fn level_voxel_size(p: vec3<f32>, in_nest: bool) -> vec3<f32> {
-    if (NESTED && in_nest) {
-        var nest_voxel = (u.nest_bmax - u.nest_bmin)
-            / level_data_dims(nest_vol);
-        if (UNEVEN_LEVELS) {
-            nest_voxel.z = 1.0 / nest_coord_z(p.z).y;
-        }
-        return nest_voxel;
-    }
-    var voxel = (u.bmax - u.bmin) / u.field_dims;
-    if (UNEVEN_LEVELS) {
-        voxel.z = 1.0 / level_coord_z(p.z).y;
-    }
-    return voxel;
 }
 
 // Fold a world point into the outer tile. The whole scene, nest included, is
@@ -245,36 +211,27 @@ fn sample_level(t: texture_3d<f32>, zt: texture_2d<f32>, q: vec3<f32>,
     return textureSampleLevel(t, vol_samp, tex_coord, 0.0).r * taper;
 }
 
-// The baked light cache at p: x = optical depth to the sun, y = optical
-// depth of the cloud overhead (the sky probe's). Under LIGHT_CACHE one read
-// of it stands in for light_march_tau and for the sky probe's march on cloud
-// samples. The sun value is for the sun's central direction with no
-// quadrature jitter, so it carries no solar-disc penumbra; trilinear
-// filtering is its only softening.
-//
-// The read is at the point's fraction of the box, whose first and last texels
-// are half a texel inside its faces (see fs_bake_light), with sample_level's
-// lateral wrap in a periodic domain. There is no edge taper: tau is not
-// extinction, and ramping it to zero at the domain edge would let sunlight into
-// the boundary column. Clamp-to-edge is right on the vertical: above the top
-// slice tau is ~0, and below the bottom slice the nearest baked value is the
-// best available.
+// The optical depth toward the sun at p from a grid of places (light_tau):
+// a texel is at its own fraction of the box, the first and last half a texel
+// inside its faces. Laterally it wraps in a periodic domain, as sample_level
+// does. There is no edge taper: the depth is not extinction, and ramping it to
+// zero at the domain's edge would let sunlight into the boundary column.
 //
 // Do not ask light_tau its size here. This function used to multiply the
 // fraction by textureDimensions(light_tau) and divide by it again, and an
 // RTX 5080 (driver 620.73.04) then hung within seconds in some of the programs
 // that read it (benchmarking/2026-12-21-overnight/quick-light.md, "What hung
 // the card").
-fn sample_light_cache(p: vec3<f32>) -> vec2<f32> {
+fn sample_sun_places(p: vec3<f32>) -> f32 {
     let q = wrap_to_domain(p);
     var at = (q - u.bmin) / (u.bmax - u.bmin);
     if (UNEVEN_LEVELS) {
         at.z = level_frac_z(q.z);
     }
     if (PERIODIC_DOMAIN) {
-        return textureSampleLevel(light_tau, vol_wrap_samp, at.zyx, 0.0).rg;
+        return textureSampleLevel(light_tau, vol_wrap_samp, at.zyx, 0.0).r;
     }
-    return textureSampleLevel(light_tau, vol_samp, at.zyx, 0.0).rg;
+    return textureSampleLevel(light_tau, vol_samp, at.zyx, 0.0).r;
 }
 
 // How a grid of lines to the sun lies (sample_sun_lines): the texels a line
@@ -293,7 +250,7 @@ struct SunLines {
 // (lightmarch/grids.wgsl, lm_tau_lines), bound as light_tau: a column of its
 // texels along z is not over one place but on one straight line to the sun, so
 // a texel lies `shear` texels in x and y further against the sun's side per
-// metre of height than sample_light_cache's would. The filter's four lines at
+// metre of height than sample_sun_places' would. The filter's four lines at
 // a level are the ones round p, and its two levels are up and down the line
 // p itself is on: a shadow is read along its own edge. Tiled, the lines
 // repeat with the field. Otherwise the columns are a ring longer than the box
@@ -342,7 +299,7 @@ fn sample_sun_grid(p: vec3<f32>, grid: SunLines) -> f32 {
     if (grid.levels > 0.0) {
         return sample_sun_lines(p, grid);
     }
-    return sample_light_cache(p).r;
+    return sample_sun_places(p);
 }
 
 // Extinction (m^-1) from the outer level stored as bricks (FIELD_BRICKS;
@@ -411,14 +368,22 @@ fn table_spacing(tab: texture_2d<f32>, n: u32, g: f32) -> f32 {
     return 0.5 * mix(a.y + a.z, b.y + b.z, x - f32(i));
 }
 
-// The march steps of the level at q, a point already folded into the domain:
-// xy = (view, light). The hosts size the steps by the level's smallest
-// voxel. Under UNEVEN_LEVELS that is the horizontal voxel, and the steps
-// shorten where the levels are closer together than it, so each height is
-// marched about as finely as an even grid of the local spacing would be.
+// A level's shortest voxel side a march's step is reckoned on: on uneven
+// levels the horizontal one, since the levels' spacing changes with height.
+fn level_side(voxel: vec3<f32>) -> f32 {
+    if (UNEVEN_LEVELS) {
+        return min(voxel.x, voxel.y);
+    }
+    return min(min(voxel.x, voxel.y), voxel.z);
+}
+
+// How long a march's step is at p, over its step in the outer level's own
+// voxels (level_side): shorter where the levels are closer together than a
+// voxel is wide, so that each height is marched about as finely as an even
+// grid of the local spacing would be, and in the nest by its voxels.
 //
 // The spacing is taken continuous in height, not the thickness of the layer
-// q is in. A march whose step jumped at every level would not be the
+// p is in. A march whose step jumped at every level would not be the
 // shifted grid its jitter assumes: a ray climbing from a thin layer into a
 // thicker one samples the bottom of the thicker one only, with steps of its
 // thickness, and an image accumulated over many frames converges on that
@@ -426,193 +391,25 @@ fn table_spacing(tab: texture_2d<f32>, n: u32, g: f32) -> f32 {
 // TWP-ICE's levels at the default step factor, the expected weight given
 // to each height ran from 0.4 to 2.0 of its due with steps per layer, and
 // stays within 2 percent with steps continuous in height.
-fn level_steps(q: vec3<f32>, nested_here: bool) -> vec2<f32> {
-    var steps = vec2<f32>(u.dt_view, u.dt_light);
-    if (NESTED && nested_here) {
-        steps = vec2<f32>(u.nest_dt_view, u.nest_dt_light);
+fn level_step_share(p: vec3<f32>) -> f32 {
+    if (!NESTED && !UNEVEN_LEVELS) {
+        return 1.0;
+    }
+    let q = wrap_to_domain(p);
+    let outer = level_side((u.bmax - u.bmin) / u.field_dims);
+    if (NESTED && in_nest_box(q)) {
+        var side = level_side((u.nest_bmax - u.nest_bmin)
+                              / level_data_dims(nest_vol));
+        if (UNEVEN_LEVELS) {
+            side = min(side, table_spacing(nest_level_z,
+                                           textureDimensions(nest_vol, 0).x,
+                                           nest_coord_z(q.z).x));
+        }
+        return side / outer;
     }
     if (UNEVEN_LEVELS) {
-        var spacing: f32;
-        var across: f32;
-        if (NESTED && nested_here) {
-            spacing = table_spacing(nest_level_z,
-                                    textureDimensions(nest_vol, 0).x,
-                                    nest_coord_z(q.z).x);
-            let voxel = (u.nest_bmax - u.nest_bmin)
-                / level_data_dims(nest_vol);
-            across = min(voxel.x, voxel.y);
-        } else {
-            spacing = table_spacing(level_z, u32(u.field_dims.z),
-                                    level_coord_z(q.z).x);
-            let voxel = (u.bmax - u.bmin) / u.field_dims;
-            across = min(voxel.x, voxel.y);
-        }
-        steps = steps * min(1.0, spacing / across);
+        return min(1.0, table_spacing(level_z, u32(u.field_dims.z),
+                                      level_coord_z(q.z).x) / outer);
     }
-    return steps;
-}
-
-// level_steps at a world point, without reading sigma: for a march that
-// sizes its jitter by the step it starts with.
-fn level_steps_at(p: vec3<f32>) -> vec2<f32> {
-    let q = wrap_to_domain(p);
-    return level_steps(q, in_nest_box(q));
-}
-
-// sample_sigma, with the active level's step sizes.
-fn sample_level_at(p: vec3<f32>) -> LevelSample {
-    let q = wrap_to_domain(p);
-    let nested_here = in_nest_box(q);
-    var s: LevelSample;
-    s.in_nest = nested_here;
-    s.sigma = sample_sigma_pinned(q, nested_here);
-    let steps = level_steps(q, nested_here);
-    s.dt_view = steps.x;
-    s.dt_light = steps.y;
-    return s;
-}
-
-// One tap of a gradient stencil. `pin` keeps the tap on the level `pin_nest`
-// names instead of choosing the level at the tap. The one-voxel fine stencil
-// pins: crossing into the coarse field mid-stencil would difference the
-// change of resolution rather than the cloud. The coarse stencil does not:
-// its radius routinely leaves the nest, and there the parent field is a
-// better reading than the nest's taper to zero.
-fn sigma_tap(p: vec3<f32>, pin: bool, pin_nest: bool) -> f32 {
-    if (NESTED && pin) {
-        return sample_sigma_pinned(wrap_to_domain(p), pin_nest);
-    }
-    return sample_sigma(p);
-}
-
-// Central-difference gradient of sigma (m^-2), half-width h (m) per axis.
-fn sigma_gradient_at_radius(p: vec3<f32>, h: vec3<f32>,
-                            pin: bool, pin_nest: bool) -> vec3<f32> {
-    let sxp = sigma_tap(p + vec3<f32>(h.x, 0.0, 0.0), pin, pin_nest);
-    let sxm = sigma_tap(p - vec3<f32>(h.x, 0.0, 0.0), pin, pin_nest);
-    let syp = sigma_tap(p + vec3<f32>(0.0, h.y, 0.0), pin, pin_nest);
-    let sym = sigma_tap(p - vec3<f32>(0.0, h.y, 0.0), pin, pin_nest);
-    let szp = sigma_tap(p + vec3<f32>(0.0, 0.0, h.z), pin, pin_nest);
-    let szm = sigma_tap(p - vec3<f32>(0.0, 0.0, h.z), pin, pin_nest);
-    return vec3<f32>(
-        (sxp - sxm) / (2.0 * h.x),
-        (syp - sym) / (2.0 * h.y),
-        (szp - szm) / (2.0 * h.z)
-    );
-}
-
-// One component of the coarse gradient, borrowed from the fine gradient
-// where the two stencils have the same radius on that axis. The coarse
-// radius is floored at the fine one, so for a near sample (under the cone
-// stencil, one closer than a voxel / tan(theta)) the coarse pair of taps is
-// the fine pair: the same two points, differenced over the same radius.
-// Borrowing saves two texture reads per axis.
-//
-// The fine taps are pinned to the sample's level and the coarse ones are
-// not, so under NESTED the fine component stands in only if neither tap
-// lands across the nest boundary.
-fn coarse_gradient_component(p: vec3<f32>, offset: vec3<f32>, h: f32,
-                             same_radius: bool, fine_component: f32,
-                             in_nest: bool) -> f32 {
-    var borrow = same_radius;
-    if (NESTED && borrow) {
-        borrow = in_nest_box(wrap_to_domain(p + offset)) == in_nest
-              && in_nest_box(wrap_to_domain(p - offset)) == in_nest;
-    }
-    if (borrow) {
-        return fine_component;
-    }
-    let sp = sigma_tap(p + offset, false, in_nest);
-    let sm = sigma_tap(p - offset, false, in_nest);
-    return (sp - sm) / (2.0 * h);
-}
-
-// The density gradient at a cloud sample, which the shading uses as the
-// local surface normal (outward normal = -grad / |grad|). Returns
-// xyz = the gradient and w = a confidence, |grad| h / sigma: the relative
-// change of sigma across the stencil radius h, near 0 in a uniform interior
-// and of order 1 at an edge.
-//
-// Two stencils are blended. The fine one, of radius
-// GRADIENT_SHADING_RADIUS_VOXELS, resolves the voxel-scale skin. The coarse
-// one gives the shape of the billow. The two unit normals are summed with
-// weights (1 - w) and w, w = GRADIENT_SHADING_COARSE_WEIGHT, each times a
-// smoothstep of its own confidence, so xyz is a direction and not a
-// gradient in m^-2. The callers use only its direction.
-//
-// Without FINE_GRADIENT only the coarse stencil is taken: six reads for up
-// to twelve, and a normal with the billow's shape and not the skin's
-// voxel-scale texture. That is the cheapest tier's, whose pixels are too
-// coarse to show that texture.
-fn sigma_gradient(p: vec3<f32>, sigma: f32, sample_distance_m: f32,
-                  in_nest: bool) -> vec4<f32> {
-    if (!FINE_GRADIENT) {
-        let only_h = max(vec3<f32>(sample_distance_m * CONE_STENCIL_TAN),
-                         level_voxel_size(p, in_nest)
-                             * GRADIENT_SHADING_RADIUS_VOXELS);
-        let only_grad = sigma_gradient_at_radius(p, only_h, false, in_nest);
-        let only_len = length(only_grad);
-        let only_conf = (
-            only_len * min(min(only_h.x, only_h.y), only_h.z)
-        ) / (sigma + 1e-4);
-        var n = vec3<f32>(0.0);
-        if (only_len > 1e-12) {
-            n = smoothstep(GRADIENT_SHADING_CONF_START,
-                           GRADIENT_SHADING_CONF_FULL, only_conf)
-                * only_grad / only_len;
-        }
-        return vec4<f32>(n, only_conf);
-    }
-    let voxel = level_voxel_size(p, in_nest);
-    let fine_h = voxel * GRADIENT_SHADING_RADIUS_VOXELS;
-    let fine_grad = sigma_gradient_at_radius(p, fine_h, true, in_nest);
-    let fine_len = length(fine_grad);
-    let fine_conf = (
-        fine_len * min(min(fine_h.x, fine_h.y), fine_h.z)
-    ) / (sigma + 1e-4);
-
-    // The coarse radius is sample_distance_m * tan(theta): a fixed angle, so
-    // the normal is taken at the scale the pixel sees, and near samples
-    // converge on the fine stencil.
-    var coarse_h = max(vec3<f32>(sample_distance_m * CONE_STENCIL_TAN),
-                       voxel * GRADIENT_SHADING_RADIUS_VOXELS);
-    coarse_h = max(coarse_h, fine_h);
-    var coarse_grad: vec3<f32>;
-    if (any(coarse_h == fine_h)) {
-        coarse_grad = vec3<f32>(
-            coarse_gradient_component(p, vec3<f32>(coarse_h.x, 0.0, 0.0),
-                                      coarse_h.x, coarse_h.x == fine_h.x,
-                                      fine_grad.x, in_nest),
-            coarse_gradient_component(p, vec3<f32>(0.0, coarse_h.y, 0.0),
-                                      coarse_h.y, coarse_h.y == fine_h.y,
-                                      fine_grad.y, in_nest),
-            coarse_gradient_component(p, vec3<f32>(0.0, 0.0, coarse_h.z),
-                                      coarse_h.z, coarse_h.z == fine_h.z,
-                                      fine_grad.z, in_nest)
-        );
-    } else {
-        coarse_grad = sigma_gradient_at_radius(p, coarse_h, false, in_nest);
-    }
-    let coarse_len = length(coarse_grad);
-    let coarse_conf = (
-        coarse_len * min(min(coarse_h.x, coarse_h.y), coarse_h.z)
-    ) / (sigma + 1e-4);
-
-    let fine_gate = smoothstep(
-        GRADIENT_SHADING_CONF_START, GRADIENT_SHADING_CONF_FULL, fine_conf
-    );
-    let coarse_gate = smoothstep(
-        GRADIENT_SHADING_CONF_START, GRADIENT_SHADING_CONF_FULL, coarse_conf
-    );
-    let fine_w = (1.0 - GRADIENT_SHADING_COARSE_WEIGHT) * fine_gate;
-    let coarse_w = GRADIENT_SHADING_COARSE_WEIGHT * coarse_gate;
-
-    var blended = vec3<f32>(0.0);
-    if (fine_len > 1e-12) {
-        blended = blended + fine_w * fine_grad / fine_len;
-    }
-    if (coarse_len > 1e-12) {
-        blended = blended + coarse_w * coarse_grad / coarse_len;
-    }
-    return vec4<f32>(blended, max(fine_conf, coarse_conf));
+    return 1.0;
 }

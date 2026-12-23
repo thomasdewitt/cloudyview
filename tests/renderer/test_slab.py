@@ -66,8 +66,8 @@ def test_the_path_tracer_finds_the_same_light(peak_share, looking):
     pt.upload_volume(np.full(CELLS, sigma, np.float32))
     pt.set_phase(p, peak_share=peak_share)
     state = SceneState(bmin=[0.0, 0.0, 1000.0],
-                       bmax=[800.0, 800.0, 1000.0 + DEPTH], dt_view=100.0,
-                       dt_light=100.0, periodic=True, ocean_enabled=False)
+                       bmax=[800.0, 800.0, 1000.0 + DEPTH],
+                       periodic=True, ocean_enabled=False)
     view = ViewState(
         camera_position=[400.0, 400.0, 4000.0 if looking == "down" else 300.0],
         azimuth=0.0, elevation=-90.0 if looking == "down" else 90.0, fov=0.5,
@@ -121,13 +121,13 @@ def test_a_slab_on_uneven_levels_is_the_exact_slab(looking):
                       for c in range(3)])[:, 0 if looking == "down" else 1]
     bottom, top = levels.box_z(UNEVEN_Z)
     assert bottom == 1000.0 and top < 4000.0
-    pt = PathTracer(periodic=True, uneven_levels=True)
+    pt = PathTracer(periodic=True)
     sigma = np.broadcast_to(uneven_profile(tau), (8, 8, UNEVEN_Z.size))
-    pt.upload_volume(np.ascontiguousarray(sigma, np.float32))
+    pt.upload_volume(np.ascontiguousarray(sigma, np.float32),
+                     z_levels=UNEVEN_Z)
     pt.set_phase(p, peak_share=0.5)
     state = SceneState(bmin=[0.0, 0.0, bottom], bmax=[800.0, 800.0, top],
-                       dt_view=100.0, dt_light=100.0, periodic=True,
-                       ocean_enabled=False, z_levels=UNEVEN_Z.tolist())
+                       periodic=True, ocean_enabled=False)
     view = ViewState(
         camera_position=[400.0, 400.0, 4000.0 if looking == "down" else 300.0],
         azimuth=0.0, elevation=-90.0 if looking == "down" else 90.0, fov=0.5,

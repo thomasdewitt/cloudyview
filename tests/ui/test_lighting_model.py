@@ -83,14 +83,14 @@ def test_witness_back_while_a_frame_waits_for_the_card(lit, which):
     # On whatever tier the card settled at: Minimal, a busy card's, has no meter.
     lit.js("soar.setAutoExposure(true)")
     lit.js("""(which) => {
-      const r = soar.renderer, real = r._ensureSurfaceTarget;
+      const r = soar.renderer, real = r._ensureCityTargets;
       window.__held = false;
-      r._ensureSurfaceTarget = async function (targets) {
-        await real.call(this, targets);
+      r._ensureCityTargets = async function (targets, stride) {
+        await real.call(this, targets, stride);
         if (__held || (targets === this._meterTargets) !== (which === "meter")) return;
         window.__held = true;
         await new Promise((go) => { window.__go = () => {
-          r._ensureSurfaceTarget = real; go(); }; });
+          r._ensureCityTargets = real; go(); }; });
       };
     }""", which)
     lit.slide("Solar zenith", 70)

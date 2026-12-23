@@ -24,9 +24,11 @@ import re
 
 import numpy as np
 import pytest
-from tests.conftest import REPO, ShaderModule
 
-SHADER = ShaderModule("city").read_text()
+from cloudyview.soar import shader
+from tests.conftest import REPO
+
+SHADER = shader.assemble("city")
 
 
 def _harness():

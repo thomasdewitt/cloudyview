@@ -196,13 +196,9 @@ def test_a_coarse_demo_says_how_its_grid_was_made(monkeypatch, emitted):
 # A cyberpunk still's command used to carry no surface at all, so `glimpse`
 # rendered the day ocean under it. This half drives the browser's real
 # glimpseCommand for each surface and runs what comes out through the real
-# glimpse CLI all the way to pack_uniforms — only the GPU is stubbed — and
-# checks that the rows which say where the world stands are the browser's:
-# the specialization, row 8 (the city tile's world offset), row 9 (the bound
-# tile's cell, extent and top mip), row 24 (the surface offset the view
-# rendered with) and row 0 (the camera, through the relative round trip).
-
-glimpse_module = glimpse
+# glimpse CLI all the way to what it would draw (only the GPU is stubbed), and
+# checks that what says where the world stands is the browser's: the surface,
+# its offset, the clock, and the camera through the relative round trip.
 
 # The field the fake loader hands the CLI: 8 x 8 x 4 cells of 100 m, cloud in
 # every cell so the z crop keeps the whole box.
@@ -256,8 +252,7 @@ _SURFACE_JS = textwrap.dedent("""
       };
       out[c.name] = {
         command: P.glimpseCommand.call(self, {
-          size: [640, 360], lodStrength: 1.0, haze: 0.35,
-          hazeHeightDependent: false, quality: "high",
+          size: [640, 360], haze: 2e-5, quality: "high",
           look: { exposure: 2.5, gamma: 1.66, whitePoint: 15.0, contrast: 1.0 } }),
         surfaceOffsetM: P._surfaceOffsetM.call(self),
         position,
@@ -277,7 +272,7 @@ def _surface_field():
 
 @pytest.fixture(scope="module")
 def surface_commands():
-    bmin, bmax = glimpse_module._volume_aabb(_surface_field())
+    bmin, bmax = glimpse._volume_aabb(_surface_field())
     cases = [dict(name=name, scene=scene, tile=tile, period=period,
                   clock=clock, drift=drift, sceneTime=SCENE_TIME,
                   bmin=list(bmin), bmax=list(bmax))
@@ -292,132 +287,72 @@ def surface_commands():
     return json.loads(proc.stdout)
 
 
-class _FakeRenderer:
-    """What render_nested needs of a SoarRenderer, minus the GPU: the bound
-    tile's meta, and a render that keeps the uniforms it would have drawn."""
-
-    def __init__(self, surface):
-        from cloudyview.soar.uniforms import pack_uniforms
-        self._pack = pack_uniforms
-        self.surface = surface
-        self.surface_meta = json.loads(
-            (REPO / "cloudyview" / "soar" / surface / "meta.json").read_text())
-        self.uniforms = None
-
-    def bake_light_cache(self, state, view, divisor):
-        pass
-
-    def render(self, state, view, frames):
-        self.uniforms = self._pack(state, view,
-                                   field=(_NX, _NX, _NZ))
-        w, h = view.output_size
-        return np.zeros((h, w, 3))
-
-
-class _DayStub:
-    """What glimpse by day asks of the GPU (held.held_for, render_day), kept:
-    the field it would hold, by its level, and what it would draw."""
+class _Stub:
+    """What glimpse asks of the GPU (held.held_for, render_day, render_night),
+    kept: the field it would hold, by its level, and what it would draw."""
 
     def __init__(self, monkeypatch):
         import cloudyview.held as held
         monkeypatch.setattr(held, "held_for", self.held_for)
-        monkeypatch.setattr(glimpse_module, "render_day", self.render_day)
+        monkeypatch.setattr(glimpse, "render_day", self.drawing("day"))
+        monkeypatch.setattr(glimpse, "render_night", self.drawing("night"))
 
-    def held_for(self, field, periodic, verbose):
-        self.level = glimpse_module._field_level(field, "single")
+    def held_for(self, field, periodic, verbose, nest=None):
+        assert nest is None
+        self.level = glimpse._field_level(field, "single")
         self.periodic = periodic
         self.bmin = [float(v) for v in self.level.bmin]
         self.bmax = [float(v) for v in self.level.bmax]
         self.shape = self.level.sigma.shape
         return self
 
-    def render_day(self, held, view, **how):
-        assert held is self
-        self.view, self.how = view, how
-        w, h = view.output_size
-        return np.zeros((h, w, 3), np.float32)
+    def drawing(self, light):
+        def render(held, view, **how):
+            assert held is self
+            self.light, self.view, self.how = light, view, how
+            w, h = view.output_size
+            return np.zeros((h, w, 3), np.float32)
+        return render
 
 
-@pytest.mark.parametrize("name", ["ocean", "ocean-drifted"])
-def test_a_day_command_reaches_the_day_march(monkeypatch, tmp_path,
-                                             surface_commands, name):
+@pytest.mark.parametrize("name", [case[0] for case in SURFACE_CASES])
+def test_a_command_reaches_the_march_it_was_flown_with(
+        monkeypatch, tmp_path, surface_commands, name):
     emitted = surface_commands[name]
-    stub = _DayStub(monkeypatch)
-    monkeypatch.setattr(glimpse_module, "_load_field",
+    stub = _Stub(monkeypatch)
+    monkeypatch.setattr(glimpse, "_load_field",
                         lambda *a, **k: _surface_field())
     argv = shlex.split(emitted["command"])
     monkeypatch.setattr(sys, "argv", argv + ["--output", str(tmp_path)])
-    glimpse_module.cli()
+    glimpse.cli()
 
+    city = name.startswith("city")
+    drift = name.endswith("drifted")
+    assert stub.light == ("night" if city else "day")
     assert stub.periodic is True
+    # The camera, through worldToRelative and back.
     assert stub.view.camera_position == pytest.approx(
         emitted["position"], rel=1e-9, abs=1e-6)
     assert (stub.view.azimuth, stub.view.elevation, stub.view.fov) == (
         301.25, 12.5, 90.0)
+    # Over the city the sun is the moon the browser flew under.
     assert (stub.view.sun_azimuth, stub.view.sun_elevation) == (181.0, 20.0)
     assert stub.view.output_size == (640, 360)
-    assert stub.how["quality"] == "high"
-    # The waves lie where the flight had them; a sea has no clock.
-    drift = name == "ocean-drifted"
+    assert (stub.view.exposure, stub.view.tone_map_gamma) == (2.5, 1.66)
+    assert stub.how["quality"] == "high" and stub.how["haze"] == 2e-5
+    # The surface lies where the flight had it: the static offset, or
+    # --surface-origin where its folds moved the frame off that.
     assert ("--surface-origin" in argv) == drift
-    assert "--time" not in argv
-    if drift:
-        assert stub.how["surface_origin"] == pytest.approx(
-            emitted["surfaceOffsetM"], rel=1e-9)
+    offset = stub.how["city_offset" if city else "surface_origin"]
+    if city or drift:
+        assert offset == pytest.approx(
+            CITY_OFFSET if not drift else emitted["surfaceOffsetM"], rel=1e-9)
     else:
-        assert stub.how["surface_origin"] is None
+        assert offset is None
         assert emitted["surfaceOffsetM"] == pytest.approx([0.0, 0.0])
-    # The viewer's haze, 0.35 in its own march's unit, in everyone's: the air
-    # that march is tuned in, 0.035 per km along the ground.
-    from cloudyview.atmosphere import DEFAULT_RELATIVE_HUMIDITY, e_folding_m
-    from cloudyview.soar.look import AERIAL_BETA_PER_KM
-    assert 1e3 / e_folding_m(stub.how["haze"], DEFAULT_RELATIVE_HUMIDITY) \
-        == pytest.approx(AERIAL_BETA_PER_KM, rel=1e-9)
-    # What the day march does not take is not written.
-    assert not {"--lod", "--no-haze-height-dependent"} & set(argv)
-
-
-@pytest.mark.parametrize("name", ["city", "city-drifted"])
-def test_the_city_round_trips_to_the_uniforms(
-        monkeypatch, tmp_path, surface_commands, name):
-    emitted = surface_commands[name]
-    made = []
-
-    def fake_renderer_for(levels, *, periodic, tone_mapped, surface):
-        made.append(_FakeRenderer(surface))
-        return made[-1]
-
-    monkeypatch.setattr(glimpse_module, "_renderer_for", fake_renderer_for)
-    monkeypatch.setattr(glimpse_module, "_load_field",
-                        lambda *a, **k: _surface_field())
-    argv = shlex.split(emitted["command"])
-    monkeypatch.setattr(sys, "argv",
-                        argv + ["--output", str(tmp_path)])
-    glimpse_module.cli()
-
-    (renderer,) = made
-    u = renderer.uniforms
-    scene, tile, drift = next((s, t, d) for n, s, t, _, _c, d in SURFACE_CASES
-                              if n == name)
-    meta = renderer.surface_meta
-    assert renderer.surface == "city"
-    # Cell size, tile extent, surface on, top mip: the bound tile's (row 15).
-    assert tuple(u[15]) == pytest.approx(
-        (meta["cell_m"], tile, 1.0, meta["mips"] - 1), rel=0, abs=0)
-    # The surface offset the browser view rendered with, float32-exact, and
-    # the scene clock it was held at (row 16).
-    assert tuple(u[16][:2]) == tuple(
-        np.float32(emitted["surfaceOffsetM"]))
-    # Its period far exceeds it, so it packs unwrapped.
-    assert u[16][2] == np.float32(SCENE_TIME)
-    assert ("--surface-origin" in argv) == drift
-    # Row 0: the camera, through worldToRelative and back.
-    assert u[0][:3] == pytest.approx(emitted["position"], rel=1e-9, abs=1e-6)
-    # Under CITY the sun row is the moon the browser flew under.
-    assert "--sun-elevation 20" in emitted["command"]
-    # The haze comes back from everyone's unit to this march's own.
-    assert u[10][3] == pytest.approx(0.35, rel=1e-6)
-    assert "--lod 1" in emitted["command"]
+    # The scene clock it was held at; a sea has none.
+    assert stub.view.scene_time == (SCENE_TIME if city else 0.0)
+    assert ("--time" in argv) == city
 
 
 def test_a_city_command_says_which_district(surface_commands):
@@ -435,27 +370,10 @@ def test_a_still_command_carries_the_capture_size(surface_commands):
 
 
 def test_glimpse_refuses_a_city_without_a_district():
-    from cloudyview.glimpse import render_nested
     with pytest.raises(ValueError, match="city_offset"):
-        render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
-                      sun_azimuth=0, sun_elevation=20, surface="city")
+        cv.glimpse(None, surface="city")
     with pytest.raises(ValueError, match="surface='city'"):
-        render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
-                      sun_azimuth=0, sun_elevation=20, surface="ocean",
-                      city_offset=(0, 0))
-
-
-def test_glimpse_takes_a_roof_density_only_for_a_city_without_a_tier():
-    from cloudyview.glimpse import render_nested
-    with pytest.raises(ValueError, match="surface='city'"):
-        render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
-                      sun_azimuth=0, sun_elevation=20, surface="ocean",
-                      city_roof_density=1.4)
-    with pytest.raises(ValueError, match="not both"):
-        render_nested([None], (0, 0, 0), azimuth=0, elevation=0,
-                      sun_azimuth=0, sun_elevation=20, surface="city",
-                      city_offset=(0, 0), city_roof_density=1.4,
-                      quality="max")
+        cv.glimpse(None, city_offset=(0, 0))
 
 
 # --- a coarse demo: the command remakes the grid the bake shipped ----------
@@ -489,8 +407,7 @@ _COARSE_JS = textwrap.dedent("""
     };
     process.stdout.write(JSON.stringify({
       command: P.glimpseCommand.call(self, {
-        size: [64, 36], lodStrength: 1.0, haze: 0.35,
-        hazeHeightDependent: false, quality: "high",
+        size: [64, 36], haze: 2e-5, quality: "high",
           look: { exposure: 2.5, gamma: 1.66, whitePoint: 15.0, contrast: 1.0 } }),
       position,
     }));
@@ -567,10 +484,10 @@ def test_a_coarse_demo_command_marches_the_baked_grid(monkeypatch, tmp_path,
     emitted = json.loads(proc.stdout)
     assert "--coarsen 2" in emitted["command"]
 
-    stub = _DayStub(monkeypatch)
+    stub = _Stub(monkeypatch)
     monkeypatch.setattr(sys, "argv", shlex.split(emitted["command"])
                         + ["--output", str(tmp_path)])
-    glimpse_module.cli()
+    glimpse.cli()
 
     level = stub.level
     # The bake's field, bit for bit as the r16float texture holds it...
@@ -592,7 +509,7 @@ def test_a_coarse_demo_command_marches_the_baked_grid(monkeypatch, tmp_path,
                           iwc=block_mean(field.iwc, 2),
                           x=axis_mean(field.x, 2), y=axis_mean(field.y, 2),
                           z=axis_mean(field.z, 2))
-    other = glimpse_module._field_level(whole, "single").sigma
+    other = glimpse._field_level(whole, "single").sigma
     assert other.shape != baked.shape or not np.array_equal(
         other.astype(np.float16).view(np.uint16), baked.view(np.uint16))
 
@@ -618,5 +535,5 @@ def test_glimpse_refuses_a_coarse_field_under_a_nest(capsys):
     # Refused before the load: the file need not exist for the pair to be
     # wrong, and the message is what tells this exit from a missing file's.
     with pytest.raises(SystemExit):
-        glimpse_module.main("missing.nc", nest_group="/nest", coarsen=2)
+        glimpse.main("missing.nc", nest_group="/nest", coarsen=2)
     assert "--coarsen and --nest-group" in capsys.readouterr().err

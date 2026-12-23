@@ -17,7 +17,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import ice_share, optical_depth, scattering
+from . import ice_share, optical_depth
 from .atmosphere import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY  # noqa: F401
 from .camera import Camera
 from .cli import OUTPUT_HELP, add_ice_arguments, default_or_help

@@ -42,7 +42,7 @@
 // lane rides in CityHit: kind 800 + 2 side + lane. Every prop lies strictly
 // inside the cell column that draws it, because the DDA tests a cell only
 // from the side it enters. Reflected rays off the wet street never see these
-// props: the core traces them with props = false (see fs_main).
+// props: the core traces them with props = false.
 //
 // COST. The wide scene pays gate 1 below (two multiply-adds against the
 // tallest thing here) and nothing else. A ray near the ground pays one slab
@@ -1197,7 +1197,7 @@ fn cc_streetfurniture_miss(ci: vec2<i32>) -> CityHit {
 // is one feature, not a lattice that could moire.
 fn cc_streetfurniture_fpx(t: f32) -> f32 {
     let pa = true_pixel_angle();
-    return max(0.35 * max(pa, u.view_lod_tan), pa) * max(t, 0.0);
+    return max(0.35 * max(pa, u.city_lod_tan), pa) * max(t, 0.0);
 }
 
 // A candidate: a box the ray entered, named by where it lives, so holding

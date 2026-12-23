@@ -125,21 +125,15 @@ fn lm_empty_ahead(origin: vec3<f32>, d: vec3<f32>, t: f32, t1: f32) -> f32 {
 }
 
 // The march's step at p, seen from near by: lm.step for a camera ray,
-// lm.on_step for the ray on from the sea; on uneven levels a multiple of
-// the horizontal voxel, shortened where the levels are closer together than
-// that, continuously in height (volume.wgsl level_steps, whose ratio to the
-// uniform block's step it takes). The march's step is this and no shorter
+// lm.on_step for the ray on from the sea; shorter where the field is finer
+// (volume.wgsl level_step_share). The march's step is this and no shorter
 // than lm.lod_tan times how far its start is from the camera along the
 // light's way to it: a far step is long. Every step still reads the field
 // where it stands, so a far cloud is where the field has it, sampled more
 // sparsely along the ray: noisier from ray to ray, and a stretch of cloud
 // shorter than a step is met by its share of the rays, not by all of them.
 fn lm_step_near(p: vec3<f32>, camera: bool) -> f32 {
-    var step = select(lm.on_step, lm.step, camera);
-    if (UNEVEN_LEVELS) {
-        step = step * level_steps_at(p).x / u.dt_view;
-    }
-    return step;
+    return select(lm.on_step, lm.step, camera) * level_step_share(p);
 }
 
 // Where a hop over empty cells ends, with lm.lod_tan: the start of the

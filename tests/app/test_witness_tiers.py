@@ -56,7 +56,7 @@ _JS = textwrap.dedent("""
     function underWitness(tier, hold = K.QUALITY_PRESETS[tier].holdRenderScale) {
       const r = Object.create(Renderer.prototype);
       r._rendererKind = "witness";
-      r.witness = {};
+      Object.assign(r, { scene: {}, witness: {} });
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = hold;
@@ -83,8 +83,6 @@ _JS = textwrap.dedent("""
         (hold) => ({ hold, flight: K.QUALITY_PRESETS[t].witness.renderScale,
                      ladder: underWitness(t, hold).ladder }))])),
       climbs: INPUT.climbs.map(([tier, ms]) => escalateQualityTier(tier, ms, K.WITNESS_COST_RATIO_TO_NEXT)),
-      glimpseClimb: escalateQualityTier("minimal", 7.0),
-      witnessClimb: escalateQualityTier("minimal", 7.0, K.WITNESS_COST_RATIO_TO_NEXT),
     }));
 """)
 
@@ -215,12 +213,9 @@ def test_the_auto_tier_climbs_by_witness_s_own_costs(js):
     Low (1.7 ms; Medium predicted at 7.5, timed 5.0) and stops at Medium (High
     predicted at 27.5, timed 26.3, over the 25 ms gate); an integrated Radeon
     at 1920 x 1080 climbs from Minimal (5.6 ms; Low predicted at 18.5, timed
-    17.3) and stops at Low. By glimpse's ratios 7 ms at Minimal would stay
-    (4.0 x 7 = 28 ms) where by witness's it climbs (23): the renderer drawing
-    picks the table."""
+    17.3) and stops at Low."""
     assert js["ratios"] == {"minimal": 3.3, "low": 4.4, "medium": 5.5}
     assert js["climbs"] == ["low", "medium", None, "low", None, None]
-    assert js["glimpseClimb"] is None and js["witnessClimb"] == "low"
 
 
 _FILL_JS = textwrap.dedent("""
@@ -241,7 +236,8 @@ _FILL_JS = textwrap.dedent("""
         },
       };
       w._bindGrid = () => { w.bound = (w.bound ?? 0) + 1; };
-      Object.assign(w, { _gridWanted: 2, _gridRun: null, _gridFailed: null,
+      Object.assign(w, { scene: { readBy: (work) => work },
+                         _gridWanted: 2, _gridRun: null, _gridFailed: null,
                          _destroyed: false });
       return w;
     }
@@ -334,6 +330,7 @@ _LEFT_JS = textwrap.dedent("""
       w._bindGrid = () => { w.drawn = marcher.tauTex; };
       w._bindGrid();
       Object.assign(w, { marcher, voxels: 640 * 640 * 200, field: { shape: [640, 640, 200] },
+                         scene: { readBy: (work) => work },
                          _gridWanted: divisor, _gridRun: null,
                          _gridFailed: null, _destroyed: false });
       return { w, log };
@@ -403,12 +400,11 @@ _LEFT_JS = textwrap.dedent("""
     const still = async (cancelAfter) => {
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
-      Object.assign(r, { _rendererKind: "witness", witness: s.w,
+      Object.assign(r, { scene: {}, _rendererKind: "witness", witness: s.w,
         _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
-      Object.defineProperty(r, "lightBakePending", { value: false });
       r.setQualityTier("minimal");
       const before = { tier: r.qualityTier, scale: r.flightRenderScale,
                        key: s.w.settingsKey };
@@ -434,12 +430,11 @@ _LEFT_JS = textwrap.dedent("""
     const video = async () => {
       const s = screen(2);
       const r = Object.create(Renderer.prototype);
-      Object.assign(r, { _rendererKind: "witness", witness: s.w,
+      Object.assign(r, { scene: {}, _rendererKind: "witness", witness: s.w,
         _witnessGridHeld: false, _cameraMoving: false,
         parkedSppOverride: null, _offline: null });
       for (const name of ["prefetchPipelines", "_resetAccumulation", "resetAccumulation",
                           "_watchWitnessGrid", "_checkWitnessCapped"]) r[name] = () => {};
-      Object.defineProperty(r, "lightBakePending", { value: false });
       r.setQualityTier("minimal");
       const flown = { ...s.w.settings };
       let ended = null;
@@ -488,7 +483,7 @@ _HELD_JS = textwrap.dedent("""
     // records what each setSettings asked: the grid rule, and whether to
     // fill it.
     const r = Object.create(Renderer.prototype);
-    Object.assign(r, { _rendererKind: "witness", _witnessGridHeld: false,
+    Object.assign(r, { scene: {}, _rendererKind: "witness", _witnessGridHeld: false,
                        _cameraMoving: true, qualityTier: "low" });
     r.prefetchPipelines = () => {};
     r._resetAccumulation = () => {};
@@ -597,7 +592,7 @@ _SEA_FILL_JS = textwrap.dedent("""
 
     let asked = null;
     WitnessScreen.prototype._fillSea.call({
-      windSpeed: 5, _bindGrid() {},
+      windSpeed: 5, _bindGrid() {}, scene: { readBy: (work) => work },
       marcher: { async fillSeaSky(settings, options) { asked = options; } } });
     // 528 planes at 23 ms of the card's own time each, frames of 10 ms coming
     // in on a 60 Hz beat and waiting for whatever job is before them.

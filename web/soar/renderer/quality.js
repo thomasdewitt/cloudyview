@@ -1,5 +1,5 @@
 // Renderer methods (quality). The tier flown and what it sets: the render
-// scale in flight and held, the marches a frame, the steps of the march.
+// scale in flight and held, and how many samples a held view takes.
 
 "use strict";
 
@@ -9,31 +9,31 @@ import { renderTargetSize } from "../uniforms.js";
 export const quality = {
   get flightRenderScale() { return this._flightRenderScale; },
 
-  /** The render scale `tier` flies at in this scene: where witness's march
-   *  draws its witness's, else its own, or over the night city with the reprojected
-   *  history on, its cityRenderScale. */
+  /** Whether the night city's own scales are the tier's: where the reprojected
+   *  history is there to build its picture. */
+  get _cityScales() { return Boolean(this.scene.city) && this.reproject.on; },
+
+  /** The render scale `tier` flies at in this scene: its march's, or its
+   *  cityRenderScale. */
   _tierFlightScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
-    if (this.screen) return preset.witness.renderScale;
-    return this.scene.city && this.reproject.on
-      ? preset.cityRenderScale : preset.renderScale;
-  },
-
-  /**
-   * How many pixels apart, each way, the night city's clouds are marched
-   * (city/cloudlayer.wgsl), or 0 where the march draws every pixel itself:
-   * by day, in a capture, and in a held view from its second rung on.
-   */
-  get cloudStride() {
-    return this._offline ? 0 : this._rungCloudStride;
+    return this._cityScales ? preset.cityRenderScale : preset.witness.renderScale;
   },
 
   /** What a view held at `tier` climbs to in this scene. */
   _tierHoldScale(tier) {
     const preset = K.QUALITY_PRESETS[tier];
-    if (this.screen) return preset.holdRenderScale;
-    return this.scene.city && this.reproject.on
-      ? preset.cityHoldRenderScale : preset.holdRenderScale;
+    return this._cityScales ? preset.cityHoldRenderScale : preset.holdRenderScale;
+  },
+
+  /**
+   * How many pixels apart, each way, the clouds over the night city are
+   * marched (city/cloudlayer.wgsl): the rung's, 1 in a capture. 0 by day,
+   * where the march draws every pixel itself.
+   */
+  get cloudStride() {
+    if (!this.scene.city) return 0;
+    return this._offline ? 1 : this._rungCloudStride;
   },
 
   get holdRenderScale() { return this._holdRenderScale; },
@@ -64,7 +64,6 @@ export const quality = {
     this._flightRenderScale = this._tierFlightScale(tier);
     this._holdRenderScale = this._tierHoldScale(tier);
     this._applyEffectiveQuality();
-    this.prefetchPipelines();
   },
 
   setRenderScale(scale) {
@@ -111,22 +110,5 @@ export const quality = {
     if (this._holdMode === "live") return 1;
     return this.parkedSppOverride
       ?? K.QUALITY_PRESETS[this.qualityTier].parkedFrames;
-  },
-
-  // The view march's step and the light march's are separate numbers; see
-  // QUALITY_PRESETS for the measurements that separated them. They are equal
-  // at High, and at every tier's top hold rung, which is High's sampling — so
-  // a converged still is stepped identically whatever tier flew there.
-  get dtView() { return this.scene.minVoxelM * this.stepFactor; },
-
-  get dtLight() { return this.scene.minVoxelM * this.lightStepFactor; },
-
-  get dtViewNest() {
-    return (this.scene.minVoxelNestM ?? this.scene.minVoxelM) * this.stepFactor;
-  },
-
-  get dtLightNest() {
-    return (this.scene.minVoxelNestM ?? this.scene.minVoxelM)
-      * this.lightStepFactor;
   },
 };

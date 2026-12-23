@@ -33,21 +33,15 @@ from tests.conftest import (
     SOAR_RENDER_SETTINGS,
     SOAR_RMSE_THRESHOLD,
     SOAR_VIEWS,
-    build_soar_level,
     render_soar_view,
     soar_gpu_adapter,
 )
 
 
 @pytest.fixture(scope="module")
-def soar_level():
-    """The uploaded field, built once for all eight views.
-
-    Both halves are expensive and shared: reading the volume and computing
-    extinction takes seconds, and holding one NestedLevel alive lets the
-    renderer's session cache keep the ~400 MB volume on the GPU across views
-    instead of re-uploading it per test.
-    """
+def soar_field():
+    """The field, loaded once for all eight views: glimpse keeps the last
+    one's on the card with its light, so it is put there once."""
     if soar_gpu_adapter() is None:
         pytest.skip(
             "No GPU adapter available (a software rasterizer does not count); "
@@ -55,7 +49,7 @@ def soar_level():
         )
     if not SOAR_DATA_FILE.exists():
         pytest.skip(f"Data file not found: {SOAR_DATA_FILE}")
-    return build_soar_level()
+    return cv.load(str(SOAR_DATA_FILE))
 
 
 def encode(image: np.ndarray) -> np.ndarray:
@@ -82,7 +76,7 @@ def save_diff_image(test_image, reference_image, output_path: Path) -> None:
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("view_name", list(SOAR_VIEWS))
-def test_soar_view_matches_reference(view_name, soar_level, tmp_path):
+def test_soar_view_matches_reference(view_name, soar_field, tmp_path):
     """Render one frozen view and hold it against its golden image."""
     reference_path = SOAR_REFERENCE_DIR / f"{view_name}.png"
     if not reference_path.exists():
@@ -91,7 +85,7 @@ def test_soar_view_matches_reference(view_name, soar_level, tmp_path):
             "'uv run python tests/generate_references.py --target soar'."
         )
 
-    test_image = encode(render_soar_view(soar_level, SOAR_VIEWS[view_name]))
+    test_image = encode(render_soar_view(soar_field, SOAR_VIEWS[view_name]))
     reference_image = load_reference(reference_path)
 
     if test_image.shape != reference_image.shape:

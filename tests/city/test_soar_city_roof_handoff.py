@@ -92,7 +92,7 @@ DENSITIES = (0.7, 1.4)
 
 
 def _builds():
-    source = SHADER.read_text()
+    source = SHADER
     assert source.count(RANGE) == 1, "CITY_PROP_RANGE's declaration moved"
     assert source.count(FP_H) == 1, "the roof hook's fp_h line moved"
     near = source.replace(RANGE, "const CITY_PROP_RANGE: f32 = 1.0e7;")
@@ -109,22 +109,19 @@ def scene():
     return {name: CityProbe(src) for name, src in _builds().items()}
 
 
-def _view(cam, lod, jitter, density):
+def _view(cam, lod, density):
     from cloudyview.soar.uniforms import ViewState
     x, y, z, az, el, fov = cam
     return ViewState(
         camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
         azimuth=az, elevation=el, fov=fov, output_size=(W, H),
-        render_size=(W, H), jitter=jitter, subpixel=jitter,
+        render_size=(W, H),
         sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-        view_step_lod_degrees=lod, city_roof_density=density)
+        city_lod_degrees=lod, city_roof_density=density)
 
 
 def _render(scene, name, cam, lod, density):
-    city = scene[name]
-    img = np.asarray(
-        city.renderer.render(city.state, _view(cam, lod, True, density),
-                             frames=FRAMES), dtype=np.float64)
+    img = scene[name].render(_view(cam, lod, density), frames=FRAMES)
     assert np.isfinite(img).all(), f"{name} produced non-finite values"
     return img
 
@@ -145,7 +142,7 @@ def test_roofs_show_the_same_near_and_far(scene, view, density):
 def _shown(scene, cam, lod, density, builds):
     """Each build's shown luminance over FAR's roofs (NEAR's with its props
     seen off them), per roof pixel; and the roofs' share of the frame."""
-    still = _view(cam, lod, False, density)
+    still = _view(cam, lod, density)
     mask = MASK.replace("ROOF_KINDS", ROOF_KINDS)
     roof = scene["far"].run(still, mask)[..., 0] > 0.5
     assert roof.mean() > 0.10, f"too few roof pixels in view ({roof.mean()})"

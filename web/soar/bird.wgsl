@@ -126,24 +126,6 @@ fn sample_sigma(p: vec3<f32>) -> f32 {
     return textureSampleLevel(vol, vol_samp, vec3<f32>(g.z, g.y, g.x), 0.0).r;
 }
 
-const TONE_MAP_SHOULDER: f32 = 0.35;
-
-fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
-    let exposed = hdr * exposure;
-    let wp = bu.display.x;
-    let w2 = wp * wp;
-    let per_channel = exposed * (1.0 + exposed / w2) / (1.0 + exposed);
-    let y = dot(exposed, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let chroma_preserving = exposed * (1.0 + y / w2) / (1.0 + y);
-    let k = TONE_MAP_SHOULDER * smoothstep(1.0, 3.0, y);
-    let mapped = mix(per_channel, chroma_preserving, k);
-    let encoded = pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)),
-                      vec3<f32>(1.0 / max(gamma, 0.01)));
-    let c = bu.display.y;
-    return clamp(vec3<f32>(0.5) + (encoded - vec3<f32>(0.5)) * c,
-                 vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
 fn rot_y(p: vec3<f32>, a: f32) -> vec3<f32> {
     let c = cos(a);
     let s = sin(a);
@@ -363,5 +345,6 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         edge = 0.35 + 0.65 * edge;
     }
 
+    u = Shown(bu.display.x, bu.display.y);
     return vec4<f32>(tone_map(hdr, exposure, gamma), exp(-tau) * edge);
 }

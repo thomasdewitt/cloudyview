@@ -148,7 +148,7 @@ def test_the_parameter_block_is_pythons():
           out[label] = [Buffer.from(params.buffer).toString("base64"), scale];
         }
         console.log(JSON.stringify(out));
-    """, {"cases": payload, "source": shader.assemble_program("pathtrace")})
+    """, {"cases": payload, "source": shader.assemble("pathtrace")})
     for label, extra in CASES:
         want, scale = pt.path_params(**case_arguments(extra))
         theirs = np.frombuffer(base64.b64decode(got[label][0]), np.uint32)
@@ -167,7 +167,7 @@ def test_the_wind_is_required_with_the_sea_in_both():
         try { PT.pathParams(PT.paramsLayout(INPUT.source), INPUT.args);
               console.log(JSON.stringify("no error")); }
         catch (e) { console.log(JSON.stringify(String(e.message))); }
-    """, {"args": args, "source": shader.assemble_program("pathtrace")})
+    """, {"args": args, "source": shader.assemble("pathtrace")})
     assert "wind speed" in got
     with pytest.raises(ValueError, match="wind speed"):
         pt.path_params(**case_arguments({"sea": True}))

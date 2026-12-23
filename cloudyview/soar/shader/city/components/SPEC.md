@@ -163,7 +163,7 @@ Signatures:
   media between the eye and the city hit at `t_max` (steam): in-scattered
   radiance in rgb, transmittance in a; `(0, 0, 0, 1)` is the identity. The
   veil's pass packs the result into the VEIL at `t_low`, where the ray
-  first comes down to `CITY_NEAR_TOP` (15 m), and fs_main composites it
+  first comes down to `CITY_NEAR_TOP` (15 m), and fs_over_clouds composites it
   when its march reaches that distance — so the steam lies in front of
   whatever is behind it, cloud and sky included, and never in the surface
   rgb. `rnd` is a per-pixel independent (white) uniform per frame, for

@@ -19,15 +19,17 @@ _JS = textwrap.dedent("""
     console.error = () => {};
     const dir = "%(shader)s/";
     const manifest = JSON.parse(readFileSync(dir + "manifest.json", "utf8"));
-    const shaders = {}, graphs = { city: manifest.surfaces.city };
-    for (const s of Object.keys(manifest.surfaces)) {
-      shaders[s] = S.assembleShader(manifest, Object.fromEntries(
-        S.shaderFiles(manifest, s).map((f) => [f, readFileSync(dir + f, "utf8")])), s);
+    const modules = {};
+    for (const p of ["city", "citymarch", "lensstate"]) {
+      modules[p] = S.assembleProgram(manifest, Object.fromEntries(
+        S.programFiles(manifest, p).map((f) => [f, readFileSync(dir + f, "utf8")])), p);
     }
+    const shaders = { modules, graph: manifest.city };
     const made = [];
     let fails = false;
     const device = {
       createBindGroupLayout: (d) => d, createPipelineLayout: (d) => d,
+      createBindGroup: (d) => d,
       createShaderModule: (d) => ({ ...d, getCompilationInfo: async () => ({
         messages: fails ? [{ type: "error", lineNum: 3, linePos: 4, message: "no such thing" }]
                         : [] }) }),
@@ -42,15 +44,13 @@ _JS = textwrap.dedent("""
         return {};
       },
     };
-    const spec = { surface: "city", periodic: true, nested: false, toneMap: true,
-      lightCache: false, motionGuide: true, aheadMarch: true, fineGradient: true,
-      unevenLevels: false, fieldBricks: true };
+    const form = { periodic: true, nested: false, uneven: false, bricks: true };
     const take = () => made.splice(0).sort();
     const rest = () => new Promise((ok) => setTimeout(ok, 0));
     const out = {};
 
-    const p = programsOf(device, shaders, graphs);
-    out.kept = programsOf(device, shaders, graphs) === p;
+    const p = programsOf(device, shaders);
+    out.kept = programsOf(device, shaders) === p;
     p.warmCity();
     out.warm = take();
     p.warmCity();
@@ -59,13 +59,14 @@ _JS = textwrap.dedent("""
     await rest();
     out.done = p.counts;
 
-    // A field: the wet street's program alone is left, once for its form.
-    const draw = await Promise.all(p.cityPipelines(spec));
+    // A field: what sees its clouds is left, once for its form, and the
+    // clouds again without the motion guide, as the meter takes them.
+    const draw = await Promise.all(p.cityPipelines(form, { guide: true }));
     out.order = draw.map((x) => x.entry);
     out.forField = take();
-    await Promise.all(p.cityPipelines({ ...spec, lightCache: true, toneMap: false }));
-    out.otherLight = take();
-    await Promise.all(p.cityPipelines({ ...spec, fieldBricks: false }));
+    await Promise.all(p.cityPipelines(form, { toneMap: false }));
+    out.forMeter = take();
+    await Promise.all(p.cityPipelines({ ...form, bricks: false }, { guide: true }));
     out.otherForm = take();
     out.switched = draw[out.order.indexOf("fs_city_mirror")].code
       .includes("const FIELD_BRICKS: bool = true;");
@@ -73,7 +74,7 @@ _JS = textwrap.dedent("""
     // One that fails says what the compiler said, and says it again until the
     // next field asks afresh.
     fails = true;
-    const say = async () => { try { await p.pipeline("fs_main", "rgba16float", spec); return "built"; }
+    const say = async () => { try { await p.lensPipeline(form); return "built"; }
                               catch (err) { return err.message; } };
     out.failed = await say();
     take();
@@ -85,7 +86,7 @@ _JS = textwrap.dedent("""
 
     // So does the table's, on a device that has none yet.
     fails = true;
-    const q = programsOf({ ...device }, shaders, graphs);
+    const q = programsOf({ ...device }, shaders);
     const table = async () => { try { await q.table(); return "built"; }
                                 catch (err) { return err.message; } };
     out.table = [await table()];
@@ -109,13 +110,12 @@ def got():
 
 
 def _draws():
-    city = json.loads((REPO / "web/soar/shader/manifest.json").read_text())[
-        "surfaces"]["city"]
+    city = json.loads((REPO / "web/soar/shader/manifest.json").read_text())["city"]
     return [d["entry"] for p in city["passes"] for d in p["draws"]]
 
 
 def test_the_city_is_begun_without_a_field(got):
-    """All of it but the one pass that sees the clouds, each once."""
+    """All its passes but the one that sees the clouds, each once."""
     alone = set(_draws()) - {"fs_city_mirror"}
     assert got["warm"] == sorted([*alone, "cs_city_table", "cs_city_tops"])
     assert got["warmAgain"] == []
@@ -124,10 +124,11 @@ def test_the_city_is_begun_without_a_field(got):
 
 def test_a_field_compiles_what_no_field_before_it_did(got):
     assert got["kept"]
-    assert got["order"] == _draws()
-    assert got["forField"] == ["fs_city_mirror"] and got["switched"]
-    assert got["otherLight"] == []
-    assert got["otherForm"] == ["fs_city_mirror"]
+    assert got["order"] == [*_draws(), "fs_clouds", "fs_over_clouds"]
+    assert got["forField"] == ["fs_city_mirror", "fs_clouds", "fs_over_clouds"]
+    assert got["switched"]
+    assert got["forMeter"] == ["fs_clouds", "fs_over_clouds"]
+    assert got["otherForm"] == ["fs_city_mirror", "fs_clouds"]
 
 
 def test_a_failure_carries_the_compilers_words_and_is_kept(got):

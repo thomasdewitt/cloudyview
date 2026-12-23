@@ -830,7 +830,7 @@ fn city_street_light(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // thing a wet street reflects. At grazing incidence the GGX lobe stretches
 // toward the eye, which is the long streak under every lamp in the
 // photographs; the traced ray carries everything else (neon, windows, sky)
-// and never sees a lamp head (it skips the prop hooks, see fs_main), so
+// and never sees a lamp head (it skips the prop hooks), so
 // nothing is counted twice. Irradiance in the pools' units: the pool is asphalt's radiance,
 // rho E / pi, so E / pi is the pool over CITY_LAMP_SPEC_RHO.
 const CITY_LAMP_SPEC_RHO: f32 = 0.20;
@@ -1008,9 +1008,8 @@ fn city_wet_lobe(h: CityHit, g: CityGround, dir: vec3<f32>,
 // lit city, the cloud deck the city lights from below, which is half of
 // what a wet street shows. A short probe of the optical depth along the ray
 // through the cloud slab, and the base's own radiance in front of the sky
-// it hides: the uplight the march delivers to a base (CITY_UPLIGHT_*,
-// integrated over the skin, 1 - e^-tau), with the glow taken under the
-// point where the probe first becomes opaque. `world_o` is the reflection
+// it hides: a base lit by the glow (city_glow_share) under the point where
+// the probe first becomes opaque. `world_o` is the reflection
 // point in WORLD coordinates: the clouds live there, not in the city frame.
 const CITY_REFL_CLOUD_STEPS: i32 = 10;
 const CITY_REFL_CLOUD_SPAN: f32 = 4000.0;
@@ -1032,17 +1031,13 @@ fn city_reflect_sky(world_o: vec3<f32>, r: vec3<f32>, jit: f32) -> vec3<f32> {
             base = q;
         }
     }
-    // @domain: a positive max over u.tile_cell, the surface tile's cell size (> 0)
-    let lod = clamp(log2(max(base.z, u.tile_cell) / u.tile_cell),
-                    0.0, u.tile_max_lod);
-    let g_raw = max(city_glow_sample(city_fold_xy(base.xy), lod)
-                    - CITY_UPLIGHT_GLOW_BIAS, 0.0);
-    let g_up = g_raw / (CITY_UPLIGHT_GLOW_HALF + g_raw);
-    let lit = CITY_UPLIGHT_COLOR * (CITY_UPLIGHT_STRENGTH * g_up)
+    let lit = CITY_REFL_CLOUD_BASE * city_glow_share(base.xy, base.z)
             + CITY_REFL_CLOUD_FLOOR;
     return mix(sky, lit, 1.0 - exp(-tau));
 }
-// What an unlit cloud base still returns at night (moon and skyglow).
+// What a cloud base over the brightest district sends down, and what an unlit
+// one still does at night (moon and skyglow).
+const CITY_REFL_CLOUD_BASE: vec3<f32> = vec3<f32>(0.50, 0.19, 0.05);
 const CITY_REFL_CLOUD_FLOOR: vec3<f32> = vec3<f32>(0.010, 0.011, 0.015);
 
 // The mean of what a reflected ray sees, for pixels too far to trace one:

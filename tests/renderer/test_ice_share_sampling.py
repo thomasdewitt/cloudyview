@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from cloudyview import ice_share, levels
-from tests.conftest import ShaderModule
+from cloudyview.soar import shader
 from tests.renderer.test_soar_volume_sampling import (_extract_wgsl_function,
                                                       trilinear_clamp)
 
@@ -60,7 +60,7 @@ def probe():
     if adapter is None:
         pytest.skip("no usable GPU adapter (a software rasterizer is not one)")
     device = adapter.request_device_sync()
-    source = ShaderModule("ocean").read_text()
+    source = shader.assemble("lightmarch")
     functions = "\n\n".join(_extract_wgsl_function(source, name) for name in
                             ("table_coord_z", "level_coord_z", "level_frac_z",
                              "ice_fraction_at"))

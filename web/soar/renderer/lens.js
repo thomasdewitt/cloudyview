@@ -3,15 +3,7 @@
 
 "use strict";
 
-import { SURFACE_FORMAT } from "./formats.js";
-
 export const lens = {
-  /** Lens water's state-step pipeline for a lighting method. */
-  _lensPipeline(lighting) {
-    return this._pipeline("fs_lens_state", SURFACE_FORMAT,
-                          this._shaderSpec({ lighting }));
-  },
-
   /**
    * Lens water's state step, once per presented frame: fs_lens_state reads
    * the previous texel and the camera's extinction and writes the other
@@ -25,9 +17,8 @@ export const lens = {
       this._lensGroups = this._lensState.map((tex) =>
         this.device.createBindGroup({
           layout: this.surfaceLayout, entries: [
-            { binding: 0, resource: this._surfaceDummy.createView() },
+            { binding: 0, resource: this._lensDry.createView() },
             { binding: 1, resource: tex.createView() },
-            { binding: 2, resource: this._veilDummy.createView() },
           ],
         }));
     }
@@ -39,7 +30,7 @@ export const lens = {
       }],
     });
     p.setPipeline(pipeline);
-    p.setBindGroup(0, this.rayBindGroup);
+    p.setBindGroup(0, this.screen.frameScene);
     p.setBindGroup(1, this._lensGroups[this._lensIndex]);
     p.draw(3);
     p.end();

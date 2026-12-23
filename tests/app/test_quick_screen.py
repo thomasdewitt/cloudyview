@@ -1,16 +1,14 @@
-"""glimpse by day in the browser, under node: which light is made when
+"""glimpse in the browser, under node: which light is made when
 (web/soar/quickscreen.js), with a stand-in for the marcher and the light;
-which scenes have one (renderer/quick.js); what is compiled once
-(programcache.js); and what the Python host shares with it, the haze and the
-tiers' march. The light itself is tests/renderer/test_quicklight_browser.py's.
+which light draws (renderer/quick.js); what is compiled once
+(programcache.js); and what the Python host shares with it, the tiers' march. The light itself is tests/renderer/test_quicklight_browser.py's.
 """
 
 import shutil
 
 import pytest
 
-from cloudyview import atmosphere
-from cloudyview.soar import look, tiers
+from cloudyview.soar import tiers
 from tests.app.test_witness_js import WEB, run_node
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
@@ -41,6 +39,7 @@ function screen(tauDivisor = 2) {{
       return next;
     }} }});
   Object.assign(s, {{
+    scene: {{ readBy: (work) => work }},
     marcher: marcher(tauDivisor), log, _lit: view(0), _asked: view(0), _failed: null,
     _gridWanted: tauDivisor, _gridFailed: null, _gridRun: null, _seaRun: null,
     _outline: async (light) => ({{ light }}), _bindGrid() {{}}, _fillSea() {{}},
@@ -143,30 +142,27 @@ def test_work_cut_off_by_leaving_is_no_failure():
     assert got == {"said": [], "end": "over"}
 
 
-def test_which_march_draws():
-    """The night city, a nest and ice detection keep glimpse's own march; witness
-    where it is on comes first."""
+def test_which_light_draws():
+    """Glimpse's own light, wherever the view is, or witness's where it is on.
+    A view is lit once glimpse's light is of the field as it is: with its nest
+    or without, tiled or not, and not still in the making."""
     got = run_node(f'''
         const {{ quick }} = await import("{(WEB / "renderer/quick.js").as_uri()}");
-        const made = {{ name: "quick", litFor: () => true }};
+        const made = {{ name: "quick", litFor: () => true, field: {{}} }};
         const of = (more) => {{
           const r = Object.create(quick);
           Object.assign(r, {{ scene: {{}}, quick: made, witness: {{ name: "witness" }},
-                              witnessActive: false, iceModeActive: false }}, more);
+                              witnessActive: false }}, more);
           return r;
         }};
-        const drawn = (more) => of(more).screen?.name ?? null;
         console.log(JSON.stringify({{
-          drawn: [drawn({{}}), drawn({{ witnessActive: true }}), drawn({{ iceModeActive: true }})],
-          day: of({{}}).glimpseIsQuick,
-          city: of({{ scene: {{ city: true }} }}).glimpseIsQuick,
-          nest: of({{ scene: {{ nested: true, nest: {{}} }} }}).glimpseIsQuick,
-          retiling: of({{ _retiling: Promise.resolve() }}).litFor({{}}),
+          drawn: [of({{}}), of({{ witnessActive: true }})].map((r) => r.screen.name),
+          unlit: [{{ _refitting: Promise.resolve() }}, {{ periodic: true }},
+                  {{ scene: {{ nest: {{}} }} }}].map((o) => of(o).litFor({{}})),
           settled: of({{}}).litFor({{}}) }}));
         ''', None)
-    assert got["drawn"] == ["quick", "witness", None]
-    assert (got["day"], got["city"], got["nest"]) == (True, False, False)
-    assert (got["retiling"], got["settled"]) == (False, True)
+    assert got["drawn"] == ["quick", "witness"]
+    assert got["unlit"] == [False] * 3 and got["settled"] is True
 
 
 def test_a_program_is_compiled_once_a_device_and_again_after_a_failure():
@@ -188,19 +184,6 @@ def test_a_program_is_compiled_once_a_device_and_again_after_a_failure():
                                       keys: keys.size }}));
         ''', None)
     assert got == {"values": [1, 1, 2, 3], "first": "lost", "second": 2, "keys": 8}
-
-
-def test_one_haze_in_both_hosts():
-    dry = [0.0, 5e-6, 2e-5, 5e-5, 1.5e-4]
-    settings = [look.haze_of_dry(v) for v in dry]
-    got = run_node(f'''
-        const H = await import("{(WEB / "hazescale.js").as_uri()}");
-        console.log(JSON.stringify({{ dry: INPUT.map(H.dryOfHaze), day: H.dryOfHaze(H.DAY_HAZE),
-          km: H.kmOfAir({{ hazeDry: 5e-5, relativeHumidity: 0.8 }}) }}));
-        ''', settings)
-    assert got["dry"] == pytest.approx(dry, rel=1e-9, abs=1e-12)
-    assert got["day"] == pytest.approx(atmosphere.DEFAULT_HAZE, rel=1e-9)
-    assert got["km"] == pytest.approx(9.4, abs=0.05)
 
 
 def test_a_still_marches_as_the_browsers_tier_does():

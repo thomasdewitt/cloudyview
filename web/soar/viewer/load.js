@@ -6,6 +6,7 @@
 
 import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
+import { DEFAULT_HAZE } from "../behold.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
 import { NO_LIGHTING, lightingsOf, wantedRenderer } from "./witnessing.js";
@@ -16,9 +17,10 @@ import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
 import { unsetCamera } from "./developing.js";
 import { fieldForm } from "../lightbake.js";
+import { retireAfterSubmittedWork } from "../gpu.js";
 import { warmMarch } from "../marchwarm.js";
 import { witnessProblem } from "../witnessscreen.js";
-import { FRAME_VARIANT, METER_VARIANT } from "../renderer/witness.js";
+import { FRAME_VARIANT, METER_VARIANT } from "../renderer/pipelines.js";
 import { programsOf } from "../renderer/programs.js";
 import { assertHdf5 } from "../ingest/signature.js";
 
@@ -36,19 +38,21 @@ function reprojects() {
 
 export const load = {
   /**
-   * Begin to compile what draws `field` by day, of which only the form need be
-   * known (a Scene, or what loadDemoScene's onField is told). What fails here
-   * is asked for again, and says so, when the first picture needs it.
+   * Begin to compile what draws `field`, of which only the form need be known
+   * (a Scene, or what loadDemoScene's onField is told). What fails here is
+   * asked for again, and says so, when the first picture needs it.
    */
   _warmFor(field, periodic) {
-    if (witnessProblem(field)) return;
-    warmMarch(this.device, fieldForm(field, periodic),
-              [FRAME_VARIANT(reprojects()), METER_VARIANT]).catch(() => {});
+    const form = fieldForm(field, periodic);
+    const screens = [FRAME_VARIANT(reprojects()), METER_VARIANT];
+    warmMarch(this.device, form, field.city ? [] : screens,
+              { night: Boolean(field.city) }).catch(() => {});
+    if (field.city) programsOf(this.device, this.shaders).warmCity(form, screens);
   },
 
   /**
-   * Release everything the current field owns, once the GPU has finished with
-   * it. Destroying a texture that submitted commands still reference is legal
+   * Release everything the current field owns, once the frame in hand has
+   * ended and the GPU has finished with it. Destroying a texture that submitted commands still reference is legal
    * by the letter of the spec and segfaults browsers in practice, so the
    * barrier is not optional.
    */
@@ -64,6 +68,7 @@ export const load = {
     this.ui?.unsay("recording");
     this.flownTrack = null;
     if (!this.scene) return;
+    await this._framing;
     try {
       await this.device.queue.onSubmittedWorkDone();
     } catch {
@@ -71,10 +76,10 @@ export const load = {
       // drain, and that is precisely the case where the destroys below
       // matter least and must not throw.
     }
+    const { scene } = this;
     this.renderer?.destroy();
     this.minimap?.destroy();
     destroyFlyers(this.flyers);
-    this.scene.destroy();
     this.scene = null;
     this.renderer = null;
     this.minimap = null;
@@ -84,6 +89,7 @@ export const load = {
     this._lastSignature = null;
     this.sunAzimuth = K.DEFAULT_SUN_AZIMUTH;
     this.sunElevation = K.DEFAULT_SUN_ELEVATION;
+    await scene.release();
   },
 
   /**
@@ -127,9 +133,7 @@ export const load = {
     let lit = null;
     try {
       const surface = (kind) => this._surfaceTile(kind);
-      const warmCity = () => programsOf(
-        this.device, this.shaders, this.surfaceGraphs).warmCity();
-      if (source.surfaceKind === "city") warmCity();
+      if (source.surfaceKind === "city") programsOf(this.device, this.shaders).warmCity();
 
       if (source.kind === "demo") {
         scene = await loadDemoScene(
@@ -139,10 +143,7 @@ export const load = {
           // stands them on the city; the landing page is what decides that,
           // so it arrives with the source rather than being read here.
           { surfaceKind: source.surfaceKind ?? null,
-            onField: (field) => {
-              if (field.city) warmCity();
-              this._warmFor(field, field.periodic);
-            } });
+            onField: (field) => this._warmFor(field, field.periodic) });
         sun = scene.sun ?? null;
       } else {
         const { loadFileScene } = await import("../ingest/index.js");
@@ -156,24 +157,15 @@ export const load = {
 
       this._warmFor(scene, scene.periodicDefault ?? true);
       renderer = new Renderer(this.device, this.shaders, scene,
-                              { canvasFormat: this.canvasFormat,
-                                lensSource: this.lensSource,
-                                mathSource: this.mathSource,
-                                surfaceGraphs: this.surfaceGraphs });
+                              { canvasFormat: this.canvasFormat });
+      this._listenTo(renderer);
       // Before init(), which compiles the march the answer selects.
       renderer.reproject.on = reprojects();
       if (scene.periodicDefault === false) renderer.setPeriodic(false);
-      // Choose the tier BEFORE init(), because init() is what compiles and
-      // validates the shader, and the shader is specialized on the tier's
-      // lighting method. Setting it afterwards would compile a module for a
-      // tier no frame is ever drawn at, and would make the probe's first
-      // frame pay for a second compile.
       renderer.setQualityTier(this._startingQualityTier());
-      if (!this._byHand.has("haze")) {
-        this.haze = this.tierHaze(renderer.qualityTier, renderer);
-      }
-      // Its light by day is made while the rest of this is: awaited below.
-      if (renderer.glimpseIsQuick && !this._opensWithWitness(scene)) {
+      if (!this._byHand.has("haze")) this.haze = DEFAULT_HAZE;
+      // Its light is made while the rest of this is: awaited below.
+      if (!this._opensWithWitness(scene)) {
         lit = this._makeGlimpseLight(progress, {
           scene, renderer, wanted: () => true,
           view: { sunAzimuth: sun?.azimuth ?? this.sunAzimuth,
@@ -216,10 +208,7 @@ export const load = {
       // means switching between them is instant and — more to the point —
       // that a GPU which cannot hold one says so now, at load, rather than
       // the first time someone presses B.
-      const resources = {
-        store: scene.store, sampler: renderer.volSampler,
-        bmin: scene.bmin, bmax: scene.bmax,
-      };
+      const resources = { store: scene.store, bmin: scene.bmin, bmax: scene.bmax };
       const built = {};
       for (const { kind, Species, source } of FLYERS) {
         const flyer = new Species(this.device, resources);
@@ -239,8 +228,7 @@ export const load = {
       destroyFlyers(flyers);
       minimap?.destroy();
       renderer?.destroy();
-      await lit?.catch(() => {});             // it reads the field until it ends
-      scene?.destroy();
+      await scene?.release();
       throw err;
     }
 
@@ -331,17 +319,14 @@ export const load = {
     }
     if (notes.length) this.ui.say(notes.join("\n\n"), 6 + 3 * notes.length);
 
-    // What glimpse draws with is a standing resource: its light by day, or
-    // the light cache of its own march, whose sky channel every tier reads.
-    // It is allocated HERE, where failing is still a clean load rejection:
-    // the allocation is the memory probe (WebGPU has no free-VRAM query),
-    // and a field whose light does not fit fails like any other GPU-OOM
-    // instead of degrading silently.
+    // glimpse's light is a standing resource. It is made HERE, where failing
+    // is still a clean load rejection: the allocation is the memory probe
+    // (WebGPU has no free-VRAM query), and a field whose light does not fit
+    // fails like any other GPU-OOM instead of degrading silently.
     // Where witness opens the field, glimpse has none until it is flown.
     const witnessOpens = this._opensWithWitness(scene);
-    if (!witnessOpens) await (lit ?? this._makeGlimpseLight(progress));
+    if (!witnessOpens) await lit;
 
-    renderer.startPrefetch();
     this.tierMeasured = {};
     this._beginAutoTier();
 
@@ -562,21 +547,25 @@ export const load = {
     }
   },
 
-  removeNest() {
-    if (this.scene.removeNest()) {
-      this.renderer.refreshBindGroup();
-      // The baked sun-tau cache marched its shadows through the nest (the
-      // light march integrates it at its own resolution), and a bake still
-      // in flight would finish its remaining slices without it. Same
-      // recovery as setSun: live march while the fresh bake lands.
-      this.renderer.rebakeLightCache(this._viewKwargs());
-      this._glimpseWithoutNest();
-      this.renderer.resetAccumulation();
-      this.frameIndex = 0;
+  /** Take the nest away. The light in hand is of the field with it, and draws
+   *  until the one without is made; then the nest's texture goes. Where that
+   *  light cannot be made the nest stays, and why is said
+   *  (_glimpseLightEvent). */
+  async removeNest() {
+    const { scene, renderer } = this;
+    const nest = scene.detachNest();
+    this.ui.open("main");                       // without its row
+    if (!nest) return;
+    await renderer.refit();
+    await scene.readersDone();
+    if (this.scene === scene && !renderer.quickFits) {
+      scene.nest = nest;
+    } else {
+      retireAfterSubmittedWork(this.device, nest.texture);
+      if (this.scene !== scene) return;
       this.ui.say("Nested field removed.");
-      this._wake("nest removed");
     }
-    this.ui.open("main");
+    if (this.ui.panel === "main") this.ui.open("main");
   },
 
   /**
@@ -610,6 +599,7 @@ export const load = {
     // Escape was held for this viewer's menu (input.js
     // _holdEscapeInFullscreen); give the key back to the browser.
     navigator.keyboard?.unlock?.();
+    await this._framing;
 
     try {
       await this.device.queue.onSubmittedWorkDone();
@@ -622,13 +612,14 @@ export const load = {
     destroyFlyers(this.flyers);
     this._iceProbeBuf?.destroy();
     this._iceProbeBuf = null;
-    this.scene?.destroy();
-    this._ocean?.texture?.destroy();
-    this._cityTile?.texture?.destroy();
+    const { scene } = this;
     this.renderer = null;
     this.minimap = null;
     this.flyers = null;
     this.scene = null;
+    await scene?.release();
+    this._ocean?.texture?.destroy();
+    this._cityTile?.texture?.destroy();
     this._ocean = null;
     this._cityTile = null;
 

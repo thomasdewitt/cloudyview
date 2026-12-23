@@ -260,32 +260,28 @@ export const present = {
               lens = null, steam = null) {
     if (!this.canPresentLast) return false;
     const encoder = this.device.createCommandEncoder();
+    // The steps below read the last march's uniform block, which is in the
+    // buffer of the light it was drawn in: with another since (which marches
+    // again next frame anyway) they are skipped for this one present.
+    const { screen } = this;
+    const same = screen === this._lastScreen;
+    const rewrite = (slot, value) => this.device.queue.writeBuffer(
+      screen.frameUniformBuf, slot * 4, new Float32Array([value]));
     // The live steam keeps the view's clock on a converged view (`steam`:
     // { sceneTime }), over the last march's accumulated image, rays and
     // surface: only u.scene_clock is rewritten. Its pipeline built the last
-    // march's frame, so it is ready; a lighting change since (which marches
-    // again next frame anyway) skips the steam for this one present.
+    // march's frame, so it is ready.
     let shown = this._lastPresented;
-    if (steam && this._lastSteamLive) {
-      let pipeline = null;
-      try {
-        pipeline = this._steamPipeline(this.lighting);
-      } catch {
-        // Failed and recorded; the march that needs it throws it.
-      }
-      if (pipeline && isPending(pipeline)) pipeline.catch(() => {});
-      if (pipeline && !isPending(pipeline)) {
-        const clock = sceneClock(steam.sceneTime, this.scene.clockPeriod);
-        if (this._lastSteamOnHistory && this._history?.valid) {
-          shown = this._encodeSteamOnHistory(encoder, this._targets,
-                                             this._history, null, pipeline,
-                                             clock);
-        } else {
-          this.device.queue.writeBuffer(
-            this.uniformBuf, SLOT.SCENE_CLOCK * 4, new Float32Array([clock]));
-          shown = this._encodeSteam(encoder, this._targets,
-                                    this._lastPresented, pipeline);
-        }
+    if (steam && this._lastSteamLive && same) {
+      const pipeline = this._programs.steamPipeline();
+      const clock = sceneClock(steam.sceneTime, this.scene.clockPeriod);
+      if (this._lastSteamOnHistory && this._history?.valid) {
+        shown = this._encodeSteamOnHistory(encoder, this._targets,
+                                           this._history, null, pipeline, clock);
+      } else {
+        rewrite(SLOT.SCENE_CLOCK, clock);
+        shown = this._encodeSteam(encoder, this._targets,
+                                  this._lastPresented, pipeline);
       }
     }
     // Lens water keeps its own time on a converged view: step it here too,
@@ -293,17 +289,12 @@ export const present = {
     // march's, and the camera has not moved). A state pipeline still
     // compiling skips the step and keeps the last texel.
     let lensTex = this._lastLensTex;
-    if (lens) {
-      let pipeline = null;
-      try {
-        pipeline = this._lensPipeline(this.lighting);
-      } catch {
-        // Failed and recorded; the march that needs it throws it.
-      }
-      if (pipeline && isPending(pipeline)) pipeline.catch(() => {});
-      if (pipeline && !isPending(pipeline)) {
-        this.device.queue.writeBuffer(this.uniformBuf, SLOT.LENS_DT * 4,
-                                      new Float32Array([lens.dt]));
+    if (lens && same) {
+      const pipeline = this._lensPipeline();
+      if (isPending(pipeline)) {
+        pipeline.catch(() => {});
+      } else {
+        rewrite(SLOT.LENS_DT, lens.dt);
         lensTex = this._encodeLensState(encoder, lens, pipeline);
       }
     }

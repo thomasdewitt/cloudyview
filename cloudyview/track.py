@@ -352,15 +352,11 @@ class TrackSettings:
     # it.
     haze: float
     # The ice crystals, of scattering.HABITS and scattering.ROUGHNESS; None for
-    # a field with no ice. glimpse's own march (below) knows none.
+    # a field with no ice.
     ice: Optional[tuple[str, str]]
-    # Only glimpse's own march reads these two (glimpse.by_day).
-    haze_height_dependent: bool
-    lod_strength: float
     # What the flight stood on: "ocean" or "city", from which surface block
     # the header carries (none means the ocean).
     surface: str
-    city_tile_offset_m: Optional[tuple[float, float]]
     # Lens water (cloudyview/soar/shader/lens.wgsl): what the flight's switch was.
     lens_water: bool
 
@@ -401,7 +397,6 @@ def settings_from_header(header: dict, *, track_path=None,
     render = _need(header, "render", "header")
     sun = _need(header, "sun", "header")
     ice = _need(render, "ice", "render")
-    city = header.get("city")
 
     if field_path is None:
         field_path = _need(source, "path", "source")
@@ -429,11 +424,6 @@ def settings_from_header(header: dict, *, track_path=None,
     if not (0 < float(fps) <= 240):
         raise ValueError(f"fps must be in (0, 240]; got {fps!r}.")
 
-    surface, tile_offset = "ocean", None
-    if city is not None:
-        surface = "city"
-        tile_offset = tuple(float(v) for v in _need(city, "tile_offset_m", "city"))
-
     return TrackSettings(
         field_path=field_path,
         ice_path=source.get("ice_path"),
@@ -452,10 +442,7 @@ def settings_from_header(header: dict, *, track_path=None,
         contrast=float(_need(render, "contrast", "render")),
         haze=float(_need(render, "haze_dry", "render")),
         ice=None if ice is None else tuple(ice),
-        haze_height_dependent=bool(_need(render, "haze_height_dependent", "render")),
-        lod_strength=float(_need(render, "lod_strength", "render")),
-        surface=surface,
-        city_tile_offset_m=tile_offset,
+        surface="ocean" if header.get("city") is None else "city",
         lens_water=bool(_need(render, "lens_water", "render")),
     )
 
@@ -537,10 +524,9 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
 
     from .image import quantize_uint8
     from .field import load as load_field
-    from .glimpse import _field_level, by_day
-    from .soar.surfaces import surface_period_m
+    from .soar.surfaces import surface_meta, surface_period_m
     from .soar.uniforms import camera_world_origin
-    from .trackframes import DayFrames, OwnFrames, surface_meta
+    from .trackframes import Frames
 
     track_path = Path(track_path)
     out_path = Path(out_path) if out_path is not None \
@@ -580,18 +566,14 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     ice = kwargs.pop("ice", None) or s.ice_path
     print(f"soar: loading {s.field_path}", flush=True)
     field = load_field(s.field_path, ice=ice, **kwargs)
-    day = by_day(s.surface, bool(nest_group))
-    if not day:
-        levels = [_field_level(field, "outer" if nest_group else "single",
-                               verbose=True)]
+    nest = None
     if nest_group:
         name_kwargs = {k: v for k, v in kwargs.items()
                        if k not in ("dataset_group", "liquid_water_group",
                                     "ice_water_group", "coords_group")}
         print(f"soar: loading nest group {nest_group}", flush=True)
-        nest_field = load_field(s.field_path, dataset_group=nest_group,
-                                **name_kwargs)
-        levels.insert(0, _field_level(nest_field, nest_group, verbose=True))
+        nest = load_field(s.field_path, dataset_group=nest_group,
+                          **name_kwargs)
 
     frames = resample_track(samples, s.fps, periodic=s.periodic,
                             linear_position=s.surface == "city")
@@ -601,13 +583,11 @@ def render_track(track_path, out_path=None, *, field_path=None, size=None,
     # track's own frame interval, as the browser's video export steps it, so
     # the replay wets and dries where the flight did.
     lens_on = s.lens_water if lens_water is None else bool(lens_water)
-    if day:
-        draws = DayFrames(s, field, lens=lens_on)
-    else:
-        draws = OwnFrames(s, levels, lens=lens_on)
+    draws = Frames(s, field, nest=nest, lens=lens_on)
 
     def surface_offset(frame: TrackFrame):
-        origin = camera_world_origin(frame.position, draws.bmin, draws.bmax)
+        origin = camera_world_origin(frame.position, draws.held.bmin,
+                                     draws.held.bmax)
         return surface_offset_for(
             [float(v) for v in origin[:2]],
             (frame.surface_position[0] * period,
@@ -675,8 +655,8 @@ def cli(argv: Optional[Sequence[str]] = None) -> None:
                  track (or at --output).
 
             Everything about the picture — field, sun, exposure, tone map,
-            haze, ice crystals, LOD, quality tier, size, the night city — comes
-            from the header, so the command needs only the track. The flags override
+            haze, ice crystals, quality tier, size, the night city — comes from
+            the header, so the command needs only the track. The flags override
             one thing at a time. Overlays (the bird, the minimap) are the
             browser's; this is the picture alone.
 

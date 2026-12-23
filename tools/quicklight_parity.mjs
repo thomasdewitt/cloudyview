@@ -91,7 +91,7 @@ async (input) => {
     const field = new LB.FieldOnDevice(device, {
       store, bmin: c.bmin, bmax: c.bmax, periodic: c.periodic, zLevels: c.zLevels,
       iceView: ice?.createView() ?? null });
-    field.setSea(ocean.view);
+    field.setSurface(ocean.view);
     const quick = await QL.QuickLight.create(field, sources);
     let march = null;
     const out = [];

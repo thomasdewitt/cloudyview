@@ -20,7 +20,8 @@ import {
   PathTracer, loadTracerSources, resolveFilm,
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
-import { airNumbers, beholdHighlight } from "../behold.js";
+import { airNumbers } from "../behold.js";
+import { highlight } from "../highlight.js";
 import { kindOf } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { uneven } from "../levels.js";
@@ -147,10 +148,12 @@ export const beholding = {
       crystals: this.stillCrystals, wind: this.beholdWind, seed: 0,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
-      state: { ...this.renderer._sceneState(), nested: false,
-               periodic: this.renderer.periodic },
+      state: { bmin: this.scene.bmin, bmax: this.scene.bmax,
+               periodic: this.renderer.periodic, fieldShape: this.scene.store.shape,
+               oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
+               ...this.scene.surfaceState() },
       view: {
-        camera, outputSize: size, renderSize: size, jitter: false,
+        camera, outputSize: size, renderSize: size,
         sunAzimuth: this.sunAzimuth, sunElevation: this.sunElevation,
         frameIndex: 0,
       },
@@ -287,8 +290,9 @@ export const beholding = {
   /** Keep the run's mean radiance after `spp` samples a pixel, and make its
    *  picture. */
   async _beholdDevelop(run, mean, spp) {
-    run.negative.put(mean, SUN_IRRADIANCE.map((s) => Math.PI / s));
-    run.highlight = beholdHighlight(mean);
+    const scale = SUN_IRRADIANCE.map((s) => Math.PI / s);
+    run.negative.put(mean, scale);
+    run.highlight = highlight(mean, { scale });
     run.done = spp;
     await this._develop(run);
   },

@@ -64,10 +64,14 @@ _JS = _DOM + """
     const methods = Object.defineProperties({}, Object.assign({},
       ...[witnessing, sunscreen, settings, ice].map(Object.getOwnPropertyDescriptors)));
     const { witnessAir } = await import("SOAR/lightbake.js");
+    const { kmOfHaze } = await import("SOAR/hazescale.js");
     const { DEFAULT_CRYSTALS, kindOf } = await import("SOAR/crystals.js");
     const light = { air: witnessAir({ hazeDry: 5e-5, relativeHumidity: 0.8 }),
                     levelDz: 125, levels: 320, rounds: 4, seed: 3, ice: null,
                     sunIrradiance: [1500, 1800, 1900] };
+
+    // glimpse's light, held where glimpse draws.
+    const lightOf = (kind) => (kind === "glimpse" ? {} : null);
 
     // A viewer over a case, with the UI's own panels on a document of stubs.
     // `slow` holds glimpse back until `ready` is called.
@@ -94,7 +98,7 @@ _JS = _DOM + """
         ui, iceModeOn: false, _iceRequest: 0, paused: true, camera: { constrain() {} },
         scene: { bmax: [1e4, 1e4, 1e4], periodicDefault: true, hasIce: false, ...scene },
         crystals: DEFAULT_CRYSTALS,
-        setHazeKm(km) { log.push(`haze ${km}`); },
+        setHaze(haze) { log.push(`haze ${Math.round(kmOfHaze(haze))}`); },
         sunAzimuth: 65, sunElevation: 45.5, haze: 1, lightingPhotons: 10_000_000,
         _wake() {}, _viewKwargs: () => ({}), _autoTier: true, _beginAutoTier() {},
         _syncIceReadout() {},
@@ -104,13 +108,12 @@ _JS = _DOM + """
                            light: { ...light, ice: scene.hasIce ? kindOf(DEFAULT_CRYSTALS) : null },
                            lightingIndex: computed ? null : 0 } : null,
           setWitness(screen) { this.witness = screen; }, async prepareScreen() {},
-          resetAccumulation() {}, rebakeLightCache() {}, releaseGlimpse() {},
-          glimpseReady: true, glimpseIsQuick: false, releaseLightCache() {},
-          lightCacheHeld: true,
+          resetAccumulation() {}, quick: lightOf(kind), setQuick(quick) { this.quick = quick; },
           setPeriodic(on) { this.periodic = on; },
           setRendererKind(to) { this.rendererKind = to; log.push(`draw ${to}`); } },
         async _prepareGlimpse(wanted) {
           if (slow) await new Promise((resolve) => { ready = resolve; });
+          this.renderer.setQuick(lightOf("glimpse"));
         } });
       const inside = (name) => ui.menu.all("div").find((d) => d.className === name);
       const words = () => ({
@@ -281,7 +284,7 @@ _JS = _DOM + """
     out.reopened = ["main", "quality", "lighting", "sun", null].map((panel) => {
       const opened = [];
       witnessing._showRenderer.call({
-        disableIceMode() {}, renderer: { setRendererKind() {}, releaseGlimpse() {} },
+        renderer: { setRendererKind() {}, setQuick() {} },
         ui: { panel, open: (name) => opened.push(name), openLight: () => opened.push("light") },
         _autoTier: true, _beginAutoTier() {}, _wake() {} }, "witness");
       return opened;

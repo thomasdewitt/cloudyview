@@ -42,9 +42,10 @@ import textwrap
 import numpy as np
 import pytest
 
-from tests.conftest import REPO, ShaderModule, soar_gpu_adapter
+from cloudyview.soar import shader
+from tests.conftest import REPO, soar_gpu_adapter
 
-WGSL = ShaderModule("city")
+WGSL = shader.assemble("city")
 CITYLOTS_JS = REPO / "web" / "soar" / "citylots.js"
 TILE_DIR = REPO / "cloudyview" / "soar" / "city"
 
@@ -120,14 +121,14 @@ def _js_constants(source):
 
 
 def test_every_mirrored_constant_is_the_shaders():
-    wgsl = _wgsl_constants(WGSL.read_text())
+    wgsl = _wgsl_constants(WGSL)
     js = _js_constants(CITYLOTS_JS.read_text())
     assert js, "citylots.js exports no CITY_ constants"
     missing = sorted(set(js) - set(wgsl))
     assert not missing, (
-        f"citylots.js mirrors constants raymarch.wgsl no longer has: {missing}")
+        f"citylots.js mirrors constants the city's shader no longer has: {missing}")
     differ = {k: (js[k], wgsl[k]) for k in js if js[k] != wgsl[k]}
-    assert not differ, f"citylots.js disagrees with raymarch.wgsl: {differ}"
+    assert not differ, f"citylots.js disagrees with the city's shader: {differ}"
 
 
 # --- the cells ---------------------------------------------------------------
@@ -182,18 +183,18 @@ def _sample_cells(texels, count_per_kind=300, seed=20260923):
 
 def _extract(source, name):
     m = re.search(rf"^fn {name}\(.*?^\}}", source, re.S | re.M)
-    assert m, f"fn {name} is gone from raymarch.wgsl"
+    assert m, f"fn {name} is gone from the city's shader"
     return m.group(0)
 
 
 def _compute_source():
-    source = WGSL.read_text()
+    source = WGSL
     consts = "\n".join(re.findall(r"^const\s+CITY_\w+\s*:.*?;", source,
                                   re.S | re.M))
     structs = []
     for name in WGSL_STRUCTS:
         m = re.search(rf"^struct {name} \{{.*?^\}}", source, re.S | re.M)
-        assert m, f"struct {name} is gone from raymarch.wgsl"
+        assert m, f"struct {name} is gone from the city's shader"
         structs.append(m.group(0))
     functions = "\n\n".join(_extract(source, f) for f in WGSL_FUNCTIONS)
 
@@ -356,7 +357,7 @@ def test_js_city_cell_matches_the_wgsl_on_the_gpu():
         report.append(f"cell {cells[i]}: " + ", ".join(
             f"{names[j]} gpu={gpu[i, j]!r} js={js[i, j]!r}" for j in cols))
     assert len(bad) == 0, (
-        f"{len(bad)} of {len(cells)} cells differ between raymarch.wgsl "
+        f"{len(bad)} of {len(cells)} cells differ between the city's shader "
         "city_build and citylots.js:\n" + "\n".join(report))
     # And the sample really exercised what it says it did.
     built = gpu[:, DISCRETE.index("built")] == 1

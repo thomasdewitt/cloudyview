@@ -1,17 +1,10 @@
-// Renderer methods (witness). Which march makes the frame's sample, and
-// witness's side of it: its lighting held, its grid, its pipelines and pass.
+// Renderer methods (witness). Whether the frame's sample is in witness's
+// light or glimpse's, and witness's side of it: its lighting held, its grid,
+// its pass.
 
 "use strict";
 
 import * as K from "../constants.js";
-import { GUIDE_FORMAT } from "../reproject.js";
-import { SAMPLE_FORMAT, ACCUM_FORMAT } from "./formats.js";
-
-/** The march on screen (LightMarcher.screenPipeline) as a frame draws it, with
- *  the motion guide beside it where `guide`, and as the meter reads it. */
-export const FRAME_VARIANT = (guide) => ({
-  toneMap: true, guide, formats: guide ? [SAMPLE_FORMAT, GUIDE_FORMAT] : [SAMPLE_FORMAT] });
-export const METER_VARIANT = { toneMap: false, guide: false, formats: [ACCUM_FORMAT] };
 
 export const witness = {
   /** "glimpse", or "witness" once a lighting is held and chosen. */
@@ -87,18 +80,18 @@ export const witness = {
     });
   },
 
-  /** Make the sample with `kind`'s march: "glimpse", or "witness" where a
+  /** Make the sample in `kind`'s light: "glimpse", or "witness" where a
    *  lighting is held for this scene as it tiles now. */
   setRendererKind(kind) {
     if (!K.RENDERERS.includes(kind)) {
       throw new Error(`unknown renderer '${kind}': ${K.RENDERERS.join(", ")}`);
     }
     if (kind === this._rendererKind) return;
-    // What glimpse draws with was let go while witness drew (releaseGlimpse),
-    // and is made again first.
-    if (kind === "glimpse" && !this.glimpseReady) {
+    // glimpse's light was let go while witness drew (setQuick(null)), and is
+    // made again first.
+    if (kind === "glimpse" && !this.quick) {
       throw new Error("glimpse's light was let go while witness drew: make it " +
-                      "again (lightGlimpse, or allocateLightCache and startLightBake) first");
+                      "again (lightGlimpse) first");
     }
     if (kind === "witness") {
       if (!this.witness) throw new Error("witness has no lighting for this scene");
@@ -109,18 +102,6 @@ export const witness = {
       }
     }
     this._changeMarch(() => { this._rendererKind = kind; });
-  },
-
-  /** witness's pipeline for the frame's sample as the frame asks for it. */
-  _witnessPipeline(witness) {
-    return witness.pipeline(FRAME_VARIANT(this.reproject.on));
-  },
-
-  /** Compile what `screen` draws with, before it is asked for: the frame's
-   *  pipeline and the meter's. */
-  async prepareScreen(screen) {
-    await Promise.all([this._witnessPipeline(screen),
-                       screen.pipeline(METER_VARIANT)]);
   },
 
   /** Read witness's capped loops, without holding up the frame; whatever
@@ -136,25 +117,23 @@ export const witness = {
     }, (err) => console.error(`soar: reading witness's capped loops: ${err?.message || err}`));
   },
 
-  /** witness's sample into `targets.sample`, and with `guide` its motion
-   *  guide into `targets.guide`: what _encodeMarch writes for glimpse.
-   *  `runs` (bands.js bandRuns) draws those rows alone, over what the bands
-   *  before drew; `first` says the attachments are to be cleared, as the
-   *  whole picture's pass and a sample's first band do. */
-  _encodeWitness(encoder, targets, witness, pipeline, guide,
-                 { runs = null, first = true } = {}) {
-    const loadOp = first ? "clear" : "load";
-    const colorAttachments = [{
-      view: targets.sample.createView(), loadOp, storeOp: "store",
-      clearValue: { r: 0, g: 0, b: 0, a: 1 },
-    }];
-    if (guide) {
-      colorAttachments.push({
-        view: targets.guide.createView(), loadOp, storeOp: "store",
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
-      });
-    }
-    witness.encode(encoder, colorAttachments, pipeline,
-                   { band: runs && { width: targets.w, runs } });
+  /** What a sample is drawn into: `targets.sample`, and where the frame
+   *  keeps a reprojected history the motion guide beside it. `loadOp` is
+   *  "clear", or "load" over what was drawn before. */
+  _sampleAttachments(targets, loadOp = "clear") {
+    const into = (texture, a) => ({
+      view: texture.createView(), loadOp, storeOp: "store",
+      clearValue: { r: 0, g: 0, b: 0, a } });
+    return [into(targets.sample, 1),
+            ...(this.reproject.on ? [into(targets.guide, 0)] : [])];
+  },
+
+  /** witness's sample into `targets` by `pipeline`. `runs` (bands.js bandRuns)
+   *  draws those rows alone, over what the bands before drew; `first` says the
+   *  attachments are to be cleared, as the whole picture's pass and a sample's
+   *  first band do. */
+  _encodeWitness(encoder, targets, witness, pipeline, { runs = null, first = true } = {}) {
+    witness.encode(encoder, this._sampleAttachments(targets, first ? "clear" : "load"),
+                   pipeline, { band: runs && { width: targets.w, runs } });
   },
 };

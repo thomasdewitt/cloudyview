@@ -13,6 +13,10 @@
 //
 // A light is the march's (lightmarch.js's head), but that its flux and the
 // air's grid are textures on the card (fluxTex, gridTex) and never leave it.
+//
+// With `night` it is the light of the night city instead (nightOutline), of the
+// moon, the sky and the city below, which the city's own picture is made with
+// (shader/city/nightsky.wgsl).
 
 "use strict";
 
@@ -21,13 +25,13 @@ import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { toHalves } from "./half.js";
 import { GRID_HEADROOM_M, GRID_M, LEVELS, LEVEL_DZ, MU_BINS, PHI_BINS, cellGeometry,
-         describePhase, dot3, fieldForm, roundHalfEven,
+         describePhase, dot3, fieldForm, roundHalfEven, witnessAir,
          witnessLayouts } from "./lightbake.js";
 import { airScattered, floorOf, floorWind, seaDown, sharedJobS,
          sunLinesParams } from "./lightmarch.js";
 import { COX_MUNK, LUM, SUN_IRRADIANCE } from "./pathtracer.js";
 import { formKey, once } from "./programcache.js";
-import { specializeShader } from "./shader.js";
+import { formSwitches, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 
 // quicklight.py's settings, where each is explained.
@@ -47,6 +51,10 @@ export const PROFILE_POINTS = 128;
 export const COPIES = 4;
 export const BLOCK = 2;
 export const COLUMNS_MOST = 128;
+
+export const NIGHT_IRRADIANCE = Object.freeze([Math.PI, 0.0, 0.0]);
+export const NIGHT_AIR = Object.freeze({
+  ...witnessAir({ hazeDry: 0.0, relativeHumidity: 0.0 }), rayleigh: [1e-9, 1e-9, 1e-9] });
 
 // The time a job may take on the card (s).
 export const BUDGET_S = 0.1;
@@ -133,10 +141,11 @@ export function quickParams(layout, light, { dims, bmin, bmax, meta, hasIce, tau
   });
 }
 
-/** Every pass of a light that looks in `sectors` directions, in order
- *  (quicklight.py's _passes): { entry,
- *  groups, cost, params, copies }. */
-export function passes(dims, cellDims, gridDims, sectors) {
+/** Every pass of a light that looks in `sectors` directions, the day's or the
+ *  `night`'s, in order (quicklight.py's _passes): { entry, groups, cost,
+ *  params, copies }. */
+export function passes(dims, cellDims, gridDims, sectors, night = false) {
+  const most = night ? 1 : ORDERS;
   const groups = (cells, size) => cells.map((n, k) => Math.ceil(n / size[k]));
   const pass = (entry, workgroups, cost, params = {}, copies = null) => {
     const [x, y = 1, z = 1] = workgroups;
@@ -196,7 +205,7 @@ export function passes(dims, cellDims, gridDims, sectors) {
   }
   todo.push(pass("ql_depth", groups(dims.slice(0, 2), [8, 8]), 5.0 * cells[0]));
   for (let r = 0; r < ROUNDS; r++) {
-    todo.push(...column(r === 0 ? ORDERS : Math.floor(ORDERS / 2)));
+    todo.push(...column(r === 0 ? most : Math.ceil(most / 2)));
     todo.push(pass("ql_setup", box, 25.0 * cells[0]));
     if (r === 0) {
       for (let l = 1; l < levels.length; l++) {
@@ -207,7 +216,7 @@ export function passes(dims, cellDims, gridDims, sectors) {
     for (let n = 0; n < (r === 0 ? CYCLES : 1); n++) todo.push(...cycle());
     todo.push(...emission());
   }
-  todo.push(...column(Math.floor(ORDERS / 2)));
+  todo.push(...column(Math.ceil(most / 2)));
   const [cx, cy, cz] = cellDims;
   const [bx, by] = blockDims(cellDims);
   for (let x = 0; x < bx; x++) {
@@ -218,6 +227,7 @@ export function passes(dims, cellDims, gridDims, sectors) {
     todo.push(pass("ql_flux", groups([cz, cy, 4], [4, 4, 4]), 4 * cz * cy * 2e-5,
                    { first: x }));
   }
+  if (night) return todo;
   const [gx, gy, gz] = gridDims;
   for (let x = 0; x < gx; x += 4) {
     todo.push(pass("ql_grid", [1, Math.ceil(gy / 4), Math.ceil(gz / 4)],
@@ -227,19 +237,18 @@ export function passes(dims, cellDims, gridDims, sectors) {
 }
 
 /** Every entry point's pipeline and layout for fields of `form` (fieldForm),
- *  kept for the device (programcache.js): a light made again, or another
- *  field's, compiles nothing. */
-export function quickPrograms(device, form, source) {
-  return once(device, `quicklight|${formKey(form)}`, () => compile(device, form, source));
+ *  by day or over the `night` city, kept for the device (programcache.js): a
+ *  light made again, or another field's, compiles nothing. */
+export function quickPrograms(device, form, source, night) {
+  return once(device, `quicklight|${night}|${formKey(form)}`,
+              () => compile(device, form, source, night));
 }
 
-async function compile(d, form, source) {
+async function compile(d, form, source, night) {
   const layouts = witnessLayouts(d);
   const module = d.createShaderModule({
     label: "quicklight",
-    code: specializeShader(source, {
-      periodic: form.periodic, nested: false, lightCache: false,
-      unevenLevels: form.uneven, fieldBricks: form.bricks }) });
+    code: specializeShader(source, { ...formSwitches(form), city: night }) });
   const volume = { storageTexture: { access: "write-only", format: VOLUME_FORMAT,
                                      viewDimension: "3d" } };
   const kinds = {
@@ -268,24 +277,27 @@ export class QuickLight {
   /**
    * The quick light of `field` (a FieldOnDevice): its pipelines, and the
    * field's majorants at the light's cells, which the march is given too
-   * (majorantBuf). `sources` is loadWitnessSources'.
+   * (majorantBuf). `sources` is loadWitnessSources', `night` whether the light
+   * is the night city's.
    */
-  static async create(field, sources) {
+  static async create(field, sources, { night = false } = {}) {
     const q = new QuickLight();
     q.field = field;
+    q.night = night;
     q.device = field.device;
     q.layout = structLayout(sources.quick, "QlParams");
     q.geom = cellGeometry({ shape: field.shape, bmin: field.bmin, bmax: field.bmax,
                             periodic: field.periodic });
     const [made, bricks] = await Promise.all([
-      quickPrograms(q.device, fieldForm(field), sources.quick),
-      brickBuilder(q.device, sources.bricks, { periodic: field.periodic })]);
+      quickPrograms(q.device, fieldForm(field), sources.quick, night),
+      brickBuilder(q.device, sources.bricks, fieldForm(field), field.layouts.scene)]);
     q.programs = made;
     openAllocations(q.device);
     const buf = q.device.createBuffer({
       label: "quicklight-majorants", size: q.geom.cells * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    bricks.build(field.store, q.geom.cellVoxels, buf);
+    field.writeUniforms(0.0, 90.0);         // the nest's box
+    bricks.build(field.store, q.geom.cellVoxels, buf, { scene: field });
     await closeAllocations(q.device, "the quick light's majorant grid",
                            q.geom.cells * 4 * 3, buf);
     q.majorantBuf = buf;
@@ -338,8 +350,17 @@ export class QuickLight {
     };
   }
 
+  /** What fill() is to make of the night's three lights, the moon at an azimuth
+   *  and an elevation: quicklight.py's night_outline. */
+  nightOutline({ moonAzimuth, moonElevation, phase }) {
+    return this.outline({
+      sunAzimuth: moonAzimuth, sunElevation: moonElevation, phase,
+      sunIrradiance: NIGHT_IRRADIANCE, air: NIGHT_AIR, windSpeed: null, margin: 0.0 });
+  }
+
   /**
-   * The outline `light` with its light in it. `march` is the outline's
+   * The outline `light` with its light in it. The night's is without air: what
+   * there is between a cloud and the eye is the city's. `march` is the outline's
    * LightMarcher, whose grid of the optical depth toward the sun (tauTex,
    * which lies as tauLines says) and phase package's `meta` this reads. In
    * jobs of BUDGET_S on the card, or with `sharing` of what leaves the card to
@@ -381,11 +402,11 @@ export class QuickLight {
              GPUTextureUsage.COPY_SRC, ...more });
     const emission = volume("quicklight-emission", dims, { mipLevelCount: COPIES });
     const fluxTex = volume("witness-flux", [...cellDims].reverse());
-    const gridTex = volume("the air's grid", gridDims);
+    const gridTex = this.night ? null : volume("the air's grid", gridDims);
     const around = volume("quicklight-around", blockDims(cellDims));
     const own = [...Object.values(buffers), emission, around];
     await closeAllocations(d, "the quick light", 16 * (cells + 3 * every),
-                           [...own, fluxTex, gridTex]);
+                           [...own, fluxTex, gridTex].filter(Boolean));
     try {
       const shared = Object.fromEntries(
         Object.entries(buffers).map(([b, v]) => [b, { buffer: v }]));
@@ -394,16 +415,18 @@ export class QuickLight {
       shared[12] = fluxTex.createView();
       shared[19] = shared[20] = around.createView();
       shared[13] = { buffer: this.majorantBuf };
-      shared[14] = gridTex.createView();
+      shared[14] = gridTex?.createView();
       const copies = Array.from({ length: COPIES }, (_, m) =>
         emission.createView({ baseMipLevel: m, mipLevelCount: 1 }));
       d.queue.writeBuffer(this.uniformBuf, 0,
                           f.uniforms(light.sunAzimuth, light.sunElevation));
       const scene = f.sceneGroup(tauTex.createView(), this.uniformBuf);
-      const jobs = await this._run(passes(dims, cellDims, gridDims, sectors), params, shared,
-                                   copies, scene, { sharing, onJob });
-      const words = new Float32Array(await this._read(buffers[1]));
-      const made = await airOf(light, words, params, this.layout, onJob);
+      const jobs = await this._run(passes(dims, cellDims, gridDims, sectors, this.night),
+                                   params, shared, copies, scene, { sharing, onJob });
+      const made = this.night
+        ? { air: null, profile: new Float32Array(3 * light.levels) }
+        : await airOf(light, new Float32Array(await this._read(buffers[1])), params,
+                      this.layout, onJob);
       own.forEach((r) => r.destroy());
       return { ...light, ...made, fluxTex, gridTex, jobs,
                seconds: (performance.now() - t0) / 1000 };

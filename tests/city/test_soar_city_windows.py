@@ -52,11 +52,10 @@ pytest.importorskip("wgpu")
 
 from tests.city.probe import (
     CityProbe,
-    city_renderer,
+    clear_sky,
     require_city,
     sweep_view,
 )
-from tests.conftest import build_soar_level
 
 # The frame's two coordinates, each spanning [0, 1] at fov 90 over 16:9.
 COORDS = """        let a = clamp(0.5 + 0.7 * dir.x, 0.0, 1.0);
@@ -260,20 +259,15 @@ def test_a_coarse_picture_keeps_the_citys_light():
     from cloudyview.soar.uniforms import ViewState
 
     require_city()
-    level = build_soar_level()
-    r, state = city_renderer(level=level)
-    r.tone_map = False
-    r.upload_volume(np.zeros_like(level.sigma))   # nothing over the city
+    city = CityProbe(held=clear_sky())      # nothing over the city
     mean = {}
     for width in (COARSE_WIDTH, FINE_WIDTH):
         size = (width, width * 9 // 16)
-        view = ViewState(
+        mean[width] = city.render(ViewState(
             camera_position=[92630.0, 55690.0, 1500.0], azimuth=10.0,
             elevation=-16.0, fov=50.0, output_size=size, render_size=size,
-            jitter=True, subpixel=True, sun_azimuth=310.0,
-            sun_elevation=22.0, exposure=6.0, view_step_lod_degrees=0.0)
-        mean[width] = float(np.asarray(
-            r.render(state, view, frames=32), np.float64).mean())
+            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
+            city_lod_degrees=0.0), frames=32, linear=True).mean()
     ratio = mean[COARSE_WIDTH] / mean[FINE_WIDTH]
     assert abs(ratio - 1.0) <= COARSE_LIGHT_TOL, (
         f"the city {COARSE_WIDTH} pixels across holds {ratio:.3f} of the "

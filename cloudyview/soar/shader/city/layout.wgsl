@@ -10,8 +10,7 @@
 // ground-glow field: mip k is the mean lit density over 2^k blocks, which is
 // what a cloud base or a long sightline integrates over. The surface rows of
 // the uniform block keep their geometric meaning (surface z; tile cell size,
-// extent, enable, top mip); the host packs night colours into the spectral
-// rows, and u.sun_dir is the moon.
+// extent, enable, top mip), and u.sun_dir is the moon.
 //
 // The geometry is exact: a 2D DDA over the block grid, with slab tests
 // against each building's stacked boxes and its mast. The lighting is where
@@ -20,9 +19,7 @@
 // pools with the same treatment, and an exponential ground fog whose
 // in-scatter is the glow mip at the hit point.
 
-const CITY: bool = true;
-
-// Grid. The block pitch and tile extent arrive in u.ocean_params (x, y) so
+// Grid. The block pitch and tile extent arrive in the uniform block (row 10) so
 // the tile stays self-describing; everything else about the city is a
 // compile-time choice.
 const CITY_GROUND_Z: f32 = 0.0;
@@ -154,31 +151,6 @@ const CITY_FOG_H: f32 = 320.0;       // scale height (m)
 const CITY_FOG_GLOW: vec3<f32> = vec3<f32>(1.0, 0.42, 0.15);
 const CITY_FOG_GLOW_AMP: f32 = 0.10;
 const CITY_FOG_BASE: vec3<f32> = vec3<f32>(0.003, 0.004, 0.008);
-// Night sky.
-const CITY_NIGHT_HORIZON: vec3<f32> = vec3<f32>(0.006, 0.007, 0.012);
-const CITY_NIGHT_ZENITH: vec3<f32> = vec3<f32>(0.0008, 0.0011, 0.0024);
-const CITY_SKYGLOW_DOME: vec3<f32> = vec3<f32>(0.90, 0.50, 0.24);
-const CITY_SKYGLOW_DOME_AMP: f32 = 0.050;
-const CITY_SKYGLOW_DOME_DIST: f32 = 3000.0;
-const CITY_SKYGLOW_DOME_SCALE: f32 = 0.09; // e-folding in dir.z
-const CITY_STAR_GRID: f32 = 160.0;
-const CITY_STAR_FRAC: f32 = 0.10;
-const CITY_STAR_RADIUS: f32 = 0.16;  // in star-grid cells
-const CITY_STAR_AMP: f32 = 0.05;
-// Moon: drawn ~4x the true angular radius — at flight FOV the true disc is
-// an unreadable dot, and the crescent is the shot. The crescent's own sun
-// sits mostly behind the disc (phase angle ~120 deg) and a little
-// below-right, which is what makes the lit limb a waxing crescent rather
-// than a half. Earthshine kept near-invisible: an exposed night render
-// lifts it fast, and a glowing dark side reads as a full moon in fog.
-const CITY_MOON_SIN_R: f32 = 0.018;
-const CITY_MOON_DISC: vec3<f32> = vec3<f32>(4.0, 4.1, 4.35);
-const CITY_MOON_EARTHSHINE: f32 = 0.005;
-const CITY_MOON_TERMINATOR_SOFT: f32 = 0.14;
-const CITY_MOON_HALO_G: f32 = 0.78;
-const CITY_MOON_HALO_AMP: f32 = 0.008;
-const CITY_MOON_BLOOM_W: f32 = 0.0008;
-
 // --- City component hooks --------------------------------------------------
 //
 // The city grows by COMPONENTS: small WGSL files under city/components/,
@@ -257,21 +229,11 @@ fn city_props_drawn(ci: vec2<i32>, p: vec3<f32>, t: f32) -> bool {
     return max(col.x, t_slab) < CITY_PROP_RANGE;
 }
 
-fn city_rand4(s: vec2<u32>) -> vec4<f32> {
-    let a = pcg2d(s);
-    let b = pcg2d(a);
-    return vec4<f32>(city_u01(a.x), city_u01(a.y),
-                     city_u01(b.x), city_u01(b.y));
-}
-
 // Four independent uniforms for this pixel and accumulation frame, one draw
-// per `stream`. White, not stratified: all ten dimensions of the strat
-// lattice (strat1/strat2) already drive the camera and cloud jitters, and
-// sharing one of them — a different stream only rotates it — would lock a
-// city draw to, say, the subpixel offset for every frame of a pixel. Adding
-// dimensions would change every existing alpha, and the day scene with them.
-// (The wet reflection's draws have their own generator instead, an R4 of its
-// own constant: city_refl_rand.)
+// per `stream`. White, not stratified: on the sub-pixel offset's lattice
+// (strat2) a draw would be locked to the offset for every frame of a pixel. (The
+// wet reflection's draws have a generator of their own instead, an R4:
+// city_refl_rand.)
 fn city_frame_rand(pixel: vec2<u32>, frame: u32, stream: u32) -> vec4<f32> {
     return city_rand4(vec2<u32>(pixel.x ^ (frame * 0x9e3779b9u),
                                 pixel.y + frame * 0x85ebca6bu
@@ -291,24 +253,6 @@ const CITY_RAND_MEDIA: u32 = 2u;
 // n is a power of two (the hosts check), so the fold is a mask.
 fn city_tile_cell(ci: vec2<i32>) -> vec2<i32> {
     return ci & (vec2<i32>(textureDimensions(ocean_normals, 0)) - 1);
-}
-
-// World xy into the canonical city frame: the offset removed, then folded
-// into the primary tile. Everything tile-periodic is invariant under the
-// fold; the one pattern whose period does not divide the tile (skyway's
-// 24-block route lattice — 1024 is not a multiple of 24) is pinned by it to
-// one canonical alignment, so live flight and replay agree there too.
-fn city_fold_xy(xy: vec2<f32>) -> vec2<f32> {
-    let t = u.tile_extent;
-    let q = (xy - u.surface_offset) / t;
-    return t * (q - floor(q));
-}
-
-// The camera in the city frame — the ONE place a ray enters it. city_trace,
-// the sky-dome glow probe and any component that needs the view origin all
-// take it from here, so the frame cannot be entered two different ways.
-fn city_camera_origin() -> vec3<f32> {
-    return vec3<f32>(city_fold_xy(u.cam_origin.xy), u.cam_origin.z);
 }
 
 fn city_is_avenue(k: i32) -> bool {
@@ -382,20 +326,6 @@ fn city_lamp_station(k: i32, a: f32) -> f32 {
 fn city_lamp_stands(a: f32) -> bool {
     let k = i32(round(a / u.tile_cell));
     return abs(a - f32(k) * u.tile_cell) >= city_lamp_inset(k) + CITY_LAMP_CORNER;
-}
-
-// The glow field: mean lit density over 2^lod blocks, read with the repeat
-// sampler so the tile wraps. Never below mip 1: the tile's r is the raw
-// density at mip 0 (heights) and the land-use-weighted glow from mip 1 up
-// (tools/export_web_assets.py), so the clamp is here, not a convention. This is the one number the fog, the sky dome
-// and the cloud uplight all share. `xy` is in the CITY FRAME (world minus
-// the row-24 offset — see city_camera_origin), whose origin IS the tile's
-// origin, so the uv is simply the coordinate over the extent: which
-// district sits where is decided entirely by the offset the host wrote.
-fn city_glow_sample(xy: vec2<f32>, lod: f32) -> f32 {
-    let uv = xy / u.tile_extent;
-    let l = clamp(lod, 1.0, u.tile_max_lod);
-    return textureSampleLevel(ocean_normals, ocean_samp, uv, l).r;
 }
 
 // Everything the march and the shader need to know about one block.

@@ -72,7 +72,8 @@ def main():
         surfaces.SURFACE_TILE_SCHEMAS["ocean"] = json.loads(
             (soar / "ocean/meta.json").read_text())["schema"]
         trees[name] = (march._pixel_pipeline(march._module()),
-                       surfaces.ocean_tile_texture(march.device, march.wgpu))
+                       surfaces.surface_tile_texture(march.device, march.wgpu,
+                                                     "ocean"))
 
     def timed(name, view, frames, **kw):
         march.pipeline, march.field.sea_tile = trees[name]

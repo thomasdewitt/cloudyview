@@ -164,7 +164,6 @@ try {
           }
           await new Promise((ok) => setTimeout(ok, 50));
           while (R.compiling || !R.litFor(s._viewKwargs())) {
-            if (R.lightBakePending) R.stepLightBake();
             await new Promise((ok) => setTimeout(ok, 20));
           }
           const cam = s.camera;

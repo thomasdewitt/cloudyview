@@ -9,7 +9,7 @@
 
 "use strict";
 
-import { Scene, createNestDummy } from "../scene.js";
+import { Scene } from "../scene.js";
 import { createFieldStore } from "../fieldstore.js";
 import { createVolumeTexture, writeVolumeSlab, UPLOAD_DRAIN_BYTES }
   from "../volumetexture.js";
@@ -279,8 +279,7 @@ export async function loadFileScene(
   // allocated to the garbage collector, which is a poor custodian of several
   // gigabytes of video memory. The catch at the end gives it all back: every
   // volume texture is reachable through `receivers` from the moment it is
-  // created, and the nest stand-in through this.
-  let nestDummy = null;
+  // created.
   try {
     progress("Reading the file structure…", 0.02);
 
@@ -719,8 +718,6 @@ export async function loadFileScene(
       // a footprint rectangle, which is why only this level's map is kept.
       albedo: outer.receiver.state.albedo,
       albedoShape: outer.receiver.state.albedoShape,
-      _nest: null,
-      _nestDummy: (nestDummy = createNestDummy(device)),
       // A file's domain is NOT known to be periodic. nest_a in a nested
       // run is a 32 km box inside a 2048 km parent; tiling it laterally
       // invents structure that looks exactly like data — a line of
@@ -823,7 +820,6 @@ export async function loadFileScene(
         device, receiver.state.store ?? receiver.state.texture,
         receiver.state.iceTexture);
     }
-    retireAfterSubmittedWork(device, nestDummy);
     throw err;
   } finally {
     link.close();

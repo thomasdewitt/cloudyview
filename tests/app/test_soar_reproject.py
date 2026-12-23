@@ -129,7 +129,7 @@ def test_every_field_is_packed_where_the_struct_reads_it(host):
 
 
 def test_the_guide_unit_is_the_marchs(host):
-    march = (shader.SHADER_DIR / "march.wgsl").read_text()
+    march = (shader.SHADER_DIR / "guide.wgsl").read_text()
     unit = float(re.search(r"const GUIDE_UNIT_M: f32 = ([0-9.]+);",
                            march).group(1))
     assert host["unit"] == unit

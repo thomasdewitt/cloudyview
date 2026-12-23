@@ -50,8 +50,7 @@ def scenes():
     out = []
     shape = (32, 24, 16)
     state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=[3200.0, 2400.0, 2100.0],
-                       dt_view=100.0, dt_light=100.0, periodic=False,
-                       ocean_enabled=True)
+                       periodic=False, ocean_enabled=True)
     view = ViewState(camera_position=[1600.0, -2500.0, 300.0], azimuth=5.0,
                      elevation=10.0, fov=70.0, output_size=(48, 32),
                      render_size=(48, 32), sun_azimuth=160.0,
@@ -66,8 +65,7 @@ def scenes():
     shape = (32, 32, 16)
     rng = np.random.default_rng(2)
     state = SceneState(bmin=[0.0, 0.0, 300.0], bmax=[3200.0, 3200.0, 1900.0],
-                       dt_view=100.0, dt_light=100.0, periodic=True,
-                       ocean_enabled=False)
+                       periodic=True, ocean_enabled=False)
     view = ViewState(camera_position=[1000.0, 200.0, 2600.0], azimuth=40.0,
                      elevation=-35.0, fov=80.0, output_size=(40, 40),
                      render_size=(40, 40), sun_azimuth=250.0,
@@ -82,8 +80,7 @@ def scenes():
         render=dict(seed=11),
         browser=dict(roundSpp=8, lanes=8192, checkpoints=True)))
     state = SceneState(bmin=[0.0, 0.0, 300.0], bmax=[3200.0, 3200.0, 1900.0],
-                       dt_view=100.0, dt_light=100.0, periodic=True,
-                       ocean_enabled=True)
+                       periodic=True, ocean_enabled=True)
     view = ViewState(camera_position=[1600.0, 1600.0, 120.0], azimuth=0.0,
                      elevation=30.0, fov=50.0, output_size=(32, 32),
                      render_size=(32, 32), sun_azimuth=0.0,
@@ -102,8 +99,7 @@ def scenes():
     top = z[-1] + 0.5 * (z[-1] - z[-2])
     rng = np.random.default_rng(4)
     state = SceneState(bmin=[0.0, 0.0, bottom], bmax=[3200.0, 3200.0, top],
-                       dt_view=100.0, dt_light=100.0, periodic=True,
-                       ocean_enabled=True, z_levels=z.tolist())
+                       periodic=True, ocean_enabled=True)
     view = ViewState(camera_position=[600.0, -400.0, 250.0], azimuth=30.0,
                      elevation=15.0, fov=75.0, output_size=(40, 32),
                      render_size=(40, 32), sun_azimuth=110.0,
@@ -111,7 +107,7 @@ def scenes():
     out.append(dict(
         label="uneven levels, tiled, ice per block, humid haze, the sea, "
               "as bricks",
-        bricks=True,
+        bricks=True, z_levels=z.tolist(),
         periodic=True, shape=shape, sigma=clouds(shape, 4),
         ice=rng.integers(0, 256, ice_share.coarse_shape(shape),
                          dtype=np.uint8), state=state,
@@ -123,13 +119,12 @@ def scenes():
 
 
 def js_state(s: SceneState) -> dict:
-    return dict(bmin=list(s.bmin), bmax=list(s.bmax), dtView=s.dt_view,
-                dtLight=s.dt_light, periodic=s.periodic, oceanZ=s.ocean_z,
+    return dict(bmin=list(s.bmin), bmax=list(s.bmax), periodic=s.periodic,
+                oceanZ=s.ocean_z,
                 oceanReflectance=list(s.ocean_reflectance),
                 oceanFifDx=s.ocean_fif_dx,
                 oceanTileExtent=s.ocean_tile_extent,
-                oceanEnabled=s.ocean_enabled, oceanMaxLod=s.ocean_max_lod,
-                nested=False)
+                oceanEnabled=s.ocean_enabled, oceanMaxLod=s.ocean_max_lod)
 
 
 def js_view(v: ViewState) -> dict:
@@ -147,7 +142,7 @@ def b64(array) -> str:
 
 def browser_case(c) -> dict:
     nz = c["shape"][2]
-    z = c["state"].z_levels
+    z = c.get("z_levels")
     if z is None:
         z = (c["state"].bmin[2] + (np.arange(nz) + 0.5) * (
             c["state"].bmax[2] - c["state"].bmin[2]) / nz).tolist()
@@ -175,10 +170,9 @@ def browser_case(c) -> dict:
 
 
 def python_render(c):
-    tracer = pt.PathTracer(periodic=c["periodic"],
-                           uneven_levels=levels.uneven(c["state"].z_levels))
+    tracer = pt.PathTracer(periodic=c["periodic"])
     tracer.upload_volume(c["sigma"], ice_fraction=c["ice"], brick=4,
-                         bricks=c.get("bricks"))
+                         z_levels=c.get("z_levels"), bricks=c.get("bricks"))
     tracer.set_phase(scattering.liquid(),
                      scattering.ice() if c["ice"] is not None else None,
                      peak_share=c["peak_share"])
@@ -238,8 +232,7 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
         sun_roulette=c["render"].get("sun_roulette", 0.3),
         seed=c["render"]["seed"], steps=64, walk=4, sea_range_m=None,
         air_unshadowed=False,
-        z_levels=(c["state"].z_levels
-                  if levels.uneven(c["state"].z_levels) else None))
+        z_levels=c.get("z_levels"))
     theirs = words(b["params"])
     keep = np.ones(params.size, bool)
     keep[[3, 7, 24]] = False          # steps, tickets, sample_base

@@ -61,14 +61,11 @@ export const offline = {
 
   /**
    * Configure the renderer for an offline render (a still, a video) at
-   * `tier`; endOffline puts the live state back. A capture at tier T marches
-   * what a PARKED T view converges to: T's lighting
-   * method and parked spp, but the hold ladder's TOP-rung sampling — High's
-   * step factors for every tier — never the flight stepping. The offline
-   * paths drive drawFrame directly and never climb the ladder, so without
-   * the explicit override here a minimal capture would march at minimal's
-   * flight step (4.0/12.0) while a parked minimal view marches at High's
-   * 2.0/2.0.
+   * `tier`; endOffline puts the live state back. The march is `witness`'s
+   * settings where they are given (a still's K.WITNESS_STILL), else the
+   * tier's without its distance step (lodDegrees) and with real facets on the
+   * sea: those two are for a flight to hold its rate, and a saved picture is
+   * marched at the same step at every distance.
    * Pure preset, no session overrides — which is also what keeps a capture
    * reproducible from the CLI: glimpse --quality applies the same recipe
    * with nothing invisible mixed in.
@@ -89,57 +86,29 @@ export const offline = {
       throw new Error("beginOffline: an offline render is already running.");
     }
     const { screen } = this;
-    if (witness && !screen) {
-      throw new Error("beginOffline: witness's settings are given and its " +
-                      "march is not drawing");
-    }
+    if (!screen) throw new Error("beginOffline: there is no light to draw in yet.");
     this._offline = { scale: this.flightRenderScale,
                       tier: this.qualityTier,
                       parkedSppOverride: this.parkedSppOverride };
     this.setQualityTier(tier);
     this.parkedSppOverride = null;
     this.setRenderScale(1.0);
-    // Parked sampling, applied after setRenderScale (whose rung rebuild resets
-    // the step factors to the tier's flight numbers). endOffline's
-    // setQualityTier rebuilds the rungs again, which is what restores these.
-    const parked = K.QUALITY_PRESETS.high;
-    this.stepFactor = parked.stepFactor;
-    this.lightStepFactor = parked.lightStepFactor;
-    // witness's march for the capture (a still's K.WITNESS_STILL) in place
-    // of the tier's; endOffline's setQualityTier puts the tier's back.
-    // With none given (a video), the tier's without its distance step
-    // (lodDegrees) and with real facets on the sea: those two are for a flight
-    // to hold its rate, and a saved picture is marched at the same step at
-    // every distance.
-    if (witness) {
-      screen.setSettings(witness);
-      this._watchWitnessGrid();
-    } else if (screen) {
-      screen.setSettings({ ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
-                                 sea: K.WITNESS_HELD.sea });
-    }
-    // Most tiers read the sun-tau cache, and a capture must not race a
-    // half-done bake: the frames before completion would light differently
-    // from the frames after. Finish it here — the capture owns the GPU. The
-    // bake's pipeline may still be compiling (a periodicity toggle, say, moves
-    // its specialization), and a compile can only finish if this yields to
-    // the event loop, so it is awaited rather than spun on; a failed compile
-    // throws, and the session is put back the way it was before rethrowing.
+    // endOffline's setQualityTier puts the tier's back.
+    const settings = witness ?? { ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
+                                  sea: K.WITNESS_HELD.sea };
+    screen.setSettings(settings);
+    this._watchWitnessGrid();
     try {
-      if (screen) {
-        await unlessAborted(screen.gridReady, signal);
-        await unlessAborted(screen.seaReady, signal);
-        // A capture is drawn on the grid its march's rule asks of the field,
-        // from its first frame, or not at all: a still's metadata says
-        // which, and a video's would change under it.
-        const { grid } = witness ?? K.QUALITY_PRESETS[tier].witness;
-        const want = K.witnessGridDivisor(grid, screen.voxels);
-        if (screen.tauDivisor !== want) {
-          throw new Error(`witness's grid of the depth toward the sun could not be ` +
-                          `filled at ${K.witnessGridName(want)} for this`);
-        }
+      await unlessAborted(screen.gridReady, signal);
+      await unlessAborted(screen.seaReady, signal);
+      // A capture is drawn on the grid its march's rule asks of the field,
+      // from its first frame, or not at all: a still's metadata says
+      // which, and a video's would change under it.
+      const want = K.witnessGridDivisor(settings.grid, screen.voxels);
+      if (screen.tauDivisor !== want) {
+        throw new Error(`witness's grid of the depth toward the sun could not be ` +
+                        `filled at ${K.witnessGridName(want)} for this`);
       }
-      await this.finishLightBake();
       signal?.throwIfAborted();
     } catch (err) {
       this.endOffline();
@@ -163,6 +132,6 @@ export const offline = {
     this.parkedSppOverride = saved.parkedSppOverride;
     this.resetAccumulation();
     // Every still is checked for witness's capped loops.
-    if (this.screen) this._checkWitnessCapped(this.screen);
+    this._checkWitnessCapped(this.screen);
   },
 };

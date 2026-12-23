@@ -13,7 +13,7 @@ wrapped at its own period — `position` folds at the CLOUD period,
 `surfacePosition` at the tile, both advanced by the same world-space delta
 on every move. A track carries both (x/y cloud-folded, sx/sy tile-relative at
 period 1.0) and the scene clock, and resampleTrack unwraps each column at its
-own frame's period. Uniform row 24 is the per-frame surface
+own frame's period. u.surface_offset is the per-frame surface
 offset, folded into [0, tile): cam.xy - surfacePosition, or the static
 offset for a static render. The shader derives the water uv and the WHOLE
 city frame from it, and the city is a pure function of that frame — every
@@ -35,7 +35,7 @@ Pinned here under node, with the real modules:
      [0, 1), and the clock resamples with the flight;
  (f) spawn identities: the cyberpunk surface frame is the pinned city
      position, and row 8 carries the static offset whatever the camera;
- (g) row 24 semantics: day zero-drift writes a bit-exact 0.0 (the golden
+ (g) u.surface_offset's semantics: day zero-drift writes a bit-exact 0.0 (the golden
      argument), the static city offset folds into the tile, and a crossing
      shifts live camera and replay pose alike;
 plus two shader pins: the tile-frame derivation sites as text, and the
@@ -52,10 +52,12 @@ import subprocess
 import textwrap
 
 import pytest
-from tests.conftest import REPO, ShaderModule
+
+from cloudyview.soar import shader
+from tests.conftest import REPO
 
 TRACK_JS = REPO / "web" / "soar" / "track.js"
-SHADER = ShaderModule("city")
+SHADER = shader.assemble("city")
 
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None or not TRACK_JS.exists(),
@@ -252,17 +254,6 @@ _JS = textwrap.dedent("""
         azimuth: 0, elevation: 0, fov: 70,
       });
 
-      const state = {
-        bmin, bmax, dtView: 40, dtLight: 40, periodic: true,
-        oceanZ: 0.0, oceanReflectance: [0.002, 0.0045, 0.0126],
-        oceanFifDx: 90.0, oceanTileExtent: TILE, oceanEnabled: true,
-        oceanMaxLod: 8, city: true, cityOffsetM: OFFSET,
-        fieldShape: [64, 64, 32],
-      };
-      const view = {
-        outputSize: [64, 36], renderSize: [64, 36],
-        sunAzimuth: 20, sunElevation: 55,
-      };
       out.identity = {
         spawnSp: [...spawn.surfacePosition], cityM,
         offModTile: [fold(off[0] - OFFSET[0], TILE),
@@ -271,14 +262,14 @@ _JS = textwrap.dedent("""
       };
     }
 
-    // (g) Row 24 is the folded per-frame surface offset. Day zero-drift is
+    // (g) The block holds the folded per-frame surface offset. Day zero-drift is
     // exactly 0.0 (fold(origin) is the very expression sp came from);
     // frame-less day writes fold(0) = 0.0; city static writes the static
     // offset folded; a crossing moves the live camera's (and a replay
     // pose's) offset by the crossed period, mod the tile.
     {
       const state = (city) => ({
-        bmin, bmax, dtView: 40, dtLight: 40, periodic: true,
+        bmin, bmax, periodic: true,
         oceanZ: 0.0, oceanReflectance: [0.002, 0.0045, 0.0126],
         oceanFifDx: 90.0, oceanTileExtent: TILE, oceanEnabled: true,
         oceanMaxLod: 8, city, cityOffsetM: OFFSET, clockPeriodS: 1638.4,
@@ -288,22 +279,22 @@ _JS = textwrap.dedent("""
         camera, outputSize: [64, 36], renderSize: [64, 36],
         sunAzimuth: 20, sunElevation: 55,
       });
-      // u.surface_offset, u.scene_clock, u.lens_dt: row 16 of the block.
-      const row24 = (u) => [u[64], u[65], u[66], u[67]];
+      // u.surface_offset: the start of row 11 of the block.
+      const offsetOf = (u) => [u[44], u[45]];
 
       const parked = dayCamera();
       parked.teleport(1000, -2000);
-      const zeroDrift = row24(packUniforms(state(false), view(parked)));
+      const zeroDrift = offsetOf(packUniforms(state(false), view(parked)));
 
       const flown = dayCamera();
       flown.teleport(4900, 0);
       flyEast(flown, 400);                  // one eastward cloud crossing
-      const drifted = row24(packUniforms(state(false), view(flown)));
+      const drifted = offsetOf(packUniforms(state(false), view(flown)));
 
-      const frameless = row24(packUniforms(state(false), view({
+      const frameless = offsetOf(packUniforms(state(false), view({
         position: [1000, -2000, 500], azimuth: 0, elevation: 0, fov: 70,
       })));
-      const cityStatic = row24(packUniforms(state(true), view({
+      const cityStatic = offsetOf(packUniforms(state(true), view({
         position: [1000, -2000, 500], azimuth: 0, elevation: 0, fov: 70,
       })));
 
@@ -313,15 +304,15 @@ _JS = textwrap.dedent("""
       const posePosition = [1000, -2000, 500];
       const poseSp = [fold(1000 - OFFSET[0], TILE),
                       fold(-2000 - OFFSET[1], TILE)];
-      const poseZero = row24(packUniforms(state(true), view({
+      const poseZero = offsetOf(packUniforms(state(true), view({
         position: posePosition, azimuth: 0, elevation: 0, fov: 70,
         surfacePosition: poseSp,
       })));
-      const poseDrifted = row24(packUniforms(state(true), view({
+      const poseDrifted = offsetOf(packUniforms(state(true), view({
         position: posePosition, azimuth: 0, elevation: 0, fov: 70,
         surfacePosition: [fold(poseSp[0] + PERIOD, TILE), poseSp[1]],
       })));
-      out.row24 = {
+      out.offset = {
         zeroDrift, drifted, frameless, cityStatic, poseZero, poseDrifted,
         cityStaticExpected: [Math.fround(fold(OFFSET[0], TILE)),
                              Math.fround(fold(OFFSET[1], TILE))],
@@ -472,20 +463,20 @@ def test_the_uniforms_offset_identity_at_spawn(result):
         assert min(v, ident["tile"] - v) == pytest.approx(0.0, abs=1e-6)
 
 
-def test_row24_is_the_folded_surface_offset(result):
-    r = result["row24"]
+def test_the_block_holds_the_folded_surface_offset(result):
+    r = result["offset"]
     tile = 2300.0
     # Zero drift, day: EXACTLY 0.0 — the water subtraction is then
     # bit-neutral, which is the whole golden-safety argument. A frame-less
     # day pose (Python's) writes the same 0.0.
-    assert r["zeroDrift"] == [0.0, 0.0, 0.0, 0.0]
-    assert r["frameless"] == [0.0, 0.0, 0.0, 0.0]
+    assert r["zeroDrift"] == [0.0, 0.0]
+    assert r["frameless"] == [0.0, 0.0]
     # The static city offset, folded into [0, tile).
-    assert r["cityStatic"][:2] == r["cityStaticExpected"]
-    assert all(0.0 <= v < tile for v in r["cityStatic"][:2])
+    assert r["cityStatic"] == r["cityStaticExpected"]
+    assert all(0.0 <= v < tile for v in r["cityStatic"])
     # A zero-drift city pose reproduces the static offset mod the tile —
     # replay equals a fresh static render, exactly.
-    assert r["poseZero"][:2] == r["cityStaticExpected"]
+    assert r["poseZero"] == r["cityStaticExpected"]
     # One eastward crossing shifts the offset by the crossed period, mod the
     # tile — from the day camera's zero base and from the city pose's static
     # base alike, which is the live == replay property in uniform form.
@@ -506,9 +497,9 @@ def test_the_shader_derives_water_and_city_from_the_tile_frame():
     serializes only the tile phase) renders the very buildings that were
     flown past. GPU renders cannot run here; this catches the edit that
     quietly reverts one site."""
-    src = SHADER.read_text()
+    src = SHADER
     # The water's tile read samples the offset-corrected frame.
-    assert ShaderModule("ocean").read_text().count(
+    assert shader.assemble("lightmarch").count(
         "world_xy - u.surface_offset") == 1
     # The city frame has ONE entry, and every walk of the city starts from it
     # or, for a mirror's ray, from the city-frame point it left.
@@ -523,6 +514,8 @@ def test_the_shader_derives_water_and_city_from_the_tile_frame():
     # The glow is a plain tile read of the city frame — no offset algebra.
     assert "let uv = xy / u.tile_extent;" in src
     assert "(u.ocean.yz - u.surface_offset)" not in src
+    # The sky's glow takes a WORLD point through the same fold.
+    assert "city_glow_sample(city_fold_xy(xy)" in src
     # Every cell-index seed folds at the tile first: the core's two
     # city_cell seeds and the components' draws all go through
     # city_tile_cell, and no bare bitcast of an unwrapped cell index
@@ -532,16 +525,12 @@ def test_the_shader_derives_water_and_city_from_the_tile_frame():
     for needle in ["bitcast<u32>(ci.", "bitcast<u32>(anchor.",
                    "bitcast<u32>(clo."]:
         assert needle not in src, f"an unwrapped cell seed survives: {needle}"
-    # The march loop's uplight converts its WORLD cloud sample through the
-    # same canonical fold; the tau probe beside it stays world.
-    assert "city_glow_sample(city_fold_xy(p.xy)" in src
-    assert "city_uplight_probe_tau(p, probe_jitter)" in src
 
 
 def test_a_whole_tile_offset_shift_names_the_same_buildings():
     """The tile-periodicity property in numbers: the seed inputs pinned
     above are mod(floor(p_city / cell), n), so shifting the city frame by
-    whole tiles — the only ambiguity row 24's fold leaves — changes no
+    whole tiles — the only ambiguity the block's fold leaves — changes no
     texel and no seed. Mirrors city_tile_cell with the shipped bake's
     numbers (n = 1024 blocks of 90 m; tile = n * cell exactly)."""
     n, cell = 1024, 90.0

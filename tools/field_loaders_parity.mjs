@@ -73,7 +73,7 @@ async (input) => {
         shape: [t.depthOrArrayLayers, t.height, t.width],
         data: toB64(new Uint8Array(s.index.buffer, s.index.byteOffset, s.index.byteLength)) },
       zCrop: scene.iceSource?.zCrop ?? null,
-      nest: scene._nest && { shape: scene._nest.shape, ...{ texture: await read(scene._nest.texture) } },
+      nest: scene.nest && { shape: scene.nest.shape, texture: await read(scene.nest.texture) },
       trailer: scene.demoTrailers?.volume ?? null,
     };
   };
@@ -89,7 +89,7 @@ async (input) => {
         if (q.panel === "variable" && q.role === "ice") return { variable: null };
         throw new Error("the load asked about " + q.panel); } });
     files.push(await field(scene));
-    scene.destroy();
+    await scene.release();
   }
 
   // A demo's directory, answered from the input.
@@ -107,7 +107,7 @@ async (input) => {
     try {
       const scene = await SC.loadDemoScene(device, base, async () => tile, () => {});
       demos.push(await field(scene));
-      scene.destroy();
+      await scene.release();
     } catch (err) {
       demos.push({ refused: err.message });
     } finally {

@@ -24,10 +24,10 @@ import {
   MAP_HEIGHT_FRAC, MAP_MAX_WIDTH_FRAC, MAP_MARGIN_FRAC, MAP_OPACITY,
   MAP_CLOUD_RAMP,
   MAP_CITY_GROUND, MAP_CITY_ROOF,
-  MAP_ACCENT,
 } from "./constants.js";
 import { cameraBasis } from "./camera.js";
-import { mod360, hazeEFoldingKm } from "./spectral.js";
+import { kmOfHaze } from "./hazescale.js";
+import { mod360 } from "./spectral.js";
 
 const DEG = Math.PI / 180.0;
 const UNIFORM_NBYTES = 7 * 16;   // 7 vec4<f32>
@@ -349,8 +349,8 @@ export function nestMapUV(scene) {
   for (let i = 0; i < 2; i++) {
     const extent = bmax[i] - bmin[i];
     if (!(extent > 0)) return null;
-    lo.push(clamp01((scene.nestBmin[i] - bmin[i]) / extent));
-    hi.push(clamp01((scene.nestBmax[i] - bmin[i]) / extent));
+    lo.push(clamp01((scene.nest.bmin[i] - bmin[i]) / extent));
+    hi.push(clamp01((scene.nest.bmax[i] - bmin[i]) / extent));
   }
   return [lo[0], lo[1], hi[0], hi[1]];
 }
@@ -573,7 +573,8 @@ export class Minimap {
             bmin[1] + v * (bmax[1] - bmin[1])];
   }
 
-  /** Pack the layout and overlay geometry for this frame. */
+  /** Pack the layout and overlay geometry for this frame, in air of dry haze
+   *  `haze` (m^-1). */
   update(camera, scene, size, fullscreen = false, haze = null) {
     if (!Number.isFinite(haze)) {
       throw new Error(
@@ -586,7 +587,7 @@ export class Minimap {
     // The haze e-folding length as a map-UV radius per axis: how far the
     // view actually reaches, in the frame this map is drawn in. On the city
     // map that frame is the tile; on the cloud map it is the domain box.
-    const hazeM = hazeEFoldingKm(haze) * 1000.0;
+    const hazeM = kmOfHaze(haze) * 1000.0;
     const extentM = this.frame === "city"
       ? [scene.oceanTileExtent, scene.oceanTileExtent]
       : [scene.bmax[0] - scene.bmin[0], scene.bmax[1] - scene.bmin[1]];

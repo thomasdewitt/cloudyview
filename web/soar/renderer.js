@@ -11,15 +11,12 @@
 
 import * as K from "./constants.js";
 import { packUniforms, renderTargetSize, SLOT } from "./uniforms.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
-import { shaderVariantKey } from "./shader.js";
 import { BlockTable } from "./blocktable.js";
 import { HISTORY_AUX_FORMAT, RESOLVE_UNIFORM_FLOATS, resolveShader,
          defaultReprojection } from "./reproject.js";
 import { CAPPED_CHECK_FRAMES } from "./witnessscreen.js";
-import { SAMPLE_FORMAT, ACCUM_FORMAT, SURFACE_FORMAT, VEIL_FORMAT,
-         LIGHT_CACHE_FORMAT } from "./renderer/formats.js";
-import { isPending } from "./renderer/pipelines.js";
+import { ACCUM_FORMAT, SURFACE_FORMAT } from "./renderer/formats.js";
+import { FRAME_VARIANT, isPending } from "./renderer/pipelines.js";
 import { programsOf, shaderErrors } from "./renderer/programs.js";
 import { ACCUM_SHADER } from "./renderer/accumulation.js";
 import { presentShader, encodeOverlays } from "./renderer/present.js";
@@ -30,32 +27,21 @@ import { witness } from "./renderer/witness.js";
 import { witnessbands } from "./renderer/witnessbands.js";
 import { pipelines } from "./renderer/pipelines.js";
 import { targets } from "./renderer/targets.js";
+import { nightcity } from "./renderer/nightcity.js";
 import { accumulation } from "./renderer/accumulation.js";
 import { history } from "./renderer/history.js";
 import { offline } from "./renderer/offline.js";
 import { lens } from "./renderer/lens.js";
 import { steam } from "./renderer/steam.js";
 import { present } from "./renderer/present.js";
-import { lightcache } from "./renderer/lightcache.js";
 import { meter } from "./renderer/meter.js";
 
 export class Renderer {
   /**
-   * `scene` supplies the resident GPU resources and the field geometry:
-   * {store, nestView, oceanView, bmin, bmax, minVoxelM,
-   *  minVoxelNestM, nested, nestBmin, nestBmax, oceanFifDx, oceanTileExtent,
-   *  surfacePeriod, clockPeriod, oceanMaxLod}. `store` is the cloud field
-   *  as it is stored (fieldbricks.js FieldStore). oceanView is binding 3,
-   *  the surface's tile (the ocean's normals, the city's density).
+   * `shaders` is what loadShaders (shader.js) gives, and `scene` (scene.js)
+   * the field and what it stands on.
    */
-  constructor(device, shaders, scene,
-              { canvasFormat, lensSource, mathSource, surfaceGraphs }) {
-    if (typeof lensSource !== "string") {
-      throw new Error("Renderer needs lensSource, lens.wgsl's text.");
-    }
-    if (typeof mathSource !== "string") {
-      throw new Error("Renderer needs mathSource, math.wgsl's text.");
-    }
+  constructor(device, shaders, scene, { canvasFormat }) {
     // Reprojected history (reproject.js): the settings, and the history
     // itself once a moving frame has needed it (_historyFor).
     this.reproject = defaultReprojection();
@@ -63,20 +49,20 @@ export class Renderer {
     this._history = null;
     this.device = device;
     this.scene = scene;
-    // Which march makes the frame's sample (renderer/quick.js `screen`):
-    // glimpse's own, or witness's, lit by glimpse's quick light of the day
-    // (quickscreen.js, held by setQuick) or by witness's lighting
-    // (witnessscreen.js) once one is held and chosen (setWitness,
-    // setRendererKind). Set before the tier, whose rungs carry the march's
-    // settings.
+    // The light the frame's sample is drawn in (renderer/quick.js `screen`):
+    // glimpse's quick light, which follows the view (quickscreen.js, held by
+    // setQuick), or witness's lighting (witnessscreen.js) once one is held
+    // and chosen (setWitness, setRendererKind). Set before the tier, whose
+    // rungs carry the march's settings.
     this.witness = null;
     this.quick = null;
-    this._iceMode = false;
     this._rendererKind = "glimpse";
     this._destroyed = false;
-    this._retiling = null;
-    // Told when glimpse's light has followed the view to another sun, haze, ice or
-    // tiling: (null), or (error) where it could not.
+    this._refitting = null;
+    // Whether ice is drawn in false colour, where the scene's has been read.
+    this.iceMode = false;
+    // Told when glimpse's light has followed the view to another sun, haze,
+    // ice, tiling or nest: (null), or (error) where it could not.
     this.onGlimpseLight = null;
     // Told what the checks of witness's capped loops find: (message).
     this.onWitnessProblem = null;
@@ -99,8 +85,6 @@ export class Renderer {
     this._holdCapped = false;
     this._holdMode = K.DEFAULT_HOLD_MODE;
     this.renderScale = null;
-    this.stepFactor = null;
-    this.lightStepFactor = null;
     this._resetAccumulation();          // _applyRung resets it again; be defined first
     this._applyEffectiveQuality();
 
@@ -108,9 +92,8 @@ export class Renderer {
     this.motionResetTranslationM = K.DEFAULT_MOTION_RESET_TRANSLATION_FRACTION *
       Math.min(scene.bmax[0] - scene.bmin[0], scene.bmax[1] - scene.bmin[1]);
 
-    this._programs = programsOf(device, shaders, surfaceGraphs);
+    this._programs = programsOf(device, shaders);
     this._programs.tryAgain();
-    this._prefetchArmed = false;          // see prefetchPipelines
     this._targets = null;
     // Scratch for the per-frame accumulation weights; see drawFrame.
     this._accumWeights = new Float32Array(4);
@@ -122,52 +105,13 @@ export class Renderer {
     // rendering offline; see beginOffline.
     this._offline = null;
 
-    this.uniformBuf = device.createBuffer({
-      label: "soar-uniforms",
-      size: K.UNIFORM_NBYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
     this.accumUniformBuf = device.createBuffer({
       label: "soar-accum-uniforms",
       size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    this.volSampler = device.createSampler({
-      addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge",
-      addressModeW: "clamp-to-edge", magFilter: "linear", minFilter: "linear",
-    });
-    // The periodic read of the same volume. Texture axes: u indexes field z
-    // (never periodic), v field y, w field x. Repeat on the two lateral axes
-    // is what makes filtering exact across the wrap seam with no ghost
-    // ring uploaded — see volume.wgsl sample_level.
-    this.volWrapSampler = device.createSampler({
-      addressModeU: "clamp-to-edge", addressModeV: "repeat",
-      addressModeW: "repeat", magFilter: "linear", minFilter: "linear",
-    });
-    this.oceanSampler = device.createSampler({
-      addressModeU: "repeat", addressModeV: "repeat",
-      magFilter: "linear", minFilter: "linear", mipmapFilter: "linear",
-    });
-    this.rayLayout = this._programs.rayLayout;
     this.surfaceLayout = this._programs.surfaceLayout;
-    this._surfaceDummy = device.createTexture({
-      label: "soar-surface-dummy", size: [1, 1], format: SURFACE_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this._veilDummy = device.createTexture({
-      label: "soar-veil-dummy", size: [1, 1], format: VEIL_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.surfaceDummyGroup = device.createBindGroup({
-      label: "soar-surface-dummy",
-      layout: this.surfaceLayout,
-      entries: [
-        { binding: 0, resource: this._surfaceDummy.createView() },
-        { binding: 1, resource: this._surfaceDummy.createView() },
-        { binding: 2, resource: this._veilDummy.createView() },
-      ],
-    });
     // A surface that is traced before the march (the city): the table its
     // passes read, and the passes. Null over the sea.
     this.blockTable = null;
@@ -177,44 +121,9 @@ export class Renderer {
       this.blockTable = new BlockTable(device, scene.cityCells.n, tableLayout);
       this.surfaceGraph = graph;
     }
-    // The light cache (binding 7) starts as a 1x1x1 zero stand-in, like the
-    // nest's. Every march reads its green channel, the cloud overhead, for
-    // the sky visibility. The sun's optical depth is read from its red channel
-    // once it is baked: while a bake for a new sun is unfinished the march goes
-    // to the sun itself. The green channel does not depend on the sun, and a
-    // re-bake rewrites the same texture, so it stays right through one.
-    this._lightTauDummy = device.createTexture({
-      label: "soar-light-tau-dummy", size: [1, 1, 1], dimension: "3d",
-      format: LIGHT_CACHE_FORMAT,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this._lightTauDummy }, new Uint16Array([0, 0]),
-      { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
-    // Binding 8 (ice-detection mode): the scene's ice-fraction
-    // volume when it has one, this zero stand-in otherwise. The mode flag is
-    // packed into u.ice_mode only when a real texture is bound.
-    // r8unorm, the one format the ice fraction is stored in anywhere — the
-    // demo bake writes it (tools/prebake_demos.py), the NetCDF ingest
-    // quantizes to it (ingest/worker.js), and the real texture is created as
-    // it. The binding takes either, since the layout only asks for a float
-    // sample type; matching it anyway is so that "what format is the ice
-    // fraction" has one answer rather than one answer and an exception.
-    this._iceDummy = device.createTexture({
-      label: "soar-ice-frac-dummy", size: [1, 1, 1], dimension: "3d",
-      format: "r8unorm",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: this._iceDummy }, new Uint8Array([0]),
-      { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1]);
-    this._lightTauTex = null;
-    this._lightBake = null;           // in-flight bake state, or null
     // Advanced-panel override for the parked sample count; null follows
     // the tier's parkedFrames.
     this.parkedSppOverride = null;
-    this._lightCacheReady = false;
-    this.refreshBindGroup();
 
     // One layout for both present entry points: a single unfilterable-float
     // texture and no sampler. `unfilterable-float` is the weaker requirement,
@@ -226,7 +135,7 @@ export class Renderer {
         binding: 0, visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
       }, {
-        // Lens water's state texel (passes.wgsl fs_lens_state).
+        // Lens water's state texel (lenswater.wgsl fs_lens_state).
         binding: 1, visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
       }],
@@ -310,7 +219,7 @@ export class Renderer {
       ],
     });
     const resolveModule = device.createShaderModule({
-      label: "resolve", code: resolveShader(mathSource),
+      label: "resolve", code: resolveShader(shaders.math),
     });
     this.resolvePipeline = device.createRenderPipeline({
       label: "resolve",
@@ -326,7 +235,7 @@ export class Renderer {
 
     const accumModule = device.createShaderModule({ code: ACCUM_SHADER });
     const presentModule = device.createShaderModule({
-      code: presentShader(lensSource),
+      code: presentShader(shaders.lens),
     });
     this.presentModule = presentModule;
     this._shaderModules = [accumModule, presentModule, resolveModule];
@@ -354,18 +263,16 @@ export class Renderer {
    */
   async init() {
     // All that the first picture takes is asked for at once, and only then
-    // waited for: a program compiles beside the others. (By day the march is
-    // witness's, compiled with its light: lightGlimpse.)
-    const { qualityTier: tier } = this;
-    const first = this.glimpseIsQuick
-      ? [this._lensPipeline(this.lighting)] : this._tierPipelines(tier, false);
-    // What the frames after it take, once the bake they step has ended.
-    if (!this.glimpseIsQuick) {
-      this._ask(() => [this._bakePipeline(), ...this._tierPipelines(tier, true)]);
+    // waited for: a program compiles beside the others. (Witness's march is
+    // compiled with its light: lightGlimpse.)
+    const first = [this._lensPipeline()];
+    if (this.scene.city) {
+      first.push(...this._programs.cityPipelines(this._form(), FRAME_VARIANT(this.reproject.on)),
+                 this._programs.steamPipeline(),
+                 this.blockTable.fill(this._programs.table(),
+                                      this.scene.oceanView, this.scene.oceanFifDx));
     }
-    const table = this.blockTable?.fill(this._programs.table(),
-                                        this.scene.oceanView, this.scene.oceanFifDx);
-    const made = Promise.all([...first, table]);
+    const made = Promise.all(first);
     made.catch(() => {});               // said below, after the shader's own errors
 
     const problems = (await Promise.all(this._shaderModules.map(shaderErrors))).flat();
@@ -373,12 +280,9 @@ export class Renderer {
       throw new Error(`The shader did not compile.\n${problems.join("\n")}`);
     }
 
-    // The march only ever targets the float intermediate now; everything
-    // reaches the canvas through the (dithering) present pass. Awaited, so a
-    // pipeline that fails to build rejects here with its own message — and
-    // with it the scene's surface passes, which every march needs, lens
-    // water's state step, which runs every live frame while the switch is on
-    // (the default), and the city's live steam, drawn on every live frame.
+    // Awaited, so a pipeline that fails to build rejects here with its own
+    // message: lens water's state step, which runs every live frame while the
+    // switch is on (the default), and all that draws the night city.
     await made;
     this.device.pushErrorScope("validation");
     this._blitPipeline(this.canvasFormat, true);
@@ -387,64 +291,6 @@ export class Renderer {
     if (error) {
       throw new Error(`Setting up the render pipelines failed: ${error.message}`);
     }
-  }
-
-  /**
-   * Rebuild the bind group against the scene's current textures. Must be
-   * called whenever a nest is attached or removed — binding 5 otherwise still
-   * points at the 1x1x1 stand-in and the nest renders as nothing at all.
-   */
-  refreshBindGroup() {
-    // A nest attached or removed moves the NESTED specialization.
-    this.prefetchPipelines();
-    this.rayBindGroup = this._rayGroup("soar-raymarch", this.uniformBuf);
-    // The live steam's own group over the same textures, rebuilt on need.
-    this._steamRayGroup = null;
-  }
-
-  /**
-   * Group 0 of a march, reading `uniformBuf`: the uniform block, the volume,
-   * the surface tile, the nest, the sun-tau cache and the ice fraction. The
-   * frame, the light bake and the exposure meter each bind one, with a
-   * uniform buffer of their own.
-   */
-  _rayGroup(label, uniformBuf) {
-    const scene = this.scene;
-    const [levelZ, nestLevelZ] = scene.levelTableViews();
-    return this.device.createBindGroup({
-      label,
-      layout: this.rayLayout,
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuf } },
-        { binding: 1, resource: scene.store.view },
-        { binding: 2, resource: this.volSampler },
-        { binding: 3, resource: scene.oceanView },
-        { binding: 4, resource: this.oceanSampler },
-        { binding: 5, resource: scene.nestView },
-        { binding: 6, resource: this.volWrapSampler },
-        { binding: 7, resource:
-            (this._lightTauTex ?? this._lightTauDummy).createView() },
-        { binding: 8, resource:
-            scene.iceView ?? this._iceDummy.createView() },
-        { binding: 9, resource: levelZ },
-        { binding: 10, resource: nestLevelZ },
-        { binding: 11, resource: scene.store.indexView },
-      ],
-    });
-  }
-
-  /** Ice detection's false colour, drawn by glimpse's own march. */
-  get iceMode() { return this._iceMode; }
-
-  set iceMode(on) {
-    if (Boolean(on) === this._iceMode) return;
-    this._changeMarch(() => { this._iceMode = Boolean(on); });
-    this.prefetchPipelines();
-  }
-
-  /** Ice mode actually reaches the shader only with a real ice texture. */
-  get iceModeActive() {
-    return Boolean(this.iceMode && this.scene.iceView);
   }
 
   setPeriodic(periodic) {
@@ -456,12 +302,10 @@ export class Renderer {
                       "switch to glimpse to change the tiling");
     }
     this.periodic = periodic;
-    // glimpse's quick light is for the field as it tiled: another is made.
-    this._retile();
     // Nothing to re-upload: the wrap is a sampler and a shader branch, not
-    // texels. Accumulation resets by itself — u.periodic_flag is in the
-    // scene-identity key — and the specialized module is picked per frame.
-    this.prefetchPipelines();
+    // texels. But glimpse's light is for the field as it tiled, so another is
+    // made, and the frames are tiled from then on.
+    this.refit();
   }
 
   // --- the frame ----------------------------------------------------------
@@ -507,7 +351,7 @@ export class Renderer {
     // `lens`: null draws a dry lens (captures, stills, the switch off);
     // { dt } steps lens water's state by dt seconds before the present draws
     // it — the live view's wall-clock frame time, a video's resampled frame
-    // interval (see passes.wgsl fs_lens_state).
+    // interval (see lenswater.wgsl).
     if (lens !== null && !(Number.isFinite(lens.dt) && lens.dt >= 0)) {
       throw new Error(`drawFrame: lens.dt must be a finite dt >= 0; got ${lens.dt}.`);
     }
@@ -520,49 +364,32 @@ export class Renderer {
     const [outputW, outputH] = outputSize;
     this._outputW = outputW;
     this._outputH = outputH;
-    // The march pipeline, the surface's pipelines and the render targets for
-    // the state as it stands after the LAST await:
-    // from the end of this loop to the first submit nothing awaits, so the
-    // specialization, the lighting method, the targets and the uniforms
-    // below all describe one moment. The method is read once — it picks the
-    // pipelines and it is what the block packs — or a bake finishing between
-    // two reads would march one method under the other's scene key. The
-    // pair resolves together, so a frame never encodes one without the
-    // other. A variant still compiling is waited out only when the caller
-    // asks (offline renders, which own the renderer); the live loop gets
-    // `false` back, marches nothing, keeps its last picture and asks again
-    // next frame, so no frame of it is ever suspended on a compile while the
-    // field or a capture changes under it. Fetching the targets can itself
-    // await (a resize drains the pool; the surface target is made on first
-    // need), so the loop only exits once the variant, the method and the
+    // The pipelines and the render targets for the state as it stands after
+    // the LAST await: from the end of this loop to the first submit nothing
+    // awaits, so the light, the specialization, the targets and the uniforms
+    // below all describe one moment. A variant still compiling is waited out
+    // only when the caller asks (offline renders, which own the renderer); the
+    // live loop gets `false` back, marches nothing, keeps its last picture and
+    // asks again next frame, so no frame of it is ever suspended on a compile
+    // while the field or a capture changes under it. Fetching the targets can
+    // itself await (a resize drains the pool; the city's targets are made on
+    // first need), so the loop only exits once the light, the stride and the
     // render size it chose are still the renderer's after those awaits.
-    let lighting;
-    let rayPipeline;
-    // Over the night city at the tiers that march a ray for some pixels
-    // only: the clouds' pipeline, and rayPipeline then draws the picture
-    // from what it leaves (cloudStride).
-    let cloudPipeline = null;
-    let cloudStride;
-    let surfacePipelines;
-    let lensPipeline = null;
-    let steamPipeline = null;
+    const { city } = this.scene;
+    let screen;
+    let pipelines;            // the sample's: _samplePipelines
+    let lensPipeline;
+    let steamPipeline;
     let renderSize;
     let targets;
-    // witness's march, where it makes the sample (`screen`): no surface
-    // passes (it has no land), and its own pipeline.
-    let witness;
     for (;;) {
-      lighting = this.lighting;
-      witness = this.screen;
-      cloudStride = witness ? 0 : this.cloudStride;
-      const [cp, p] = cloudStride > 0
-        ? this._cloudLayerPipelines(SAMPLE_FORMAT, lighting)
-        : [null, witness ? this._witnessPipeline(witness)
-          : this._rayPipeline(SAMPLE_FORMAT, lighting)];
-      const sps = witness ? [] : this._surfacePipelines();
-      const lp = lens ? this._lensPipeline(lighting) : null;
-      const stp = steamLive ? this._steamPipeline(lighting) : null;
-      const pending = [cp, p, ...sps, lp, stp].filter((q) => q && isPending(q));
+      ({ screen } = this);
+      if (!screen) throw new Error("drawFrame: there is no light to draw in yet");
+      const { cloudStride } = this;
+      pipelines = this._samplePipelines(screen);
+      lensPipeline = lens ? this._lensPipeline() : null;
+      steamPipeline = steamLive ? this._programs.steamPipeline() : null;
+      const pending = [...pipelines, lensPipeline, steamPipeline].filter(isPending);
       if (pending.length > 0) {
         if (!waitForPipeline) {
           // Recorded; thrown when next requested.
@@ -572,51 +399,34 @@ export class Renderer {
         await Promise.all(pending);
         continue;
       }
-      const variant = shaderVariantKey(this._shaderSpec({ lighting }));
       renderSize = renderTargetSize(outputSize, this.renderScale);
       targets = await this._targetsFor(renderSize[0], renderSize[1]);
-      // A scene with a traced surface needs the set's surface target(s),
-      // made on first need.
-      await this._ensureSurfaceTarget(targets);
-      if (cloudStride > 0) this._ensureCloudLayer(targets, cloudStride);
+      await this._ensureCityTargets(targets, cloudStride);
       if (steamLive) await this._ensureLiveTarget(targets);
-      const lightingNow = this.lighting;
       const sizeNow = renderTargetSize(outputSize, this.renderScale);
-      const witnessNow = this.screen;
-      if (lightingNow.lightCache === lighting.lightCache
-          && witnessNow === witness
-          && (witness ? 0 : this.cloudStride) === cloudStride
-          && shaderVariantKey(this._shaderSpec({ lighting })) === variant
-          && sizeNow[0] === renderSize[0] && sizeNow[1] === renderSize[1]) {
-        // witness's march is cut into bands by what it costs (bands.js),
-        // and where that is not measured it is found first, off the frame:
-        // like a pipeline still compiling, waited out only when the caller
-        // asks, and the state looked at again after.
-        if (witness && this._witnessProbeError) {
-          const err = this._witnessProbeError;
-          this._witnessProbeError = null;
-          throw err;
-        }
-        const seen = () => (typeof view === "function" ? view() : view);
-        // glimpse's light follows the view: the live loop draws with the one
-        // in hand meanwhile, and whoever waits, waits for the view's own.
-        if (witness && waitForPipeline && !witness.litFor(seen())) {
-          await witness.lightFor(seen());
-          continue;
-        }
-        if (witness && this._witnessPixelCost(witness) === null) {
-          const probe = this._probeWitnessCost(targets, witness, p, seen(), outputSize);
-          if (!waitForPipeline) return false;
-          await probe;
-          continue;
-        }
-        rayPipeline = p;
-        cloudPipeline = cp;
-        surfacePipelines = sps;
-        lensPipeline = lp;
-        steamPipeline = stp;
-        break;
+      if (this.screen !== screen || this.cloudStride !== cloudStride
+          || sizeNow[0] !== renderSize[0] || sizeNow[1] !== renderSize[1]) continue;
+      const seen = () => (typeof view === "function" ? view() : view);
+      // glimpse's light follows the view: the live loop draws with the one
+      // in hand meanwhile, and whoever waits, waits for the view's own.
+      if (waitForPipeline && !screen.litFor(seen())) {
+        await screen.lightFor(seen());
+        continue;
       }
+      if (city) break;
+      // By day the march is cut into bands by what it costs (bands.js), and
+      // where that is not measured it is found first, off the frame: like a
+      // pipeline still compiling, waited out only when the caller asks, and
+      // the state looked at again after.
+      if (this._witnessProbeError) {
+        const err = this._witnessProbeError;
+        this._witnessProbeError = null;
+        throw err;
+      }
+      if (this._witnessPixelCost(screen) !== null) break;
+      const probe = this._probeWitnessCost(targets, screen, pipelines[0], seen(), outputSize);
+      if (!waitForPipeline) return false;
+      await probe;
     }
     const targetView = typeof target === "function" ? target() : target;
     if (typeof view === "function") view = view();
@@ -627,12 +437,6 @@ export class Renderer {
     // of the decision that produced them and cannot change it. Nothing else
     // in the block depends on subpixel or jitterScale, so the block is not
     // packed a second time.
-    const state = this._sceneState();
-    // The effective flags, not the wishes: a wanted-but-unbaked cache reads
-    // the live march. The method is in the scene key, so a bake completing, a
-    // rung switching methods or an override is a scene change: never
-    // averaged with the old method, and with a parked camera a clean
-    // restart (see methodKey below).
     // The live view keeps a reprojected history, where that is on. A moving
     // frame is shown from it. A held view is averaged in place, exactly as a
     // capture is, and the history is only what the picture is carried over
@@ -642,49 +446,34 @@ export class Renderer {
     // march's. A held view's average is on the march's own grid.
     const filterFootprint = historyOn && this._cameraMoving
       ? renderSize[0] / this.historySize(outputSize, renderSize)[0] : 1.0;
-    // witness's block is its field's (the floor at z = 0, nothing of
-    // glimpse's surfaces), under the same view and the sun of its light.
-    if (witness) {
-      view = witness.under(view);
-      witness.prepare({ ...view, renderSize });
-    }
-    const u = witness
-      ? packUniforms(witness.sceneState(), {
-        ...view, outputSize, renderSize, filterFootprint })
-      : packUniforms(state, {
-        ...view, outputSize, renderSize,
-        ...lighting,
-        iceMode: this.iceModeActive,
-        liveSteam: steamLive,
-        filterFootprint,
-        cloudStride,
-      });
-    // A change of lighting method under a parked camera restarts the
-    // average instead of blending into it. Any scene-key change with a
-    // still camera takes the one-frame motion blend (_accumulationPlan),
-    // which suits a value that glides — exposure, haze — but a method switch
-    // is a step: a bake finishing, a tier changing methods or a K toggle
-    // replaces one lighting model with another, and the blend would hold a
-    // ~42% ghost of the old one for a frame before the average restarted.
-    // In flight the key changes every frame anyway, and the motion blend is
-    // the point, so a moving camera is left to it.
-    const methodKey = witness
-      ? `witness|${this._witnessMarchKey(witness)}|${witness.seaRevision}`
-      : `${lighting.lightCache}|${lighting.aheadMarch}|${lighting.fineGradient}`;
+    view = screen.under(view);
+    screen.prepare({ ...view, renderSize });
+    const u = packUniforms(screen.sceneState(), {
+      ...view, outputSize, renderSize, filterFootprint,
+      cloudStride: this.cloudStride, liveSteam: steamLive,
+      iceMode: this.iceMode && screen.field.iceView !== null });
+    // The march at another sampling or on another grid (a hold rung, a grid
+    // filled) under a parked camera restarts the average instead of blending
+    // into it. Any scene-key change with a still camera takes the one-frame
+    // motion blend (_accumulationPlan), which suits a value that glides —
+    // exposure, haze — but this is a step. In flight the key changes every
+    // frame anyway, and the motion blend is the point, so a moving camera is
+    // left to it.
+    const methodKey = `${this.rendererKind}|${this._witnessMarchKey(screen)}|`
+      + `${screen.seaRevision}`;
     if (this._accumMethod !== undefined && methodKey !== this._accumMethod
         && !this._cameraMoving) {
-      // witness's march at another sampling or on another grid (a hold rung,
-      // a grid filled) draws the same picture: the average starts again, and
-      // the history is kept for it to be carried over from. Let go, the
-      // first sample after it would be on screen alone.
-      this._resetAccumulation({ keepHistory: Boolean(witness) });
+      // It draws the same picture, so the history is kept for the average to
+      // be carried over from. Let go, the first sample after it would be on
+      // screen alone.
+      this._resetAccumulation({ keepHistory: true });
     }
     this._accumMethod = methodKey;
-    // Under another sun, haze or ice crystal (quickscreen.js) the picture is another one:
-    // what the history holds of the last would show through it as outlines.
-    // It begins again from this frame, and a held view is carried over from
-    // that. In flight too, which the tier probe's frames count as.
-    const lightKey = witness?.lightKey ?? null;
+    // Under another sun, haze or ice crystal (quickscreen.js) the picture is
+    // another one: what the history holds of the last would show through it as
+    // outlines. It begins again from this frame, and a held view is carried
+    // over from that. In flight too, which the tier probe's frames count as.
+    const lightKey = screen.lightKey ?? null;
     if (lightKey !== null && this._accumLight != null
         && lightKey !== this._accumLight) {
       this._resetAccumulation();
@@ -717,13 +506,7 @@ export class Renderer {
     // else of this frame but the camera. Written after the plan, like the
     // sampling flags, so it is never part of the scene key.
     u[SLOT.LENS_DT] = lens ? lens.dt : 0.0;
-    // witness's march reads its own copy of the block; the passes after it
-    // (the lens's state) read the renderer's.
-    const writeU = () => {
-      this.device.queue.writeBuffer(this.uniformBuf, 0, u);
-      if (witness) this.device.queue.writeBuffer(witness.frameUniformBuf, 0, u);
-    };
-    writeU();
+    this.device.queue.writeBuffer(screen.frameUniformBuf, 0, u);
 
     const encoder = this.device.createCommandEncoder();
 
@@ -742,19 +525,16 @@ export class Renderer {
 
     signal?.throwIfAborted();
     let marchTimed = null;
-    if (witness) {
-      marchTimed = this._timeWitnessMarch(targets, witness);
-      if (this.boundedQueue) {
-        await this._marchWitnessWaited(
-          encoder, targets, witness, rayPipeline, this.reproject.on,
-          { onBand, signal });
-      } else {
-        this._marchWitnessNow(encoder, targets, witness, rayPipeline,
-                              this.reproject.on);
-      }
+    if (city) {
+      this._encodeCity(encoder, targets, screen, pipelines, this._sampleAttachments(targets));
     } else {
-      this._encodeMarch(encoder, targets, this.rayBindGroup, rayPipeline,
-                        surfacePipelines, this.reproject.on, cloudPipeline);
+      marchTimed = this._timeWitnessMarch(targets, screen);
+      if (this.boundedQueue) {
+        await this._marchWitnessWaited(encoder, targets, screen, pipelines[0],
+                                       { onBand, signal });
+      } else {
+        this._marchWitnessNow(encoder, targets, screen, pipelines[0]);
+      }
     }
 
     // The in-place average, wherever it is what the picture is or is
@@ -817,62 +597,11 @@ export class Renderer {
 
     this._accumIndex = 1 - this._accumIndex;
     this._accumCount = plan.nextCount;
-    if (witness && ++witness.frames % CAPPED_CHECK_FRAMES === 0) {
-      this._checkWitnessCapped(witness);
-    }
+    if (++screen.frames % CAPPED_CHECK_FRAMES === 0) this._checkWitnessCapped(screen);
     this._lastPresented = outTex;
+    this._lastScreen = screen;
     this._lastSteamLive = steamLive;
     return true;
-  }
-
-  /**
-   * One march into `targets.sample`, preceded — in a scene with a traced
-   * surface — by that surface's passes (passgraph.js) into
-   * `targets.surface`, which the march then reads at group 1. `surfaces` is
-   * their pipelines (_surfacePipelines), none over the sea. They use the
-   * same uniforms, so they trace exactly the rays the march composites.
-   * With `cloudPipeline` the clouds are marched into `targets.clouds` first,
-   * and `rayPipeline` draws the picture from them (_cloudLayerPipelines).
-   * Every march in the renderer goes through here or through the meter,
-   * which mirrors it on its own targets.
-   */
-  _encodeMarch(encoder, targets, rayBindGroup, rayPipeline, surfaces,
-               guide = false, cloudPipeline = null) {
-    let marchGroup = this.surfaceDummyGroup;
-    if (surfaces.length > 0) {
-      this.surfaceGraph.encode(encoder, rayBindGroup, this.blockTable.group,
-                               surfaces, targets.surface);
-      marchGroup = targets.surface.group;
-    }
-    if (cloudPipeline) {
-      const c = encoder.beginRenderPass({ colorAttachments: [{
-        view: targets.clouds.view, loadOp: "clear", storeOp: "store",
-        clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-      c.setPipeline(cloudPipeline);
-      c.setBindGroup(0, rayBindGroup);
-      c.setBindGroup(1, marchGroup);
-      c.draw(3);
-      c.end();
-      marchGroup = targets.clouds.group;
-    }
-    const colorAttachments = [{
-      view: targets.sample.createView(), loadOp: "clear", storeOp: "store",
-      clearValue: { r: 0, g: 0, b: 0, a: 1 },
-    }];
-    // The motion guide beside the sample, for a march compiled to write it
-    // (MOTION_GUIDE).
-    if (guide) {
-      colorAttachments.push({
-        view: targets.guide.createView(), loadOp: "clear", storeOp: "store",
-        clearValue: { r: 0, g: 0, b: 0, a: 0 },
-      });
-    }
-    const p = encoder.beginRenderPass({ colorAttachments });
-    p.setPipeline(rayPipeline);
-    p.setBindGroup(0, rayBindGroup);
-    p.setBindGroup(1, marchGroup);
-    p.draw(3);
-    p.end();
   }
 
   /** Release the render targets. Pipelines and modules go with the object. */
@@ -882,27 +611,12 @@ export class Renderer {
     }
     this._lensReadBuf?.destroy();
     this._releaseMeterTargets();
-    this._meterUniformBuf?.destroy();
-    this._meterUniformBuf = null;
-    this._surfaceDummy?.destroy();
     this._releaseTargetPool();
     this._targets = null;
     this._lastPresented = null;
-    this.uniformBuf?.destroy();
     this.accumUniformBuf?.destroy();
-    this._iceDummy?.destroy();
-    this._veilDummy?.destroy();
+    this._steamUniformBuf?.destroy();
     this.blockTable?.destroy();
-    // The sun-tau cache is volume/8 bytes — hundreds of MB on a large field
-    // — and none of these were released here before: every change of field
-    // leaked the lot. Fenced, because a frame or a bake submitted just
-    // before teardown may still reference them.
-    retireAfterSubmittedWork(
-      this.device, this._lightTauTex, this._lightTauDummy,
-      this._bakeUniformBuf, this._lightBake?.sliceTex);
-    this._lightTauTex = this._lightTauDummy = this._bakeUniformBuf = null;
-    this._lightBake = null;
-    this._lightCacheReady = false;
     this._destroyed = true;
     this.witness?.destroy();
     this.witness = null;
@@ -910,37 +624,12 @@ export class Renderer {
     this.quick = null;
     this._rendererKind = "glimpse";
   }
-
-  _sceneState() {
-    const s = this.scene;
-    return {
-      bmin: s.bmin, bmax: s.bmax,
-      dtView: this.dtView, dtLight: this.dtLight,
-      periodic: this.periodic,
-      oceanZ: 0.0,
-      oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
-      oceanFifDx: s.oceanFifDx,
-      oceanTileExtent: s.oceanTileExtent,
-      surfacePeriodM: s.surfacePeriod,
-      clockPeriodS: s.clockPeriod,
-      oceanEnabled: true,
-      oceanMaxLod: s.oceanMaxLod,
-      nested: s.nested,
-      nestBmin: s.nestBmin,
-      nestBmax: s.nestBmax,
-      dtViewNest: this.dtViewNest,
-      dtLightNest: this.dtLightNest,
-      city: Boolean(s.city),
-      cityOffsetM: s.cityOffsetM ?? [0.0, 0.0],
-      fieldShape: s.store.shape,
-    };
-  }
 }
 
 // They are methods of the one class: what they keep is the constructor's.
 for (const methods of [
-  quality, holding, quick, witness, witnessbands, pipelines, targets, accumulation,
-  history, offline, lens, steam, present, lightcache, meter,
+  quality, holding, quick, witness, witnessbands, nightcity, pipelines, targets,
+  accumulation, history, offline, lens, steam, present, meter,
 ]) {
   Object.defineProperties(Renderer.prototype,
                           Object.getOwnPropertyDescriptors(methods));

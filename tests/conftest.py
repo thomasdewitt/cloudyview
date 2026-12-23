@@ -55,30 +55,18 @@ SOAR_VIEWS = {
 # axis. RMSE is essentially resolution-independent for a look change, so the
 # smaller images discriminate just as well while keeping eight PNGs that get
 # re-baked from time to time down to ~1.8 MB of git history per bake.
+#
+# Stated, not inherited: a golden set whose inputs follow a default stops
+# comparing against what it was baked from the moment that default moves.
 SOAR_RENDER_SETTINGS = {
     "size": (640, 360),
     "accumulate": 64,
     "periodic": True,
     "sun_azimuth": 20.0,
     "sun_elevation": 55.0,
-    # Stated, not inherited. glimpse's default LOD strength is 0.5, and these
-    # references were baked at 1.0 — a golden set
-    # whose inputs follow a default silently stops comparing against what it
-    # was baked from the moment that default moves. Every other input here is
-    # pinned for the same reason; this one only looked like it did not need to
-    # be because it had no argument to pin it with.
-    #
-    # Re-baking at 0.5 is a defensible choice (the goldens would then track
-    # what the app ships) but it is a deliberate re-bake, on GPU hardware,
-    # against measured tolerances — not something a default change should do
-    # by itself.
-    "lod": 1.0,
-    # Same reasoning, same day: the haze profile became a user-facing toggle
-    # that defaults to OFF (uniform), and these references were baked with the
-    # exponential atmosphere. Pinned rather than followed — with the default
-    # they miss by RMSE 0.015-0.053 against a 0.006 threshold, which is a
-    # measure of how much of this look the profile actually carries.
-    "haze_height_dependent": True,
+    "exposure": 4.0,
+    "haze": 1e-5,
+    "quality": "high",
 }
 
 # Measured on the bake machine (RTX 5080, Vulkan, driver 595.80) at the
@@ -144,88 +132,28 @@ def soar_gpu_adapter():
 
 
 def build_soar_level(nc_path=None):
-    """Build the NestedLevel the reference views are rendered from.
-
-    This is the harness recipe (cloudyview-lighting-harness/render_views.py)
-    and must stay identical to it.
-    """
-    import numpy as np
-
+    """The test field as glimpse puts it on the card (a NestedLevel)."""
     import cloudyview as cv
-    from cloudyview import optical_depth
-    from cloudyview.glimpse import (
-        ICE_NEGLIGIBLE_G_KG, RE_ICE_UM, RE_LIQUID_UM, NestedLevel, _volume_aabb,
-        crop_empty_z,
-    )
+    from cloudyview.glimpse import _field_level
 
     nc_path = Path(nc_path or SOAR_DATA_FILE)
-    field = cv.load(str(nc_path))
-    iwc = field.iwc
-    if iwc is not None and float(np.max(iwc)) < ICE_NEGLIGIBLE_G_KG:
-        iwc = None
-    sigma = optical_depth.compute_extinction_field(
-        field.lwc, field.z, re=RE_LIQUID_UM, iwc=iwc, re_ice=RE_ICE_UM)
-    sigma = np.ascontiguousarray(sigma, dtype=np.float64)
-    bmin, bmax = _volume_aabb(field)
-    # The app crops empty sky off the top and bottom before it uploads, so the
-    # reference recipe does too — otherwise the goldens would pin a pipeline
-    # nobody runs. On the TWP-ICE subvolume this is a NO-OP: the field is
-    # already tight in z (0 of 77 planes empty), which is exactly why the
-    # judge views can pin the lighting loop without also pinning the crop.
-    # Leaving the call in rather than skipping it is the point — it asserts
-    # the no-op instead of assuming it.
-    sigma, z_crop, (lo, hi) = crop_empty_z(sigma, field.z)
-    sigma = np.ascontiguousarray(sigma)
-    if hi - lo + 1 < np.asarray(field.z).size:
-        bmin[2] = z_crop.min() - 0.5 * abs(z_crop[1] - z_crop[0])
-        bmax[2] = z_crop.max() + 0.5 * abs(z_crop[-1] - z_crop[-2])
-    # Each level at its own height, as the app reads it (cloudyview/levels.py):
-    # the TWP-ICE subvolume's levels are uneven.
-    return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=nc_path.stem,
-                       z=np.asarray(z_crop, np.float64))
+    return _field_level(cv.load(str(nc_path)), nc_path.stem)
 
 
-def render_soar_view(level, view):
-    """Render one frozen view off `level`, returning float RGB in [0, 1]."""
-    from cloudyview.soar.uniforms import camera_world_origin
-    from cloudyview.glimpse import render_nested
+def render_soar_view(field, view):
+    """Render one frozen view of `field`, returning float RGB in [0, 1]."""
+    import cloudyview as cv
 
-    position = camera_world_origin(view["camera_position"], level.bmin, level.bmax)
-    return render_nested(
-        [level], position,
-        azimuth=view["azimuth"],
-        elevation=view["elevation"],
-        sun_azimuth=view.get("sun_azimuth", SOAR_RENDER_SETTINGS["sun_azimuth"]),
-        sun_elevation=view.get("sun_elevation", SOAR_RENDER_SETTINGS["sun_elevation"]),
-        fov_degrees=view.get("fov", 70.0),
-        image_size=SOAR_RENDER_SETTINGS["size"],
-        periodic=SOAR_RENDER_SETTINGS["periodic"],
-        accumulate=SOAR_RENDER_SETTINGS["accumulate"],
-        lod=SOAR_RENDER_SETTINGS["lod"],
-        haze_height_dependent=SOAR_RENDER_SETTINGS["haze_height_dependent"],
-        verbose=False,
-    )
+    sun = {k: view[k] for k in ("sun_azimuth", "sun_elevation") if k in view}
+    return cv.glimpse(field, cv.Camera(
+        position=view["camera_position"], azimuth=view["azimuth"],
+        elevation=view["elevation"], fov=view.get("fov", 70.0)),
+        **{**SOAR_RENDER_SETTINGS, **sun})
 
 
 # =============================================================================
 # Pytest Configuration
 # =============================================================================
-
-class ShaderModule:
-    """One surface's shader module as text: the files manifest.json joins for
-    it. Has the two methods the tests used of the single-file shader's path."""
-
-    def __init__(self, surface):
-        self.surface = surface
-        self.name = f"the {surface} shader module"
-
-    def read_text(self):
-        from cloudyview.soar import shader
-        return shader.assemble(self.surface)
-
-    def exists(self):
-        return True
-
 
 def shader_paths():
     """Every WGSL file of the shader, each once."""

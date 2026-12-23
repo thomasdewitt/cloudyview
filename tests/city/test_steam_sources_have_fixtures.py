@@ -29,9 +29,10 @@ import textwrap
 import numpy as np
 import pytest
 
-from tests.conftest import REPO, ShaderModule, soar_gpu_adapter
+from cloudyview.soar import shader
+from tests.conftest import REPO, soar_gpu_adapter
 
-WGSL = ShaderModule("city")
+WGSL = shader.assemble("city")
 TILE_DIR = REPO / "cloudyview" / "soar" / "city"
 
 ROOTS = ["city_manhole", "cc_manholesteam_site", "city_manhole_cover",
@@ -66,7 +67,7 @@ def _closure(fns, roots):
                 visit(callee)
         order.append(name)
     for r in roots:
-        assert r in fns, f"fn {r} is gone from raymarch.wgsl"
+        assert r in fns, f"fn {r} is gone from the city's shader"
         visit(r)
     return order
 
@@ -116,7 +117,7 @@ def _run(adapter, sites):
     meta = json.loads((TILE_DIR / "meta.json").read_text())
     n, mips = meta["n"], meta["mips"]
     device = adapter.request_device_sync()
-    module = device.create_shader_module(code=_compute_source(WGSL.read_text()))
+    module = device.create_shader_module(code=_compute_source(WGSL))
     tex = device.create_texture(
         size=(n, n, 1), mip_level_count=mips,
         format=wgpu.TextureFormat.rgba16float,
@@ -173,8 +174,6 @@ def test_every_steaming_site_has_its_cover_drawn():
     if adapter is None:
         pytest.skip("No GPU adapter available (a software rasterizer does "
                     "not count).")
-    meta = json.loads((TILE_DIR / "meta.json").read_text())
-    cell, tile = meta["cell_m"], meta["tile_extent_m"]
     # Every site on 96 centrelines each way (downtown and outskirts alike:
     # the district only moves the steaming share) along 6 km of each.
     ks = range(0, 96)

@@ -117,13 +117,12 @@ MAX_HANDOFF_ABS = {"walkup_oblique": 0.0015, "canyon_150m": 0.00060,
 @pytest.fixture(scope="module")
 def city():
     require_city()
-    source = SHADER.read_text()
+    source = SHADER
     assert source.count(MARK) == 1, (
         "the walls' pass's shell mark moved; update MARK")
     shell = CityProbe(source)
     flat = CityProbe(source.replace(MARK, "    let near = false;"))
-    return ({"shell": shell.renderer, "flat": flat.renderer}, shell.state,
-            _find_views(shell), shell)
+    return {"shell": shell, "flat": flat}, _find_views(shell)
 
 
 # What each pixel hits: the building's tier-0 box, its window style, land use
@@ -151,9 +150,9 @@ def _still(cam, w, h):
     return ViewState(
         camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
         azimuth=az, elevation=el, fov=fov, output_size=(w, h),
-        render_size=(w, h), jitter=False, subpixel=False,
+        render_size=(w, h),
         sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-        view_step_lod_degrees=0.0)
+        city_lod_degrees=0.0)
 
 
 def _probe(shell, cam, w, h):
@@ -235,44 +234,41 @@ def _find_views(shell):
 
 
 def _view(cam, width):
-    from cloudyview.soar.uniforms import APP_LIGHT_MARCH_LOD_DEGREES, ViewState
+    from cloudyview.soar.uniforms import ViewState
     x, y, z, az, el, fov = cam
     height = int(round(width * 9 / 16))
     return ViewState(
         camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
         azimuth=az, elevation=el, fov=fov,
         output_size=(width, height), render_size=(width, height),
-        jitter=True, subpixel=True,
         sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-        light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES * 0.5,
-        view_step_lod_degrees=0.0)
+        city_lod_degrees=0.0)
 
 
-def _walls(r, width, height):
+def _walls(r):
     """What the walls' pass found, buildings as plain boxes: the distance,
     and whether it marked the pixel for the shell (CITY_HIT_NEAR_RELIEF)."""
-    a = read_texture(r, r._targets["graph"]["walls"], (width, height),
-                     np.uint32)
+    a = read_texture(r, r.city.targets["graph"]["walls"], np.uint32)
     return a[..., 0].copy().view(np.float32), (a[..., 2] & 0x10000) != 0
 
 
-def _surface_t(r, width, height):
+def _surface_t(r):
     """The picture's distance, with the relief and everything else on it."""
-    return read_texture(r, r._targets["surface"], (width, height))[..., 3]
+    return read_texture(r, r.city.targets["graph"]["surface"])[..., 3]
 
 
-def _marked_fraction(r, width, height):
-    return float(_walls(r, width, height)[1].mean())
+def _marked_fraction(r):
+    return float(_walls(r)[1].mean())
 
 
-def _shown(r, state, cam, width):
+def _shown(r, cam, width):
     import cloudyview as cv
-    img = np.asarray(r.render(state, _view(cam, width), frames=FRAMES))
+    img = r.render(_view(cam, width), frames=FRAMES)
     return cv.quantize_uint8(img).astype(np.float64) / 255.0
 
 
-def _regions(r, state, cam, width):
-    shown = _shown(r, state, cam, width)
+def _regions(r, cam, width):
+    shown = _shown(r, cam, width)
     gx, gy = GRID
     h, w = shown.shape[:2]
     return np.array([[shown[j * h // gy:(j + 1) * h // gy,
@@ -284,18 +280,17 @@ def _regions(r, state, cam, width):
 @pytest.mark.gpu
 @pytest.mark.parametrize("view_name", VIEW_NAMES)
 def test_shell_hand_off_is_continuous(view_name, city):
-    renderers, state, views, _ = city
+    cities, views = city
     cam = views[view_name]
     diff = []
     for width in WIDTHS:
-        shell = _regions(renderers["shell"], state, cam, width)
+        shell = _regions(cities["shell"], cam, width)
         if width == WIDTHS[-1]:
-            marked = _marked_fraction(renderers["shell"],
-                                      *_view(cam, width).render_size)
+            marked = _marked_fraction(cities["shell"])
             assert marked >= MIN_MARKED, (
                 f"{view_name}: only {marked:.3f} of the frame is marked for "
                 "the shell; the view no longer exercises the hand-off")
-        diff.append(shell - _regions(renderers["flat"], state, cam, width))
+        diff.append(shell - _regions(cities["flat"], cam, width))
     step = float(np.abs(np.diff(np.array(diff), axis=0)).max())
     bound = MAX_STEP[view_name]
     assert step <= bound, (
@@ -314,15 +309,15 @@ def test_shell_equals_flat_where_it_hands_off(view_name, city):
     where the shell kept the walls' surface count: a nearer piece of
     relief standing in front of a far wall is meant to differ.
     """
-    renderers, state, views, _ = city
+    cities, views = city
     cam = views[view_name]
     diffs = []
     for width in WIDTHS:
-        shell = _shown(renderers["shell"], state, cam, width)
+        shell = _shown(cities["shell"], cam, width)
         w, h = _view(cam, width).render_size
-        t_plain = _walls(renderers["shell"], w, h)[0]
-        t_final = _surface_t(renderers["shell"], w, h)
-        flat = _shown(renderers["flat"], state, cam, width)
+        t_plain = _walls(cities["shell"])[0]
+        t_final = _surface_t(cities["shell"])
+        flat = _shown(cities["flat"], cam, width)
         fp = 2.0 * math.tan(math.radians(cam[5]) / 2.0) / w * t_plain
         band = ((fp >= HANDOFF_FP[0]) & (fp < HANDOFF_FP[1])
                 & (np.abs(t_final - t_plain) < 0.02 * t_plain))
@@ -467,17 +462,17 @@ def _find_storefront(shell):
     return best
 
 
-def _store_measure(shell_city, renderers, state):
+def _store_measure(cities):
     """(shell band mean / flat band mean - 1, p10 / p90 of the shell's
     band, its share shown brighter than STORE_GLASS, pixels, building,
     camera)."""
-    box, cam = _find_storefront(shell_city)
+    box, cam = _find_storefront(cities["shell"])
     w, h = STORE_SIZE
-    band = _store_band(_store_plane(shell_city, cam, w, h), box)
-    shell = _shown(renderers["shell"], state, cam, w).mean(axis=-1)
-    t_plain = _walls(renderers["shell"], w, h)[0]
-    t_final = _surface_t(renderers["shell"], w, h)
-    flat = _shown(renderers["flat"], state, cam, w).mean(axis=-1)
+    band = _store_band(_store_plane(cities["shell"], cam, w, h), box)
+    shell = _shown(cities["shell"], cam, w).mean(axis=-1)
+    t_plain = _walls(cities["shell"])[0]
+    t_final = _surface_t(cities["shell"])
+    flat = _shown(cities["flat"], cam, w).mean(axis=-1)
     wall = band & (t_final > t_plain - STORE_IN_FRONT)
     err = float(shell[wall].mean() / flat[wall].mean() - 1.0)
     p10, p90 = np.percentile(shell[wall], [10.0, 90.0])
@@ -489,9 +484,7 @@ def _store_measure(shell_city, renderers, state):
 def test_shops_agree_and_keep_their_frames(city):
     """Up close, the shell's shop windows average to what the flat facade
     shows there, and their frames stay darker than their glass."""
-    renderers, state, _, shell = city
-    err, contrast, lit, n, box, cam = _store_measure(
-        shell, renderers, state)
+    err, contrast, lit, n, box, cam = _store_measure(city[0])
     assert n >= STORE_MIN_PIXELS, f"only {n} pixels of shop band in view"
     where = f"building {box}, camera {cam}"
     assert abs(err) <= MAX_STORE_MEAN_ERR, (

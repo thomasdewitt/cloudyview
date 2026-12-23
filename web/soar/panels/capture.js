@@ -187,7 +187,7 @@ export const capturePanel = {
    * what a PARKED view at that tier converges to, at the capture size, with
    * that tier's parked sample count; glimpse --quality reproduces exactly this
    * from the CLI. "Custom" is the session's hand-set look verbatim, and is the
-   * panel's own selection whenever any of haze/LOD/auto-exposure is by hand
+   * panel's own selection whenever the haze or the auto-exposure is by hand
    * (see the track panel's note).
    */
   _glimpseSettings() {
@@ -198,9 +198,7 @@ export const capturePanel = {
        ["Custom", "custom"]],
       (v) => v === app.captureStillTier,
       (v) => { app.captureStillTier = v; this.open("capture"); }));
-    // The march of the night city and of a nest knows no crystals.
-    return app.renderer.glimpseIsQuick && app.scene.hasIce
-      ? [quality, this._stillAdvanced()] : [quality];
+    return app.scene.hasIce ? [quality, this._stillAdvanced()] : [quality];
   },
 
   /** The render panel's Advanced fold, open or shut whichever the renderer:

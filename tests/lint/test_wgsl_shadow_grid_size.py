@@ -26,10 +26,6 @@ SIZE = re.compile(r"\btextureDimensions\(\s*light_tau\b")
 SAMPLE = re.compile(r"\btextureSample\w*\(\s*light_tau\b")
 FN = re.compile(r"\bfn\s+(\w+)\s*\(")
 
-# The old march's shadow on the sea, which needs the height of a texel. It
-# has drawn since 2026-08 without a fault and was not tried in a loop.
-KNOWN = {"ocean_sun_tau_cached"}
-
 
 def functions(source):
     """{name: body} of every function, comments taken out."""
@@ -64,7 +60,7 @@ def test_the_grids_size_comes_from_the_host():
     for path in sorted(SHADER.rglob("*.wgsl")):
         fns.update(functions(path.read_text()))
     assert any(SAMPLE.search(body) for body in fns.values())
-    assert size_then_sample(fns) == KNOWN
+    assert size_then_sample(fns) == set()
 
 
 def test_the_shape_is_found():

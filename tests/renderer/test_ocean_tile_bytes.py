@@ -22,11 +22,10 @@ from cloudyview.soar.surfaces import (SURFACE_DIRS, SURFACE_FRAME_TILES,
                                       surface_level_files)
 from cloudyview.soar.uniforms import SceneState
 
-from tests.conftest import ShaderModule
 
 OCEAN_DIR = SURFACE_DIRS["ocean"]
 
-SHADER = ShaderModule("ocean")
+SHADER = (SHADER_DIR / "ocean.wgsl").read_text()
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -49,7 +48,7 @@ def _mean_square_slopes(level):
 
 def _shader_table():
     body = re.search(r"fn sea_variance_at\(k: i32\) -> vec2<f32> \{(.*?)\n\}",
-                     SHADER.read_text(), re.S).group(1)
+                     SHADER, re.S).group(1)
     pair = r"\{ return vec2<f32>\(([0-9.]+), ([0-9.]+)\); \}"
     cases = {int(k): (float(a), float(b)) for k, a, b in
              re.findall(rf"case (\d+): {pair}", body)}
@@ -87,9 +86,9 @@ def test_the_long_layer_repeats_with_the_surfaces_frame():
     """The hosts fold where the tile sits at the frame's period, which has to be
     a whole number of the long layer's."""
     ratio = float(re.search(r"const SEA_LONG_RATIO: f32 = ([0-9.]+);",
-                            SHADER.read_text()).group(1))
+                            SHADER).group(1))
     levels = float(re.search(r"const SEA_LONG_LEVELS: f32 = ([0-9.]+);",
-                             SHADER.read_text()).group(1))
+                             SHADER).group(1))
     assert SURFACE_FRAME_TILES["ocean"] % ratio == 0
     assert 2.0 ** levels == ratio
 
@@ -98,6 +97,6 @@ def test_the_scene_defaults_are_the_tiles():
     """SceneState's row 9 defaults are the sea tile's numbers (glimpse and
     the parity tests lean on it), so a new tile must move them too."""
     meta = json.loads((OCEAN_DIR / "meta.json").read_text())
-    state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1), dt_view=1, dt_light=1)
+    state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1))
     assert (state.ocean_fif_dx, state.ocean_tile_extent, state.ocean_max_lod) \
         == (meta["dx_m"], meta["tile_extent_m"], meta["mips"] - 1)

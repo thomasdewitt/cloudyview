@@ -56,7 +56,9 @@ def test_the_automatic_exposure_gives_way_to_bright_views():
     assert image.auto_exposure(_view(0.5)) == hi
     middle = image.auto_exposure(_view(10.0))
     assert lo < middle < hi
-    assert image.auto_exposure(_view(1e6)) == lo
+    # What saturates the camera counts no further.
+    assert image.auto_exposure(_view(1e4)) == image.auto_exposure(_view(1e6)) > lo
+    assert image.auto_exposure(_view(1e6), white_point=4.0) == lo
     with pytest.raises(ValueError, match="no light"):
         image.auto_exposure(_view(0.0))
 
@@ -67,6 +69,7 @@ def test_the_automatic_exposure_has_the_apps_constants():
     def value(name):
         return re.search(rf"export const {name} = ([^;]+);", text).group(1)
 
+    assert float(value("SATURATION")) == image.SATURATION
     assert float(value("AUTO_EXPOSURE_PERCENTILE")) == image.AUTO_HIGHLIGHT_RANK
     assert float(value("AUTO_EXPOSURE_HIGHLIGHT_FRACTION")) == image.AUTO_HIGHLIGHT_FRACTION
     assert float(value("AUTO_EXPOSURE_RESPONSE")) == image.AUTO_RESPONSE

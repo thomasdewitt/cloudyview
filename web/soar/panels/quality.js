@@ -4,10 +4,7 @@
 
 import * as K from "../constants.js";
 import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
-import { hazeEFoldingKm } from "../spectral.js";
-import {
-  cameraRows, el, hazeRow, inlineSwitch, item, segmented, sliderRow,
-} from "./widgets.js";
+import { cameraRows, el, hazeRow, item, segmented, sliderRow } from "./widgets.js";
 
 export const qualityPanel = {
   _panel_quality() {
@@ -127,43 +124,24 @@ export const qualityPanel = {
     this._exposureRow = camera.exposure;
     sliders.append(camera.exposure, camera.whitePoint, camera.contrast, camera.gamma);
     this._qualityHaze(sliders, noteCustom);
-    // Only glimpse's own march has it: witness's takes the tier's steps.
-    if (!r.screen) {
-      sliders.append(sliderRow("Level of detail", {
-        min: K.LOD_STRENGTH_LIMITS[0], max: K.LOD_STRENGTH_LIMITS[1],
-        step: 0.01, value: app.lodStrength,
-        format: (v) => `${v.toFixed(2)}x`,
-        onInput: (v) => { app.setLodStrength(v); noteCustom(); },
-      }));
-    }
     m.append(el("div", "divider"));
     m.append(this._backButton());
   },
 
-  /** The haze, by whose march draws. Witness's light was made in an air of its
-   *  own, so there it is only said. Glimpse's by day thins with height always,
-   *  and is no clearer than the molecules leave it. */
+  /** The haze glimpse draws in. Witness's light was made in an air of its own,
+   *  so there it is only said. */
   _qualityHaze(sliders, noteCustom) {
     const app = this.app;
-    const r = app.renderer;
-    if (r.witnessActive) {
+    const km = kmOfAir(app.flownAir);
+    if (app.renderer.witnessActive) {
       sliders.append(el("div", "row note",
-        `Haze: ${spellKm(kmOfAir(app.flownAir))}, part of this lighting. ` +
+        `Haze: ${spellKm(km)}, part of this lighting. ` +
         "Another haze needs another lighting."));
       return;
     }
-    // The profile rides inside the label the way auto does on Exposure: it is
-    // a mode of this slider, not a control of its own. Off means the
-    // sea-level extinction applies at every altitude — unphysical, and the
-    // cheapest range lever there is, because an exponential atmosphere lets
-    // an upward ray leave the haze and march to the ceiling.
-    const label = r.screen ? "Haze length scale" : ["Haze (height dependent ", inlineSwitch(
-      "Haze thins with height", () => app.hazeHeightDependent,
-      (on) => { app.setHazeHeightDependent(on); noteCustom(); }), ")"];
-    sliders.append(hazeRow(label, {
-      km: hazeEFoldingKm(app.haze),
-      clearest: r.glimpseIsQuick ? CLEAR_AIR_KM : K.HAZE_MAX_E_FOLDING_KM,
-      onInput: (km) => { app.setHazeKm(km); noteCustom(); },
+    sliders.append(hazeRow("Haze length scale", {
+      km, clearest: CLEAR_AIR_KM,
+      onInput: (v) => { app.setHazeKm(v); noteCustom(); },
     }));
   },
 };

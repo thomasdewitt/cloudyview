@@ -319,6 +319,10 @@ fn ql_flux_from(p: vec3<f32>, s: u32) -> vec3<f32> {
 // the `share` of it that is the sun's own by the beam that reaches p, the rest by
 // the light diffusion has at the box's floor there.
 fn ql_from_sea(p: vec3<f32>, share: f32) -> f32 {
+    if (CITY) {
+        // The floor glows by itself.
+        return 1.0;
+    }
     let sunlit = ql_sunlit(p) / max(ql_views[2u + ql_sectors()].a, 1e-6);
     return mix(ql_floor_light(p), sunlit, share);
 }

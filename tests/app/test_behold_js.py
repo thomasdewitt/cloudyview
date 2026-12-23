@@ -1,6 +1,6 @@
 """web/soar/behold.js against its Python, under node: the air a capture
-traces in (atmosphere.py, pathtracer.air_numbers) and the exposure metered on
-what it traced (image.py). No GPU. Skips without node."""
+traces in (atmosphere.py, pathtracer.air_numbers); and web/soar/highlight.js,
+what every renderer's automatic exposure goes by, against image.py's. No GPU. Skips without node."""
 
 import json
 import os
@@ -19,6 +19,7 @@ from tests.conftest import REPO
 
 BEHOLD_JS = REPO / "web" / "soar" / "behold.js"
 DEVELOPING_JS = REPO / "web" / "soar" / "viewer" / "developing.js"
+HIGHLIGHT_JS = REPO / "web" / "soar" / "highlight.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -87,11 +88,39 @@ def test_the_exposure_is_image_pys(brightness, shape):
                 * 30000.0 * brightness).astype(np.float32)
     got = run_node(f"""
         import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
+        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
         console.log(JSON.stringify(
-          exposureOf(B.beholdHighlight(Float32Array.from(INPUT.mean)), INPUT.whitePoint)));
-    """, {"mean": radiance.ravel().astype(float).tolist(), "whitePoint": 15.0})
+          exposureOf(highlight(Float32Array.from(INPUT.mean), {{ scale: INPUT.scale }}),
+                     INPUT.whitePoint)));
+    """, {"mean": radiance.ravel().astype(float).tolist(), "whitePoint": 15.0,
+          "scale": (np.pi / np.asarray(SUN_IRRADIANCE)).tolist()})
     want = image.auto_exposure(image.RadianceImage(radiance), 15.0)
     assert got == pytest.approx(want, rel=1e-12, abs=0)
+
+
+def test_the_suns_disc_does_not_set_the_exposure():
+    """A few pixels of the disc, some 46000 walls bright, count as SATURATION
+    each: the same view with the disc behind something small is exposed alike.
+    And padded rows, as the page's meter reads them, are metered as packed."""
+    rng = np.random.default_rng(5)
+    wall = np.asarray(SUN_IRRADIANCE) / np.pi
+    radiance = (rng.uniform(0.0, 2.0, (108, 192, 1)) * wall).astype(np.float32)
+    without = image.auto_exposure(image.RadianceImage(radiance))
+    radiance[50, 100:102] = 46000 * wall
+    sun = image.auto_exposure(image.RadianceImage(radiance))
+    assert without == image.AUTO_LIMITS[1] and sun == without
+    padded = np.full((108, 256, 4), 1e9, np.float32)
+    padded[:, :192, :3] = radiance
+    got = run_node(f"""
+        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
+        const {{ scale }} = INPUT;
+        console.log(JSON.stringify([
+          highlight(Float32Array.from(INPUT.packed), {{ scale }}),
+          highlight(Float32Array.from(INPUT.padded),
+                    {{ scale, stride: 4, width: 192, row: 1024 }})]));
+    """, {"scale": (1 / wall).tolist(), "packed": radiance.ravel().astype(float).tolist(),
+          "padded": padded.ravel().astype(float).tolist()})
+    assert got[0] == got[1] < 2.5
 
 
 def test_no_light_is_black_at_the_default():
@@ -103,8 +132,9 @@ def test_no_light_is_black_at_the_default():
     got = run_node(f"""
         import * as K from "{(BEHOLD_JS.parent / "constants.js").as_uri()}";
         import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
-        const highlight = B.beholdHighlight(new Float32Array(60));
-        console.log(JSON.stringify([highlight, exposureOf(highlight, 15) - K.DEFAULT_EXPOSURE]));
+        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
+        const none = highlight(new Float32Array(60));
+        console.log(JSON.stringify([none, exposureOf(none, 15) - K.DEFAULT_EXPOSURE]));
     """, None)
     assert got == [0, 0]
 

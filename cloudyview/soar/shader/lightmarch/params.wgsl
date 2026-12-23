@@ -132,10 +132,13 @@
 // per steradian, the mean of lm.sub x lm.sub rays through the pixel; and the
 // mean optical depth of the cloud along those rays, for masks.
 //
-// shader.assemble_program("lightmarch") joins these files after the
-// ocean's module and transport.wgsl. Group 0 binds the field, the ice and,
-// at binding 7 (light_tau), lm_tau's grid of the optical depth toward the
-// sun.
+// The night. Over the city (CITY) the march is the same and the lights are
+// others: city/nightsky.wgsl has them and the night's air, and
+// city/cloudlayer.wgsl the entry points, in a module of its own ("citymarch"
+// in manifest.json). No air, sea or sky of this file's is on then.
+//
+// Group 0 binds the field, the ice and, at binding 7 (light_tau), lm_tau's
+// grid of the optical depth toward the sun.
 
 struct LmParams {
     // The image, the first row of this dispatch (lm_tau: the first field-x
@@ -229,9 +232,8 @@ struct LmParams {
     on_step: f32,
     // The tangent of the angle a step through the box is at least as long
     // as, seen from the camera: at a distance t along the light's way to
-    // the camera a step is no shorter than t times this (lm_ray), as
-    // glimpse's is (march.wgsl, u.view_lod_tan). 0: lm.step and lm.on_step
-    // at every distance.
+    // the camera a step is no shorter than t times this (lm_ray). 0: lm.step
+    // and lm.on_step at every distance.
     lod_tan: f32,
     // A ray in cloud is closed (lm_ray) when what it carries is under this
     // share of what its leg began with.
@@ -281,7 +283,7 @@ struct LmParams {
 @group(2) @binding(8) var lm_even_out: texture_storage_3d<rgba16float, write>;
 // lm_tau's output: the optical depth toward the sun on a grid laid out as
 // the field's texture (lm_tau_dims), texel i at box fraction (i + 0.5) / n,
-// which is where volume.wgsl's sample_light_cache reads it. Two texels to a
+// which is where volume.wgsl's sample_sun_places reads it. Two texels to a
 // word in half precision, each row of nz padded to 256 bytes, a slab of
 // field-x planes from lm.row_base: the host copies each slab into the
 // r16float texture it then binds as light_tau (core WebGPU cannot store

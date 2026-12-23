@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from textwrap import dedent
 
-from . import io, optical_depth
+from . import optical_depth
 from .camera import (
     Camera,
     azimuth_met_to_internal_deg,
@@ -277,7 +277,7 @@ def main(
         if field.iwc is not None:
             print(f"✓ Loaded {field.ice_var} variable (ice water)")
         else:
-            print(f"⚠ No ice water variable found (only liquid water will be used)")
+            print("⚠ No ice water variable found (only liquid water will be used)")
 
         # Informational lines for the CLI: the optical-depth library logs
         # rather than prints.

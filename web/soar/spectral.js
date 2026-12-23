@@ -1,9 +1,6 @@
-// Time-of-day lighting: what colour the sun, sky and ambient fill are for a
-// given solar elevation. Port of cloudyview/soar/look.py's
-// _spectral_lighting_colors and its neighbours.
-//
-// The sun moves — the time-of-day panel is a slider — so the whole
-// calculation runs per frame in JS.
+// Directions on the sky, and what colour the sun, sky and ambient fill are for
+// a given solar elevation: the light the flyer's model stands in (flyer.js).
+// The sun moves, so it is worked out for every frame.
 
 "use strict";
 
@@ -13,10 +10,7 @@ import {
   ATMOSPHERE_RAYLEIGH_OD_550, ATMOSPHERE_AEROSOL_OD_550,
   ATMOSPHERE_AEROSOL_ANGSTROM, ATMOSPHERE_RGB_WAVELENGTHS_NM,
   SUNSET_HORIZON_RADIANCE,
-  LIGHT_TRANSFER_FULL_ELEVATION_DEG, LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG,
-  HAZE_ANCHOR, AERIAL_BETA_PER_KM, AERIAL_BETA_FLOOR_PER_KM,
-  HAZE_MAX_E_FOLDING_KM,
-  OCEAN_HAZE_EXTINCTION_PER_KM, COMPASS_EDGES,
+  COMPASS_EDGES,
 } from "./constants.js";
 
 const DEG = Math.PI / 180.0;
@@ -62,7 +56,7 @@ const OPTICAL_DEPTHS = ATMOSPHERE_RGB_WAVELENGTHS_NM.map((nm) => {
 const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
 /**
- * The five per-frame colours the shader needs, as a function of where the sun
+ * The five colours of the light, as a function of where the sun
  * is. Returns {cloudSun, ambient, horizon, bloom, disc}.
  *
  * A low sun travels through more air, so the direct beam loses blue first
@@ -71,8 +65,7 @@ const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
  * without changing overall brightness.
  *
  * At the reference elevation (55 degrees) — or at strength 0 — every output
- * equals its legacy constant exactly. That identity is what keeps the WGSL's
- * legacy paths bit-exact, and it is the first thing to test.
+ * equals its legacy constant exactly.
  */
 export function spectralLightingColors(
   sunDirection, sunColor = SUN_COLOR, strength = 1.0,
@@ -116,80 +109,3 @@ export function spectralLightingColors(
   }
   return out;
 }
-
-/**
- * The light-transfer split fades out as the sun climbs, reaching exactly zero
- * at the cutoff so the approved high-sun look is untouched. The 1e-6 slack is
- * load-bearing: it keeps the default 55-degree sun on the legacy path.
- */
-export function effectiveLightTransferSplit(strength, sunElevationDeg) {
-  if (!(strength >= 0.0 && strength <= 1.0)) {
-    throw new Error(
-      `light_transfer_split_strength must be in [0, 1]; got ${strength}.`);
-  }
-  if (sunElevationDeg >= LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG - 1e-6) return 0.0;
-  if (sunElevationDeg > LIGHT_TRANSFER_FULL_ELEVATION_DEG) {
-    const m = (LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG - sunElevationDeg)
-            / (LIGHT_TRANSFER_CUTOFF_ELEVATION_DEG
-               - LIGHT_TRANSFER_FULL_ELEVATION_DEG);
-    return strength * (m * m * (3.0 - 2.0 * m));  // smoothstep
-  }
-  return strength;
-}
-
-// Aerosol loading rises faster than linearly with the slider, so haze 1 is a
-// real murk (0.11/km, ~36 km visual range by Koschmieder) rather than a
-// slightly softer default. Twin of soar/look.py's _AERIAL_BETA_HAZE_COEFFICIENT.
-const AERIAL_BETA_HAZE_COEFFICIENT =
-  (AERIAL_BETA_PER_KM - AERIAL_BETA_FLOOR_PER_KM)
-  / (HAZE_ANCHOR * Math.sqrt(HAZE_ANCHOR));
-const OCEAN_HAZE_BETA_RATIO =
-  OCEAN_HAZE_EXTINCTION_PER_KM / AERIAL_BETA_PER_KM;
-
-/**
- * Sea-level clear-air extinction for a haze setting in [0, 1].
- *
- * h**1.5 is spelled h*sqrt(h) because sqrt is correctly rounded by IEEE-754
- * and Math.pow is not: this number is packed into a uniform block that
- * tests/app/test_uniform_parity.py diffs byte for byte against Python.
- */
-export function aerialBetaPerKm(haze) {
-  return AERIAL_BETA_FLOOR_PER_KM
-    + AERIAL_BETA_HAZE_COEFFICIENT * (haze * Math.sqrt(Math.abs(haze)));
-}
-
-/** Haze over the sea, held at its tuned ratio to the sky's own extinction. */
-export function oceanHazeExtinctionPerKm(haze) {
-  return OCEAN_HAZE_BETA_RATIO * aerialBetaPerKm(haze);
-}
-
-/**
- * Sea-level e-folding length of the clear air, in km — simply 1/beta.
- *
- * What the haze slider reads out, because "1.60" says nothing and "5.7 km"
- * says what the air is. It is NOT a definition of the knob and cannot be:
- * haze also drives the horizon wedge, the circumsolar lobe and the sea's own
- * haze, and beta itself falls off with AERIAL_SCALE_HEIGHT_M above the
- * surface, so a ray angled upward sees less than this. It is the one number
- * with a unit that the setting implies, and it is the distance the periodic
- * march cap is derived from. (Koschmieder's visual range — the convention
- * look.py's comments quote — is 3.912 of these.)
- */
-export function hazeEFoldingKm(haze) {
-  return 1.0 / aerialBetaPerKm(haze);
-}
-
-/**
- * The haze setting whose sea-level e-folding length is `km` — the inverse of
- * the above, so the slider can be scaled in the distance it reads out.
- * Sign-preserving, which is what lets the clear end run past haze 0.
- * Mirrors look.haze_for_e_folding_km.
- */
-export function hazeFromEFoldingKm(km) {
-  const excess = (1.0 / Number(km) - AERIAL_BETA_FLOOR_PER_KM)
-                 / AERIAL_BETA_HAZE_COEFFICIENT;
-  return Math.sign(excess) * Math.abs(excess) ** (2.0 / 3.0);
-}
-
-/** The aerosol coordinate at the clear end of the slider. */
-export const HAZE_MIN = hazeFromEFoldingKm(HAZE_MAX_E_FOLDING_KM);

@@ -111,9 +111,9 @@ def test_zone_cover_matches_the_bays():
         p = city.run(ViewState(
             camera_position=[x + TILE_OFFSET[0], y + TILE_OFFSET[1], z],
             azimuth=az, elevation=el, fov=fov, output_size=SIZE,
-            render_size=SIZE, jitter=False, subpixel=False,
+            render_size=SIZE,
             sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-            view_step_lod_degrees=0.0), PROBE)
+            city_lod_degrees=0.0), PROBE)
         # A probe counts when the count or the closed form finds a zone
         # under its footprint (either alone is a miss the bound must see).
         zoned = (p[..., 3] > 0.0) & ((p[..., 1] > 0.5) | (p[..., 2] > 0.0))

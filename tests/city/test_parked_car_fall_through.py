@@ -29,7 +29,7 @@ import pytest
 
 pytest.importorskip("wgpu")
 
-from tests.city.probe import SHADER, CityProbe, require_city
+from tests.city.probe import OFFSET, SHADER, CityProbe, require_city
 
 # The furniture's trace, bounded by what stands in front of it as
 # fs_city_furniture bounds it: (kind, t), t -1 on a miss.
@@ -57,29 +57,26 @@ SIZE = (480, 270)
 
 def _tries():
     m = re.search(r"^const cc_streetlife_NEAR_TRIES: i32 = (\d+);",
-                  SHADER.read_text(), re.M)
-    assert m, "cc_streetlife_NEAR_TRIES is gone from raymarch.wgsl"
+                  SHADER, re.M)
+    assert m, "cc_streetlife_NEAR_TRIES is gone from the city's shader"
     return int(m.group(1))
 
 
 def _near_hits(tries):
     """{view: (kind, t)} of the near trace with `tries` boxes per cell."""
-    from cloudyview.soar.uniforms import APP_LIGHT_MARCH_LOD_DEGREES, ViewState
+    from cloudyview.soar.uniforms import ViewState
 
-    source = SHADER.read_text()
+    source = SHADER
     const = TRIES.format(_tries())
     assert source.count(const) == 1
     city = CityProbe(source.replace(const, TRIES.format(tries)))
-    off = city.state.city_tile_offset_m
     out = {}
     for name, (x, y, z, az, el, fov) in VIEWS.items():
         view = ViewState(
-            camera_position=[x + off[0], y + off[1], z],
+            camera_position=[x + OFFSET[0], y + OFFSET[1], z],
             azimuth=az, elevation=el, fov=fov,
             output_size=SIZE, render_size=SIZE,
-            jitter=False, subpixel=False,
-            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0,
-            light_march_lod_degrees=APP_LIGHT_MARCH_LOD_DEGREES)
+            sun_azimuth=310.0, sun_elevation=22.0, exposure=6.0)
         a = city.run(view, PROBE).reshape(-1, 4)
         out[name] = (np.rint(a[:, 0]).astype(int), a[:, 1].copy())
     return out

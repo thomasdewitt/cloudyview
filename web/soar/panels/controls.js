@@ -51,7 +51,7 @@ export const controlsPanel = {
       // reason, and the first press is a load, which is worth saying before
       // somebody waits on it wondering.
       ...(this.allows("ice")
-        ? [["I", app.iceWhyNot
+        ? [["I", app.scene.iceNote
              ?? "Ice detection on or off: false color for the ice fraction " +
                 "(the first use reads the ice volume)"]]
         : []),

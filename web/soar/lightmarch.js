@@ -31,7 +31,7 @@
 
 "use strict";
 
-import { LIGHT_CACHE_SHARE, UNIFORM_NBYTES } from "./constants.js";
+import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { structLayout } from "./structs.js";
 import { fromHalf, toHalves } from "./half.js";
@@ -130,10 +130,10 @@ const GRID_FILL_UNSEEN_S = 0.5;
 const THROUGH = ["thinned", "scaled", "exact"];
 
 /** The time on the card (s) a job may take that shares it with the frames,
- *  where the last one waited `waitS` for the frames ahead of it:
- *  LIGHT_CACHE_SHARE times as long as they took. */
+ *  where the last one waited `waitS` for the frames ahead of it: twice as long
+ *  as they took. */
 export const sharedJobS = (waitS) => Math.min(
-  GRID_FILL_JOB_S, Math.max(GRID_FILL_SLAB_S, LIGHT_CACHE_SHARE * waitS));
+  GRID_FILL_JOB_S, Math.max(GRID_FILL_SLAB_S, 2 * waitS));
 
 /**
  * The planes the next slab of the grid's fill takes (LightMarcher._sunTau).
@@ -326,7 +326,7 @@ export function airScattered(radiance, levels, hazeG, points = BIN_POINTS) {
  *  (PERIODIC_MAX_RANGE_M); otherwise the box's longest chord along the sun
  *  (LightMarcher.sun_path_voxels). */
 export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
-                                stepVoxel, zLevels = null }) {
+                                stepVoxel, finest }) {
   const ext = [0, 1, 2].map((k) => bmax[k] - bmin[k]);
   const d = sunDirection(sunAzimuth, sunElevation).map(Math.abs);
   let path;
@@ -335,8 +335,7 @@ export function sunPathVoxels({ bmin, bmax, periodic, sunAzimuth, sunElevation,
   } else {
     path = Math.min(...[0, 1, 2].filter((k) => d[k] > 1e-12).map((k) => ext[k] / d[k]));
   }
-  const voxel = zLevels ? Math.min(stepVoxel, thinnest(zLevels)) : stepVoxel;
-  return path / voxel;
+  return path / (stepVoxel * finest);
 }
 
 /**
@@ -407,7 +406,8 @@ export function requireSunMarchBound(reach, { directTau, nearVoxels }) {
 /** lm_tau_to's cap (LightMarcher._tau_steps): more steps than the longest
  *  path toward the sun in the field needs. */
 export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
-                           stepVoxels, cellSize, cellVoxels, zLevels = null }) {
+                           finest, stepVoxels, cellSize, cellVoxels,
+                           zLevels = null }) {
   const ext = [0, 1, 2].map((k) => bmax[k] - bmin[k]);
   let path;
   if (periodic) {
@@ -416,13 +416,9 @@ export function tauSteps({ bmin, bmax, periodic, sunElevation, stepVoxel,
   } else {
     path = Math.sqrt(ext[0] * ext[0] + ext[1] * ext[1] + ext[2] * ext[2]);
   }
-  let step = stepVoxels * stepVoxel;
+  const step = stepVoxels * stepVoxel * finest;
   let cell = Math.min(...cellSize);
-  if (zLevels) {
-    const thin = thinnest(zLevels);
-    step *= Math.min(1.0, thin / stepVoxel);
-    cell = Math.min(cell, cellVoxels * thin);
-  }
+  if (zLevels) cell = Math.min(cell, cellVoxels * thinnest(zLevels));
   return Math.ceil(path / step) + 3 * Math.ceil(path / cell) + 64;
 }
 
@@ -828,7 +824,7 @@ export class LightMarcher {
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
     m.geom = geom;
     m.hasIce = f.iceView !== null;
-    const bricks = await brickBuilder(d, sources.bricks, { periodic: f.periodic });
+    const bricks = await brickBuilder(d, sources.bricks, fieldForm(f), f.layouts.scene);
     openAllocations(d);
     // The majorants are wanted only for how far a ray may hop.
     const ownsMajorants = majorantBuf === null;
@@ -836,7 +832,8 @@ export class LightMarcher {
       majorantBuf = d.createBuffer({
         label: "witness-majorants", size: geom.cells * 4,
         usage: GPUBufferUsage.STORAGE });
-      bricks.build(f.store, geom.cellVoxels, majorantBuf);
+      f.writeUniforms(light.sunAzimuth, light.sunElevation);
+      bricks.build(f.store, geom.cellVoxels, majorantBuf, { scene: f });
     }
     m.hopsTex = bricks.hops(majorantBuf, geom.cellDims);
     if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
@@ -961,10 +958,10 @@ export class LightMarcher {
                                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(m.profileBuf, 0, profile);
     // J's texels: the molecules' levels, then the haze's; (z, mu, phi).
-    m.airTex = halfTexture(d, "the air's light", light.j,
-                           [J_PHI_NODES, J_MU_NODES, 2 * levels]);
-    const [gx, gy, gz] = light.airGridDims;
-    m.gridTex = light.gridTex ?? halfTexture(d, "the air's grid", light.grid, [gx, gy, gz]);
+    m.airTex = light.air ? halfTexture(d, "the air's light", light.j,
+                                       [J_PHI_NODES, J_MU_NODES, 2 * levels]) : null;
+    m.gridTex = !light.air ? null : light.gridTex ??
+      halfTexture(d, "the air's grid", light.grid, light.airGridDims);
     await closeAllocations(d, "witness's lighting", cx * cy * cz * 8, [
       m.fluxTex, m.profileBuf, m.airTex, m.gridTex]);
     m.evenTex = await m._evenLight(m.tauTex);
@@ -1065,7 +1062,7 @@ export class LightMarcher {
       stepVoxel: f.stepVoxel, stepVoxels, nearVoxels,
       tauSteps: tauSteps({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
                            sunElevation: light.sunElevation,
-                           stepVoxel: f.stepVoxel, stepVoxels,
+                           stepVoxel: f.stepVoxel, finest: f.finest, stepVoxels,
                            cellSize: b.cellSize, cellVoxels: b.cellVoxels,
                            zLevels: f.zLevels }),
       sunIrradiance: light.sunIrradiance,
@@ -1407,9 +1404,9 @@ export class LightMarcher {
       { binding: 5, resource: this._skyView() },
       { binding: 6, resource: this.skySampler },
       { binding: 10, resource: { buffer: this.profileBuf } },
-      { binding: 11, resource: this.airTex.createView() },
+      { binding: 11, resource: (this.airTex ?? this.field.dummy3d).createView() },
       { binding: 12, resource: this.airSampler },
-      { binding: 13, resource: this.gridTex.createView() },
+      { binding: 13, resource: (this.gridTex ?? this.field.dummy3d).createView() },
       { binding: 14, resource: this.gridSampler },
       { binding: 15, resource: { buffer: cappedBuf } }];
   }
@@ -1432,7 +1429,8 @@ export class LightMarcher {
       throw new Error("the view's sun is not the lighting's");
     }
     const words = this.field.writeUniforms(light.sunAzimuth, light.sunElevation, view);
-    return [this.field.sceneGroup(this.tauTex.createView(), undefined, { sea }), words];
+    return [this.field.sceneGroup(this.tauTex.createView(), undefined,
+                                  { surface: sea }), words];
   }
 
   /**
@@ -1538,7 +1536,7 @@ export class LightMarcher {
     return sunPathVoxels({ bmin: f.bmin, bmax: f.bmax, periodic: f.periodic,
                            sunAzimuth: this.light.sunAzimuth,
                            sunElevation: this.light.sunElevation,
-                           stepVoxel: f.stepVoxel, zLevels: f.zLevels });
+                           stepVoxel: f.stepVoxel, finest: f.finest });
   }
 
   /** LmParams for lm_screen: params' (render's options), one ray a pixel,

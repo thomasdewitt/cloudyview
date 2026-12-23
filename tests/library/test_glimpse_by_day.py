@@ -1,7 +1,8 @@
-"""glimpse by day (cloudyview/glimpse.py by_day): witness's march in a light
-made without photons (soar/quicklight.py). Held to witness with a baked light;
-which scenes take it; what it refuses; what it keeps between calls."""
+"""glimpse (cloudyview/glimpse.py): witness's march in a light made without
+photons (soar/quicklight.py). Held to witness with a baked light by day; what
+it refuses; what it keeps between calls; its flights, by day and by night."""
 
+import dataclasses
 import importlib
 
 import numpy as np
@@ -107,36 +108,27 @@ def test_the_crystals_are_the_ice_s_alone():
     assert np.array_equal(picture(water), picture(water, ice_habit="plate"))
 
 
-@pytest.mark.parametrize("asked", [dict(ice_habit="plate"),
-                                   dict(ice_roughness="smooth")])
-def test_glimpse_s_own_march_refuses_crystals(asked):
-    with pytest.raises(ValueError, match="knows no ice crystals"):
-        cv.glimpse(cloud(), surface="city", city_offset=(0, 0), **asked)
-
-
-def test_the_scenes_of_each_march():
-    assert G.by_day("ocean", nested=False)
-    assert not G.by_day("ocean", nested=True)
-    assert not G.by_day("city", nested=False)
-
-
 @pytest.mark.parametrize("asked, says", [
-    (dict(lod=0.5), "^lod: only the march of the night city"),
-    (dict(haze_height_dependent=True), "^haze_height_dependent: only"),
-    (dict(city_offset=(0, 0), scene_time=3.0),
-     "^city_offset, scene_time: only .* takes these"),
-    (dict(sun_elevation=0.0), "above the horizon"),
+    (dict(city_offset=(0, 0)), "city_offset places the night city's tile"),
+    (dict(scene_time=3.0), "the sea has no clock"),
+    (dict(sun_elevation=0.0), "the sun must be above the horizon"),
     (dict(quality="ultra"), "unknown quality tier"),
+    (dict(surface="city"), "surface='city' needs city_offset"),
+    (dict(surface="city", city_offset=(0, 0), sun_elevation=-1.0),
+     "the moon must be above the horizon"),
+    (dict(surface_origin=(0, 0, 0)), "surface_origin needs exactly two"),
 ])
-def test_what_a_day_scene_refuses(asked, says):
+def test_what_glimpse_refuses(asked, says):
     with pytest.raises(ValueError, match=says):
         cv.glimpse(cloud(), **asked)
 
 
 @pytest.mark.gpu
-def test_a_flight_by_day_is_glimpse_s_pictures_and_wets_its_lens():
+@pytest.mark.parametrize("surface, over", [
+    ("ocean", {}), ("city", dict(city_offset=(8100.0, -44190.0), scene_time=12.5))])
+def test_a_flight_is_glimpse_s_pictures_and_wets_its_lens(surface, over):
     from cloudyview.track import TrackFrame, TrackSettings
-    from cloudyview.trackframes import DayFrames
+    from cloudyview.trackframes import Frames
     field = cloud()
     camera = cv.Camera(position=(0.0, 0.0, 0.2), azimuth=30, elevation=10)
     s = TrackSettings(
@@ -144,18 +136,20 @@ def test_a_flight_by_day_is_glimpse_s_pictures_and_wets_its_lens():
         coarsen=None, size=SIZE, fps=30.0, quality="low", periodic=False,
         exposure=4.0, tone_map_gamma=G.DEFAULT_TONE_MAP_GAMMA,
         tone_map_white_point=G.DEFAULT_TONE_MAP_WHITE_POINT, contrast=1.0,
-        haze=G.DEFAULT_HAZE, ice=("plate", "smooth"),
-        haze_height_dependent=False, lod_strength=0.01,
-        surface="ocean", city_tile_offset_m=None, lens_water=True, **SUN)
+        haze=G.DEFAULT_HAZE, ice=("plate", "smooth"), surface=surface,
+        lens_water=True, **SUN)
     frame = TrackFrame(t=0.0, position=camera.position, azimuth=30.0,
                        elevation=10.0, fov=camera.fov, surface_position=(0.0, 0.0),
-                       scene_time=0.0)
+                       scene_time=12.5)           # it runs in any flight
+    offset = over.get("city_offset")
     still = cv.glimpse(field, camera, size=SIZE, quality="low",
-                       ice_habit="plate", ice_roughness="smooth", **SUN)
-    draws = DayFrames(s, field, lens=True)
-    assert np.array_equal(draws.draw(frame, 0, None, None), still)
+                       ice_habit="plate", ice_roughness="smooth",
+                       surface=surface, **over, **SUN)
+    dry = Frames(dataclasses.replace(s, lens_water=False), field, lens=False)
+    assert np.array_equal(dry.draw(frame, 0, offset, None), still)
+    draws = Frames(s, field, lens=True)
     # The camera is in cloud: the lens is dry at first and wet after a while.
-    dry = draws.draw(frame, 0, None, 0.0)
-    assert np.abs(dry - still).max() < 1e-6
-    wet = draws.draw(frame, 0, None, 30.0)
+    first = draws.draw(frame, 0, offset, 0.0)
+    assert np.abs(first - still).max() < 1e-6
+    wet = draws.draw(frame, 0, offset, 30.0)
     assert np.abs(wet - still).max() > 0.01

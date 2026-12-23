@@ -3,26 +3,23 @@
 
 "use strict";
 
-import * as K from "../constants.js";
+import { highlight } from "../highlight.js";
 import { packUniforms, meterSize } from "../uniforms.js";
 import { ACCUM_FORMAT } from "./formats.js";
-import { METER_VARIANT } from "./witness.js";
-import { isPending } from "./pipelines.js";
+import { isPending, METER_VARIANT } from "./pipelines.js";
 
 export const meter = {
   /**
-   * One tiny linear-radiance render of `view`, read back and reduced to the
-   * luminance at AUTO_EXPOSURE_PERCENTILE. Returns null when a previous
+   * One tiny linear-radiance render of `view`, read back and reduced to what
+   * the automatic exposure goes by (highlight.js). Returns null when a previous
    * meter's readback is still in flight (one is ever allowed), or while its
    * pipelines are still compiling: either way the AE loop just tries again
    * next interval.
    *
-   * The march is the real shader with TONE_MAP compiled out, on meterSize's
+   * The picture is the frame's own with TONE_MAP compiled out, on meterSize's
    * grid — the output's shape at ~2.3k rays (the same footprint-per-cost
-   * trade renderScale makes) against ~1M for a frame. It gets its own
-   * uniform buffer and target: the main frame's buffer is rewritten inside
-   * drawFrame's multi-sample loop, and sharing it would race the meter's
-   * submit against those rewrites.
+   * trade renderScale makes) against ~1M for a frame — one unjittered ray a
+   * pixel, from the screen's own uniform block for it.
    *
    * `view` may be a function, read after the last await, as drawFrame's.
    */
@@ -38,11 +35,6 @@ export const meter = {
                              || this._meterTex.height !== mh)) {
         this._releaseMeterTargets();
       }
-      this._meterUniformBuf ??= this.device.createBuffer({
-        label: "soar-meter-uniforms",
-        size: K.UNIFORM_NBYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
       if (!this._meterTex) {
         this._meterTex = this.device.createTexture({
           label: "soar-meter", size: [mw, mh], format: ACCUM_FORMAT,
@@ -56,75 +48,45 @@ export const meter = {
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
         });
       }
-      // The meter's lighting is the live march with the probe — what its
-      // packUniforms call below has always packed (no lighting flags given,
-      // so the defaults). Named here so the module is specialized on the
-      // same method the row carries.
-      // Its targets first: this is the meter's last await, so the
-      // specialization, pipelines and uniforms below all describe one moment.
-      this._meterTargets ??= { w: mw, h: mh, sample: this._meterTex };
-      await this._ensureSurfaceTarget(this._meterTargets);
+      // Its targets first: this is the meter's last await, so the screen,
+      // pipelines and uniforms below all describe one moment.
+      const targets = this._meterTargets ??= { w: mw, h: mh };
+      await this._ensureCityTargets(targets, 1);
       if (typeof view === "function") view = view();
-      const witness = this.screen;
-      if (witness) {
-        // witness's linear radiance, one unjittered ray a meter pixel.
-        const pipeline = witness.pipeline(METER_VARIANT);
-        if (isPending(pipeline)) {
-          pipeline.catch(() => {});
-          return null;
-        }
-        view = witness.under(view);
-        witness.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
-        const u = packUniforms(witness.sceneState(), {
-          ...view, outputSize, renderSize: [mw, mh],
-          subpixel: false, jitterScale: 1.0,
-        });
-        this.device.queue.writeBuffer(witness.meterUniformBuf, 0, u);
-        const encoder = this.device.createCommandEncoder();
-        witness.encode(encoder, [{
-          view: this._meterTex.createView(), loadOp: "clear", storeOp: "store",
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-        }], pipeline, { meter: true });
-        encoder.copyTextureToBuffer(
-          { texture: this._meterTex },
-          { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
-          [mw, mh]);
-        this.device.queue.submit([encoder.finish()]);
-        return await this._meterReading(mw, mh);
-      }
-      const lighting = { lightCache: false };
-      const spec = this._shaderSpec({ toneMap: false, lighting,
-                                      motionGuide: false });
-      // Its march on that specialization, and the frame's own surface passes
-      // (the city's), which take the meter's linear picture from the block
-      // (toneMapped below); through the same async cache as the frame's.
-      // While either is still compiling this interval has no answer; the
-      // next one asks again, and a pipeline that failed throws from here.
-      const pipeline = this._pipeline("fs_main", ACCUM_FORMAT, spec);
-      const surfaces = this._surfacePipelines();
-      const compiling = [pipeline, ...surfaces]
-        .filter((q) => q && isPending(q));
+      const { screen } = this;
+      if (!screen) return null;          // its light is being made
+      // While any is still compiling this interval has no answer; the next
+      // one asks again, and a pipeline that failed throws from here.
+      const pipelines = this._samplePipelines(screen, METER_VARIANT);
+      const compiling = pipelines.filter(isPending);
       if (compiling.length > 0) {
         for (const q of compiling) q.catch(() => {});
         return null;
       }
+      view = screen.under(view);
+      screen.prepare({ ...view, renderSize: [mw, mh] }, { meter: true });
       // Real outputSize for the aspect, meter size for the ray grid — the
-      // same split renderScale relies on. One deterministic sample.
-      const u = packUniforms(this._sceneState(), {
-        ...view, outputSize, renderSize: [mw, mh],
-        subpixel: false, jitterScale: 1.0, toneMapped: false, ...lighting,
-      });
-      this.device.queue.writeBuffer(this._meterUniformBuf, 0, u);
-      const bindGroup = this._rayGroup("soar-meter", this._meterUniformBuf);
+      // same split renderScale relies on.
+      this.device.queue.writeBuffer(screen.meterUniformBuf, 0, packUniforms(
+        screen.sceneState(), {
+          ...view, outputSize, renderSize: [mw, mh],
+          subpixel: false, jitterScale: 1.0, toneMapped: false, cloudStride: 1 }));
       const encoder = this.device.createCommandEncoder();
-      this._encodeMarch(encoder, this._meterTargets, bindGroup, pipeline,
-                        surfaces);
+      const colorAttachments = [{
+        view: this._meterTex.createView(), loadOp: "clear", storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      }];
+      if (this.scene.city) {
+        this._encodeCity(encoder, targets, screen, pipelines, colorAttachments, { meter: true });
+      } else {
+        screen.encode(encoder, colorAttachments, pipelines[0], { meter: true });
+      }
       encoder.copyTextureToBuffer(
         { texture: this._meterTex },
         { buffer: this._meterReadBuf, bytesPerRow: this._meterRowBytes },
         [mw, mh]);
       this.device.queue.submit([encoder.finish()]);
-      return await this._meterReading(mw, mh);
+      return await this._meterReading(mw);
     } finally {
       // Errors are the caller's: null means only "not now" (a reading in
       // flight, or its pipelines compiling — both end). A failed meter that
@@ -134,34 +96,22 @@ export const meter = {
     }
   },
 
-  /** The meter's highlight statistic from its target, once read back. */
-  async _meterReading(mw, mh) {
+  /** What the automatic exposure goes by (highlight.js), of the meter's
+   *  target once it is read back. */
+  async _meterReading(mw) {
     await this._meterReadBuf.mapAsync(GPUMapMode.READ);
-    const data = new Float32Array(this._meterReadBuf.getMappedRange());
-    const lums = new Float32Array(mw * mh);
-    const rowFloats = this._meterRowBytes / 4;
-    for (let y = 0; y < mh; y++) {
-      for (let x = 0; x < mw; x++) {
-        const t = y * rowFloats + x * 4;
-        lums[y * mw + x] = 0.2126 * data[t] + 0.7152 * data[t + 1]
-                         + 0.0722 * data[t + 2];
-      }
-    }
+    const highest = highlight(
+      new Float32Array(this._meterReadBuf.getMappedRange()),
+      { stride: 4, width: mw, row: this._meterRowBytes / 4 });
     this._meterReadBuf.unmap();
-    lums.sort();
-    // The highlight statistic: mean of everything above the rank. See
-    // AUTO_EXPOSURE_PERCENTILE for why the mean and not the percentile.
-    const rank = Math.min(
-      lums.length - 1,
-      Math.floor(K.AUTO_EXPOSURE_PERCENTILE * lums.length));
-    let sum = 0.0;
-    for (let i = rank; i < lums.length; i++) sum += lums[i];
-    return sum / (lums.length - rank);
+    return highest;
   },
 
-  /** The meter's size-bound resources: its target, surface set, readback. */
+  /** The meter's size-bound resources: its target, what a picture of the city
+   *  writes on the way to it, its readback. */
   _releaseMeterTargets() {
     this._meterTex?.destroy();
+    this._meterTargets?.clouds?.texture.destroy();
     for (const tex of this._meterTargets?.surface?.textures ?? []) {
       tex.destroy();
     }

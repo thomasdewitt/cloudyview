@@ -1,6 +1,7 @@
 // Resident GPU resources for one scene: the extinction field (fieldstore.js:
-// every voxel of it, or its bricks that hold cloud), an optional finer nest, the surface (the sea's or the city's tile), and the geometry
-// the uniform block needs.
+// every voxel of it, or its bricks that hold cloud), an optional finer nest,
+// the surface (the sea's or the city's tile), and the geometry the uniform
+// block needs.
 //
 // A volume's texture layout is the one piece here worth stating plainly.
 // A C-order (nx, ny, nz) array already has z varying fastest, so it maps onto
@@ -14,12 +15,10 @@
 
 "use strict";
 
-import { volumeAABB, minVoxelSize, voxelSizes, validateNestContainment }
+import { voxelSizes, validateNestContainment }
   from "./field.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
 import * as K from "./constants.js";
-import { checkBox, evenLevels, heightTable, heightTableDummy,
-         heightTableTexture, stepVoxel, uneven } from "./levels.js";
+import { checkBox } from "./levels.js";
 import { worldToRelative } from "./camera.js";
 import { fromHalf } from "./half.js";
 import { gzipTrailerTap } from "./lightfile.js";
@@ -344,12 +343,26 @@ export class Scene {
   constructor(device, parts) {
     this.device = device;
     this.zLevels = null;
+    // The finer field in part of this one's box (attachNest), or null:
+    // { texture, view, shape, bmin, bmax, zLevels, name }.
+    this.nest = null;
+    this._readers = new Set();
     Object.assign(this, parts);
     if (this.zLevels != null) {
       this.zLevels = checkBox(this.zLevels, this.bmin[2], this.bmax[2],
                               this.shape[2]);
     }
-    this._levelTables = null;
+  }
+
+  /** What the uniform block says of the surface the field stands on
+   *  (uniforms.js packUniforms): the sea, or the night city. */
+  surfaceState() {
+    return {
+      city: Boolean(this.city), cityOffsetM: this.cityOffsetM ?? [0.0, 0.0],
+      oceanFifDx: this.oceanFifDx, oceanTileExtent: this.oceanTileExtent,
+      surfacePeriodM: this.surfacePeriod, clockPeriodS: this.clockPeriod,
+      oceanEnabled: true, oceanMaxLod: this.oceanMaxLod,
+    };
   }
 
   /**
@@ -362,59 +375,11 @@ export class Scene {
     return cityFramePosition(position, this.cityOffsetM, this.oceanTileExtent);
   }
 
-  get nested() { return Boolean(this._nest); }
-  get nestBmin() { return this._nest?.bmin ?? [0, 0, 0]; }
-  get nestBmax() { return this._nest?.bmax ?? [0, 0, 0]; }
-
-  /** Whether a level's heights are uneven, so that the shaders compile
-   *  with the height tables (UNEVEN_LEVELS). */
-  get unevenLevels() {
-    return uneven(this.zLevels) || uneven(this._nest?.zLevels ?? null);
-  }
-
-  /** The voxel the march's steps are sized by (levels.js stepVoxel). */
-  get minVoxelM() {
-    return stepVoxel(this.shape, this.bmin, this.bmax, this.unevenLevels);
-  }
-  get minVoxelNestM() {
-    if (!this._nest) return this.minVoxelM;
-    return stepVoxel(this._nest.shape, this._nest.bmin, this._nest.bmax,
-                     this.unevenLevels);
-  }
-
-  /**
-   * The views bound at uniforms.wgsl's bindings 9 and 10: the height tables
-   * of the outer level and of the nest, where the levels are uneven, and a
-   * stand-in otherwise. A level whose heights are not known gets the table
-   * of even levels filling its box. Built once per nest.
-   */
-  levelTableViews() {
-    const held = this._levelTables;
-    if (!held || held.nest !== this._nest) {
-      if (held) {
-        retireAfterSubmittedWork(this.device, held.outer, held.inner);
-      }
-      const table = (level) => heightTableTexture(this.device, heightTable(
-        level.zLevels ?? evenLevels(level.shape[2], level.bmin[2],
-                                    level.bmax[2])));
-      const on = this.unevenLevels;
-      this._levelTables = {
-        nest: this._nest,
-        outer: on ? table(this) : heightTableDummy(this.device),
-        inner: on && this._nest ? table(this._nest)
-          : heightTableDummy(this.device),
-      };
-    }
-    return [this._levelTables.outer.createView(),
-            this._levelTables.inner.createView()];
-  }
-  get nestView() { return (this._nest?.texture ?? this._nestDummy).createView(); }
-  /** NetCDF group the nest was read from, null when it came from the root. */
-  get nestGroup() { return this._nest?.name || null; }
+  get nested() { return this.nest !== null; }
 
   /**
    * The ice-fraction volume for the ice-detection mode, or null until
-   * somebody asks for it. A getter for the same reason nestView is one: the
+   * somebody asks for it. A getter, not a view kept beside its texture: the
    * bind group is rebuilt from the scene, and a view cached beside a texture
    * that has since been attached is a frame sampling the stand-in.
    */
@@ -453,7 +418,7 @@ export class Scene {
   /**
    * Attach a finer level. The nest ALWAYS tapers to zero at its own edges,
    * even in a periodic domain: that taper is how it blends out into the
-   * coarse field around it, which is what glimpse does per level.
+   * coarse field around it.
    */
   attachNest(nest) {
     if (nest.zLevels != null) {
@@ -463,60 +428,62 @@ export class Scene {
     const report = validateNestContainment(
       this.bmin, this.bmax, nest.bmin, nest.bmax,
       voxelSizes(this.shape, this.bmin, this.bmax));
-    this._nest = nest;
+    this.nest = { ...nest, view: nest.texture.createView() };
     return report;
   }
 
   /**
-   * Unbind the nest and release it once the GPU is done with it.
-   *
-   * The caller rebuilds the bind group immediately, but frames submitted
-   * before that are still sampling this texture. Destroying it now is how a
-   * "remove nest" click becomes a crash a few milliseconds later.
+   * Take the nest off the scene and return it, null where there is none. Its
+   * texture is the caller's to release, once nothing draws with it: the light
+   * in hand is of the field with the nest, and draws until another is made.
    */
-  removeNest() {
-    const had = Boolean(this._nest);
-    const texture = this._nest?.texture ?? null;
-    this._nest = null;
-    if (texture) retireAfterSubmittedWork(this.device, texture);
-    return had;
+  detachNest() {
+    const { nest } = this;
+    this.nest = null;
+    return nest;
+  }
+
+  /** How many times finer the nest is, by the two's spacings along x: levels
+   *  are often the same in both. */
+  nestFinerBy() {
+    const along = ({ shape, bmin, bmax }) => voxelSizes(shape, bmin, bmax)[0];
+    return along(this) / along(this.nest);
   }
 
   /** Fraction of the outer domain's volume the nest covers. */
   nestCoverageFraction() {
-    if (!this._nest) return 0.0;
+    if (!this.nest) return 0.0;
     let f = 1.0;
     for (let i = 0; i < 3; i++) {
       const span = this.bmax[i] - this.bmin[i];
       const overlap = Math.max(0.0,
-        Math.min(this.bmax[i], this._nest.bmax[i]) -
-        Math.max(this.bmin[i], this._nest.bmin[i]));
+        Math.min(this.bmax[i], this.nest.bmax[i]) -
+        Math.max(this.bmin[i], this.nest.bmin[i]));
       f *= span > 0 ? overlap / span : 0.0;
     }
     return f;
   }
 
-  destroy() {
+  /** `work`, a promise, goes on giving the graphics card jobs that read this
+   *  scene's textures until it settles. Returns it. */
+  readBy(work) {
+    this._readers.add(work);
+    const done = () => this._readers.delete(work);
+    work.then(done, done);
+    return work;
+  }
+
+  /** Settled when what reads the scene now has ended. */
+  readersDone() { return Promise.allSettled([...this._readers]); }
+
+  /** Give the textures back, once nothing reads them: what does is told to stop
+   *  by whoever began it. */
+  async release() {
+    while (this._readers.size) await this.readersDone();
     this.store?.destroy();
     this.iceTexture?.destroy();
-    this._levelTables?.outer.destroy();
-    this._levelTables?.inner.destroy();
-    this._nest?.texture?.destroy();
-    this._nestDummy?.destroy();
+    this.nest?.texture.destroy();
   }
-}
-
-/** The 1x1x1 stand-in bound when there is no nest, so one layout serves both. */
-export function createNestDummy(device) {
-  const texture = device.createTexture({
-    label: "soar-nest-absent",
-    size: [1, 1, 1], dimension: "3d", format: "r16float",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  device.queue.writeTexture(
-    { texture }, new Uint16Array(1), { bytesPerRow: 2, rowsPerImage: 1 },
-    [1, 1, 1]);
-  return texture;
 }
 
 /**
@@ -635,7 +602,6 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     device, shape, packing, "the demo cloud field");
   // From here the field exists on the card and nothing else holds it. Any
   // throw before the Scene takes ownership has to give it back.
-  let nestDummy = null;
   try {
     const { bmin, bmax, z_levels: zLevels } = meta.volume;
     const periodic = meta.periodic;
@@ -683,7 +649,6 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     progress?.(surfaceKind === "city" ? "Raising the city…"
                : "Loading the ocean surface…", 0.95);
     const [mapBytes, surfaceTile] = await beside;
-    nestDummy = createNestDummy(device);
 
     const scene = new Scene(device, {
       store,
@@ -709,8 +674,6 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
       albedo: new Float32Array(
         mapBytes.buffer, mapBytes.byteOffset, mapBytes.byteLength / 4),
       albedoShape: meta.map.shape_yx,
-      _nest: null,
-      _nestDummy: nestDummy,
       // From the bake, because it is a property of the field rather than a
       // preference: TWP-ICE is a 102 km crop out of a larger run, and
       // wrapping it repeats a squall line.
@@ -780,7 +743,6 @@ export async function loadDemoScene(device, baseUrl, surface, progress,
     return scene;
   } catch (err) {
     store.destroy();
-    nestDummy?.destroy();
     throw err;
   }
 }
@@ -837,5 +799,3 @@ export async function loadDemoIceVolume(device, source,
   if (tap) onTrailer(tap.trailer());
   return texture;
 }
-
-export { volumeAABB, minVoxelSize };

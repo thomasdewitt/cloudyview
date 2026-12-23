@@ -860,11 +860,13 @@ def folder_totals(root: Path) -> tuple[dict[str, tuple[int, int]], int, dict[str
 
 
 def human(n: int) -> str:
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if n < 1024 or unit == "GiB":
-            return f"{n:,} B" if unit == "B" else f"{n / 1024 ** (('B', 'KiB', 'MiB', 'GiB').index(unit)):.1f} {unit}"
-        n_next = n
-    return f"{n} B"
+    if n < 1024:
+        return f"{n} B"
+    size = float(n)
+    for unit in ("KiB", "MiB", "GiB"):
+        size /= 1024
+        if size < 1024 or unit == "GiB":
+            return f"{size:.1f} {unit}"
 
 
 def report(result: dict) -> None:

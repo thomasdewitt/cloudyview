@@ -50,13 +50,14 @@ glimpse example_cloud.nc
 Draws the picture `witness` does, in a light made in a moment without photons
 (by diffusion inside the cloud, and at each point by what it sees), so there is
 nothing to bake. Sky, haze and sea are witness's; the light in the cloud is
-within some 10 to 30 % of witness's from place to place. The night city, and a
-field with a finer one nested in it, are drawn by an older march whose light is
-tuned by eye.
+within some 10 to 30 % of witness's from place to place. It also draws what
+witness does not: a field with a finer one nested in it, and, with `--surface
+city`, soar's night city, whose clouds are lit by the moon, the night sky and
+the streets.
 
 `--size W H` sets the image size (default 600×400). `--quality` sets the tier:
 `minimal`, `low`, `medium` or `high`, as in the app, or `max`, which the app does
-not have: by day the shortest steps and the most rays.
+not have: the shortest steps and, by day, the most rays.
 
 Options:
 
@@ -74,9 +75,7 @@ Options:
 | `--white-point`           | `15.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
 | `--haze`                  | `1e-05`      | Extinction of dry haze at the ground, per metre, as for `behold`              |
-| `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | By day: the ice crystals, as for `behold`                 |
-| `--haze-height-dependent` | off          | Night city and nests: thin the haze with height, on 1500 m                    |
-| `--lod`                   | `0.5`        | Night city and nests: angular level of detail; smaller is finer and slower    |
+| `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | The ice crystals, as for `behold`                         |
 | `--periodic`              | off          | Wrap the domain in x and y, as soar does for LES fields                       |
 | `--nest-group GROUP`      | —            | NetCDF group in the same file holding a finer field to render as a nest       |
 
@@ -99,7 +98,7 @@ rendered with the quality tier's converged accumulation — the still the app
 reaches when the camera stops — so the video has none of the in-flight
 motion speckle, and the frame timing is the track's, whatever each frame
 cost. Everything about the picture (field, sun, exposure, tone map, haze,
-LOD, quality tier, size, the night city) comes from the track's header, so
+quality tier, size, the night city) comes from the track's header, so
 the command needs only the track; the flags override one thing at a time.
 
 | Argument             | Default              | Description                                                       |

@@ -38,58 +38,39 @@ pytestmark = pytest.mark.skipif(
 
 
 # (label, scene kwargs, view kwargs) — chosen to exercise the branches that
-# actually differ: nesting, the spectral low-sun path, non-square aspect,
-# a non-unit render scale, and jitter/subpixel.
+# actually differ: nesting, the city, non-square aspect, a non-unit render
+# scale, and jitter/subpixel.
 CASES = [
     ("default", {}, {}),
     ("low_sun", {}, {"sun_elevation": 6.0, "sun_azimuth": 250.0}),
-    ("sun_at_reference", {}, {"sun_elevation": 55.0}),
-    ("split_fade", {}, {"sun_elevation": 50.0}),
-    ("glimpse_gamma", {}, {"tone_map_gamma": sh.TONE_MAP_GAMMA_WITNESS}),
-    # Haze feeds three rows through a non-linear ramp (10.z raw, 16.w aerial
-    # beta, 19.y ocean haze), so both ends and one interior point.
-    ("haze_clear", {}, {"haze": 0.0}),
-    ("haze_thick", {}, {"haze": 0.7}),
-    ("haze_max", {}, {"haze": 1.0}),
-    ("haze_soup", {}, {"haze": 2.0}),
+    ("another_gamma", {}, {"tone_map_gamma": 2.25}),
+    ("ice_mode", {}, {"ice_mode": True}),
     ("white_point_low", {}, {"tone_map_white_point": 8.0}),
     ("contrast_up", {}, {"contrast": 1.3}),
-    ("display_combo", {}, {"tone_map_white_point": 24.0, "contrast": 0.8,
-                           "haze": 0.5}),
-    ("no_lod", {}, {"light_march_lod_degrees": 0.0, "view_step_lod_degrees": 0.0}),
+    ("display_combo", {}, {"tone_map_white_point": 24.0, "contrast": 0.8}),
     ("subpixel", {}, {"subpixel": True, "jitter_scale": 0.65, "frame_index": 37}),
-    ("no_jitter", {}, {"jitter": False}),
     ("non_periodic", {"periodic": False}, {"sun_elevation": -8.0}),
     ("scaled_render", {}, {"render_size": (240, 150)}),
     ("nested", {"nested": True, "nest_bmin": [90000.0, 50000.0, 500.0],
-                "nest_bmax": [95000.0, 55000.0, 3000.0],
-                "dt_view_nest": 40.0, "dt_light_nest": 40.0}, {}),
+                "nest_bmax": [95000.0, 55000.0, 3000.0]}, {}),
     ("ocean_off", {"ocean_enabled": False}, {}),
-    ("exotic_look", {}, {"exposure": 2.5,
-                         "spectral_lighting_strength": 0.5}),
-    # The haze profile, both ways. It is packed as a sentinel — row 17.w is
-    # the scale height, and 0 means "no height dependence" — so the two hosts
-    # can disagree about it without disagreeing about any named value. Both
-    # default to off, which would leave the on-state untested.
-    ("haze_height_dependent", {}, {"haze_height_dependent": True}),
-    ("haze_uniform", {}, {"haze_height_dependent": False}),
-    # The night city: five fixed spectral rows replace the daytime air-mass
-    # pipeline, row 8 becomes ground z + tile offset, and both hosts must
-    # agree on every one of those numbers or the browser flies a different
-    # night than the harness tuned.
+    ("exposure_up", {}, {"exposure": 2.5}),
+    # The night city: the surface rows are the city tile's, and its air, its
+    # detail and its clouds' layer have slots of their own.
     ("city_night", {"surface": "city", "city_tile_offset_m": [136080.0, -18630.0],
                     "ocean_fif_dx": 90.0, "ocean_tile_extent": 92160.0,
                     "ocean_max_lod": 10, "periodic": False},
-     {"sun_azimuth": 310.0, "sun_elevation": 22.0}),
+     {"sun_azimuth": 310.0, "sun_elevation": 22.0, "haze": 1.0 / 25_200.0,
+      "city_lod_degrees": 0.06, "cloud_stride": 2}),
     # u.surface_offset, the surface offset the water samples and the city
     # frame are derived from. Both hosts must fold it into
     # [0, tile extent) with the SAME arithmetic: an explicit override whose
     # negative component wraps, and one far beyond the tile (a flight's
     # offset shifts by cloud periods, which dwarf the day tile) — on a day
     # scene and a city scene respectively. The city case also pins the
-    # static default: with no override, row 24 is city_tile_offset_m folded.
+    # static default: with no override, row 11 is city_tile_offset_m folded.
     ("ocean_surface_offset", {"surface_offset_m": [-18630.2, 136143.7]}, {}),
-    # The sea has no clock (its meta.json clock_period_s is null): row 24.z
+    # The sea has no clock (its meta.json clock_period_s is null): row 11.z
     # packs 0 at any scene time, in both — so the scene key, which is these
     # bytes, never restarts the sea's accumulation for a running clock.
     ("ocean_no_clock",
@@ -116,7 +97,7 @@ CASES = [
       "ocean_fif_dx": 90.0, "ocean_tile_extent": 23040.0,
       "ocean_max_lod": 8, "periodic": False},
      {"sun_azimuth": 310.0, "sun_elevation": 22.0}),
-    # Row 25.x, the city's roof clutter density: a tier's value packed
+    # Row 14.z, the city's roof clutter density: a tier's value packed
     # under CITY, and none on a day scene whatever the view says.
     ("city_roof_density",
      {"surface": "city", "city_tile_offset_m": [75330.0, -17010.0],
@@ -124,7 +105,8 @@ CASES = [
       "ocean_max_lod": 8, "periodic": False},
      {"sun_azimuth": 310.0, "sun_elevation": 22.0,
       "city_roof_density": 0.7}),
-    ("day_ignores_roof_density", {}, {"city_roof_density": 1.4}),
+    ("day_ignores_the_citys_own", {},
+     {"city_roof_density": 1.4, "city_lod_degrees": 0.3, "cloud_stride": 2}),
     ("city_surface_static",
      {"surface": "city", "city_tile_offset_m": [75330.0, -17010.0],
       "ocean_fif_dx": 90.0, "ocean_tile_extent": 23040.0,
@@ -135,9 +117,8 @@ CASES = [
 BASE_SCENE = dict(
     bmin=[80000.0, 40000.0, 0.0],
     bmax=[105600.0, 65600.0, 4997.1962889999995],
-    dt_view=200.0, dt_light=200.0,
 )
-# Row 21, the host's: the field's size in voxels.
+# Row 15, the host's: the field's size in voxels.
 FIELD_SHAPE = (256, 320, 75)
 BASE_VIEW = dict(
     camera_position=[92800.0, 52800.0, 120.0],
@@ -159,7 +140,7 @@ _JS = textwrap.dedent("""
 """) % UNIFORMS_JS
 
 
-# The browser's row 9 for the sea is the shipped tile's (scene.js
+# The browser's row 10 for the sea is the shipped tile's (scene.js
 # loadOceanTile: dx from dx_m, maxLod the top mip), so the stand-in reads it.
 _OCEAN_META = json.loads((SURFACE_DIRS["ocean"] / "meta.json").read_text())
 
@@ -167,7 +148,6 @@ _OCEAN_META = json.loads((SURFACE_DIRS["ocean"] / "meta.json").read_text())
 def _js_state(extra):
     s = dict(
         bmin=BASE_SCENE["bmin"], bmax=BASE_SCENE["bmax"],
-        dtView=BASE_SCENE["dt_view"], dtLight=BASE_SCENE["dt_light"],
         periodic=True, oceanZ=0.0,
         oceanReflectance=list(sh.DEFAULT_OCEAN_REFLECTANCE),
         oceanFifDx=_OCEAN_META["dx_m"],
@@ -177,8 +157,7 @@ def _js_state(extra):
     )
     remap = {"periodic": "periodic", "ocean_enabled": "oceanEnabled",
              "nested": "nested", "nest_bmin": "nestBmin",
-             "nest_bmax": "nestBmax", "dt_view_nest": "dtViewNest",
-             "dt_light_nest": "dtLightNest",
+             "nest_bmax": "nestBmax",
              "ocean_z": "oceanZ", "city_tile_offset_m": "cityOffsetM",
              "surface_offset_m": "surfaceOffsetM",
              "surface_period_m": "surfacePeriodM",
@@ -208,12 +187,9 @@ def _js_view(extra):
     remap = {
         "sun_azimuth": "sunAzimuth", "sun_elevation": "sunElevation",
         "tone_map_gamma": "toneMapGamma", "frame_index": "frameIndex",
-        "subpixel": "subpixel", "jitter_scale": "jitterScale", "jitter": "jitter",
-        "light_march_lod_degrees": "lightMarchLodDegrees",
-        "view_step_lod_degrees": "viewStepLodDegrees",
-        "exposure": "exposure",
-        "spectral_lighting_strength": "spectralLightingStrength",
-        "haze": "haze", "haze_height_dependent": "hazeHeightDependent",
+        "subpixel": "subpixel", "jitter_scale": "jitterScale",
+        "city_lod_degrees": "cityLodDegrees", "cloud_stride": "cloudStride",
+        "exposure": "exposure", "haze": "haze", "ice_mode": "iceMode",
         "tone_map_white_point": "toneMapWhitePoint", "contrast": "contrast",
         "scene_time": "sceneTime", "city_roof_density": "cityRoofDensity",
     }
@@ -292,10 +268,9 @@ def test_the_browsers_buffer_is_the_size_of_the_browsers_block():
     other perfectly. The parity test above compares what the two hosts pack;
     this compares what the browser allocates to hold it.
 
-    That row has since been reverted along with the rest of the sparse-brick
-    work, so the block is 23 rows again. The test stays: the bug was never
-    about the row, it was about a derived quantity being written out by hand,
-    and the next row to be added will be added by someone who was not here.
+    That row is long gone. The test stays: the bug was never about the row,
+    it was about a derived quantity being written out by hand, and the next
+    row to be added will be added by someone who was not here.
     """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e",
@@ -339,12 +314,10 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
     start one, and the slots the hosts address by name sit where the struct
     puts them."""
     slots, nbytes = _struct_slots()
-    assert nbytes == sh.UNIFORM_NBYTES == 23 * 16
+    assert nbytes == sh.UNIFORM_NBYTES == 16 * 16
     assert _python_block({}, {}).nbytes == nbytes
     row, col = sh.SLOT_LENS_DT
     assert slots["lens_dt"] == 4 * row + col
-    row, col = sh.SLOT_BAKE_SLICE
-    assert slots["bake_slice"] == 4 * row + col
     row, col = sh.SLOT_TILE_CELL
     assert slots["tile_cell"] == 4 * row + col
     js = json.loads(subprocess.run(
@@ -354,13 +327,11 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
         capture_output=True, text=True, check=True).stdout)
     assert js == {
         "CAM_ORIGIN": slots["cam_origin"], "CAM_FORWARD": slots["cam_forward"],
-        "FRAME_INDEX": slots["frame_index"], "DT_LIGHT": slots["dt_light"],
-        "NEST_DT_LIGHT": slots["nest_dt_light"],
+        "FRAME_INDEX": slots["frame_index"],
         "IMAGE_WIDTH": slots["image_width"],
         "SCENE_CLOCK": slots["scene_clock"], "LENS_DT": slots["lens_dt"],
         "SUBPIXEL_JITTER": slots["subpixel_jitter"],
         "JITTER_SCALE": slots["jitter_scale"],
-        "BAKE_SLICE": slots["bake_slice"],
         "TILE_CELL": slots["tile_cell"]}
     # A few named values, read back out of a packed block at the struct's
     # offsets: a slot the hosts and the shader disagree about would render
@@ -459,7 +430,7 @@ def test_a_static_sea_packs_the_same_at_any_clock(js_blocks):
     assert a == b
     ours = _python_block(*[c[1:] for c in CASES
                            if c[0] == "ocean_no_clock"][0])
-    assert ours[16][2] == 0.0
+    assert ours[11][2] == 0.0
 
 
 def test_periodic_requires_sun_above_horizon():
@@ -469,56 +440,41 @@ def test_periodic_requires_sun_above_horizon():
 
 
 def test_both_hosts_build_the_same_shader_module():
-    """The module text a host compiles — manifest.json's files joined behind
-    the switch header — is the same string from soar/shader.py and from
-    web/soar/shader.js, for every surface and every switch, and so is each
-    Monte Carlo program's."""
+    """The module text a host compiles, manifest.json's files joined behind
+    the switch header, is the same string from soar/shader.py and from
+    web/soar/shader.js, for every program and every switch."""
     from cloudyview.soar import shader
     script = textwrap.dedent("""
         import fs from "node:fs";
         import path from "node:path";
-        import { assembleProgram, assembleShader, programFiles, shaderFiles,
-                 specializeShader }
-          from "%s";
+        import { assembleProgram, programFiles, specializeShader } from "%s";
         const dir = "%s";
         const manifest = JSON.parse(
           fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
         const out = {};
-        for (const surface of Object.keys(manifest.surfaces)) {
-          const texts = {};
-          for (const f of shaderFiles(manifest, surface)) {
-            texts[f] = fs.readFileSync(path.join(dir, f), "utf8");
-          }
-          const source = assembleShader(manifest, texts, surface);
-          out[surface] = [false, true].map((on) => specializeShader(source, {
-            periodic: on, nested: !on, toneMap: on,
-            lightCache: !on, fieldBricks: on }));
-        }
-        const programs = {};
         for (const program of Object.keys(manifest.programs)) {
           const texts = {};
-          for (const f of [...shaderFiles(manifest, "ocean"),
-                           ...programFiles(manifest, program)]) {
+          for (const f of programFiles(manifest, program)) {
             texts[f] = fs.readFileSync(path.join(dir, f), "utf8");
           }
-          programs[program] = assembleProgram(manifest, texts, program);
+          const source = assembleProgram(manifest, texts, program);
+          out[program] = [false, true].map((on) => specializeShader(source, {
+            periodic: on, nested: !on, city: on, toneMap: on, motionGuide: !on,
+            unevenLevels: on, fieldBricks: on, directTau: !on }));
         }
-        console.log(JSON.stringify([out, programs]));
+        console.log(JSON.stringify(out));
     """) % ((REPO / "web" / "soar" / "shader.js").as_uri(), shader.SHADER_DIR)
-    js, programs = json.loads(subprocess.run(
+    js = json.loads(subprocess.run(
         ["node", "--input-type=module", "-e", script],
         capture_output=True, text=True, check=True).stdout)
-    assert set(js) == set(shader.surfaces())
-    assert set(programs) == set(shader.manifest()["programs"])
-    for program, text in programs.items():
-        assert text == shader.assemble_program(program), program
-    for surface in shader.surfaces():
-        source = shader.assemble(surface)
-        for k, on in enumerate((False, True)):
-            py = shader.specialize(source, periodic=on, nested=not on,
-                                   tone_map=on, light_cache=not on,
-                                   field_bricks=on)
-            assert js[surface][k] == py, surface
+    assert set(js) == set(shader.manifest()["programs"])
+    for program, texts in js.items():
+        source = shader.assemble(program)
+        for text, on in zip(texts, (False, True)):
+            assert text == shader.specialize(
+                source, periodic=on, nested=not on, city=on, tone_map=on,
+                motion_guide=not on, uneven_levels=on, field_bricks=on,
+                direct_tau=not on), program
 
 
 def test_no_module_is_built_without_how_the_field_is_stored():
@@ -532,8 +488,7 @@ def test_no_module_is_built_without_how_the_field_is_stored():
     js = json.loads(subprocess.run(
         ["node", "--input-type=module", "-e", '''
          import { specializeShader, shaderVariantKey } from "%s";
-         const spec = { surface: "ocean", periodic: true, nested: false,
-                        lightCache: false };
+         const spec = { program: "citymarch", periodic: true, nested: false };
          let refused = null;
          try { specializeShader("", spec); } catch (e) { refused = e.message; }
          const of = (fieldBricks) => shaderVariantKey({ ...spec, fieldBricks });

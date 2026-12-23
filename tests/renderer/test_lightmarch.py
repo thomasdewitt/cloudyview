@@ -269,7 +269,7 @@ def with_long_reads(monkeypatch, reads):
     marchers made from here on in this test."""
     from cloudyview.soar import shader
     line = "const LM_LONG_READS: f32 = "
-    whole = shader.assemble_program
+    whole = shader.assemble
 
     def assembled(program):
         source = whole(program)
@@ -278,7 +278,7 @@ def with_long_reads(monkeypatch, reads):
         at = source.index(line)
         end = source.index(";", at)
         return source[:at] + f"{line}{float(reads)}" + source[end:]
-    monkeypatch.setattr(shader, "assemble_program", assembled)
+    monkeypatch.setattr(shader, "assemble", assembled)
 
 
 @gpu
@@ -667,7 +667,7 @@ def grid_and_march_at(m, points):
     import wgpu
     from cloudyview.soar import shader
     f, d, n = m.field, m.device, len(points)
-    code = shader.assemble_program("lightmarch") + """
+    code = shader.assemble("lightmarch") + """
 @compute @workgroup_size(64)
 fn at_points(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= arrayLength(&lm_out)) { return; }
@@ -763,8 +763,8 @@ def test_the_sea_is_the_tracers(device, wind, look_down):
     pt.set_phase(scattering.liquid(), None,
                  peak_share=scattering.PEAK_SHARE)
     bmax = [0.0 + 16 * 50.0, 16 * 50.0, 500.0 + 8 * 25.0]
-    state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=bmax, dt_view=12.5,
-                       dt_light=12.5, periodic=True, ocean_enabled=True)
+    state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=bmax, periodic=True,
+                       ocean_enabled=True)
     r = pt.render(state, v, spp=512, air=Air.none(), sun_irradiance=SUN,
                   seed=5, wind_speed=wind,
                   escape_radiance=(sky_radiance,) * 3)
@@ -813,7 +813,7 @@ def test_the_glint_under_a_thin_cloud_is_the_tracers(device):
     pt.set_phase(scattering.liquid(), None,
                  peak_share=scattering.PEAK_SHARE)
     state = SceneState(bmin=[0.0, 0.0, 500.0], bmax=[800.0, 800.0, 700.0],
-                       dt_view=12.5, dt_light=12.5, periodic=True,
+                       periodic=True,
                        ocean_enabled=True)
     r = pt.render(state, v, spp=1024, air=Air.none(), sun_irradiance=SUN,
                   seed=5, wind_speed=wind, escape_radiance=(sky,) * 3)
@@ -848,7 +848,7 @@ def test_the_sea_in_air_has_no_dark_pixels_in_a_frame(device, monkeypatch,
     from cloudyview.soar import shader
     if draws is not None:
         line = "const LM_SEA_LOOKS: u32 = "
-        whole = shader.assemble_program
+        whole = shader.assemble
 
         def assembled(program):
             source = whole(program)
@@ -857,7 +857,7 @@ def test_the_sea_in_air_has_no_dark_pixels_in_a_frame(device, monkeypatch,
             at = source.index(line)
             end = source.index(";", at)
             return source[:at] + f"{line}{draws}u" + source[end:]
-        monkeypatch.setattr(shader, "assemble_program", assembled)
+        monkeypatch.setattr(shader, "assemble", assembled)
     sun_az, sun_el, size, wind = 40.0, 30.0, (64, 48), 5.0
     sigma = np.zeros((16, 16, 8), np.float32)
     field = lbk.FieldOnDevice(sigma, bmin=(0.0, 0.0, 500.0),
