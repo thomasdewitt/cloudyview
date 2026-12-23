@@ -471,7 +471,7 @@ def test_a_2048_cell_field_fits_a_2048_texel_limit():
     spec floor requested explicitly, so this runs on hardware that reports
     16384 — it now fits exactly, and 2049 still fails with a sentence.
     """
-    wgpu = pytest.importorskip("wgpu")
+    pytest.importorskip("wgpu")
     from tests.conftest import soar_gpu_adapter
     from cloudyview.soar.fieldbricks import FieldStore
 

@@ -157,7 +157,9 @@ _REMOVAL_JS = textwrap.dedent("""
     import { Viewer } from "%s";
     const run = async ({ nest = { texture: { destroy() {} } }, fits = true, left = false } = {}) => {
       const calls = [];
-      const scene = { nest, detachNest() { const n = this.nest; this.nest = null; return n; } };
+      const scene = {
+        nest, detachNest() { const n = this.nest; this.nest = null; return n; },
+        readersDone: async () => {} };
       const self = {
         scene,
         device: { queue: { onSubmittedWorkDone: async () => {} } },

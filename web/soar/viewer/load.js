@@ -51,8 +51,8 @@ export const load = {
   },
 
   /**
-   * Release everything the current field owns, once the GPU has finished with
-   * it. Destroying a texture that submitted commands still reference is legal
+   * Release everything the current field owns, once the frame in hand has
+   * ended and the GPU has finished with it. Destroying a texture that submitted commands still reference is legal
    * by the letter of the spec and segfaults browsers in practice, so the
    * barrier is not optional.
    */
@@ -68,6 +68,7 @@ export const load = {
     this.ui?.unsay("recording");
     this.flownTrack = null;
     if (!this.scene) return;
+    await this._framing;
     try {
       await this.device.queue.onSubmittedWorkDone();
     } catch {
@@ -75,10 +76,10 @@ export const load = {
       // drain, and that is precisely the case where the destroys below
       // matter least and must not throw.
     }
+    const { scene } = this;
     this.renderer?.destroy();
     this.minimap?.destroy();
     destroyFlyers(this.flyers);
-    this.scene.destroy();
     this.scene = null;
     this.renderer = null;
     this.minimap = null;
@@ -88,6 +89,7 @@ export const load = {
     this._lastSignature = null;
     this.sunAzimuth = K.DEFAULT_SUN_AZIMUTH;
     this.sunElevation = K.DEFAULT_SUN_ELEVATION;
+    await scene.release();
   },
 
   /**
@@ -226,8 +228,7 @@ export const load = {
       destroyFlyers(flyers);
       minimap?.destroy();
       renderer?.destroy();
-      await lit?.catch(() => {});             // it reads the field until it ends
-      scene?.destroy();
+      await scene?.release();
       throw err;
     }
 
@@ -556,6 +557,7 @@ export const load = {
     this.ui.open("main");                       // without its row
     if (!nest) return;
     await renderer.refit();
+    await scene.readersDone();
     if (this.scene === scene && !renderer.quickFits) {
       scene.nest = nest;
     } else {
@@ -597,6 +599,7 @@ export const load = {
     // Escape was held for this viewer's menu (input.js
     // _holdEscapeInFullscreen); give the key back to the browser.
     navigator.keyboard?.unlock?.();
+    await this._framing;
 
     try {
       await this.device.queue.onSubmittedWorkDone();
@@ -609,13 +612,14 @@ export const load = {
     destroyFlyers(this.flyers);
     this._iceProbeBuf?.destroy();
     this._iceProbeBuf = null;
-    this.scene?.destroy();
-    this._ocean?.texture?.destroy();
-    this._cityTile?.texture?.destroy();
+    const { scene } = this;
     this.renderer = null;
     this.minimap = null;
     this.flyers = null;
     this.scene = null;
+    await scene?.release();
+    this._ocean?.texture?.destroy();
+    this._cityTile?.texture?.destroy();
     this._ocean = null;
     this._cityTile = null;
 

@@ -479,7 +479,7 @@ export const sunscreen = {
       // the ice is read once.
       const t1 = performance.now();
       progress("Computing photon density", 0);
-      const made = await computeLighting(this.device, scene, recipe, {
+      const made = await scene.readBy(computeLighting(this.device, scene, recipe, {
         periodic: this.renderer.periodic, signal: abort.signal,
         // From the last batch on, what is left is the lighting's
         // preparation, seconds to a minute of it: a bar of its own.
@@ -491,7 +491,7 @@ export const sunscreen = {
           }
           return share < 1 ? progress("Computing photon density", share)
                            : progress("Preparing the lighting…", null);
-        } });
+        } }));
       abort.signal.throwIfAborted();
       // A Cancel ends the preparing too, at its next step.
       screen = await this._screenFor(scene, made.light, (stage, share) => {

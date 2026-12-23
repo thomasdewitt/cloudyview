@@ -233,6 +233,7 @@ export class Viewer {
     // Bumping the generation orphans the old frame for good.
     this._loopGeneration = 0;
     this._raf = null;
+    this._framing = null;
     // Frames the card was given and has not finished (_countFrameOut).
     this._framesOut = 0;
     // `stop` is fatal and one-way: a lost device or a failed draw. Nothing

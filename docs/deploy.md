@@ -172,8 +172,8 @@ size exceeds the max buffer size limit": every buffer here is under it.
 
 **If the bricks fail,** lower `VOLUME_CLEAR_STAGING_MAX_BYTES` to 1 GiB. Of
 the demos that makes Utah's bricks alone a render target again, and slow to
-read as they were. It takes away the 1.35 GiB and none of the others. Two tests in
-`tests/app/test_soar_volume_upload.py` then fail and are to be changed with
+read as they were. It takes away the 1.35 GiB and none of the others. Two tests
+in `tests/app/test_soar_volume_upload.py` then fail and are to be changed with
 it: `test_the_render_target_usage_is_by_the_clear_s_staging_bytes`, which
 holds the line's value, and
 `test_the_demos_bricks_are_read_without_the_render_target_usage`, which

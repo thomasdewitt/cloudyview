@@ -4,6 +4,7 @@ behold's path-traced still of it. The file is the TWP-ICE subvolume in data/."""
 import re
 import time
 
+import netCDF4
 import pytest
 
 from tests.conftest import DATA_DIR
@@ -13,13 +14,43 @@ from tests.ui.test_captures import png_size
 FILE = DATA_DIR / "TWPICE_subvolume_128x128_5km.nc"
 
 
-def answer(tab):
+@pytest.fixture(scope="module")
+def nested_file(tmp_path_factory):
+    """The subvolume at a quarter of its resolution, and its middle as it is,
+    as the two groups of one file."""
+    path = tmp_path_factory.mktemp("nested") / "nested.nc"
+    with netCDF4.Dataset(FILE) as whole, netCDF4.Dataset(path, "w") as made:
+        for name, part, every in (("outer", slice(None), 4), ("inner", slice(32, 96), 1)):
+            def thinned(a, axis):
+                """`part` of axis `axis`, in means of `every`."""
+                a = a[(slice(None),) * axis + (part,)]
+                shape = a.shape
+                return a.reshape(shape[:axis] + (-1, every) + shape[axis + 1:]).mean(axis + 1)
+
+            group = made.createGroup(name)
+            for axis in "xyz":
+                values = whole[axis][:]
+                values = values if axis == "z" else thinned(values, 0)
+                group.createDimension(axis, values.size)
+                kept = group.createVariable(axis, "f8", (axis,))
+                kept.units, kept[:] = "m", values
+            cloud = group.createVariable("QC", "f4", ("x", "y", "z"))
+            cloud.units, cloud[:] = "g/kg", thinned(thinned(whole["QC"][0], 0), 1)
+    return path
+
+
+def answer(tab, settle=True):
     """This file has liquid water and no ice, which it does not say: the one
-    question is which variable is ice."""
+    question is which variable is ice. `settle`: until its start is over, not
+    only until it flies."""
     tab.until("window.soar?.ui?.panel === 'variable'", "the question", LOAD_S)
     assert "Which variable is ice?" in tab.words()
     tab.button("No ice").click()
-    tab.loaded()
+    if settle:
+        tab.loaded()
+    else:
+        tab.until("document.getElementById('loading').hidden && !soar.paused",
+                  "the field to fly", LOAD_S)
     assert tab.js("soar.scene.sourceName") == FILE.name
 
 
@@ -95,6 +126,32 @@ def test_a_file_dropped_on_the_flight(opened):
     assert opened.js("soar.scene !== window.__old")
 
 
+def test_a_file_dropped_while_the_light_is_in_the_making(opened):
+    """A field's better light is made behind its first frames. Another file dropped
+    meanwhile waits for the job that is about to be sent, and the page goes on.
+    That job waits for the word that its memory was had, which is made slow here,
+    so that the drop always comes before it."""
+    opened.js("""(() => {
+      const prompt = GPUDevice.prototype.popErrorScope;
+      GPUDevice.prototype.popErrorScope = async function () {
+        const said = await prompt.call(this);
+        await new Promise((go) => setTimeout(go, 100));
+        return said;
+      };
+      window.__prompt = () => { GPUDevice.prototype.popErrorScope = prompt; };
+    })()""")
+    try:
+        for field in range(3):
+            if field:                            # the one open has it already
+                opened.until("soar.renderer.quick.gridFilling",
+                             "the better light to be begun", WORK_S)
+            assert drop(opened, FILE)
+            answer(opened, settle=field == 2)
+    finally:
+        opened.js("window.__prompt()")
+    assert opened.errors == []
+
+
 def test_a_wrong_file_dropped_on_the_flight(opened, tmp_path):
     """Said, and the flight goes on."""
     wrong = tmp_path / "notes.nc"
@@ -114,6 +171,42 @@ def test_a_file_dropped_where_none_is_opened(tab, demos):
     assert drop(tab, FILE)
     tab.hear("Research mode opens files.")
     assert tab.js("soar.scene === window.__old && !soar.paused")
+
+
+def test_a_field_with_a_finer_one_in_it(new_tab, nested_file):
+    """Both are asked for and drawn, by glimpse alone; the finer one can be taken
+    away, and the flight goes on in the light of what is left."""
+    tab = new_tab()
+    tab.visit("research")
+    tab.page.wait_for_selector("#capability.good, #capability.warn")
+    tab.page.locator("#file-input").set_input_files(nested_file)
+    tab.until("window.soar?.ui?.panel === 'groups'", "the question of the groups", LOAD_S)
+    tab.page.locator("#menu button", has_text="outer").filter(has_text="inner").click()
+    tab.until("window.soar?.ui?.panel === 'variable'", "the question", LOAD_S)
+    tab.button("No ice").click()
+    tab.loaded()
+    assert tab.js("soar.scene.nested && soar.renderer.screen.field.nested")
+    assert "has a nest" in tab.js("soar.witnessUnavailable")
+    assert "4× finer" in tab.menu().row("open").inner_text()
+
+    picture = """async () => {
+      await soar.renderImage();
+      const { data } = soar.still.picture;
+      return data.reduce((sum, v) => sum + v, 0) / data.length;
+    }"""
+    both = tab.js(picture)
+    tab.open("capture", "capture").button("Render in terminal").click()
+    tab.until("soar.ui.panel === 'terminal'", "the command", 60)
+    assert "--nest-group" in tab.words() and "inner" in tab.words()
+
+    tab.menu().row("removeNest").click()
+    tab.until("!soar.scene.nested && !soar.renderer.screen.field.nested",
+              "the finer field to go", WORK_S)
+    tab.settled()
+    assert abs(tab.js(picture) - both) > 0.01
+    errors = tab.errors
+    tab.page.context.close()
+    assert errors == []
 
 
 def leaving_asks(tab):

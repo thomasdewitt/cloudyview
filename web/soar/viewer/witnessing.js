@@ -14,7 +14,7 @@ import { crystalsOf, sameCrystals } from "../crystals.js";
 import { mod360 } from "../spectral.js";
 import { demoLights, fetchLight, requireDemo } from "../lightfile.js";
 import { demoFile } from "../scene.js";
-import { WITNESS_FLOORS, WitnessScreen, witnessProblem } from "../witnessscreen.js";
+import { NOT_WANTED, WITNESS_FLOORS, WitnessScreen, witnessProblem } from "../witnessscreen.js";
 
 /** The renderer the page's address asks for, ?renderer=glimpse|witness, or
  *  null where it does not say. For tools and tests, and it holds in every
@@ -62,8 +62,6 @@ export const lightingsOf = (scene) => (scene?.demoMeta ? demoLights(scene.demoMe
 export const NO_LIGHTING =
   "no precomputed Witness photon density field exists";
 
-const NOT_WANTED = new Error("glimpse is no longer wanted");
-
 export const witnessing = {
   get sceneLightings() { return lightingsOf(this.scene); },
 
@@ -85,10 +83,13 @@ export const witnessing = {
       await this.readIceFraction(scene, (message, share) => progress?.(message, share));
     }
     progress?.("Preparing the lighting…", null);
-    return WitnessScreen.create(this.device, scene, light, {
+    return scene.readBy(WitnessScreen.create(this.device, scene, light, {
       periodic: light.periodic, floor: wantedWitnessFloor(),
       grid: this.renderer.witnessGridRule,
-      onProgress: (share) => progress?.("Preparing the lighting…", share) });
+      onProgress: (share) => {
+        if (this.scene !== scene) throw NOT_WANTED;
+        progress?.("Preparing the lighting…", share);
+      } }));
   },
 
   /** The demo's ready-made lighting `index`, fetched, checked against the
@@ -401,6 +402,7 @@ export const witnessing = {
       if (this.scene !== scene || this.renderer.rendererKind !== kind) return;
       this.ui.say(`Lighting model set to ${K.RENDERER_NAMES[kind]}.`, 4);
     } catch (err) {
+      if (this.scene !== scene) return;
       console.error(err);
       this.ui.say(`Could not switch to ${K.RENDERER_NAMES[kind]}: ${err.message}`, 8);
     }
@@ -435,6 +437,7 @@ export const witnessing = {
       this._wake("another lighting");
       if (this.ui.panel === "readySuns") this.ui.open("readySuns");
     } catch (err) {
+      if (this.scene !== scene) return;
       console.error(err);
       this.ui.say(`Could not load that lighting: ${err.message}`, 8);
     } finally {

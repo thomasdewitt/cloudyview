@@ -174,8 +174,6 @@ def test_every_steaming_site_has_its_cover_drawn():
     if adapter is None:
         pytest.skip("No GPU adapter available (a software rasterizer does "
                     "not count).")
-    meta = json.loads((TILE_DIR / "meta.json").read_text())
-    cell, tile = meta["cell_m"], meta["tile_extent_m"]
     # Every site on 96 centrelines each way (downtown and outskirts alike:
     # the district only moves the steaming share) along 6 km of each.
     ks = range(0, 96)

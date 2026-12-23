@@ -113,7 +113,14 @@ export const loop = {
     // unknown length at a tier that may since have changed. The hold ladder
     // waits for a fresh one rather than climbing on it.
     this._lastMarchMs = null;
-    this._raf = requestAnimationFrame(() => this._frame(generation));
+    this._askFrame(generation);
+  },
+
+  /** The loop's next frame, at the screen's next beat; `_framing` is settled
+   *  when it has ended, drawn or not. */
+  _askFrame(generation) {
+    this._raf = requestAnimationFrame(
+      () => (this._framing = this._frame(generation)));
   },
 
   /** Retire the running loop, including a frame currently mid-await, or a
@@ -169,7 +176,7 @@ export const loop = {
     // (viewer/sunscreen.js): a preview frame between its batches only slows
     // it (on congestus, 53 s with glimpse drawing against 22 s without).
     if (this._capturing || this._sunScreen?.computing) {
-      this._raf = requestAnimationFrame(() => this._frame(generation));
+      this._askFrame(generation);
       return;
     }
     // The card is behind: it gets no more until it has finished one of these.
@@ -177,7 +184,7 @@ export const loop = {
     // at each would be seen after all of those before it. `elapsed` below then
     // runs from the last frame drawn, so it is what a frame costs.
     if (this._framesOut >= K.LIVE_FRAMES_OUT_MAX) {
-      this._raf = requestAnimationFrame(() => this._frame(generation));
+      this._askFrame(generation);
       return;
     }
     const now = performance.now();
@@ -508,7 +515,7 @@ export const loop = {
       return;                    // no rAF is scheduled; only _wake starts one
     }
 
-    this._raf = requestAnimationFrame(() => this._frame(generation));
+    this._askFrame(generation);
   },
 
   /**

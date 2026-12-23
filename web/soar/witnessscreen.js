@@ -280,9 +280,9 @@ export async function computeLighting(device, scene, recipe,
   }
 }
 
-// What a fill of the grid is ended with where its divisor is no longer the
-// one wanted (_wantGrid).
-export const NOT_WANTED = new Error("this grid is no longer wanted");
+// What a fill or the making of a light is ended with where it is no longer
+// wanted: another is, or the screen or its field is gone.
+export const NOT_WANTED = new Error("no longer wanted");
 
 export class WitnessScreen {
   /**
@@ -426,7 +426,7 @@ export class WitnessScreen {
       console.error("soar: filling the table of what the sea reflects: " +
                     `${err?.message || err}`);
     }).finally(() => { if (this._seaRun === run) this._seaRun = null; });
-    this._seaRun = run;
+    this._seaRun = this.scene.readBy(run);
   }
 
   /** Settled when the full table of what the sea reflects is drawn with, or
@@ -478,7 +478,7 @@ export class WitnessScreen {
         this._gridRun = null;
       }
     })();
-    this._gridRun = run;
+    this._gridRun = this.scene.readBy(run);
     return run;
   }
 

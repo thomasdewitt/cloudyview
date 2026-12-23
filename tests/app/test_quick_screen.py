@@ -39,6 +39,7 @@ function screen(tauDivisor = 2) {{
       return next;
     }} }});
   Object.assign(s, {{
+    scene: {{ readBy: (work) => work }},
     marcher: marcher(tauDivisor), log, _lit: view(0), _asked: view(0), _failed: null,
     _gridWanted: tauDivisor, _gridFailed: null, _gridRun: null, _seaRun: null,
     _outline: async (light) => ({{ light }}), _bindGrid() {{}}, _fillSea() {{}},

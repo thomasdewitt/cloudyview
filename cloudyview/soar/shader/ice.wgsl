@@ -1,6 +1,8 @@
 // The ice in the cloud: its share of the extinction, and the false-colour view
 // of it (u.ice_mode), in which cloud keeps its brightness and takes its hue
-// from the share, over a green sky and sea.
+// from the share, over a green sky and sea. Cloud mirrored in the sea is green
+// with it: the table of what the sea mirrors (lightmarch/seasky.wgsl) is made
+// once, whether or not the view is on.
 
 // Ice fraction of extinction at a world point, from the outer level's grid.
 // The outer box covers any nest, so one texture serves both levels.

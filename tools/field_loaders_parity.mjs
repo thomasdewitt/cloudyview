@@ -89,7 +89,7 @@ async (input) => {
         if (q.panel === "variable" && q.role === "ice") return { variable: null };
         throw new Error("the load asked about " + q.panel); } });
     files.push(await field(scene));
-    scene.destroy();
+    await scene.release();
   }
 
   // A demo's directory, answered from the input.
@@ -107,7 +107,7 @@ async (input) => {
     try {
       const scene = await SC.loadDemoScene(device, base, async () => tile, () => {});
       demos.push(await field(scene));
-      scene.destroy();
+      await scene.release();
     } catch (err) {
       demos.push({ refused: err.message });
     } finally {

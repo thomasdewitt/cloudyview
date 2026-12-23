@@ -195,6 +195,12 @@ settings on the render panel, again whenever one moves (`viewer/developing.js`).
 
 Auto quality (`viewer/autotier.js`) picks the tier by timing real frames.
 
+Light is made, and grids are filled, behind the frames, so a field may be let go in
+the middle of it. Whatever goes on reading a scene's textures is noted on the scene
+(`Scene.readBy`). A field that is replaced waits for the frame in hand, tells that
+work to stop, which it does at its next job, and gives the textures back after the
+last of it (`Scene.release`).
+
 Glimpse's light follows the view: a sun, a haze or a kind of ice crystal that
 changes has its quick light made beside the frames, which go on in the old one
 until it is whole (`quickscreen.js`). Witness's own light belongs to one sun and

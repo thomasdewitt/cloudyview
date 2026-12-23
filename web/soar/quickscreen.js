@@ -202,7 +202,7 @@ export class QuickScreen extends WitnessScreen {
         this._gridRun = null;
       }
     })();
-    this._gridRun = run;
+    this._gridRun = this.scene.readBy(run);
     // Where nobody waits for it, onLight has said it.
     run.catch(() => {});
     return run;

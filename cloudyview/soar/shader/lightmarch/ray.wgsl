@@ -337,7 +337,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                     beam = NIGHT_MOON * MC_PI;
                 }
                 var sends = of_flux * flux + of_beam * beam * exp(-thin * tau_sun);
-                if (u.ice_mode > 0.5) {
+                if (camera && u.ice_mode > 0.5) {
                     sends = ice_hue(sends, ice);
                 }
                 carry.radiance = carry.radiance + sends / share;

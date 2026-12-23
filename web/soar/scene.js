@@ -346,6 +346,7 @@ export class Scene {
     // The finer field in part of this one's box (attachNest), or null:
     // { texture, view, shape, bmin, bmax, zLevels, name }.
     this.nest = null;
+    this._readers = new Set();
     Object.assign(this, parts);
     if (this.zLevels != null) {
       this.zLevels = checkBox(this.zLevels, this.bmin[2], this.bmax[2],
@@ -442,10 +443,11 @@ export class Scene {
     return nest;
   }
 
-  /** How many times finer the nest is, by the two's finest spacings. */
+  /** How many times finer the nest is, by the two's spacings along x: levels
+   *  are often the same in both. */
   nestFinerBy() {
-    const finest = ({ shape, bmin, bmax }) => Math.min(...voxelSizes(shape, bmin, bmax));
-    return finest(this) / finest(this.nest);
+    const along = ({ shape, bmin, bmax }) => voxelSizes(shape, bmin, bmax)[0];
+    return along(this) / along(this.nest);
   }
 
   /** Fraction of the outer domain's volume the nest covers. */
@@ -462,7 +464,22 @@ export class Scene {
     return f;
   }
 
-  destroy() {
+  /** `work`, a promise, goes on giving the graphics card jobs that read this
+   *  scene's textures until it settles. Returns it. */
+  readBy(work) {
+    this._readers.add(work);
+    const done = () => this._readers.delete(work);
+    work.then(done, done);
+    return work;
+  }
+
+  /** Settled when what reads the scene now has ended. */
+  readersDone() { return Promise.allSettled([...this._readers]); }
+
+  /** Give the textures back, once nothing reads them: what does is told to stop
+   *  by whoever began it. */
+  async release() {
+    while (this._readers.size) await this.readersDone();
     this.store?.destroy();
     this.iceTexture?.destroy();
     this.nest?.texture.destroy();

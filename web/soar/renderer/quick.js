@@ -5,6 +5,7 @@
 "use strict";
 
 import { QuickScreen } from "../quickscreen.js";
+import { NOT_WANTED } from "../witnessscreen.js";
 
 export const quick = {
   /** The screen that makes the frame's sample, witness's or glimpse's. */
@@ -15,13 +16,23 @@ export const quick = {
    * field tiled as it is, and hold it; the scene's ice must have been read
    * where it has any. `floor` is what is drawn below the field, `sharing`
    * whether frames are drawn meanwhile. onProgress(share); what it throws ends
-   * the making.
+   * the making, and so does the end of this renderer, quietly.
    */
   async lightGlimpse(view, { floor, sharing = false, onProgress = null }) {
     for (;;) {
-      const { periodic, scene: { nest } } = this;
-      const screen = await QuickScreen.create(this.device, this.scene, view, {
-        periodic, floor, sharing, onProgress });
+      const { periodic, scene, scene: { nest } } = this;
+      const going = (share) => {
+        if (this._destroyed) throw NOT_WANTED;
+        onProgress?.(share);
+      };
+      let screen;
+      try {
+        screen = await scene.readBy(QuickScreen.create(this.device, scene, view, {
+          periodic, floor, sharing, onProgress: going }));
+      } catch (err) {
+        if (err === NOT_WANTED) return;
+        throw err;
+      }
       await this.prepareScreen(screen);
       if (this._destroyed) {
         screen.destroy();

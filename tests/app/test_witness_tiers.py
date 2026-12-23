@@ -236,7 +236,8 @@ _FILL_JS = textwrap.dedent("""
         },
       };
       w._bindGrid = () => { w.bound = (w.bound ?? 0) + 1; };
-      Object.assign(w, { _gridWanted: 2, _gridRun: null, _gridFailed: null,
+      Object.assign(w, { scene: { readBy: (work) => work },
+                         _gridWanted: 2, _gridRun: null, _gridFailed: null,
                          _destroyed: false });
       return w;
     }
@@ -329,6 +330,7 @@ _LEFT_JS = textwrap.dedent("""
       w._bindGrid = () => { w.drawn = marcher.tauTex; };
       w._bindGrid();
       Object.assign(w, { marcher, voxels: 640 * 640 * 200, field: { shape: [640, 640, 200] },
+                         scene: { readBy: (work) => work },
                          _gridWanted: divisor, _gridRun: null,
                          _gridFailed: null, _destroyed: false });
       return { w, log };
@@ -590,7 +592,7 @@ _SEA_FILL_JS = textwrap.dedent("""
 
     let asked = null;
     WitnessScreen.prototype._fillSea.call({
-      windSpeed: 5, _bindGrid() {},
+      windSpeed: 5, _bindGrid() {}, scene: { readBy: (work) => work },
       marcher: { async fillSeaSky(settings, options) { asked = options; } } });
     // 528 planes at 23 ms of the card's own time each, frames of 10 ms coming
     // in on a 60 Hz beat and waiting for whatever job is before them.
