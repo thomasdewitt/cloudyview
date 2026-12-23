@@ -257,9 +257,10 @@ def both(tmp_path_factory):
 
 
 LABELS = [c["label"] for c in cases()]
-# The words each round sets: the events a dispatch takes, the round's
-# photons and first photon, the source, and the three units.
-ROUND_WORDS = [3, 7, 11, 19, 23, 50, 54]
+# What each round sets: the events a dispatch takes, the round's photons and
+# first photon, the source, and the three units.
+OF_THE_ROUND = ("steps", "tickets", "photon_base", "source", "unit",
+                "level_unit", "grid_unit")
 
 
 @pytest.mark.parametrize("label", LABELS)
@@ -285,7 +286,9 @@ def test_the_hosts_hand_the_bake_the_same(both, label):
     theirs = words(b["params"])
     ours = written[-1].view(np.uint32)
     keep = np.ones(ours.size, bool)
-    keep[ROUND_WORDS] = False
+    members = lb.params_layout().members
+    for name in OF_THE_ROUND:
+        keep[members[name].word] = False
     np.testing.assert_array_equal(theirs[keep], ours[keep])
 
 

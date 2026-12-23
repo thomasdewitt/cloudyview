@@ -281,7 +281,9 @@ def test_the_hosts_hand_the_shader_the_same(both, label):
         z_levels=c.get("z_levels"))
     theirs = words(b["params"])
     keep = np.ones(params.size, bool)
-    keep[[3, 7, 24]] = False          # steps, tickets, sample_base
+    members = pt.params_layout().members
+    for name in ("steps", "tickets", "sample_base"):
+        keep[members[name].word] = False
     np.testing.assert_array_equal(theirs[keep], params.view(np.uint32)[keep])
 
 
