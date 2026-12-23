@@ -43,6 +43,17 @@ def test_the_droplets_have_a_corona_and_a_cloudbow():
         assert 141 < a[bow][np.argmax(p.values[bow, c])] < 143
 
 
+def test_rain_has_a_rainbow():
+    # The primary bow at 138 degrees, red outermost (nearest to forward), the
+    # secondary outside it, and Alexander's dark band between them.
+    p = scattering.rain()
+    near = (p.angles_deg > 130) & (p.angles_deg < 145)
+    red, green, blue = p.angles_deg[near][np.argmax(p.values[near], axis=0)]
+    assert 137.4 < red < green < blue < 139.2
+    at = lambda deg: np.interp(deg, p.angles_deg, p.values[:, 1])
+    assert at(125.0) > 2.5 * at(134.0) and at(138.3) > 20 * at(134.0)
+
+
 def test_smooth_columns_have_the_halo_and_rough_ones_do_not():
     def strength(p):
         a, v = p.angles_deg, p.values[:, 1]

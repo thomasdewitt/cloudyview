@@ -1,7 +1,8 @@
-"""What cloud droplets and ice crystals do to light: phase functions and albedos.
+"""What cloud droplets, rain and ice crystals do to light: phase functions and albedos.
 
     from cloudyview import scattering
     drops = scattering.liquid()
+    rain = scattering.rain()                       # rainbow at 138 degrees
     ice = scattering.ice("column", "smooth")       # 22 degree halo
 
 Each is a PhaseFunction: values per colour channel (red, green, blue, each a
@@ -10,7 +11,8 @@ backward, in sr^-1, integrating to 1 over the sphere. Between its angles a
 function is linear in the cosine of the scattering angle; the renderers read
 it so and the integrals here are taken so.
 
-Liquid is Lorenz-Mie theory for droplets of effective radius 10 um. Ice is the
+Liquid is Lorenz-Mie theory for droplets of effective radius 10 um, and rain the
+same for the sizes of Marshall and Palmer (1948) at 600 um. Ice is the
 database of Yang et al. (2013) and Bi and Yang (2017): nine crystal types at
 three surface roughnesses, each with a size distribution of effective diameter
 60 um, twice the effective radius that optical_depth.py takes for ice.
@@ -142,6 +144,15 @@ def liquid() -> PhaseFunction:
     """Cloud droplets."""
     t = _tables()
     return _checked(t["liquid_angle_deg"], t["liquid_P"], t["liquid_coalbedo"])
+
+
+@lru_cache(maxsize=None)
+def rain() -> PhaseFunction:
+    """Raindrops. One table serves every rain rate: with the size of the drops
+    only the forward peak's width (all of it within a twentieth of a degree)
+    and the bow's sharpness change."""
+    t = _tables()
+    return _checked(t["rain_angle_deg"], t["rain_P"], t["rain_coalbedo"])
 
 
 @lru_cache(maxsize=None)

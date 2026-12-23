@@ -410,7 +410,8 @@ behold cloud.nc --haze 0 --sun-elevation 12 --ice-roughness smooth
 ## Scattering tables
 
 `cloudyview/phase_tables.npz` holds the phase functions and albedos of cloud
-droplets (Mie theory) and ice crystals (Yang et al. 2013), per colour channel.
+droplets and rain (Mie theory) and ice crystals (Yang et al. 2013), per colour
+channel.
 `tools/make_phase_tables.py` makes it and gives the sources.
 
 ## Author

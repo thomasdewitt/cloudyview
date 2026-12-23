@@ -28,6 +28,15 @@ EC92_BAND1_A = np.float32(3.448e-3)       # m^2 / g
 EC92_BAND1_B = np.float32(2.431)          # m^2 um / g
 
 
+# Rain is geometric optics too, but its drops grow with how much of it there is:
+# Marshall & Palmer (1948), J. Meteor. 5, 165-166, n(D) = N0 exp(-L D) with
+# N0 = 8e6 m^-4, which is also what single-moment cloud microphysics assumes. For
+# W of rain, L = (pi rho_w N0 / W)^(1/4), r_e = 1.5 / L, and 1.5 W / (rho_w r_e)
+# is the extinction, (pi N0)^(1/4) (W / rho_w)^(3/4).
+RAIN_N0 = 8e6                             # m^-4
+RHO_WATER = 1e6                           # g/m^3
+
+
 # The atmosphere every renderer assumes: isothermal, one scale height, not
 # the field's own (web/soar/constants.js holds the same numbers).
 AIR_R = 287.05              # J/kg/K
@@ -61,6 +70,19 @@ def ice_mass_extinction(re_um: float) -> np.float32:
     understates.
     """
     return EC92_BAND1_A + EC92_BAND1_B / np.float32(re_um)
+
+
+def rain_effective_radius(rwc_g_m3) -> np.ndarray:
+    """Effective radius (um) of rain of this water content (g/m^3, > 0):
+    377 um at 0.1, 670 at 1, 882 at 3."""
+    w = np.asarray(rwc_g_m3, np.float64) / RHO_WATER
+    return 1.5e6 * (w / (np.pi * RAIN_N0)) ** 0.25
+
+
+def rain_extinction(rwc_g_m3) -> np.ndarray:
+    """Extinction (m^-1) of rain of this water content (g/m^3, >= 0)."""
+    w = np.asarray(rwc_g_m3, np.float64) / RHO_WATER
+    return (np.pi * RAIN_N0) ** 0.25 * w ** 0.75
 
 
 def compute_extinction_field(lwc: np.ndarray, z: np.ndarray, re: float = 10.0,

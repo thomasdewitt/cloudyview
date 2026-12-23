@@ -2,11 +2,13 @@
 """Bake the cloud phase functions: cloudyview/phase_tables.npz.
 
     uv run python tools/make_phase_tables.py [--ice-dir DIR]
+                                             [--only liquid rain ice]
 
-For liquid droplets and for nine ice crystal types at three surface
+For liquid droplets, for rain and for nine ice crystal types at three surface
 roughnesses, per colour channel: the phase function P (sr^-1, integrating to
 1 over the sphere) and one minus the single-scattering albedo. It is what the
-post "How Soar works" describes; cloudyview/scattering.py reads it.
+post "How Soar works" describes; cloudyview/scattering.py reads it. With --only,
+the others stay in the file as they are.
 
 A colour channel is a band BAND_WIDTH wide centred on CENTERS (red, green,
 blue): the sum over N_BAND evenly spaced wavelengths, each weighted by the
@@ -20,6 +22,11 @@ with S11 = (|S1|^2 + |S2|^2) / 2 (their 4.74, 4.77), a_n and b_n in the form
 of their 4.88, and C_sca, C_ext from their 4.61, 4.62. The refractive index of
 water is Hale & Querry (1973, Appl. Opt. 12, 555-563, 25 C), interpolated
 linearly.
+
+Rain: the same theory for the sizes of Marshall & Palmer (1948, J. Meteor. 5,
+165-166), whose number falls exponentially with diameter, at effective radius
+RAIN_R_EFF. The drops are taken as spheres; the large ones are flattened as they
+fall, which dims the sides of a real bow least and its top most.
 
 Ice: the single-scattering database of Yang et al. (2013, J. Atmos. Sci. 70,
 330-347) with the improvements of Bi & Yang (2017, JQSRT 189, 228-237), Zenodo
@@ -50,6 +57,7 @@ WATER = np.array([                                     # Hale & Querry 1973: wav
     [0.625, 1.332, 1.39e-8], [0.650, 1.331, 1.64e-8], [0.675, 1.331, 2.23e-8]])
 R_EFF, R_STD = 10.0, 1.0                               # um, droplet radius
 R_MEAN = (R_EFF + np.sqrt(R_EFF ** 2 - 8 * R_STD ** 2)) / 2   # a gamma distribution has r_eff = mean + 2 std^2 / mean
+RAIN_R_EFF = 600.0                                     # um: 0.64 g/m^3 of rain (optical_depth.rain_effective_radius)
 D_EFF, D_REL = 60.0, 0.2                               # um, effective diameter; std / mean of maximum dimension
 HABITS = ['single_column', 'hollow_column', 'plate', 'droxtal', 'SBR', 'HBR', '8_columns', '5_plates', '10_plates']
 ROUGH = {'0': 'Rough000', '0.03': 'Rough003', '0.5': 'Rough050'}       # sigma -> the database's folder
@@ -149,31 +157,43 @@ def check_mie():
     assert abs(q_sca[0] - 3.10543) < 2e-5 and abs(q_ext[0] - 3.10543) < 2e-5 and abs(q_back - 2.92534) < 2e-5
 
 
-def liquid(theta_deg, r_mean=R_MEAN, r_std=R_STD, bands=None):
+def water(theta_deg, r, n_r, block, bands=None):
+    """The phase function and the albedo, per band, of water drops of radius r
+    (um), n_r of each, `block` of them at a time to bound memory."""
     theta = np.radians(theta_deg)
-    r = np.arange(0.5, 30.0005, 0.005)                  # um; the distribution is negligible outside
-    n_r = gamma_density(r, r_mean, r_std)
     out, albedo = [], []
     for lams in (bands or [band(c) for c in CENTERS]):
         s11 = np.zeros(theta.size)                      # sum over the band of int S11 n dr / k^2
         c_sca = c_ext = 0.0
         for lam in lams:
             k, m = 2 * np.pi / lam, water_index(lam)
-            for lo in range(0, r.size, 400):            # in blocks, to bound memory
-                rr, nn = r[lo:lo + 400], n_r[lo:lo + 400]
+            for lo in range(0, r.size, block):
+                rr, nn = r[lo:lo + block], n_r[lo:lo + block]
                 s, q_sca, q_ext = mie(k * rr, m, theta)
                 s11 += (s * nn[:, None]).sum(0) / k ** 2
                 c_sca += (q_sca * np.pi * rr ** 2 * nn).sum()
                 c_ext += (q_ext * np.pi * rr ** 2 * nn).sum()
         p = s11 / c_sca
         norm = sphere_integral(theta, p)
-        assert abs(norm - 1) < 2e-3, f'liquid near {lams.mean()} um integrates to {norm}'
+        assert abs(norm - 1) < 2e-3, f'water near {lams.mean()} um integrates to {norm}'
         out.append(p / norm)
         albedo.append(c_sca / c_ext)
     return out, albedo
 
 
-# ---------------------------------------------------------------- ice: the database, averaged over sizes
+def liquid(theta_deg, r_mean=R_MEAN, r_std=R_STD, bands=None):
+    r = np.arange(0.5, 30.0005, 0.005)                  # um; the distribution is negligible outside
+    return water(theta_deg, r, gamma_density(r, r_mean, r_std), 400, bands)
+
+
+def rain(theta_deg, r_eff=RAIN_R_EFF, n=300):
+    # exp(-3 r / r_eff) has <r^3> / <r^2> = r_eff. 0.2 % of its area is in drops
+    # smaller than these and 0.004 % in larger. Half as many radii move the
+    # table by 1 to 4 % rms between angles, which is the ripple of single sizes.
+    r = np.geomspace(50.0, 3000.0, n)
+    return water(theta_deg, r, np.exp(-3 * r / r_eff) * np.gradient(r), 25)
+
+
 def mean_dimension(dmax, volume, area):
     """The mean maximum dimension (um) whose size distribution has the
     effective diameter D_EFF."""
@@ -221,24 +241,49 @@ def ice(habit, folder, ice_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--ice-dir', default=ICE_DIR, type=Path)
+    ap.add_argument('--only', nargs='+', choices=['liquid', 'rain', 'ice'], default=['liquid', 'rain', 'ice'])
     args = ap.parse_args()
     check_mie()
+    tables = {'centers_um': np.array(CENTERS), 'band_width_um': BAND_WIDTH}
+    if len(args.only) < 3:
+        with np.load(OUT) as kept:
+            tables = {k: kept[k] for k in kept.files if k.split('_')[0] not in args.only}
+    for species in args.only:
+        tables |= {'liquid': liquid_tables, 'rain': rain_tables, 'ice': lambda: ice_tables(args.ice_dir)}[species]()
+    np.savez_compressed(OUT, **tables)
+    print(OUT, OUT.stat().st_size, 'bytes')
+
+
+def liquid_tables():
     # Finest where the forward peak is: a table is read as linear in the
     # cosine between its angles.
     angles = np.round(np.concatenate((np.arange(0, 5, 0.02), np.arange(5, 15, 0.05),
                                       np.arange(15, 180.05, 0.1))), 2)
     p, albedo = liquid(angles)
-    tables = {'centers_um': np.array(CENTERS), 'band_width_um': BAND_WIDTH,
-              'liquid_angle_deg': angles, 'liquid_P': np.array(p, np.float32).T,
-              'liquid_coalbedo': 1 - np.array(albedo),
-              'liquid_effective_radius_um': R_EFF, 'ice_effective_diameter_um': D_EFF,
+    print('liquid: one minus albedo', 1 - np.array(albedo))
+    return {'liquid_angle_deg': angles, 'liquid_P': np.array(p, np.float32).T,
+            'liquid_coalbedo': 1 - np.array(albedo), 'liquid_effective_radius_um': R_EFF}
+
+
+def rain_tables():
+    # The half of the light that a drop bends round itself is within a
+    # twentieth of a degree of forward.
+    angles = np.concatenate(([0.0], np.geomspace(1e-4, 1, 160), np.arange(1.05, 10, 0.05),
+                             np.arange(100, 1801) / 10))
+    p, albedo = rain(angles)
+    print('rain: one minus albedo', 1 - np.array(albedo))
+    return {'rain_angle_deg': angles, 'rain_P': np.array(p, np.float32).T,
+            'rain_coalbedo': 1 - np.array(albedo), 'rain_effective_radius_um': RAIN_R_EFF}
+
+
+def ice_tables(ice_dir):
+    tables = {'ice_effective_diameter_um': D_EFF,
               'ice_habits': np.array(HABITS), 'ice_roughness': np.array([float(s) for s in ROUGH])}
-    print('liquid: one minus albedo', tables['liquid_coalbedo'])
     ice_p = ice_co = None
     means = np.zeros((len(HABITS), len(ROUGH)))
     for i, habit in enumerate(HABITS):
         for j, folder in enumerate(ROUGH.values()):
-            th, p, co, means[i, j] = ice(habit, folder, args.ice_dir)
+            th, p, co, means[i, j] = ice(habit, folder, ice_dir)
             if ice_p is None:
                 tables['ice_angle_deg'] = th
                 ice_p = np.zeros((len(HABITS), len(ROUGH), th.size, 3), np.float32)
@@ -246,9 +291,7 @@ def main():
             assert np.allclose(tables['ice_angle_deg'], th, atol=1e-6)
             ice_p[i, j], ice_co[i, j] = np.array(p).T, co
         print(f'{habit:14s} mean maximum dimension {means[i, 0]:.0f} um, one minus albedo {ice_co[i, 0]}')
-    tables |= {'ice_P': ice_p, 'ice_coalbedo': ice_co, 'ice_mean_dimension_um': means}
-    np.savez_compressed(OUT, **tables)
-    print(OUT, OUT.stat().st_size, 'bytes')
+    return tables | {'ice_P': ice_p, 'ice_coalbedo': ice_co, 'ice_mean_dimension_um': means}
 
 
 if __name__ == '__main__':

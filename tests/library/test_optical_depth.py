@@ -163,3 +163,16 @@ def test_behold_ice_fraction_is_extinction_weighted():
     assert ice_fraction.shape == (2, 2, 2) and ice_fraction.dtype == np.uint8
     np.testing.assert_allclose(ice_fraction / 255.0, expected,
                                atol=0.5 / 255 + 1e-9)
+
+
+def test_rain_is_geometric_optics_at_marshall_and_palmers_size():
+    from cloudyview.optical_depth import rain_effective_radius, rain_extinction
+    w = np.array([0.01, 0.1, 1.0, 5.0])                      # g/m^3
+    np.testing.assert_allclose(rain_extinction(w),
+                               liquid_mass_extinction(1.0) * w
+                               / rain_effective_radius(w), rtol=1e-6)
+    # The number of drops the sizes imply holds the water: n = N0 / L, each of
+    # mean volume pi / L^3.
+    slope = 1.5e6 / rain_effective_radius(w)                 # m^-1
+    np.testing.assert_allclose(1e6 * np.pi * 8e6 / slope ** 4, w, rtol=1e-6)
+    assert rain_extinction(0.0) == 0.0
