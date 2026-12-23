@@ -31,9 +31,9 @@ from cloudyview.atmosphere import Air
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightfile
 from cloudyview.soar import lightmarch as lm
-from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import ViewState, pack_uniforms
 from tests import chrome
+from tests.phase_package import phase_package
 
 
 def clouds(shape, seed):
@@ -198,10 +198,7 @@ def python_bake(c):
 @pytest.fixture(scope="module")
 def both(tmp_path_factory):
     chrome.needed(gpu=True)
-    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
-                                  scattering.PEAK_SHARE)
-    meta.update(ice={"habit": scattering.DEFAULT_HABIT,
-                     "roughness": scattering.DEFAULT_ROUGHNESS})
+    data, meta = phase_package()
     work = tmp_path_factory.mktemp("witness")
     python, files = {}, {}
     for c in cases():

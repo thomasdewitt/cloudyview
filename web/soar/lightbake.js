@@ -1263,9 +1263,8 @@ export class LightBaker {
         periodic: f.periodic, field: f, sunAzimuth, sunElevation,
         sunHalfAngleDeg, sunIrradiance: e,
         phase: await describePhase(phase, hasIce),
-        // ice_name's: the package's habit and roughness, or "custom".
-        ice: !hasIce ? null
-          : meta.ice ? [meta.ice.habit, meta.ice.roughness] : "custom",
+        // The package's habit and roughness, as ice_name's.
+        ice: hasIce ? [meta.ice.habit, meta.ice.roughness] : null,
         photons: { sun: photons },
         stats: { ...stats, rounds, seconds, units, seed, weightRoulette,
                  leaving: prof.leaving },

@@ -75,7 +75,7 @@ export class Renderer {
     this._rendererKind = "glimpse";
     this._destroyed = false;
     this._retiling = null;
-    // Told when glimpse's light has followed the view to another sun, haze or
+    // Told when glimpse's light has followed the view to another sun, haze, ice or
     // tiling: (null), or (error) where it could not.
     this.onGlimpseLight = null;
     // Told what the checks of witness's capped loops find: (message).
@@ -680,7 +680,7 @@ export class Renderer {
       this._resetAccumulation({ keepHistory: Boolean(witness) });
     }
     this._accumMethod = methodKey;
-    // Under another sun or haze (quickscreen.js) the picture is another one:
+    // Under another sun, haze or ice crystal (quickscreen.js) the picture is another one:
     // what the history holds of the last would show through it as outlines.
     // It begins again from this frame, and a held view is carried over from
     // that. In flight too, which the tier probe's frames count as.

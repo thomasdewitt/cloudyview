@@ -11,7 +11,7 @@ import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
 import { PHOTON_CHOICES } from "../witnessscreen.js";
 import { compassOf } from "../spectral.js";
 import { sunKey } from "../viewer/sunscreen.js";
-import { choiceRow, el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
+import { advanced, choiceRow, crystalRows, el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
 
 /** sunWords as the start of a line. */
 const sunTitle = (azimuth, elevation) => {
@@ -150,6 +150,14 @@ export const lightPanels = {
     light.append(models);
     const rows = s ? [this._photonRow(light), this._sunScreenHaze(light),
                       this._precomputedRow(light)] : [];
+    if (s && app.scene.hasIce) {
+      light.append(advanced(
+        "Advanced", this._lightAdvancedOpen, (open) => { this._lightAdvancedOpen = open; },
+        ...crystalRows(s.crystals, (crystals) => {
+          app.setSunScreenCrystals(crystals);
+          this.open("lighting");
+        })));
+    }
     m.append(this._sunScreenFoot("Back", () => this.open("main")));
 
     // What a move of the sun or the haze changes, or the picture changing hands.
@@ -210,7 +218,7 @@ export const lightPanels = {
   /** The suns witness draws at once, the one it is drawing lit. */
   _precomputedRow(m) {
     const app = this.app;
-    const suns = app.precomputedSuns;
+    const suns = app.precomputedSuns();
     if (!suns.length) return null;
     const choice = segmented(
       suns.map(({ sun }, i) => [sunLabel(sun), String(i)]),
@@ -243,7 +251,9 @@ export const lightPanels = {
                   `${c.recipe.photons.toLocaleString("en-US")} photons, in a ` +
                   `haze of ${spellKm(kmOfAir({
                     hazeDry: c.recipe.air.haze_dry,
-                    relativeHumidity: c.recipe.air.relative_humidity }))}.`));
+                    relativeHumidity: c.recipe.air.relative_humidity }))}` +
+                  (c.recipe.crystals ? `, the ice ${c.recipe.crystals.habit}, ` +
+                    `roughness ${c.recipe.crystals.roughness}.` : ".")));
     }
     const stage = el("div", "row");
     const bar = el("div", "progress-bar");

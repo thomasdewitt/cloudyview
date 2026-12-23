@@ -20,7 +20,7 @@ import numpy as np
 from . import ice_share, optical_depth, scattering
 from .atmosphere import DEFAULT_HAZE, DEFAULT_RELATIVE_HUMIDITY  # noqa: F401
 from .camera import Camera
-from .cli import OUTPUT_HELP
+from .cli import OUTPUT_HELP, add_ice_arguments, default_or_help
 from .field import CloudField, load as _load_field
 from .glimpse import RE_LIQUID_UM
 from .radiance import RadianceImage
@@ -210,21 +210,12 @@ def add_camera_and_sun_arguments(parser: argparse.ArgumentParser,
 def add_air_and_ice_arguments(group, defaults=True) -> None:
     """The air and the ice, in `group`. With `defaults` False they default
     to None, and the help says the default instead."""
-    def default(value, text):
-        if defaults:
-            return {"default": value, "help": text}
-        return {"help": f"{text} (default: {value})"}
-
-    group.add_argument("--haze", type=float, **default(
-        DEFAULT_HAZE, "extinction of dry haze at the ground, per metre"))
-    group.add_argument("--relative-humidity", type=float, **default(
-        DEFAULT_RELATIVE_HUMIDITY, "0 to 1; haze thickens with it"))
-    group.add_argument("--ice-habit", choices=list(scattering.HABITS),
-                       **default(scattering.DEFAULT_HABIT,
-                                 "the shape of the ice crystals"))
-    group.add_argument("--ice-roughness", choices=list(scattering.ROUGHNESS),
-                       **default(scattering.DEFAULT_ROUGHNESS,
-                                 "their surface; smooth ones make halos"))
+    group.add_argument("--haze", type=float, **default_or_help(
+        DEFAULT_HAZE, "extinction of dry haze at the ground, per metre",
+        defaults))
+    group.add_argument("--relative-humidity", type=float, **default_or_help(
+        DEFAULT_RELATIVE_HUMIDITY, "0 to 1; haze thickens with it", defaults))
+    add_ice_arguments(group, defaults)
 
 
 def add_sea_arguments(group, defaults=True) -> None:

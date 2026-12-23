@@ -40,7 +40,7 @@ HABITS = {
 }
 ROUGHNESS = {"smooth": 0.0, "moderate": 0.03, "severe": 0.5}
 DEFAULT_HABIT = "8 columns"
-DEFAULT_ROUGHNESS = "severe"
+DEFAULT_ROUGHNESS = "moderate"
 
 # The share of a function's energy in its forward peak, when it is taken in
 # two parts (without_peak). One number for every function and channel, so that

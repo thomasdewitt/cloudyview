@@ -225,9 +225,11 @@ _JS = _DOM + """
                                    Boolean(b.disabled)]);
       out.controls = ui.menu.all("input").length;
       v._readyMadeScreen = async (scene, index) => ({ lightingIndex: index, periodic: true,
-        sunAzimuth: 255, sunElevation: 6, destroy: () => log.push("destroyed") });
+        sunAzimuth: 255, sunElevation: 6, light: { ice: ["plate", "smooth"] },
+        destroy: () => log.push("destroyed") });
       v._holdScreen = async (screen) => {
-        log.push(`hold ${screen.lightingIndex} at ${v.sunAzimuth} ${v.sunElevation}`);
+        log.push(`hold ${screen.lightingIndex} at ${v.sunAzimuth} ${v.sunElevation}, ` +
+                 `its ice ${v.crystals.roughness}`);
         v.renderer.witness = screen;
       };
       items[1].click();
@@ -356,7 +358,7 @@ def test_picking_a_ready_made_sun(out):
     assert out["controls"] == 0, "no slider, no haze, no photons"
     assert out["suns"] == [["39° zenith, sun to the E", "The sun now", True],
                            ["Golden hour", "Loads its light", False]]
-    assert out["took"] == ["hold 1 at 255 6", "open readySuns"]
+    assert out["took"] == ["hold 1 at 255 6, its ice smooth", "open readySuns"]
     assert out["late"] == ["destroyed"]
 
 

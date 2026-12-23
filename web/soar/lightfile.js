@@ -151,6 +151,10 @@ export function demoLights(meta) {
       throw new Error(`a lighting of this case is compressed as ` +
                       `${block.compression}; this viewer reads gzip`);
     }
+    if (Boolean(block.ice) !== Boolean(meta.ice)) {
+      throw new Error("a lighting of this case does not name the ice crystals " +
+                      "it was made with");
+    }
   }
   return lights;
 }

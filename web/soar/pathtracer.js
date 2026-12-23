@@ -29,6 +29,7 @@
 
 import { BatchSize } from "./batches.js";
 import { BrickBuilder, brickDims } from "./bricks.js";
+import { sameCrystals } from "./crystals.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
@@ -66,7 +67,7 @@ export const WIND_RANGE_M_S = [
   (SEA_TILE_SLOPE_VARIANCE + 1e-4 - 0.003) / 0.00512, 14.0];
 // radiance.SUN_IRRADIANCE: the sun above the air, W m^-2 um^-1 per channel.
 export const SUN_IRRADIANCE = [1588.0, 1859.0, 1891.0];
-export const PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1";
+export const PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-2";
 // A batch's time on the GPU, as the host aims for it (s): well under what a
 // browser or an OS lets one command buffer take before it gives up on the
 // device.
@@ -97,9 +98,7 @@ export function phaseBufferOf(pkg, wanted) {
   const byName = Object.fromEntries(meta.tables.map((t) => [t.name, t]));
   for (const name of wanted) {
     if (name && !byName[name]) {
-      throw new Error(`the phase package has no table "${name}": it was made ` +
-                      "before that table was added; make it again " +
-                      "(tools/phase_package.py)");
+      throw new Error(`the phase package has no table "${name}"`);
     }
   }
   const headRows = 1 + wanted.length;
@@ -122,30 +121,63 @@ export function phaseBufferOf(pkg, wanted) {
   return out;
 }
 
-/** Fetch and check a phase package: `url` is its .json. */
-export async function loadPhasePackage(url) {
-  const response = await fetch(url, { cache: "no-cache" });
-  if (!response.ok) {
-    throw new Error(`could not load the phase package ${url}: HTTP ${response.status}`);
-  }
-  const meta = await response.json();
-  if (meta.schema !== PHASE_PACKAGE_SCHEMA || meta.phase_bins !== PHASE_BINS) {
-    throw new Error(`${url} is a phase package of schema ${meta.schema} and ` +
-                    `${meta.phase_bins} bins; this host reads ` +
+/**
+ * What a renderer knows of the droplets and of one kind of ice crystal, from
+ * the package at `url` (phase.json, tools/phase_package.py): `crystals`
+ * (crystals.js), or null for droplets alone. See joinPhase.
+ */
+export async function loadPhasePackage(url, crystals) {
+  const get = async (at) => {
+    const response = await fetch(at);
+    if (!response.ok) throw new Error(`could not load ${at}: HTTP ${response.status}`);
+    return response;
+  };
+  const index = await (await get(url)).json();
+  if (index.schema !== PHASE_PACKAGE_SCHEMA || index.phase_bins !== PHASE_BINS) {
+    throw new Error(`${url} is a phase package of schema ${index.schema} and ` +
+                    `${index.phase_bins} bins; this host reads ` +
                     `${PHASE_PACKAGE_SCHEMA} with ${PHASE_BINS}.`);
   }
-  const bin = await fetch(new URL(meta.file, new URL(url, location.href)));
-  if (!bin.ok) {
-    throw new Error(`could not load ${meta.file}: HTTP ${bin.status}`);
+  const part = async (block) => {
+    const { body } = await get(new URL(block.file, new URL(url, location.href)));
+    return { ...block, data: new Float32Array(await new Response(
+      body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()) };
+  };
+  const ice = crystals && index.ice.find((block) => sameCrystals(block, crystals));
+  if (crystals && !ice) {
+    throw new Error(`${url} has no ice crystals of the kind ${JSON.stringify(crystals)}`);
   }
-  const stream = meta.compression === "gzip"
-    ? bin.body.pipeThrough(new DecompressionStream("gzip")) : bin.body;
-  const bytes = await new Response(stream).arrayBuffer();
-  if (bytes.byteLength !== meta.rows * 16) {
-    throw new Error(`${meta.file} holds ${bytes.byteLength} bytes where its ` +
-                    `package says ${meta.rows} rows`);
+  return joinPhase(index, ...await Promise.all([part(index.liquid), ice && part(ice)]));
+}
+
+/**
+ * The droplets' tables and one kind of crystal's (or null) as one package:
+ * { meta, data }, data the rows of four of every table and meta.tables their
+ * places in it, by name: "liquid", "liquid_rest" and "liquid_disc", and the
+ * ice's likewise.
+ */
+export function joinPhase({ peak_share, sun_half_angle_deg }, liquid, ice) {
+  const meta = { peak_share, sun_half_angle_deg, tables: [], ice: null };
+  const parts = [["liquid", liquid], ...(ice ? [["ice", ice]] : [])];
+  let rows = 0;
+  for (const [what, part] of parts) {
+    if (part.data.length !== part.rows * 4) {
+      throw new Error(`${part.file} holds ${part.data.length / 4} rows where its ` +
+                      `package says ${part.rows}`);
+    }
+    for (const t of part.tables) {
+      meta.tables.push({ ...t, name: t.name === "whole" ? what : `${what}_${t.name}`,
+                         row: rows + t.row });
+    }
+    meta[`${what}_coalbedo`] = part.coalbedo;
+    meta[`${what}_asymmetry`] = part.asymmetry;
+    rows += part.rows;
   }
-  return { meta, data: new Float32Array(bytes) };
+  if (ice) meta.ice = { habit: ice.habit, roughness: ice.roughness };
+  const data = new Float32Array(rows * 4);
+  data.set(liquid.data);
+  if (ice) data.set(ice.data, liquid.data.length);
+  return { meta, data };
 }
 
 /**
@@ -429,6 +461,8 @@ export class PathTracer {
       throw new Error(`this package's rests are for a peak share of ` +
                       `${pkg.meta.peak_share}; got ${peakShare}`);
     }
+    if (this.phase?.pkg === pkg && this.phase.peakShare === peakShare) return;
+    if (this.phase) retireAfterSubmittedWork(this.device, ...this.phase.buffers.values());
     this.phase = { pkg, peakShare, buffers: new Map() };
   }
 

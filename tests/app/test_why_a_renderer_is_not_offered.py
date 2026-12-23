@@ -9,7 +9,9 @@ panel."' Of a case whose ready-made lighting is not loaded yet: "This should
 allow the user to use witness directly. it just loads before running the
 still." Of Render in terminal in basic and cyberpunk: "These can just have the
 button not show up", and "Diddo for witness". 2026-12-22, of the samples: "let's
-have it show as 2^{text box} = N, for both samples rays per pixel".
+have it show as 2^{text box} = N, for both samples rays per pixel". 2026-12-23,
+of the ice crystals: "I think Id like to be able to choose the roughness and
+habit in the Advanced on the still and sun panels."
 """
 
 import json
@@ -42,24 +44,28 @@ _JS = _DOM + """
     const { beholding } = await import("SOAR/viewer/beholding.js");
     const methods = Object.defineProperties({}, Object.assign({},
       ...[witnessing, sunscreen, capturing, settings, developing, beholding].map(Object.getOwnPropertyDescriptors)));
+    const { DEFAULT_CRYSTALS, kindOf } = await import("SOAR/crystals.js");
     const SUN = { azimuth: 65, elevation: 45.5 };
     const show = ({ mode = "research", witness = null, lights = 1, scene = {}, flown = "glimpse",
+                    made = null,
                     ...over } = {}) => {
       const menu = new Node("div");
       const app = Object.create(methods);
       Object.defineProperty(app, "sceneLightings",
-                            { value: Array.from({ length: lights }, () => ({ sun: SUN })) });
+                            { value: Array.from({ length: lights }, () => ({ sun: SUN, ice: made })) });
       const ui = Object.assign(Object.create(UI.prototype), { app, menu, mode, panel: "capture",
                                                       open() {} });
       Object.assign(app, { ui, captureRenderer: null, captureStillTier: "high",
         witnessStillRays: 4, witnessStillNear: 0, captureOverlays: true,
         captureSize: [1280, 720], imageCamera: unsetCamera(), exposure: 2,
         toneMapWhitePoint: 15, toneMapGamma: 1.66, contrast: 1, beholdSpp: 1024,
-        scene: { shape: [64, 64, 64], periodicDefault: true, ...scene },
+        scene: { shape: [64, 64, 64], periodicDefault: true, hasIce: false, ...scene },
+        crystals: DEFAULT_CRYSTALS, captureCrystals: null,
         sunAzimuth: 65, sunElevation: 45.5, haze: 0.04,
         beholdHazeKm: 160, beholdWind: 5,
         device: { limits: { maxStorageBufferBindingSize: 2 ** 31 } },
-        renderer: { rendererKind: flown, periodic: true, witness } }, over);
+        renderer: { rendererKind: flown, periodic: true, witness,
+                    glimpseIsQuick: !scene.nested } }, over);
       if (app.beholdRun) app.beholdRun.scene = app.scene;
       ui._panel_capture();
       const buttons = menu.all("button");
@@ -70,6 +76,14 @@ _JS = _DOM + """
         labels: menu.all("h3").map((h) => h.textContent),
         powers: menu.all("input").filter((i) => i.type === "number")
           .map((i) => [Number(i.value), Number(i.max)]),
+        crystals: menu.all("div").filter((d) => d.className === "choice-row")
+          .filter((d) => d.children[0].textContent.startsWith("Ice "))
+          .map((d) => (d.all("option").find((o) => o.selected) ??
+                       d.all("button").find((b) => b.classList.contains("on"))).textContent),
+        picks: (name) => {
+          menu.all("button").find((b) => b.textContent === name).click();
+          return [app.captureCrystals, app.crystals.roughness, app.witnessStillWhyNot()];
+        },
         locked: menu.all("fieldset")[0].disabled,
         types: (value) => {
           const box = menu.all("input").find((i) => i.type === "number");
@@ -84,8 +98,12 @@ _JS = _DOM + """
                                       /^(Render in|Stop)/.test(b.children[0]?.textContent))
           .map((b) => [b.children[0].textContent, Boolean(b.disabled)]) };
     };
-    const lit = { periodic: true, sunAzimuth: 65, sunElevation: 45.5, lightingIndex: 0 };
+    const lit = { periodic: true, sunAzimuth: 65, sunElevation: 45.5, lightingIndex: 0,
+                  light: { ice: null } };
     const computed = { ...lit, sunElevation: 20, lightingIndex: null };
+    const icy = { hasIce: true };
+    const litIce = { ...lit, light: { ice: kindOf(DEFAULT_CRYSTALS) } };
+    const icyGlimpse = show({ scene: icy, made: DEFAULT_CRYSTALS, witness: litIce });
     const typing = show({ captureRenderer: "witness" });
     console.log(JSON.stringify({
       typed: ["5", "", "1.5", "11", "0"].map(typing.types),
@@ -93,8 +111,12 @@ _JS = _DOM + """
       ready: show(),
       unlit: show({ lights: 0 }),
       movedSun: show({ sunElevation: 10, witness: lit }),
-      // The ready-made one is for this sun; the one held took a wait.
+      // The one held is for another sun, and the ready-made one for this.
       computedElsewhere: show({ witness: computed }),
+      icy: { ...icyGlimpse, picked: ["Smooth", "Moderate"].map(icyGlimpse.picks) },
+      icyWitness: show({ scene: icy, made: DEFAULT_CRYSTALS, captureRenderer: "witness" }),
+      icyBehold: show({ scene: icy, captureRenderer: "behold" }),
+      icyNest: show({ scene: { ...icy, nested: true } }),
       nest: show({ scene: { nested: true } }),
       unlitBasic: show({ lights: 0, mode: "basic" }),
       witness: show({ captureRenderer: "witness" }),
@@ -127,7 +149,8 @@ def test_witness_is_offered_where_a_lighting_is_held_or_ready_made(out):
 
 
 def test_witness_is_greyed_with_the_reason(out):
-    for name in ("unlit", "movedSun", "computedElsewhere"):
+    assert tip(out["computedElsewhere"]) is None
+    for name in ("unlit", "movedSun"):
         assert tip(out[name]) == TIP, name
     # Basic mode's menu has no such panel.
     assert tip(out["unlitBasic"]) == "Photon density field not yet computed for Witness."
@@ -151,11 +174,24 @@ def test_the_two_buttons(out):
 
 def test_the_labels_and_the_rays(out):
     assert out["ready"]["labels"] == ["Renderer", "Size", "Quality"]
-    assert out["witness"]["labels"] == ["Renderer", "Size", "Rays per pixel"]
+    assert out["witness"]["labels"] == ["Renderer", "Size", "Rays per pixel",
+                                        "March toward the sun"]
     assert out["witness"]["powers"] == [[2, 10]]
-    assert out["witness"]["notes"][0].startswith("Loads its ready-made lighting first. ")
+    assert out["witness"]["notes"][0].startswith("Loads its lighting first. ")
 
 
 def test_a_power_typed_is_the_count_and_anything_else_is_not(out):
     assert out["typed"] == [[32, "= 32"], [32, "0 to 10"], [32, "0 to 10"],
                             [32, "0 to 10"], [1, "= 1"]]
+
+
+def test_the_ice_crystals_are_the_stills_own_choice(out):
+    """In every renderer's Advanced where the field has ice, but over a nest,
+    whose march knows none. The view's until one is chosen, which is the
+    image's alone; and a lighting of other crystals does not light it."""
+    for name in ("icy", "icyWitness", "icyBehold"):
+        assert out[name]["crystals"] == ["8 columns", "Moderate"], name
+    assert out["icyNest"]["crystals"] == [] and out["ready"]["crystals"] == []
+    smooth, moderate = out["icy"]["picked"]
+    assert smooth == [{"habit": "8 columns", "roughness": "smooth"}, "moderate", TIP]
+    assert moderate == [None, "moderate", None]

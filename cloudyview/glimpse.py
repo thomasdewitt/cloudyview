@@ -48,7 +48,7 @@ from typing import Optional, Sequence, Tuple
 import numpy as np
 
 from . import levels as heights
-from . import optical_depth
+from . import optical_depth, scattering
 from .atmosphere import DEFAULT_HAZE
 from .camera import Camera
 from .cli import (
@@ -56,6 +56,7 @@ from .cli import (
     LOAD_KEYWORDS,
     OUTPUT_HELP,
     add_dataset_selection_arguments,
+    add_ice_arguments,
     CloudyViewHelpFormatter,
     dataset_selection_kwargs,
 )
@@ -278,7 +279,12 @@ def by_day(surface: str, nested: bool) -> bool:
 DEFAULT_DAY_QUALITY = "high"
 
 
+# The crystals of a picture by day when none are asked for.
+DEFAULT_ICE = (scattering.DEFAULT_HABIT, scattering.DEFAULT_ROUGHNESS)
+
+
 def render_day(held, view: ViewState, *, haze: float = DEFAULT_HAZE,
+               ice: Optional[Tuple[str, str]] = DEFAULT_ICE,
                quality: str = DEFAULT_DAY_QUALITY, rays: Optional[int] = None,
                surface_origin: Optional[Sequence[float]] = None,
                seed: int = 0) -> np.ndarray:
@@ -286,8 +292,9 @@ def render_day(held, view: ViewState, *, haze: float = DEFAULT_HAZE,
     sea: (height, width, 3) linear radiance, 1 being a white surface's that
     faces the sun above the air (image.relative_radiance).
 
-    The light is made when the view's sun or `haze` (the dry haze's
-    extinction at the ground, m^-1) is not the last picture's, which takes
+    The light is made when the view's sun, `haze` (the dry haze's extinction
+    at the ground, m^-1) or `ice` (the crystals' habit and roughness,
+    scattering.HABITS and ROUGHNESS) is not the last picture's, which takes
     under a second on a good card, and is kept for the next. `quality` names
     the tier whose march draws the picture (soar/tiers.py), `rays` the rays a
     pixel in place of the tier's, taken to the nearest square number, and
@@ -301,8 +308,8 @@ def render_day(held, view: ViewState, *, haze: float = DEFAULT_HAZE,
         raise ValueError(f"a pixel needs at least one ray; got {rays}")
     lit = held.quick_march(
         sun_azimuth=view.sun_azimuth, sun_elevation=view.sun_elevation,
-        haze=haze, tau_divisor=grid_divisor(march["grid"],
-                                            int(np.prod(held.shape))))
+        haze=haze, ice=ice,
+        tau_divisor=grid_divisor(march["grid"], int(np.prod(held.shape))))
     result = lit.render(
         view, sub=max(1, round(rays ** 0.5)), wind_speed=lit.light.wind_speed,
         step_voxels=march["step_voxels"], near_voxels=march["near_voxels"],
@@ -606,6 +613,8 @@ def glimpse(
     contrast: float = DEFAULT_CONTRAST,
     haze: float = DEFAULT_HAZE,
     haze_height_dependent: Optional[bool] = None,
+    ice_habit: Optional[str] = None,
+    ice_roughness: Optional[str] = None,
     periodic: bool = False,
     accumulate: Optional[int] = None,
     lod: Optional[float] = None,
@@ -651,6 +660,10 @@ def glimpse(
         In glimpse's own march, let the haze thin with height instead of
         being uniform (the default). By day it always does, and this is
         refused.
+    ice_habit, ice_roughness : str, optional
+        The ice crystals: scattering.HABITS and scattering.ROUGHNESS, by
+        default moderately rough aggregates of columns, which make a faint
+        halo. glimpse's own march knows no crystals, and refuses them.
     periodic : bool
         Wrap the domain in x and y, as soar does for LES fields. Needs the
         sun above the horizon.
@@ -724,10 +737,15 @@ def glimpse(
             sun_elevation=sun_elevation, exposure=exposure,
             tone_map_gamma=tone_map_gamma,
             tone_map_white_point=tone_map_white_point, contrast=contrast,
-            haze=haze, periodic=periodic, accumulate=accumulate,
+            haze=haze, ice=(ice_habit or DEFAULT_ICE[0],
+                            ice_roughness or DEFAULT_ICE[1]),
+            periodic=periodic, accumulate=accumulate,
             quality=quality, surface_origin=surface_origin,
             return_linear=return_linear, verbose=verbose)
 
+    if ice_habit is not None or ice_roughness is not None:
+        raise ValueError("ice_habit, ice_roughness: the march of the night "
+                         "city and of nested fields knows no ice crystals")
     # Both levels are built by the same rule. Finest first.
     outer = _field_level(field, "single" if nest is None else "outer",
                          verbose=verbose)
@@ -773,7 +791,7 @@ def glimpse(
 
 def _glimpse_by_day(field, camera, *, size, sun_azimuth, sun_elevation,
                     exposure, tone_map_gamma, tone_map_white_point, contrast,
-                    haze, periodic, accumulate, quality, surface_origin,
+                    haze, ice, periodic, accumulate, quality, surface_origin,
                     return_linear, verbose) -> np.ndarray:
     """glimpse()'s work by day: the field on the GPU, its quick light, the
     march, the tone map."""
@@ -804,7 +822,7 @@ def _glimpse_by_day(field, camera, *, size, sun_azimuth, sun_elevation,
               f"fov {camera.fov:.1f} (horizontal)")
         print(f"  Sun: azimuth {sun_azimuth:.1f}, elevation "
               f"{sun_elevation:.1f}; haze {haze:g} /m")
-    linear = render_day(held, view, haze=haze, quality=quality,
+    linear = render_day(held, view, haze=haze, ice=ice, quality=quality,
                         rays=accumulate, surface_origin=surface_origin)
     if verbose:
         print(f"  Lit and drawn in {time.perf_counter() - t0:.2f}s "
@@ -953,7 +971,8 @@ def cli():
             Image controls (the same knobs the browser app exposes):
               `--gamma`, `--white-point` and `--contrast` set the tone map, and
               `--haze` the haze, in the unit witness and behold take it in;
-              omit one and the library default stands.
+              omit one and the library default stands. By day `--ice-habit`
+              and `--ice-roughness` choose the ice crystals.
               `--periodic` wraps the domain in x and y for LES fields.
 
             Nesting:
@@ -1029,6 +1048,7 @@ def cli():
                              "sea-level extinction at every altitude, which is "
                              "unphysical and bounds how far every ray marches. "
                              "By day it always thins")
+    add_ice_arguments(parser, defaults=False)
     parser.add_argument("--lod", type=float,
                         help="In the night city and over a nested field, the "
                              "angular level of detail: multiplies the step "
@@ -1095,6 +1115,8 @@ def cli():
          contrast=args.contrast,
          haze=args.haze,
          haze_height_dependent=args.haze_height_dependent,
+         ice_habit=args.ice_habit,
+         ice_roughness=args.ice_roughness,
          lod=args.lod,
          quality=args.quality,
          surface_origin=args.surface_origin,

@@ -12,12 +12,12 @@ import { witnessAir } from "./lightbake.js";
 import { airKernels } from "./lightmarch.js";
 import { marchPrograms, screenPipeline } from "./marchprograms.js";
 import { quickPrograms } from "./quicklight.js";
-import { browserTurn, loadMarch } from "./witnessscreen.js";
+import { browserTurn, loadMarchShaders } from "./witnessscreen.js";
 
 /** Compile for fields of `form`, with the pipelines of `screens`
  *  (LightMarcher.screenPipeline's argument) to draw them. */
 export async function warmMarch(device, form, screens) {
-  const [sources] = await loadMarch();
+  const sources = await loadMarchShaders();
   const march = marchPrograms(device, form, sources.march);
   const compiled = [
     march, quickPrograms(device, form, sources.quick),

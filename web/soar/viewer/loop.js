@@ -78,8 +78,9 @@ export const loop = {
    * tier's parked LOD (see _captureLook). Everything else follows the live
    * view; a capture overrides haze and exposure on top, in
    * _captureViewKwargs. While the sun screen is open glimpse draws in the
-   * air chosen there (sunScreenPreview), thinning with height, in place of
-   * the flyer's own haze and switch, which are left as they are.
+   * air and the ice crystals chosen there (sunScreenPreview), the air
+   * thinning with height, in place of the flyer's own, which are left as they
+   * are.
    */
   _viewKwargs({ lodStrength = this._liveLodStrength(),
                 tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER } = {}) {
@@ -95,6 +96,7 @@ export const loop = {
       contrast: this.contrast,
       haze: preview ? preview.haze : this.haze,
       hazeHeightDependent: preview ? true : this.hazeHeightDependent,
+      crystals: this.scene.hasIce ? (preview?.crystals ?? this.crystals) : null,
       lightMarchLodDegrees: K.APP_LIGHT_MARCH_LOD_DEGREES * lodStrength,
       viewStepLodDegrees: K.APP_VIEW_STEP_LOD_DEGREES * lodStrength,
       frameIndex: this.frameIndex,

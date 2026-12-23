@@ -86,6 +86,34 @@ def test_a_second_view_keeps_the_light_and_a_new_sun_does_not():
     assert held._held is copy
 
 
+@pytest.mark.gpu
+def test_the_crystals_are_the_ice_s_alone():
+    """Other crystals are another light and another picture, where there is
+    ice: smooth ones have a halo about the sun and rough ones none."""
+    field = cloud()
+    sunward = cv.Camera(azimuth=200, elevation=25)
+    def picture(field, **ice):
+        return cv.glimpse(field, sunward, size=SIZE, return_linear=True,
+                          **ice, **SUN)
+    asked = picture(field)
+    march = held._held.march
+    assert march.light.ice == ("8 columns", "moderate")
+    assert np.array_equal(asked, picture(field, ice_roughness="moderate"))
+    assert held._held.march is march
+    assert not np.array_equal(asked, picture(field, ice_roughness="severe"))
+    assert held._held.march.light.ice == ("8 columns", "severe")
+    assert not np.array_equal(asked, picture(field, ice_habit="plate"))
+    water = cv.CloudField(lwc=field.lwc, x=field.x, y=field.y, z=field.z)
+    assert np.array_equal(picture(water), picture(water, ice_habit="plate"))
+
+
+@pytest.mark.parametrize("asked", [dict(ice_habit="plate"),
+                                   dict(ice_roughness="smooth")])
+def test_glimpse_s_own_march_refuses_crystals(asked):
+    with pytest.raises(ValueError, match="knows no ice crystals"):
+        cv.glimpse(cloud(), surface="city", city_offset=(0, 0), **asked)
+
+
 def test_the_scenes_of_each_march():
     assert G.by_day("ocean", nested=False)
     assert not G.by_day("ocean", nested=True)
@@ -116,12 +144,14 @@ def test_a_flight_by_day_is_glimpse_s_pictures_and_wets_its_lens():
         coarsen=None, size=SIZE, fps=30.0, quality="low", periodic=False,
         exposure=4.0, tone_map_gamma=G.DEFAULT_TONE_MAP_GAMMA,
         tone_map_white_point=G.DEFAULT_TONE_MAP_WHITE_POINT, contrast=1.0,
-        haze=G.DEFAULT_HAZE, haze_height_dependent=False, lod_strength=0.01,
+        haze=G.DEFAULT_HAZE, ice=("plate", "smooth"),
+        haze_height_dependent=False, lod_strength=0.01,
         surface="ocean", city_tile_offset_m=None, lens_water=True, **SUN)
     frame = TrackFrame(t=0.0, position=camera.position, azimuth=30.0,
                        elevation=10.0, fov=camera.fov, surface_position=(0.0, 0.0),
                        scene_time=0.0)
-    still = cv.glimpse(field, camera, size=SIZE, quality="low", **SUN)
+    still = cv.glimpse(field, camera, size=SIZE, quality="low",
+                       ice_habit="plate", ice_roughness="smooth", **SUN)
     draws = DayFrames(s, field, lens=True)
     assert np.array_equal(draws.draw(frame, 0, None, None), still)
     # The camera is in cloud: the lens is dry at first and wet after a while.

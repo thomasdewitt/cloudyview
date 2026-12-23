@@ -15,6 +15,7 @@ import {
 } from "../capture.js";
 import { exposureOf } from "./developing.js";
 import { timeLeft } from "./beholding.js";
+import { crystalsOf, sameCrystals } from "../crystals.js";
 import { mod360 } from "../spectral.js";
 
 // How long a still has to have been drawn before its time left is said (s):
@@ -95,11 +96,13 @@ export const capturing = {
 
   /**
    * `work(signal)` as a capture, with glimpse or witness (`kind`) drawing,
-   * whichever is flown: its light made ready
-   * first, and the flight's renderer put back after, however it ends.
+   * whichever is flown: its light made ready first, and the flight's renderer
+   * and lighting put back after, however it ends.
    */
   async _captureWith(kind, stage, work, still = null) {
+    const { scene } = this;
     const flown = this.renderer.rendererKind;
+    const lit = flown === "witness" ? this.renderer.witness : null;
     const signal = this._beginCapture(stage, still);
     try {
       if (kind === "glimpse") await this._prepareGlimpse();
@@ -115,9 +118,26 @@ export const capturing = {
         // glimpse drawn from witness made its light again, finished or not:
         // witness lets it go.
         if (flown === "witness") this.renderer.releaseGlimpse();
+        if (lit && this.renderer.witness !== lit && this.scene === scene) {
+          await this._holdAgain(lit);
+        }
       } finally {
         this._endCapture();
       }
+    }
+  },
+
+  /** The flight's lighting back after a still drawn from another: `lit`, the
+   *  WitnessScreen that made way for it, made again. */
+  async _holdAgain(lit) {
+    try {
+      const screen = await this._screenFor(this.scene, lit.light, (message, share) =>
+        this._captureProgress(message, share ?? 0));
+      screen.lightingIndex = lit.lightingIndex;
+      await this._holdScreen(screen);
+    } catch (err) {
+      this._takeLightOf(this.renderer.witness);     // the still's, then
+      throw err;
     }
   },
 
@@ -128,31 +148,32 @@ export const capturing = {
     return this.captureRenderer ?? this.renderer.rendererKind;
   },
 
-  /** Whether witness can draw this view with the lighting held: made for the
-   *  field as it tiles and for the sun the view is under, as a lighting is
-   *  never drawn under another. */
+  /** The ice crystals the render panel's image is drawn with, by whichever
+   *  renderer: those chosen there, else the view's; null with no ice. */
+  get stillCrystals() {
+    return this.scene.hasIce ? this.captureCrystals ?? this.crystals : null;
+  },
+
+  /** Whether witness can make the still with the lighting held: made for the
+   *  field as it tiles, for the sun the view is under, as a lighting is never
+   *  drawn under another, and with the still's crystals. */
   get _heldLightFits() {
     const w = this.renderer.witness;
     return Boolean(w) && w.periodic === this.renderer.periodic
-      && this.sunAzimuth === mod360(w.sunAzimuth) && this.sunElevation === w.sunElevation;
+      && this.sunAzimuth === mod360(w.sunAzimuth) && this.sunElevation === w.sunElevation
+      && sameCrystals(crystalsOf(w.light), this.stillCrystals);
   },
 
-  /**
-   * The case's ready-made lighting that a witness still of this view loads
-   * first, by its place in sceneLightings; null where none is for this sun
-   * and tiling. Nor where one computed here is held: it took its visitor a
-   * wait that a still does not throw away.
-   */
+  /** The lighting there is already that a witness still of this view is drawn
+   *  from, one of precomputedSuns, held or not; null where none is for this
+   *  sun, tiling and the still's crystals. */
   get stillLighting() {
-    const w = this.renderer.witness;
-    if (!this.readyMadeFitsTiling || (w && w.lightingIndex == null)) return null;
-    const index = this.sceneLightings.findIndex(({ sun }) =>
-      mod360(sun.azimuth) === this.sunAzimuth && sun.elevation === this.sunElevation);
-    return index < 0 ? null : index;
+    return this.precomputedSuns(this.stillCrystals).find(({ sun }) =>
+      mod360(sun.azimuth) === this.sunAzimuth && sun.elevation === this.sunElevation) ?? null;
   },
 
   /** Why witness cannot make a still of this view, or null when it can,
-   *  from the lighting held or a ready-made one loaded first. */
+   *  from the lighting held or another loaded first. */
   witnessStillWhyNot() {
     const why = this.witnessUnavailable;
     if (why) return why;
@@ -166,7 +187,7 @@ export const capturing = {
   async _holdForStill(signal) {
     if (this._heldLightFits) return;
     const { scene } = this;
-    const screen = await this._readyMadeScreen(
+    const screen = await this._lightingScreen(
       scene, this.stillLighting,
       (message, share) => {
         signal.throwIfAborted();
@@ -178,7 +199,7 @@ export const capturing = {
     }
     await this._holdScreen(screen);
     if (!this._heldLightFits) {
-      throw new Error("the lighting loaded is not for this sun and tiling");
+      throw new Error("the lighting loaded is not for this view");
     }
   },
 
@@ -259,11 +280,12 @@ export const capturing = {
    * not tier-varying, so the session value rides through either way.
    */
   _captureLook(tier) {
-    const curve = { whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
-                    gamma: this.toneMapGamma };
+    const shared = { whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
+                     gamma: this.toneMapGamma,
+                     crystals: this.scene?.hasIce ? this.crystals : null };
     if (tier === "custom") {
       return {
-        ...curve,
+        ...shared,
         tier: "custom", preset: this.capturePresetTier(tier),
         haze: this.haze, hazeHeightDependent: this.hazeHeightDependent,
         lodStrength: this.lodStrength,
@@ -272,7 +294,7 @@ export const capturing = {
     }
     this.capturePresetTier(tier);   // validates the name
     return {
-      ...curve,
+      ...shared,
       tier, preset: tier,
       haze: this.tierHaze(tier),
       hazeHeightDependent: this.hazeHeightDependent,
@@ -290,6 +312,7 @@ export const capturing = {
                             tier: look.preset }),
       haze: look.haze,
       hazeHeightDependent: look.hazeHeightDependent,
+      crystals: look.crystals,
       exposure: look.exposure,
       toneMapWhitePoint: look.whitePoint,
       contrast: look.contrast,
@@ -606,10 +629,12 @@ export const capturing = {
   get stillRendering() { return Boolean(this._capture?.still); },
 
   /** What a still by `kind` marches as the panel is set, but for its camera
-   *  (developing.js cameraOf): witness's own, or the tier chosen. */
+   *  (developing.js cameraOf): witness's own, or the tier chosen; and the
+   *  crystals chosen. */
   _stillLook(kind) {
-    return kind === "witness" ? this._witnessStillLook(this.witnessStillRays)
-                              : this._captureLook(this.captureStillTier);
+    return { ...(kind === "witness" ? this._witnessStillLook(this.witnessStillRays)
+                                    : this._captureLook(this.captureStillTier)),
+             crystals: this.stillCrystals };
   },
 
   /** Render in browser: a still by glimpse or witness, held in `this.still`
@@ -747,7 +772,7 @@ export const capturing = {
       return;
     }
     const size = this.captureDimensions();
-    const look = this._captureLook(this.captureStillTier);
+    const look = this._stillLook("glimpse");
     try {
       let highlight = null;
       if (this.cameraOf(look).auto) {

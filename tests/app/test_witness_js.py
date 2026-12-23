@@ -31,6 +31,7 @@ from cloudyview.soar import pathtracer as pt
 from cloudyview.soar import seasky, shader
 
 from tests.conftest import REPO
+from tests.phase_package import phase_package
 
 WEB = REPO / "web" / "soar"
 
@@ -117,8 +118,7 @@ def test_the_constants_are_pythons():
 
 @pytest.fixture(scope="module")
 def package():
-    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
-                                  scattering.PEAK_SHARE)
+    data, meta = phase_package()
     return {"data": base64.b64encode(data.tobytes()).decode(), "meta": meta}
 
 
@@ -168,7 +168,7 @@ def test_the_phase_is_named_as_python_names_it(package, ice):
 
 def test_a_missing_table_is_named(package):
     meta = dict(package["meta"])
-    meta["tables"] = meta["tables"][:4]
+    meta["tables"] = [t for t in meta["tables"] if t["name"] != "liquid_disc"]
     got = run_node("""
         try {
           PT.phaseBufferOf({ meta: INPUT.meta, data: new Float32Array(4) },
@@ -783,7 +783,8 @@ def test_a_gzip_files_trailer_is_read_off_the_wire(tmp_path):
 
 def test_a_demo_names_its_lightings(tmp_path):
     """demoLights: write_light's block as meta.json's "lights" carries it,
-    none for a demo without, and a refusal for a format it does not read."""
+    none for a demo without, and a refusal for a format it does not read, or
+    where only one of the lighting and the field has ice."""
     from cloudyview.soar import lightfile
     block = lightfile.write_light(tmp_path / "light.bin.gz", stand_in_light(),
                                   demo=DEMO)
@@ -791,12 +792,18 @@ def test_a_demo_names_its_lightings(tmp_path):
         const LF = await import(INPUT.lightfile);
         const tried = (meta) => {
           try { return LF.demoLights(meta); } catch (e) { return e.message; } };
-        console.log(JSON.stringify([tried({}), tried({ lights: [INPUT.block] }),
-          tried({ lights: [{ ...INPUT.block, format: "cloudyview.witness.light.2" }] }),
-          tried({ lights: [{ ...INPUT.block, compression: "zstd" }] })]));
+        const ice = { file: "ice.bin.gz" };
+        const { ice: kind, ...iceless } = INPUT.block;
+        console.log(JSON.stringify([tried({}), tried({ ice, lights: [INPUT.block] }),
+          tried({ ice, lights: [{ ...INPUT.block, format: "cloudyview.witness.light.2" }] }),
+          tried({ ice, lights: [{ ...INPUT.block, compression: "zstd" }] }),
+          tried({ ice, lights: [iceless] }), tried({ lights: [INPUT.block] }),
+          tried({ lights: [iceless] })]));
     """, {"block": block, "lightfile": (WEB / "lightfile.js").as_uri()})
     assert got[0] == [] and got[1] == [block]
     assert "cloudyview.witness.light.2" in got[2] and "gzip" in got[3]
+    assert "ice crystals" in got[4] and "ice crystals" in got[5]
+    assert [set(b) for b in got[6]] == [set(block) - {"ice"}]
 
 
 def test_the_address_says_which_renderer():
@@ -836,7 +843,8 @@ def test_a_new_sun_is_lit_as_the_case_was():
     """The sun screen's lighting (witnessscreen.js lightingRecipe) changes
     the sun, the photons and the air's dry haze, the reader's, and nothing
     else: the humidity, levels, rounds, seed and the sun's irradiance of the
-    lighting held, whose air is made again by this page and held to it.
+    lighting held, whose air is made again by this page and held to it. The ice
+    crystals are the reader's, and have to be said, null for a field with none.
     Without one, what cloudyview.witness's bake_volume takes. The clear air
     about an untiled field follows the sun as bake_volume sets it; a tiled
     one has none. A sun on or below the horizon, a lighting whose air this
@@ -854,8 +862,10 @@ def test_a_new_sun_is_lit_as_the_case_was():
     bmax = [20475.0, 20475.0, 3875.0]
     got = run_node("""
         const S = await import(INPUT.screen);
-        const tried = (args) => { try { return S.lightingRecipe(args); }
-                                  catch (e) { return `refused: ${e.message}`; } };
+        const plates = { habit: "plate", roughness: "smooth" };
+        const tried = (args) => {
+          try { return S.lightingRecipe({ crystals: plates, ...args }); }
+          catch (e) { return `refused: ${e.message}`; } };
         const sun = { azimuth: 250.0, elevation: 30.0 };
         const off = { ...INPUT.like, air: { ...INPUT.like.air, haze: 1e-4 } };
         const sea = S.witnessWind("sea");
@@ -881,6 +891,10 @@ def test_a_new_sun_is_lit_as_the_case_was():
                               windSpeed: sea, hazeDry: 7e-5 }),
           uneven: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
                           photons: 1_000_002, hazeDry: 7e-5, like: INPUT.like }),
+          iceless: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                           photons: 1_000_000, hazeDry: 7e-5, crystals: null }),
+          unsaid: tried({ sun, periodic: true, bmax: INPUT.bmax, windSpeed: sea,
+                          photons: 1_000_000, hazeDry: 7e-5, crystals: undefined }),
         }));
     """, {"screen": (WEB / "witnessscreen.js").as_uri(), "like": like,
           "bmax": bmax, "defaultHaze": cv_scene.DEFAULT_HAZE})
@@ -891,6 +905,9 @@ def test_a_new_sun_is_lit_as_the_case_was():
     assert got["none"]["windSpeed"] is None
     assert got["floorless"].startswith("refused") and "floor" in got["floorless"]
     assert r["air"] == like_air
+    assert r["crystals"] == {"habit": "plate", "roughness": "smooth"}
+    assert got["iceless"]["crystals"] is None
+    assert got["unsaid"].startswith("refused") and "crystals" in got["unsaid"]
     # Another dry haze, at the held lighting's humidity.
     assert got["hazier"]["air"] == lb.air_description(
         Air(haze_dry=1.25e-4, relative_humidity=0.6))

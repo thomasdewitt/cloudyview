@@ -3,8 +3,7 @@ witnessscreen.js), said as a distance. The sun screen opens at the haze of
 the view and glimpse's picture there is drawn in one about as thick
 (glimpsePreviewHaze), thinning with height. A haze chosen over glimpse is
 glimpse's, and one chosen over witness is too once a lighting is computed in
-it; Cancel back to witness, or a ready-made lighting, which has its own, leaves
-glimpse's alone. Behold starts at the view's.
+it; a ready-made lighting, which has its own, leaves glimpse's alone. Behold starts at the view's.
 Thomas, 2026-12-21: "the user tunes the haze based on what they see in
 glimpse, bake the cache, and then get 10x (that number is based on vibes)
 haze". Before it, by him too:
@@ -153,7 +152,7 @@ _VIEWER_JS = """
           rendererKind: "glimpse", witnessActive: false, periodic: true,
           witness: held, resetAccumulation: () => log.push("reset"),
         },
-        scene: { bmax: [20475, 20475, 3875] }, witnessUnavailable: null,
+        scene: { bmax: [20475, 20475, 3875], hasIce: false }, witnessUnavailable: null,
         paused: true, haze: 1.6, hazeHeightDependent: false,
         beholdHazeKm: null,
         _byHand: new Set(), lightingPhotons: 10_000_000,
@@ -222,7 +221,7 @@ _VIEWER_JS = """
                        recipe: self.sunScreenRecipe().air };
       self.beholdHazeKm = km(1e-5, 0.6);
       out.heldOpen.beholdByHand = self.beholdAir;
-      await self._leaveSunScreenWith({});
+      await self._leaveSunScreenWith({ light: { ice: null } });
       out.unmoved = own(self);
     }
     {
@@ -230,16 +229,16 @@ _VIEWER_JS = """
       self.openSunScreen();
       out.glimpseOpen = { hazeDry: self.sunScreen.hazeDry };
       self.setSunScreenHazeKm(km(3e-5, 0.6));
-      await self._leaveSunScreenWith({});
+      await self._leaveSunScreenWith({ light: { ice: null } });
       out.left = { look: look(self), own: own(self), log: [...log] };
     }
     // A ready-made lighting: taken in its sun and its air.
     {
       const { self, log } = viewer({ light, lightingIndex: 0 });
       self.sceneLightings = [{}, {}];
-      self._readyMadeScreen = async () => ({
+      self._lightingScreen = async () => ({
         sunAzimuth: 100, sunElevation: 51.5, periodic: true,
-        light: { air: INPUT.readyAir }, destroy: () => log.push("destroyed") });
+        light: { air: INPUT.readyAir, ice: null }, destroy: () => log.push("destroyed") });
       self.openSunScreen();
       const s = self.sunScreen;
       self.setSunScreenHazeKm(km(15e-5, 0.6));

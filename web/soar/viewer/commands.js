@@ -5,6 +5,7 @@
 
 import * as K from "../constants.js";
 import { worldToRelative } from "../camera.js";
+import { kindOf } from "../crystals.js";
 import { dryOfHaze } from "../hazescale.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
@@ -15,6 +16,11 @@ const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
 const curveFlags = ({ exposure, gamma, whitePoint, contrast }) => [
   ...(exposure === null ? [] : ["--exposure", n(exposure)]),
   "--gamma", n(gamma), "--white-point", n(whitePoint), "--contrast", n(contrast)];
+
+/** The ice crystals as every command takes them; none for a field with none. */
+const iceFlags = (crystals) => (crystals
+  ? ["--ice-habit", JSON.stringify(crystals.habit), "--ice-roughness", crystals.roughness]
+  : []);
 
 export const commands = {
   /**
@@ -111,6 +117,9 @@ export const commands = {
         // haze at the ground (m^-1).
         haze_dry: dryOfHaze(look.haze),
         haze_height_dependent: look.hazeHeightDependent,
+        // The ice crystals, [habit, roughness]; null with no ice, and over the
+        // night city and a nest, whose march knows none.
+        ice: this.renderer.glimpseIsQuick ? kindOf(look.crystals) : null,
         // The scene clock the still was taken at (glimpse --time): for a
         // surface with a clock (the city's steam), and 0 over one without
         // (the sea), as u.scene_clock is.
@@ -144,6 +153,7 @@ export const commands = {
       lodStrength: look.lodStrength,
       haze: look.haze,
       hazeHeightDependent: look.hazeHeightDependent,
+      crystals: look.crystals,
       look,
       quality: look.preset,
     });
@@ -329,6 +339,7 @@ export const commands = {
                   size = this.captureDimensions(), spp = this.beholdSpp,
                   haze = this.beholdAir.hazeDry,
                   humidity = this.beholdAir.relativeHumidity,
+                  crystals = this.stillCrystals,
                   wind = this.beholdWind, seed = 0,
                   periodic = this.renderer.periodic,
                   look = this.panelCamera.auto
@@ -350,6 +361,7 @@ export const commands = {
       "--fov", n(camera.fov),
       "--sun-azimuth", n(sun[0]), "--sun-elevation", n(sun[1]),
       "--haze", n(haze), "--relative-humidity", n(humidity),
+      ...iceFlags(crystals),
       "--wind-speed", n(wind), "--seed", String(seed),
       ...(periodic ? ["--periodic"] : []),
       ...curveFlags(look),
@@ -407,6 +419,7 @@ export const commands = {
                    lodStrength = this.lodStrength,
                    haze = this.haze,
                    hazeHeightDependent = this.hazeHeightDependent,
+                   crystals = this.stillCrystals,
                    look = { exposure: this.exposure, gamma: this.toneMapGamma,
                             whitePoint: this.toneMapWhitePoint,
                             contrast: this.contrast },
@@ -459,7 +472,9 @@ export const commands = {
       ...(this.scene.city || this.scene.nested
           ? [hazeHeightDependent
               ? "--haze-height-dependent" : "--no-haze-height-dependent",
-             "--lod", n(lodStrength)] : []),
+             "--lod", n(lodStrength)]
+          // And the ice crystals, which by day it draws and that march refuses.
+          : iceFlags(crystals)),
       // A PRESET name, never "custom" — the CLI has no custom row; a Custom
       // capture reproduces as its preset tier with the look flags above
       // carrying the hand-set values. The preset supplies parked sampling,

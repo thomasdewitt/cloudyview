@@ -75,29 +75,30 @@ class Held:
         return self.march
 
     def quick_march(self, *, sun_azimuth: float, sun_elevation: float,
-                    haze: float, wind_speed: float = scene.DEFAULT_WIND_SPEED,
+                    haze: float, ice: Optional[Tuple[str, str]],
+                    wind_speed: float = scene.DEFAULT_WIND_SPEED,
                     tau_divisor: int = TAU_DIVISOR) -> LightMarcher:
         """The march of a light made without photons (soar/quicklight.py),
-        for this sun and this dry haze at the ground (m^-1) over the sea:
-        made when it is not the last one's."""
+        for this sun, this dry haze at the ground (m^-1) and these crystals
+        (phases()) over the sea: made when it is not the last one's."""
         asked = (float(sun_azimuth), float(sun_elevation), float(haze),
-                 float(wind_speed), int(tau_divisor))
+                 ice, float(wind_speed), int(tau_divisor))
         if self.light != asked:
             self.light, self.march = None, None
             if self.quick is None:
                 self.quick = QuickLight(self.baker)
-            liquid, ice = phases(self.has_ice, (scattering.DEFAULT_HABIT,
-                                                scattering.DEFAULT_ROUGHNESS))
+            liquid, crystals = phases(self.has_ice, ice)
             light = self.quick.outline(
                 sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
-                sun_irradiance=SUN_IRRADIANCE, liquid=liquid, ice=ice,
+                sun_irradiance=SUN_IRRADIANCE, liquid=liquid, ice=crystals,
                 air=Air(haze_dry=haze, relative_humidity=(
                     scene.DEFAULT_RELATIVE_HUMIDITY)),
                 wind_speed=wind_speed, margin=self.margin(sun_elevation))
-            march = LightMarcher(self.baker, light, liquid=liquid, ice=ice,
-                                 tau_divisor=tau_divisor, lit=False)
+            march = LightMarcher(self.baker, light, liquid=liquid,
+                                 ice=crystals, tau_divisor=tau_divisor,
+                                 lit=False)
             march.take(self.quick.fill(light, march, liquid=liquid,
-                                       ice=ice))
+                                       ice=crystals))
             self.light, self.march = asked, march
         return self.march
 
@@ -131,4 +132,6 @@ def phases(has_ice: bool, ice: Optional[Tuple[str, str]]):
     liquid = scattering.liquid()
     if not has_ice:
         return liquid, None
+    if ice is None:
+        raise ValueError("the field has ice, and no crystals are named for it")
     return liquid, scattering.ice(*ice)

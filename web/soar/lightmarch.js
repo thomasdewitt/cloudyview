@@ -19,11 +19,11 @@
 // card already (fluxTex, gridTex), which the marcher then owns.
 //
 // A marcher's life is in two parts: what it keeps for every light of its field
-// (OF_THE_FIELD: programs, the grid of the empty cells, the phase functions),
-// and one light's. The light's grid of the optical depth toward the sun comes
-// first (_begin), since the quick light is made from it, then the rest (take).
-// Another light of the field, for another sun or haze, is made beside the one
-// in use by a second marcher that shares the first part (beside).
+// (OF_THE_FIELD: programs, the grid of the empty cells), and one light's. The
+// light's grid of the optical depth toward the sun comes first (_begin), since
+// the quick light is made from it, then the rest (take). Another light of the
+// field, for another sun, haze or ice crystal, is made beside the one in use by
+// a second marcher that shares the first part (beside).
 //
 // The floor is black, or the path tracer's sea at a wind (params'
 // windSpeed). A light in air is drawn only over the floor it was made over
@@ -751,11 +751,11 @@ export function requireField(light, field) {
 /** What a marcher keeps whatever light its field is in, and shares with the
  *  marchers made beside it. */
 const OF_THE_FIELD = [
-  "field", "device", "sources", "paramsLayout", "geom", "hasIce", "meta", "phase",
+  "field", "device", "sources", "paramsLayout", "geom", "hasIce",
   "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
   "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "linesPipeline",
   "upPipeline",
-  "seaSkyPipeline", "phaseBuf", "fluxSampler", "skySampler", "airSampler",
+  "seaSkyPipeline", "fluxSampler", "skySampler", "airSampler",
   "gridSampler", "screenLayout", "_screens"];
 
 export class LightMarcher {
@@ -790,21 +790,19 @@ export class LightMarcher {
   }
 
   /**
-   * A marcher of the same field for another `light`, made as create makes it
-   * but sharing what this one keeps for the field. The two stand side by side
+   * A marcher of the same field for another `light`, with `phase` the phase
+   * package that one was made with, made as create makes it but sharing what this one keeps for the field. The two stand side by side
    * until the caller lets one go, and the last one lets go of what they share:
    * destroy({ field: false }) for the other. `pace` is _sunTau's. With
    * `sameTau`, for a light under this one's sun, they share the grid of the
    * depth toward it too: destroy({ field: false, tau: false }).
    */
-  async beside(light, { tauDivisor = this.tauDivisor, sameTau = false,
+  async beside(light, phase, { tauDivisor = this.tauDivisor, sameTau = false,
                         onProgress = null, lit = true, ...pace } = {}) {
-    if (light.phase !== this.phase) {
-      throw new Error("this lighting was made with another phase package");
-    }
     const m = new LightMarcher();
     for (const k of OF_THE_FIELD) m[k] = this[k];
     try {
+      await m._takePhase(light, phase);
       await m._begin(light, sameTau ? this.tauDivisor : tauDivisor,
                      { like: sameTau ? this : null, onProgress, ...pace });
       if (lit) await m.take(light);
@@ -829,13 +827,7 @@ export class LightMarcher {
     const geom = cellGeometry({ shape: f.shape, bmin: f.bmin, bmax: f.bmax,
                                 periodic: f.periodic, cellVoxels: light.cellVoxels });
     m.geom = geom;
-    const meta = phase.meta;
-    if (await describePhase(phase, f.iceView !== null) !== light.phase) {
-      throw new Error("this phase package is not the one the lighting was made with");
-    }
-    m.phase = light.phase;
     m.hasIce = f.iceView !== null;
-    m.meta = meta;
     const bricks = await brickBuilder(d, sources.bricks, { periodic: f.periodic });
     openAllocations(d);
     // The majorants are wanted only for how far a ray may hop.
@@ -864,6 +856,21 @@ export class LightMarcher {
     m.gridSampler = d.createSampler({
       addressModeU: wrap, addressModeV: wrap, addressModeW: "clamp-to-edge",
       magFilter: "linear", minFilter: "linear" });
+    await m._takePhase(light, phase);
+    await m._begin(light, tauDivisor, { onProgress });
+    if (lit) await m.take(light);
+    return m;
+  }
+
+  /** What the cloud scatters with, on the GPU: `phase`, held to be the package
+   *  `light` was made with. */
+  async _takePhase(light, phase) {
+    const m = this;
+    const d = m.device;
+    if (await describePhase(phase, m.hasIce) !== light.phase) {
+      throw new Error("this phase package is not the one the lighting was made with");
+    }
+    m.meta = phase.meta;
     // The march's tables: the functions averaged over the sun's disc, then
     // their rests without the peak.
     const tables = phaseBufferOf(phase, [
@@ -874,9 +881,6 @@ export class LightMarcher {
                                   usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     d.queue.writeBuffer(m.phaseBuf, 0, tables);
     await closeAllocations(d, "witness's phase functions", tables.byteLength, m.phaseBuf);
-    await m._begin(light, tauDivisor, { onProgress });
-    if (lit) await m.take(light);
-    return m;
   }
 
   /** The start of a marcher for `light`: held to the field, its own
@@ -1561,7 +1565,7 @@ export class LightMarcher {
     retireAfterSubmittedWork(this.device, this.paramsBuf, this.cappedBuf, this.uniformBuf,
                              this.fluxTex, this.profileBuf, this.airTex, this.gridTex,
                              tau ? this.tauTex : null, this.evenTex, this.upTex,
-                             this.seaSky?.tex,
-                             ...(field ? [this.phaseBuf, this.hopsTex] : []));
+                             this.seaSky?.tex, this.phaseBuf,
+                             field ? this.hopsTex : null);
   }
 }

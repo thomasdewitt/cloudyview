@@ -7,7 +7,7 @@
 import * as K from "../constants.js";
 import { CLEAR_AIR_KM, kmOfAir } from "../hazescale.js";
 import { WIND_RANGE_M_S } from "../pathtracer.js";
-import { advanced, el, hazeRow, powerRow, sliderRow } from "./widgets.js";
+import { el, hazeRow, powerRow, sliderRow } from "./widgets.js";
 
 export const beholdPanel = {
   /** Behold's settings: its samples, and the air and the sea it traces in, the
@@ -21,9 +21,7 @@ export const beholdPanel = {
         count: app.beholdSpp, most: K.BEHOLD_SPP_MOST,
         onInput: (n) => { app.beholdSpp = n; },
       }),
-      advanced(
-        "Advanced: the air and the sea", this._beholdAdvancedOpen,
-        (open) => { this._beholdAdvancedOpen = open; },
+      this._stillAdvanced(
         hazeRow("Haze length scale", {
           km: kmOfAir(app.beholdAir), clearest: CLEAR_AIR_KM,
           onInput: (km) => { app.beholdHazeKm = km; },

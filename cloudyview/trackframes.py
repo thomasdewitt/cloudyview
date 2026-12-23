@@ -68,8 +68,8 @@ class DayFrames:
              lens_dt: Optional[float]) -> np.ndarray:
         s = self.s
         view = _view(s, frame, self.bmin, self.bmax)
-        linear = render_day(self.held, view, haze=s.haze, quality=s.quality,
-                            surface_origin=surface_offset, seed=index)
+        linear = render_day(self.held, view, haze=s.haze, ice=s.ice,
+                            quality=s.quality, surface_origin=surface_offset, seed=index)
         picture = image.tone_map(linear, s.exposure, s.tone_map_gamma,
                                  s.tone_map_white_point, s.contrast)
         if lens_dt is None:

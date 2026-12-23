@@ -12,11 +12,11 @@
 // The screen is two menu panels (panels/light.js): lighting, where all of
 // that is chosen, and witnessComputing, the progress with its Cancel. Opened
 // over witness it leaves witness drawing until something it cannot draw is
-// chosen: the first move of the sun or the haze brings glimpse's picture
-// (_previewSunScreen), in the air chosen (sunScreenPreview), and the panel
-// says whose it is. The screen opens at the haze of the view, and a haze
-// chosen on it is glimpse's too when it is left or a lighting is computed, so
-// that both draw in one haze.
+// chosen: the first move of the sun, the haze or the ice crystals brings
+// glimpse's picture (_previewSunScreen), in what is chosen (sunScreenPreview),
+// and the panel says whose it is. The screen opens at the haze and the
+// crystals of the view, and those chosen on it are glimpse's too when it is
+// left or a lighting is computed, so that both draw in the same.
 // Nothing is computed unasked. A model taken leaves the screen open over it,
 // and leaving the screen keeps what is drawn as it is. A computation in flight
 // stops after its batch, by its Cancel or by leaving.
@@ -27,6 +27,7 @@ import {
   PHOTON_CHOICES, computeLighting, glimpsePreviewHaze, lightingHumidity,
   lightingRecipe, lightingWait, witnessWind,
 } from "../witnessscreen.js";
+import { crystalsOf, requireCrystals, sameCrystals } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { keepRun, runsFor } from "../lightingtimes.js";
 import { hazeEFoldingKm, mod360 } from "../spectral.js";
@@ -48,12 +49,12 @@ export const sunKey = ({ azimuth, elevation }) =>
   `${Math.round(2 * elevation)} ${Math.round(azimuth) % 360}`;
 
 export const sunscreen = {
-  /** The open sun screen, or null: { aim, hazeDry, hazeKm, computing: null or
+  /** The open sun screen, or null: { aim, hazeDry, hazeKm, crystals, computing: null or
    *  { abort, stage, share, recipe }, error, preview }. hazeDry is the air's
    *  dry haze at the ground the screen would compute in (m^-1): the view's on
    *  opening (flownAir). hazeKm is the distance glimpse is to keep: the
    *  slider's, or that of witness's air once glimpse draws in its place;
-   *  else null. aim is a sun chosen while witness still draws (aimedSun),
+   *  else null. crystals are the ice crystals chosen. aim is a sun chosen while witness still draws (aimedSun),
    *  else null. preview is the wait for glimpse's picture, else null. */
   get sunScreen() { return this._sunScreen ?? null; },
 
@@ -76,11 +77,12 @@ export const sunscreen = {
   },
 
   /** glimpse's haze for the sun screen's air (glimpsePreviewHaze of
-   *  sunScreenAir), which _viewKwargs draws glimpse with in place of the
-   *  flyer's own, thinning with height; null with the screen shut. */
+   *  sunScreenAir) and the crystals chosen, which _viewKwargs draws glimpse
+   *  with in place of the flyer's own, the haze thinning with height; null
+   *  with the screen shut. */
   get sunScreenPreview() {
     const air = this.sunScreenAir;
-    return air ? glimpsePreviewHaze(air) : null;
+    return air ? { ...glimpsePreviewHaze(air), crystals: this._sunScreen.crystals } : null;
   },
 
   /** The air the view is drawn in, as witness and behold take one: witness's
@@ -126,12 +128,27 @@ export const sunscreen = {
       throw new Error(`the dry haze is an extinction, 0 or more (m^-1); got ${hazeDry}`);
     }
     s.hazeDry = hazeDry;
+    this._sunScreenMoved();
+  },
+
+  /** Choose the ice crystals (crystals.js) the sun screen computes with; the
+   *  preview follows. */
+  setSunScreenCrystals(crystals) {
+    const s = this._sunScreen;
+    if (!s) throw new Error("the ice crystals are chosen on the sun screen, which is not open");
+    s.crystals = requireCrystals(crystals);
+    this._sunScreenMoved();
+  },
+
+  /** The air or the crystals of the screen are others: glimpse draws in them,
+   *  or is brought to. */
+  _sunScreenMoved() {
     if (this.renderer.witnessActive) {
       this._previewOrSay();
       return;
     }
     this.renderer.resetAccumulation();
-    this._wake("sun screen's haze");
+    this._wake("sun screen's air or ice");
   },
 
   /** A sun chosen on the screen while witness draws (settings.js setSun):
@@ -193,7 +210,7 @@ export const sunscreen = {
     }
     if (!this._sunScreen) {
       this._sunScreen = {
-        aim: null, hazeDry: this.flownAir.hazeDry, hazeKm: null,
+        aim: null, hazeDry: this.flownAir.hazeDry, hazeKm: null, crystals: this.crystals,
         computing: null, error: null, preview: null,
       };
       if (!this.renderer.witnessActive) {
@@ -293,8 +310,8 @@ export const sunscreen = {
     this.lightingPhotons = photons;
   },
 
-  /** What the screen would compute for the sun as it is now and the haze
-   *  chosen (lightingRecipe): over the floor witness draws, like the
+  /** What the screen would compute for the sun as it is now, and the haze and
+   *  the crystals chosen (lightingRecipe): over the floor witness draws, like the
    *  lighting held where there is one. Throws for a sun it cannot light. */
   sunScreenRecipe() {
     const s = this._sunScreen;
@@ -304,6 +321,7 @@ export const sunscreen = {
       periodic: this.renderer.periodic, bmax: this.scene.bmax,
       windSpeed: witnessWind(wantedWitnessFloor()),
       photons: this.lightingPhotons, hazeDry: s.hazeDry,
+      crystals: this.scene.hasIce ? s.crystals : null,
       like: this.renderer.witness?.light ?? null });
   },
 
@@ -318,13 +336,20 @@ export const sunscreen = {
     }
   },
 
-  /** Take `screen`, a WitnessScreen of this scene: witness draws with it, the
-   *  sun is its lighting's in the same step, and the screen opens over it. */
+  /** The sun and the ice crystals are `screen`'s, a WitnessScreen's: its
+   *  lighting's, in the step in which witness draws with it. */
+  _takeLightOf(screen) {
+    this.sunAzimuth = mod360(screen.sunAzimuth);
+    this.sunElevation = screen.sunElevation;
+    this.crystals = crystalsOf(screen.light) ?? this.crystals;
+  },
+
+  /** Take `screen`, a WitnessScreen of this scene: witness draws with it, and
+   *  the sun screen opens over it. */
   async _leaveSunScreenWith(screen) {
     this._keepHaze(this._sunScreen);
     this._sunScreen = null;
-    this.sunAzimuth = mod360(screen.sunAzimuth);
-    this.sunElevation = screen.sunElevation;
+    this._takeLightOf(screen);
     await this._holdScreen(screen);
     if (!this.renderer.witnessActive) this._showRenderer("witness");
     this._wake("another lighting");
@@ -347,20 +372,24 @@ export const sunscreen = {
     this.ui.say("Lighting model set to Glimpse.", 5);
   },
 
-  /** The suns there is a lighting of for the field as it tiles, each once:
-   *  { sun, index, light, held }. The case's ready-made ones (`index` of
-   *  sceneLightings) and those computed here (`light`), the last computed for
-   *  a sun in place of any before it. `held` is the lighting witness has. */
-  get precomputedSuns() {
+  /** The suns there is a lighting of for the field as it tiles, made with
+   *  `crystals` (the sun screen's), each once: { sun, index, light, held }.
+   *  The case's ready-made ones (`index` of sceneLightings) and those computed
+   *  here (`light`), the last computed for a sun in place of any before it.
+   *  `held` is the lighting witness has. */
+  precomputedSuns(crystals = this._sunScreen.crystals) {
     const { witness, periodic } = this.renderer;
+    const wanted = this.scene.hasIce ? crystals : null;
+    const made = (of) => sameCrystals(of, wanted);
     const suns = new Map();
     const add = (sun, entry) => suns.set(sunKey(sun), { sun, index: null, light: null, ...entry });
     if (this.readyMadeFitsTiling) {
-      this.sceneLightings.forEach(({ sun }, index) => add(sun, {
-        index, held: witness?.lightingIndex === index }));
+      this.sceneLightings.forEach(({ sun, ice }, index) => {
+        if (made(ice)) add(sun, { index, held: witness?.lightingIndex === index });
+      });
     }
     for (const light of this.scene.computedLights ?? []) {
-      if (light.periodic !== periodic) continue;
+      if (light.periodic !== periodic || !made(crystalsOf(light))) continue;
       add({ azimuth: light.sunAzimuth, elevation: light.sunElevation },
           { light, held: witness?.light === light });
     }
@@ -368,10 +397,11 @@ export const sunscreen = {
   },
 
   /** Keep `light`, just computed for `scene`, for its sun to be picked again:
-   *  in place of one of the same sun and tiling, and of the oldest where they
+   *  in place of one of the same sun, tiling and crystals, and of the oldest where they
    *  come to more than COMPUTED_LIGHTS_MAX_BYTES. */
   _keepLight(scene, light) {
-    const key = (l) => `${sunKey({ azimuth: l.sunAzimuth, elevation: l.sunElevation })} ${l.periodic}`;
+    const key = (l) => `${sunKey({ azimuth: l.sunAzimuth, elevation: l.sunElevation })} ` +
+                       `${l.periodic} ${l.ice}`;
     const bytes = (l) => l.flux.byteLength + l.grid.byteLength;
     const all = [...(scene.computedLights ?? []).filter((l) => key(l) !== key(light)), light];
     while (all.length > 1 && all.reduce((n, l) => n + bytes(l), 0) > COMPUTED_LIGHTS_MAX_BYTES) {
@@ -396,8 +426,7 @@ export const sunscreen = {
     try {
       if (!held) {
         const say = (message, share) => this._sayShare(message, share);
-        loaded = await (light ? this._screenFor(scene, light, say)
-                              : this._readyMadeScreen(scene, index, say));
+        loaded = await this._lightingScreen(scene, { light, index }, say);
         if (this._sunScreen !== s || this.scene !== scene) {
           loaded.destroy();
           return;
@@ -550,6 +579,7 @@ export const sunscreen = {
     if (this.renderer.witnessActive) return;
     // From the screen's air to glimpse's own haze.
     this._keepHaze(s);
+    this.crystals = s.crystals;
     this.renderer.resetAccumulation();
   },
 };

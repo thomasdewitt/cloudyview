@@ -4,6 +4,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { HABITS, ROUGHNESSES } from "../crystals.js";
 import { kmOfPlace, placeOfKm, spellKm } from "../hazescale.js";
 import { compassOf } from "../spectral.js";
 
@@ -135,7 +136,20 @@ export function segmented(options, isOn, onPick) {
   return wrap;
 }
 
-/** A choice on one line: its label, the `segmented` buttons, and `end` (a
+/** One of many: `options` are [label, value], `value` the one chosen. */
+function dropdown(options, value, onPick) {
+  const select = el("select");
+  for (const [label, v] of options) {
+    const option = el("option", null, label);
+    option.value = v;
+    option.selected = v === value;
+    select.append(option);
+  }
+  select.addEventListener("change", () => onPick(select.value));
+  return select;
+}
+
+/** A choice on one line: its label, the `segmented` buttons or a dropdown, and `end` (a
  *  switch) at the line's end. Rows one under another line up. */
 export function choiceRow(label, choice, end = null) {
   const row = el("div", "choice-row");
@@ -152,6 +166,18 @@ export function advanced(summary, open, onToggle, ...children) {
   fold.addEventListener("toggle", () => onToggle(fold.open));
   fold.append(el("summary", null, summary), ...children);
   return fold;
+}
+
+/** The ice crystals' two rows: their habit and their roughness. `onPick` is
+ *  given the crystals (crystals.js) with the one picked in place. */
+export function crystalRows(crystals, onPick) {
+  const named = (all) => all.map((v) => [v[0].toUpperCase() + v.slice(1), v]);
+  return [
+    choiceRow("Ice habit", dropdown(named(HABITS), crystals.habit,
+      (habit) => onPick({ ...crystals, habit }))),
+    choiceRow("Ice roughness", segmented(named(ROUGHNESSES),
+      (v) => v === crystals.roughness,
+      (roughness) => onPick({ ...crystals, roughness })))];
 }
 
 /** A length in the unit that reads at its own magnitude. */

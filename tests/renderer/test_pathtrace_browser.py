@@ -28,6 +28,7 @@ from cloudyview.atmosphere import Air
 from cloudyview.soar import pathtracer as pt
 from cloudyview.soar.uniforms import SceneState, ViewState, pack_uniforms
 from tests import chrome
+from tests.phase_package import phase_package
 
 
 def clouds(shape, seed):
@@ -189,8 +190,7 @@ def python_render(c):
 def both(tmp_path_factory):
     chrome.needed(gpu=True)
     cases = scenes()
-    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
-                                  scattering.PEAK_SHARE)
+    data, meta = phase_package()
     work = tmp_path_factory.mktemp("browser")
     (work / "in.json").write_text(json.dumps({
         "phase": {"meta": meta, "data": b64(data)},

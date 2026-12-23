@@ -221,6 +221,7 @@ def _header(tmp_path, *, surface="city", size=(1920, 961)):
             "quality": "max", "periodic": True, "accumulate_frames": 32,
             "tone_map_gamma": 1.66, "tone_map_white_point": 15,
             "contrast": 1, "haze_dry": 3e-5, "haze_height_dependent": False,
+            "ice": ["plate", "smooth"],
             "exposure": 3.88, "lod_strength": 0.01, "lens_water": True,
         },
     }
@@ -241,6 +242,7 @@ def test_settings_come_from_the_header(tmp_path):
     assert (s.sun_azimuth, s.sun_elevation) == (181.0, 20.0)
     assert s.exposure == 3.88 and s.lod_strength == 0.01
     assert s.haze == 3e-5 and s.haze_height_dependent is False
+    assert s.ice == ("plate", "smooth")
     assert s.lens_water is True
     assert s.liquid_var == "QC" and s.ice_var is None
     assert s.surface == "city"
@@ -259,7 +261,7 @@ def test_missing_field_and_missing_keys_are_named(tmp_path):
     h["source"]["path"] = str(tmp_path / "elsewhere.nc")
     with pytest.raises(FileNotFoundError, match="--field"):
         tr.settings_from_header(h)
-    for key in ("exposure", "haze_dry", "lod_strength", "lens_water"):
+    for key in ("exposure", "haze_dry", "ice", "lod_strength", "lens_water"):
         h = _header(tmp_path)
         del h["render"][key]
         with pytest.raises(ValueError, match=f"'{key}'"):

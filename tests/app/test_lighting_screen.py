@@ -64,8 +64,9 @@ _JS = _DOM + """
     const methods = Object.defineProperties({}, Object.assign({},
       ...[witnessing, sunscreen, settings, ice].map(Object.getOwnPropertyDescriptors)));
     const { witnessAir } = await import("SOAR/lightbake.js");
+    const { DEFAULT_CRYSTALS, kindOf } = await import("SOAR/crystals.js");
     const light = { air: witnessAir({ hazeDry: 5e-5, relativeHumidity: 0.8 }),
-                    levelDz: 125, levels: 320, rounds: 4, seed: 3,
+                    levelDz: 125, levels: 320, rounds: 4, seed: 3, ice: null,
                     sunIrradiance: [1500, 1800, 1900] };
 
     // A viewer over a case, with the UI's own panels on a document of stubs.
@@ -87,17 +88,20 @@ _JS = _DOM + """
         } });
       ui._panel_main = () => {};
       Object.defineProperty(app, "sceneLightings",
-                            { value: lit ? [{ sun: { azimuth: 65, elevation: 45.5 } }] : [] });
+                            { value: lit ? [{ sun: { azimuth: 65, elevation: 45.5 },
+                                              ice: scene.hasIce ? DEFAULT_CRYSTALS : null }] : [] });
       Object.assign(app, {
         ui, iceModeOn: false, _iceRequest: 0, paused: true, camera: { constrain() {} },
-        scene: { bmax: [1e4, 1e4, 1e4], periodicDefault: true, ...scene },
+        scene: { bmax: [1e4, 1e4, 1e4], periodicDefault: true, hasIce: false, ...scene },
+        crystals: DEFAULT_CRYSTALS,
         setHazeKm(km) { log.push(`haze ${km}`); },
         sunAzimuth: 65, sunElevation: 45.5, haze: 1, lightingPhotons: 10_000_000,
         _wake() {}, _viewKwargs: () => ({}), _autoTier: true, _beginAutoTier() {},
         _syncIceReadout() {},
         renderer: { rendererKind: kind, periodic: tiled,
           get witnessActive() { return this.rendererKind === "witness"; },
-          witness: lit ? { periodic: true, sunAzimuth: 65, sunElevation: 45.5, light,
+          witness: lit ? { periodic: true, sunAzimuth: 65, sunElevation: 45.5,
+                           light: { ...light, ice: scene.hasIce ? kindOf(DEFAULT_CRYSTALS) : null },
                            lightingIndex: computed ? null : 0 } : null,
           setWitness(screen) { this.witness = screen; }, async prepareScreen() {},
           resetAccumulation() {}, rebakeLightCache() {}, releaseGlimpse() {},
@@ -120,6 +124,10 @@ _JS = _DOM + """
           b.textContent, b.classList.contains("on")]) ?? null,
         out: inside("sun-foot")?.all("button").map(
           (b) => b.children.map((c) => c.textContent).join("|"))[0] ?? null,
+        crystals: ui.menu.all("div").filter((d) => d.className === "choice-row")
+          .filter((d) => d.children[0].textContent.startsWith("Ice "))
+          .map((d) => (d.all("option").find((o) => o.selected) ??
+                       d.all("button").find((b) => b.classList.contains("on"))).textContent),
         sliders: ui.menu.all("label").map((l) => l.children[0]),
         notes: ui.menu.all("div").filter((d) => d.className === "row note")
           .map((d) => d.textContent).filter((text) => text) });
@@ -185,6 +193,26 @@ _JS = _DOM + """
       keep(made(66, 20));
       v.ui.openLight();
       out.computedMore = { ...now(v), kept: app.scene.computedLights.map((l) => l.photons) };
+    }
+    { // The ice crystals: with others, no lighting of the case's is offered,
+      // glimpse draws in them, and they stay; a lighting brings its own.
+      const v = viewer({ kind: "witness", scene: { hasIce: true } });
+      const { app } = v;
+      const kinds = () => ({ ...now(v), own: app.crystals.roughness,
+                             asked: app.sunScreen && app.sunScreenRecipe().crystals });
+      v.ui.openLight();
+      const opened = kinds();
+      await v.pick("Smooth");
+      const smooth = kinds();
+      app._keepLight(app.scene, { ...light, sunAzimuth: 65, sunElevation: 45.5, periodic: true,
+        photons: 1e6, ice: ["8 columns", "smooth"] });
+      v.ui.open("main");
+      const left = kinds();
+      v.ui.openLight();
+      const again = kinds();
+      await v.pick("Moderate");
+      await v.pick("44.5° zenith");
+      out.crystals = { opened, smooth, left, again, taken: kinds() };
     }
     { // Over glimpse, and left: the sun and the haze stay as chosen.
       const v = viewer({ lit: false });
@@ -364,6 +392,24 @@ def test_a_lighting_computed_here_is_a_precomputed_sun(got):
     assert more["kept"] == [1e7, 1e6, 1e6, 1e6]
     assert again["log"][-3:] == ["draw witness", "open lighting",
                                  "say Lighting model set to Witness."]
+
+
+def test_the_ice_crystals_are_chosen_here(got):
+    c = got["crystals"]
+    chip = "44.5° zenith, 65° azimuth (NE)"
+    assert c["opened"]["crystals"] == ["8 columns", "Moderate"]
+    assert c["opened"]["suns"] == [[chip, True]] and c["opened"]["kind"] == "witness"
+    assert c["smooth"]["crystals"] == ["8 columns", "Smooth"]
+    assert c["smooth"]["kind"] == "glimpse" and c["smooth"]["suns"] is None
+    assert c["smooth"]["asked"] == {"habit": "8 columns", "roughness": "smooth"}
+    assert c["left"]["own"] == "smooth" and c["left"]["kind"] == "glimpse"
+    # The one computed with them, and the case's own once its are chosen.
+    assert c["again"]["crystals"] == ["8 columns", "Smooth"]
+    assert c["again"]["suns"] == [[chip, False]]
+    assert c["taken"]["kind"] == "witness" and c["taken"]["own"] == "moderate"
+    assert c["taken"]["suns"] == [[chip, True]]
+    # A field with none has nothing to choose.
+    assert got["glimpse"]["crystals"] == []
 
 
 def test_what_is_chosen_over_glimpse_stays(got):

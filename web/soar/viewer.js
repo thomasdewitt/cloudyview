@@ -21,6 +21,7 @@
 
 import * as K from "./constants.js";
 import { loadShaders } from "./shader.js";
+import { DEFAULT_CRYSTALS } from "./crystals.js";
 import { DEFAULT_PHOTONS } from "./lightbake.js";
 import { TrackRecorder } from "./track.js";
 import { UI } from "./ui.js";
@@ -72,6 +73,9 @@ export class Viewer {
     this.toneMapWhitePoint = K.DEFAULT_TONE_MAP_WHITE_POINT;
     this.contrast = K.DEFAULT_CONTRAST;
     this.haze = K.DEFAULT_HAZE;
+    // The ice crystals (crystals.js): glimpse's, and while witness draws its
+    // lighting's.
+    this.crystals = DEFAULT_CRYSTALS;
     this.hazeHeightDependent = K.DEFAULT_HAZE_HEIGHT_DEPENDENT;
     this._holdMode = K.DEFAULT_HOLD_MODE;
     // The video-camera loop: exposure glides toward what the linear meter
@@ -102,6 +106,9 @@ export class Viewer {
     // command. witnessStillRays is a witness still's rays per pixel, and
     // witnessStillNear its march toward the sun before the grid (voxels).
     this.captureRenderer = null;
+    // The ice crystals of the render panel's image, once chosen there; null is
+    // the view's (viewer/capturing.js stillCrystals).
+    this.captureCrystals = null;
     this.witnessStillRays = K.DEFAULT_WITNESS_STILL_RAYS;
     this.witnessStillNear = K.DEFAULT_WITNESS_STILL_NEAR;
     // The photons the sun screen computes a lighting with

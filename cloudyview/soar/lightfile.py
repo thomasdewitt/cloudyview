@@ -215,16 +215,22 @@ def light_bytes(light: BakedLight, *, z_levels=None,
 def write_light(path, light: BakedLight, *, z_levels=None,
                 demo: Optional[dict] = None) -> dict:
     """Write `light` as soar reads it; returns the meta.json block that
-    names it ({"file", "bytes", "bytes_uncompressed", "sun"})."""
+    names it: the file, its sun, and the crystals it was made with where
+    the field has ice."""
     path = Path(path)
     raw = light_bytes(light, z_levels=z_levels, demo=demo)
+    if light.ice == "custom":
+        raise ValueError("this light's crystals are none of scattering.HABITS, "
+                         "and soar asks for crystals by name")
     packed = gzip.compress(raw, compresslevel=9, mtime=0)
     path.write_bytes(packed)
     return {"file": path.name, "format": f"{SCHEMA}.{FORMAT}",
             "compression": "gzip", "bytes": len(packed),
             "bytes_uncompressed": len(raw),
             "sun": {"azimuth": light.sun_azimuth,
-                    "elevation": light.sun_elevation}}
+                    "elevation": light.sun_elevation},
+            **({} if light.ice is None else
+               {"ice": dict(zip(("habit", "roughness"), light.ice))})}
 
 
 def parse_light(raw: bytes) -> tuple:

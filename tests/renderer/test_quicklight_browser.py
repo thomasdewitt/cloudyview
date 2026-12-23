@@ -21,10 +21,10 @@ from cloudyview.atmosphere import Air
 from cloudyview.radiance import SUN_IRRADIANCE
 from cloudyview.soar import lightbake as lb
 from cloudyview.soar import lightmarch as lm
-from cloudyview.soar import pathtracer as pt
 from cloudyview.soar import quicklight as ql
 from cloudyview.soar.uniforms import ViewState
 from tests import chrome
+from tests.phase_package import phase_package
 from tests.renderer.test_witness_browser import b64, clouds, js_view, words
 
 WIND = 7.0
@@ -100,10 +100,7 @@ def python_lights(c):
 @pytest.fixture(scope="module")
 def both(tmp_path_factory):
     chrome.needed(gpu=True)
-    data, meta = pt.phase_package(scattering.liquid(), scattering.ice(),
-                                  scattering.PEAK_SHARE)
-    meta.update(ice={"habit": scattering.DEFAULT_HABIT,
-                     "roughness": scattering.DEFAULT_ROUGHNESS})
+    data, meta = phase_package()
     work = tmp_path_factory.mktemp("quicklight")
 
     def browser_case(label, c):

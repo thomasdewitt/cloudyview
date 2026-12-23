@@ -4,7 +4,7 @@
 // cloud are witness's but for what the quick light is out by, and there is no
 // lighting to choose first: the light is the view's, and follows it.
 //
-// A view asks for a sun and a haze (under). Where the light in hand is of
+// A view asks for a sun, a haze and the kind of its ice crystals (under). Where the light in hand is of
 // another, the frames go on with it while the asked-for one is made beside
 // it, in jobs small enough to share the card with them, and it is swapped in
 // whole. One is made at a time and each to its end, so that a sun being
@@ -30,27 +30,32 @@
 "use strict";
 
 import { DEFAULT_RELATIVE_HUMIDITY } from "./behold.js";
+import { requireCrystals, sameCrystals } from "./crystals.js";
 import { dryOfHaze } from "./hazescale.js";
 import { witnessAir } from "./lightbake.js";
 import { GRID_FILL_PLAN_S, GRID_FILL_SLAB_S, LightMarcher } from "./lightmarch.js";
 import { DIRECTIONS, QuickLight } from "./quicklight.js";
-import { NOT_WANTED, WitnessScreen, loadMarch, witnessProblem } from "./witnessscreen.js";
+import { NOT_WANTED, WitnessScreen, loadPhase, loadMarchShaders,
+         witnessProblem } from "./witnessscreen.js";
 
 /** The bands and azimuths a draft's cells look in (quicklight.js DIRECTIONS). */
 export const DRAFT_DIRECTIONS = [4, 4];
 
-/** What of a view its light is made for: the sun, and glimpse's haze. */
-const askedBy = ({ sunAzimuth, sunElevation, haze }) => ({ sunAzimuth, sunElevation, haze });
+/** What of a view its light is made for: the sun, glimpse's haze, and the ice
+ *  crystals (null for a field with none). */
+const askedBy = ({ sunAzimuth, sunElevation, haze, crystals }) =>
+  ({ sunAzimuth, sunElevation, haze, crystals });
 const sameSun = (a, b) => a.sunAzimuth === b.sunAzimuth
   && a.sunElevation === b.sunElevation;
-const same = (a, b) => sameSun(a, b) && a.haze === b.haze;
+const same = (a, b) => sameSun(a, b) && a.haze === b.haze
+  && sameCrystals(a.crystals, b.crystals);
 
 export class QuickScreen extends WitnessScreen {
   /**
    * glimpse's march on `scene`, tiled as `periodic`, over `floor`, lit for
-   * `view`'s sun and haze ({ sunAzimuth, sunElevation, haze }); `sharing`
-   * where frames are drawn meanwhile. The ice fraction must be on the scene
-   * already where it has one.
+   * `view`'s sun, haze and crystals (askedBy); `sharing` where frames are
+   * drawn meanwhile. The ice fraction must be on the scene already where it
+   * has one.
    */
   static async create(device, scene, view, { periodic, floor = "sea", sharing = false,
                                              onProgress = null }) {
@@ -60,10 +65,10 @@ export class QuickScreen extends WitnessScreen {
     w._stand(device, scene, { periodic, floor, hasIce: scene.hasIce });
     const progress = (share) => onProgress?.(share);
     try {
-      const [sources, phase] = await loadMarch();
-      w.quick = await QuickLight.create(w.field, sources, phase);
+      const sources = await loadMarchShaders();
+      w.quick = await QuickLight.create(w.field, sources);
       const asked = askedBy(view);
-      const light = w._outline(asked);
+      const { light, phase } = await w._outline(asked);
       const marcher = await LightMarcher.create(w.field, light, sources, phase, {
         tauDivisor: light.cellVoxels, lit: false, majorantBuf: w.quick.majorantBuf,
         sharing, onProgress: (share) => progress(share / 4) });
@@ -83,16 +88,19 @@ export class QuickScreen extends WitnessScreen {
     return w;
   }
 
-  /** The light to make for `asked`: over the floor drawn, and about an open
-   *  field as much clear air as the box's top casts its shadow over, as a
-   *  baked one's (witnessscreen.js lightingRecipe). */
-  _outline({ sunAzimuth, sunElevation, haze }) {
+  /** The light to make for `asked`, and the phase package it is made with:
+   *  over the floor drawn, and about an open field as much clear air as the
+   *  box's top casts its shadow over, as a baked one's (witnessscreen.js
+   *  lightingRecipe). */
+  async _outline({ sunAzimuth, sunElevation, haze, crystals }) {
     const f = this.field;
-    return this.quick.outline({
-      sunAzimuth, sunElevation, windSpeed: this.windSpeed,
+    const phase = await loadPhase(f.iceView === null ? null : requireCrystals(crystals));
+    const light = await this.quick.outline({
+      sunAzimuth, sunElevation, windSpeed: this.windSpeed, phase,
       air: witnessAir({ hazeDry: dryOfHaze(haze),
                         relativeHumidity: DEFAULT_RELATIVE_HUMIDITY }),
       margin: f.periodic ? 0.0 : f.bmax[2] / Math.tan(sunElevation * Math.PI / 180) });
+    return { light, phase };
   }
 
   /** Make the light `marcher` was begun for, a draft or not, and light it.
@@ -115,11 +123,11 @@ export class QuickScreen extends WitnessScreen {
 
   /** Whose light the frames are drawn in: a finer grid's is the same one. */
   get lightKey() {
-    const { sunAzimuth, sunElevation, haze } = this._lit;
-    return `${sunAzimuth}|${sunElevation}|${haze}`;
+    const { sunAzimuth, sunElevation, haze, crystals } = this._lit;
+    return `${sunAzimuth}|${sunElevation}|${haze}|${crystals?.habit}|${crystals?.roughness}`;
   }
 
-  /** What the last view asked for: { sunAzimuth, sunElevation, haze }. */
+  /** What the last view asked for (askedBy). */
   get asked() { return this._asked; }
 
   under(view) {
@@ -137,7 +145,7 @@ export class QuickScreen extends WitnessScreen {
     const asked = askedBy(view);
     while (!this.litFor(view)) {
       if (this._failed && same(this._failed, asked)) {
-        throw new Error("the light for this sun and haze could not be made");
+        throw new Error("the light for this view could not be made");
       }
       await this._gridRun;
     }
@@ -231,8 +239,9 @@ export class QuickScreen extends WitnessScreen {
     const old = this.marcher;
     let next = null;
     try {
-      const light = this._outline(asked);
-      next = await old.beside(light, { ...grid, sameTau, lit: false, onProgress: go });
+      const { light, phase } = await this._outline(asked);
+      go();
+      next = await old.beside(light, phase, { ...grid, sameTau, lit: false, onProgress: go });
       await this._light(next, light, { draft, sharing: true, onJob: go });
       go();
     } catch (err) {

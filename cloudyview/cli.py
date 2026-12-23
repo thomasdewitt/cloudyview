@@ -4,6 +4,8 @@ formatter and the flags that say which data in a NetCDF file to read."""
 import argparse
 from textwrap import dedent
 
+from . import scattering
+
 
 class CloudyViewHelpFormatter(
     argparse.RawDescriptionHelpFormatter,
@@ -212,3 +214,24 @@ def dataset_selection_kwargs(args: argparse.Namespace) -> dict:
         "z_first": args.z_first,
         "coarsen": args.coarsen,
     }
+
+
+def default_or_help(value, text, defaults) -> dict:
+    """An argument's default and help: the default, or with `defaults` False
+    None and the default in the help."""
+    if defaults:
+        return {"default": value, "help": text}
+    return {"help": f"{text} (default: {value})"}
+
+
+def add_ice_arguments(group, defaults=True) -> None:
+    """The ice crystals, in `group` (default_or_help says the defaults)."""
+    group.add_argument(
+        "--ice-habit", choices=list(scattering.HABITS), **default_or_help(
+            scattering.DEFAULT_HABIT, "the shape of the ice crystals",
+            defaults))
+    group.add_argument(
+        "--ice-roughness", choices=list(scattering.ROUGHNESS),
+        **default_or_help(
+            scattering.DEFAULT_ROUGHNESS,
+            "their surface: the smoother, the sharper the halo", defaults))

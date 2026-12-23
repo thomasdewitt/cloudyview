@@ -17,7 +17,7 @@ const TUTORIAL_REFUSED = new Set(
 function typingInto(target) {
   if (!(target instanceof HTMLElement)) return false;
   if (target instanceof HTMLTextAreaElement || target.isContentEditable) return true;
-  return target instanceof HTMLInputElement
+  return target instanceof HTMLSelectElement || target instanceof HTMLInputElement
     && !["range", "checkbox", "radio", "button", "file"].includes(target.type);
 }
 

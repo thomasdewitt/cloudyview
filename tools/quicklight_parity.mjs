@@ -92,17 +92,17 @@ async (input) => {
       store, bmin: c.bmin, bmax: c.bmax, periodic: c.periodic, zLevels: c.zLevels,
       iceView: ice?.createView() ?? null });
     field.setSea(ocean.view);
-    const quick = await QL.QuickLight.create(field, sources, phase);
+    const quick = await QL.QuickLight.create(field, sources);
     let march = null;
     const out = [];
     for (const { hazeDry, directions, ...ask } of c.asks) {
       const t0 = performance.now();
-      const light = quick.outline({ ...ask, windSpeed: c.windSpeed,
+      const light = await quick.outline({ ...ask, phase, windSpeed: c.windSpeed,
         air: LB.witnessAir({ hazeDry, relativeHumidity: BH.DEFAULT_RELATIVE_HUMIDITY }) });
       const sameTau = march?.light.sunAzimuth === light.sunAzimuth &&
                       march.light.sunElevation === light.sunElevation;
       const next = march
-        ? await march.beside(light, { lit: false, sameTau, sharing: true })
+        ? await march.beside(light, phase, { lit: false, sameTau, sharing: true })
         : await LM.LightMarcher.create(field, light, sources, phase,
                                        { majorantBuf: quick.majorantBuf, lit: false });
       const t1 = performance.now();

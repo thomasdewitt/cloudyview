@@ -177,7 +177,8 @@ export const load = {
         lit = this._makeGlimpseLight(progress, {
           scene, renderer, wanted: () => true,
           view: { sunAzimuth: sun?.azimuth ?? this.sunAzimuth,
-                  sunElevation: sun?.elevation ?? this.sunElevation, haze: this.haze } });
+                  sunElevation: sun?.elevation ?? this.sunElevation, haze: this.haze,
+                  crystals: scene.hasIce ? this.crystals : null } });
         lit.catch(() => {});
       }
       progress("Compiling the shader…", 0.97);

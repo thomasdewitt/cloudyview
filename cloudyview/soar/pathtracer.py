@@ -229,47 +229,38 @@ def phase_buffer(tables) -> np.ndarray:
     return np.concatenate([head.view(np.float32)] + parts)
 
 
-PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-1"
+PHASE_PACKAGE_SCHEMA = "cloudyview-phase-package-2"
 
 
-def phase_package(liquid, ice, peak_share: float,
-                  sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG) -> tuple:
-    """The phase tables a browser host needs, which it cannot compute:
-    (data, meta). data is float32 rows, each table phase_rows' nodes then
-    index: the four tables phase_buffer takes for the tracer (the droplets',
-    the ice's, and the two rests at `peak_share`), then the two the march
-    of witness reads in their place (lightmarch.disc_averaged: the
-    droplets' and the ice's averaged over a sun of `sun_half_angle_deg`).
-    meta says where each is, and carries the albedos, the asymmetry
-    parameters (which the march takes) and that half angle.
-    web/soar/pathtracer.js's phaseBufferOf joins the tables a program reads
-    under a directory, as phase_buffer does, to the byte. The disc averages
-    come last, so the four before them are where they were before."""
+def phase_part(p, peak_share: float,
+               sun_half_angle_deg: float = SUN_HALF_ANGLE_DEG) -> tuple:
+    """What a browser host needs of one phase function (the droplets', or a
+    kind of crystal's) and cannot compute: (data, meta). data is float32
+    rows, each table phase_rows' nodes then index: the function's own
+    ("whole") and its rest at `peak_share`, which the tracer reads, and its
+    average over a sun of `sun_half_angle_deg` ("disc",
+    lightmarch.disc_averaged), which the march of witness reads in place of
+    the first. meta says where each is, and carries the coalbedo and the
+    asymmetry parameter. web/soar/pathtracer.js joins the droplets' part and
+    the crystals' into a package, and the tables a program reads under a
+    directory, as phase_buffer does, to the byte."""
     from .lightmarch import disc_averaged          # lightmarch imports this
     if not 0.0 < peak_share < 1.0:
         raise ValueError(f"a package's peak_share is in (0, 1); got "
                          f"{peak_share}")
     parts, tables, row = [], [], 0
-    for name, p in (("liquid", liquid), ("ice", ice),
-                    ("liquid_rest", liquid.without_peak(peak_share)),
-                    ("ice_rest", ice.without_peak(peak_share)),
-                    ("liquid_disc", disc_averaged(liquid, sun_half_angle_deg)),
-                    ("ice_disc", disc_averaged(ice, sun_half_angle_deg))):
-        nodes, index = phase_rows(p)
+    for name, function in (("whole", p), ("rest", p.without_peak(peak_share)),
+                           ("disc", disc_averaged(p, sun_half_angle_deg))):
+        nodes, index = phase_rows(function)
         parts += [nodes, index]
         tables.append({"name": name, "row": row,
                        "nodes": nodes.shape[0] // 2,
                        "rows": nodes.shape[0] + index.shape[0]})
         row += nodes.shape[0] + index.shape[0]
     data = np.concatenate(parts).astype(np.float32)
-    meta = {"schema": PHASE_PACKAGE_SCHEMA, "rows": int(data.shape[0]),
-            "phase_bins": PHASE_BINS, "peak_share": float(peak_share),
-            "sun_half_angle_deg": float(sun_half_angle_deg),
-            "tables": tables,
-            "liquid_coalbedo": [float(v) for v in liquid.coalbedo],
-            "ice_coalbedo": [float(v) for v in ice.coalbedo],
-            "liquid_asymmetry": [float(v) for v in liquid.asymmetry],
-            "ice_asymmetry": [float(v) for v in ice.asymmetry]}
+    meta = {"rows": int(data.shape[0]), "tables": tables,
+            "coalbedo": [float(v) for v in p.coalbedo],
+            "asymmetry": [float(v) for v in p.asymmetry]}
     return data, meta
 
 

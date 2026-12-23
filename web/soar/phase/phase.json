@@ -1,0 +1,1042 @@
+{
+ "schema": "cloudyview-phase-package-2",
+ "phase_bins": 1024,
+ "peak_share": 0.5,
+ "sun_half_angle_deg": 0.2665,
+ "liquid": {
+  "file": "liquid.bin.gz",
+  "sha256": "9b0267155561f8f8c24c6a4816c7206f513e23d34d66d543308455dbc7230274",
+  "rows": 19552,
+  "tables": [
+   {
+    "name": "whole",
+    "row": 0,
+    "nodes": 2101,
+    "rows": 6250
+   },
+   {
+    "name": "rest",
+    "row": 6250,
+    "nodes": 2104,
+    "rows": 6256
+   },
+   {
+    "name": "disc",
+    "row": 12506,
+    "nodes": 2499,
+    "rows": 7046
+   }
+  ],
+  "coalbedo": [
+   3.2714967651559235e-06,
+   4.781428677436139e-07,
+   2.8119633632694985e-07
+  ],
+  "asymmetry": [
+   0.863249968197714,
+   0.8653352859390534,
+   0.8669419467493404
+  ]
+ },
+ "ice": [
+  {
+   "habit": "column",
+   "roughness": "smooth",
+   "file": "ice-column-smooth.bin.gz",
+   "sha256": "78e371f046e36f55044ef7bcb8da64cffb306977e14c025acd7850941c03636c",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.1619256588871654e-07,
+    4.218971704928953e-08,
+    3.007373304587587e-22
+   ],
+   "asymmetry": [
+    0.7894957344049439,
+    0.7866238881155703,
+    0.784448668010771
+   ]
+  },
+  {
+   "habit": "column",
+   "roughness": "moderate",
+   "file": "ice-column-moderate.bin.gz",
+   "sha256": "3aac5869cf3ac654ec739101e28ad92367d3f9c34c08406dcc25655c58898a96",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.1630501279784743e-07,
+    4.22047072521302e-08,
+    3.018640137891553e-22
+   ],
+   "asymmetry": [
+    0.7841943515760476,
+    0.7826110239272658,
+    0.7797353988065536
+   ]
+  },
+  {
+   "habit": "column",
+   "roughness": "severe",
+   "file": "ice-column-severe.bin.gz",
+   "sha256": "0cc4851463c3e79e6f6063d3675b74e3cb3a4cf070595c1db20bf89c9524d121",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.1581781156270234e-07,
+    4.2648704963628725e-08,
+    3.020073203442046e-22
+   ],
+   "asymmetry": [
+    0.7886946927237941,
+    0.7869314248974921,
+    0.783756960450412
+   ]
+  },
+  {
+   "habit": "hollow column",
+   "roughness": "smooth",
+   "file": "ice-hollow-column-smooth.bin.gz",
+   "sha256": "2c2d4166af5bfc3ce828e6d37bb3bbe5abce715fa58d9fd87342725bc8cddc06",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.8838140149068078e-07,
+    3.641812460329551e-08,
+    4.069459164852767e-11
+   ],
+   "asymmetry": [
+    0.8210250748800073,
+    0.8189841806505502,
+    0.8160386770701602
+   ]
+  },
+  {
+   "habit": "hollow column",
+   "roughness": "moderate",
+   "file": "ice-hollow-column-moderate.bin.gz",
+   "sha256": "afda545421514f31ccdb965d5b2ee1c6e5077d8360683ae96e4a79ae9499ae8e",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.8831060180985104e-07,
+    3.608690609587362e-08,
+    4.06041448135609e-11
+   ],
+   "asymmetry": [
+    0.8133703072285734,
+    0.8114329916610206,
+    0.8086591250755218
+   ]
+  },
+  {
+   "habit": "hollow column",
+   "roughness": "severe",
+   "file": "ice-hollow-column-severe.bin.gz",
+   "sha256": "bf3666fce5b5b2ed9b719502a76c0f7b558a865fc2b56a5e28c13c273aaf2e36",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.8969918590377893e-07,
+    3.633314776545197e-08,
+    4.0525433150663305e-11
+   ],
+   "asymmetry": [
+    0.8093562724076038,
+    0.8074000274766598,
+    0.8043155428104867
+   ]
+  },
+  {
+   "habit": "plate",
+   "roughness": "smooth",
+   "file": "ice-plate-smooth.bin.gz",
+   "sha256": "9d9201cf11a9b0b5bdc8b9a1d2173af9ff9a89398c538d4f2f8de174539a9e0f",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.3346322100432952e-07,
+    2.0830993001142688e-08,
+    6.988459281037042e-19
+   ],
+   "asymmetry": [
+    0.9271910771179186,
+    0.9265957855844994,
+    0.925762381158526
+   ]
+  },
+  {
+   "habit": "plate",
+   "roughness": "moderate",
+   "file": "ice-plate-moderate.bin.gz",
+   "sha256": "bd671e0a138e3113f5c5b1c43ce10dd67e1b0c80185b177c91e1835a88daf184",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.3313866701147202e-07,
+    2.0832075696349712e-08,
+    6.985591465352745e-19
+   ],
+   "asymmetry": [
+    0.9145616245663141,
+    0.91386844643985,
+    0.9126959831646327
+   ]
+  },
+  {
+   "habit": "plate",
+   "roughness": "severe",
+   "file": "ice-plate-severe.bin.gz",
+   "sha256": "2ed3849255b6819b3dcb100a0e83587693b63ebbbe8edecfe60b948bf97b87f4",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.3428723422437923e-07,
+    2.109965611828586e-08,
+    1.7692846814536326e-18
+   ],
+   "asymmetry": [
+    0.8838065297291708,
+    0.8824342484706252,
+    0.8804239133662025
+   ]
+  },
+  {
+   "habit": "droxtal",
+   "roughness": "smooth",
+   "file": "ice-droxtal-smooth.bin.gz",
+   "sha256": "f1686ce52ba7211ad63c4005c5db17ec126bd095d99ed9de128f8b8223f355e3",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    5.244454406231158e-07,
+    6.997926680549618e-08,
+    2.5332056643040353e-09
+   ],
+   "asymmetry": [
+    0.8083843721652281,
+    0.807929840184801,
+    0.8068449466280819
+   ]
+  },
+  {
+   "habit": "droxtal",
+   "roughness": "moderate",
+   "file": "ice-droxtal-moderate.bin.gz",
+   "sha256": "ccd6f63b40eefc328eab4e91a258a992b9cf5524d836b1ba2584c179dc4aef10",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    5.24976019020084e-07,
+    7.006919643355305e-08,
+    2.5314631830661993e-09
+   ],
+   "asymmetry": [
+    0.7959894029820647,
+    0.7954673895311176,
+    0.7939929937269863
+   ]
+  },
+  {
+   "habit": "droxtal",
+   "roughness": "severe",
+   "file": "ice-droxtal-severe.bin.gz",
+   "sha256": "85cd2a42055c7375e80a34dacaea1d0ce35b2d29325dd1b3acf71b45f29108b9",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    5.289279781209077e-07,
+    7.018413200101691e-08,
+    2.529848051374607e-09
+   ],
+   "asymmetry": [
+    0.7719740465606,
+    0.7707998682527855,
+    0.7684302203336085
+   ]
+  },
+  {
+   "habit": "bullet rosette",
+   "roughness": "smooth",
+   "file": "ice-bullet-rosette-smooth.bin.gz",
+   "sha256": "124289db5332e60cab32daf407166deb98c0f17846a6901c2bad6db1b1b008ce",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    6.221366473430468e-08,
+    9.710516584423223e-09,
+    7.068252222032205e-30
+   ],
+   "asymmetry": [
+    0.8374144399263153,
+    0.8352158974474313,
+    0.8324290589791234
+   ]
+  },
+  {
+   "habit": "bullet rosette",
+   "roughness": "moderate",
+   "file": "ice-bullet-rosette-moderate.bin.gz",
+   "sha256": "1d9471b4057f207077d8cbf2c03165744270030ac1c789be36ef96ee43ab2281",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    6.224774136467318e-08,
+    9.710994847041608e-09,
+    7.07562230349172e-30
+   ],
+   "asymmetry": [
+    0.8245939431129632,
+    0.8229565341357793,
+    0.8203985217914882
+   ]
+  },
+  {
+   "habit": "bullet rosette",
+   "roughness": "severe",
+   "file": "ice-bullet-rosette-severe.bin.gz",
+   "sha256": "c90ba9781499f9b0a2e51c5f23dde1cd9ef6e7318faf192715f382d14c6b9e35",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    6.25459050269851e-08,
+    9.855081240644169e-09,
+    7.167561524554654e-30
+   ],
+   "asymmetry": [
+    0.7982043782116826,
+    0.7964635620933941,
+    0.7935705314550989
+   ]
+  },
+  {
+   "habit": "hollow bullet rosette",
+   "roughness": "smooth",
+   "file": "ice-hollow-bullet-rosette-smooth.bin.gz",
+   "sha256": "c7bf33be2f13e77a340f62df94cdde4897fb0777caec1c070ff19890d0ae5857",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    3.756111879194244e-08,
+    5.849406982692203e-09,
+    5.874734868763108e-33
+   ],
+   "asymmetry": [
+    0.85414188620519,
+    0.8522933815243522,
+    0.8496278968283548
+   ]
+  },
+  {
+   "habit": "hollow bullet rosette",
+   "roughness": "moderate",
+   "file": "ice-hollow-bullet-rosette-moderate.bin.gz",
+   "sha256": "07b0c4ffac250fa7c10fb76d7687e4971bd3db3f8bf06dc45a0c2451e4e0e78a",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    3.759139571939506e-08,
+    5.848563323540796e-09,
+    5.861621948576757e-33
+   ],
+   "asymmetry": [
+    0.8419103416465955,
+    0.8403666680217607,
+    0.8379438392359148
+   ]
+  },
+  {
+   "habit": "hollow bullet rosette",
+   "roughness": "severe",
+   "file": "ice-hollow-bullet-rosette-severe.bin.gz",
+   "sha256": "056736e4dd6e52b00ed854a760115671eb5a51767d238b2c5e46d6b8d2ce4800",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    3.7798933051053344e-08,
+    5.844743587843179e-09,
+    2.3105012762158124e-34
+   ],
+   "asymmetry": [
+    0.8124012566728672,
+    0.8108024011300999,
+    0.8079131181272896
+   ]
+  },
+  {
+   "habit": "8 columns",
+   "roughness": "smooth",
+   "file": "ice-8-columns-smooth.bin.gz",
+   "sha256": "c33dacc54880975ea510dcb7b428e7b42addf0ca1fcf74605fa80ca85e9a3a43",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.64001273709793e-08,
+    2.1118789567512393e-09,
+    0.0
+   ],
+   "asymmetry": [
+    0.7580666098464772,
+    0.7553656060890387,
+    0.7523774713514041
+   ]
+  },
+  {
+   "habit": "8 columns",
+   "roughness": "moderate",
+   "file": "ice-8-columns-moderate.bin.gz",
+   "sha256": "fb62a3d779599b32a023c201fcc532eae0a003c5828b159ac08830a36890ff97",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.6397975348066995e-08,
+    2.113933612114801e-09,
+    0.0
+   ],
+   "asymmetry": [
+    0.7525855599547622,
+    0.7507571188188908,
+    0.7477818292341452
+   ]
+  },
+  {
+   "habit": "8 columns",
+   "roughness": "severe",
+   "file": "ice-8-columns-severe.bin.gz",
+   "sha256": "12c52eadd86b27a36ae3258cfe207e38fd7b9f82a712f32ad26c0efe8a88002b",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.639482789506464e-08,
+    2.1129380644870578e-09,
+    0.0
+   ],
+   "asymmetry": [
+    0.7534845606452661,
+    0.7513413479495756,
+    0.7479497948538043
+   ]
+  },
+  {
+   "habit": "5 plates",
+   "roughness": "smooth",
+   "file": "ice-5-plates-smooth.bin.gz",
+   "sha256": "91d7adffc6e4e483c751d94aa7f01ca01b040ba6aa1b58c7751c008a687c2dde",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.006243610014769e-08,
+    2.887502674230604e-13,
+    0.0
+   ],
+   "asymmetry": [
+    0.8514599289662712,
+    0.8499318091100028,
+    0.8478820130317739
+   ]
+  },
+  {
+   "habit": "5 plates",
+   "roughness": "moderate",
+   "file": "ice-5-plates-moderate.bin.gz",
+   "sha256": "7934de8ab14c968942aa038785434bcee8125b92d655a1d579555300ba92b551",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    2.0045881457607017e-08,
+    1.6397522127265075e-13,
+    0.0
+   ],
+   "asymmetry": [
+    0.8387106590271975,
+    0.8373977160790134,
+    0.8352670753813126
+   ]
+  },
+  {
+   "habit": "5 plates",
+   "roughness": "severe",
+   "file": "ice-5-plates-severe.bin.gz",
+   "sha256": "eb6535e4be7f688623384c49d58e293a9f2ffec21475f60df014d64d1bd085ab",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    1.976273054595757e-08,
+    2.9078189847494924e-13,
+    0.0
+   ],
+   "asymmetry": [
+    0.814204566415951,
+    0.8124125787307555,
+    0.8095205349776945
+   ]
+  },
+  {
+   "habit": "10 plates",
+   "roughness": "smooth",
+   "file": "ice-10-plates-smooth.bin.gz",
+   "sha256": "5f513f3e841343222bf4522809c754a2090856f5c26f133a825db2b05b034c10",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    9.575692980518287e-09,
+    2.70685222293354e-18,
+    0.0
+   ],
+   "asymmetry": [
+    0.8887392562515386,
+    0.8878649232748632,
+    0.8864914660937275
+   ]
+  },
+  {
+   "habit": "10 plates",
+   "roughness": "moderate",
+   "file": "ice-10-plates-moderate.bin.gz",
+   "sha256": "e91d1e91b11b0e34acf9aa4e2ceb1ec5d02507d6600647bdb0ac960aa21a3d31",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    9.575388063704752e-09,
+    2.705965784310459e-18,
+    0.0
+   ],
+   "asymmetry": [
+    0.8742872694656043,
+    0.8732139905544113,
+    0.8716220528583106
+   ]
+  },
+  {
+   "habit": "10 plates",
+   "roughness": "severe",
+   "file": "ice-10-plates-severe.bin.gz",
+   "sha256": "bb7e071f608e3e762bdd58893e21754b717b92f14f3108e34b6a05af1c1369dc",
+   "rows": 9934,
+   "tables": [
+    {
+     "name": "whole",
+     "row": 0,
+     "nodes": 498,
+     "rows": 3044
+    },
+    {
+     "name": "rest",
+     "row": 3044,
+     "nodes": 501,
+     "rows": 3050
+    },
+    {
+     "name": "disc",
+     "row": 6094,
+     "nodes": 896,
+     "rows": 3840
+    }
+   ],
+   "coalbedo": [
+    9.646484679167861e-09,
+    5.391905431079103e-18,
+    0.0
+   ],
+   "asymmetry": [
+    0.8427390205142341,
+    0.8411381698093727,
+    0.8385574728480047
+   ]
+  }
+ ]
+}

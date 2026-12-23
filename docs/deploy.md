@@ -54,9 +54,11 @@ A lighting is one file per sun, named under `"lights"`:
 
     uv run python tools/demo_light.py web/soar/demos/ID --sun AZ EL --out SCRATCH/ID
 
-makes it at 100 million photons and prints the block to append to `"lights"`;
-the file is then copied beside the demo's others. The tool writes nowhere
-else, by design. A lighting names its demo's field and ice files by size and
+makes it at 100 million photons and prints the block to append to `"lights"`,
+which says the sun and, where the field has ice, the crystals it was made
+with (the default ones, `scattering.py`; the app offers a lighting under its own
+crystals alone); the file is then copied beside the demo's others. The tool
+writes nowhere else, by design. A lighting names its demo's field and ice files by size and
 checksum and is refused when either has changed, so it is made last and made
 again after a re-bake.
 

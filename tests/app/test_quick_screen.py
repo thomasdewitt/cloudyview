@@ -32,7 +32,7 @@ function screen(tauDivisor = 2) {{
   const log = [];
   const marcher = (divisor) => ({{
     tauDivisor: divisor, geom: {{ cellVoxels: DRAFT }}, destroy() {{}},
-    async beside(light, how) {{
+    async beside(light, phase, how) {{
       const next = marcher(how.sameTau ? divisor : how.tauDivisor);
       log.push(`${{light.sunAzimuth}}/${{light.haze}} from ${{next.tauDivisor}}`
                + (how.sameTau ? " kept" : ""));
@@ -43,7 +43,7 @@ function screen(tauDivisor = 2) {{
   Object.assign(s, {{
     marcher: marcher(tauDivisor), log, _lit: view(0), _asked: view(0), _failed: null,
     _gridWanted: tauDivisor, _gridFailed: null, _gridRun: null, _seaRun: null,
-    _outline: (asked) => asked, _bindGrid() {{}}, _fillSea() {{}},
+    _outline: async (light) => ({{ light }}), _bindGrid() {{}}, _fillSea() {{}},
     _draft: false,
     async _light(m, light, {{ draft }}) {{
       if (light.sunAzimuth === 666) throw new Error("no light");

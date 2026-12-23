@@ -74,6 +74,7 @@ Options:
 | `--white-point`           | `15.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
 | `--haze`                  | `1e-05`      | Extinction of dry haze at the ground, per metre, as for `behold`              |
+| `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | By day: the ice crystals, as for `behold`                 |
 | `--haze-height-dependent` | off          | Night city and nests: thin the haze with height, on 1500 m                    |
 | `--lod`                   | `0.5`        | Night city and nests: angular level of detail; smaller is finer and slower    |
 | `--periodic`              | off          | Wrap the domain in x and y, as soar does for LES fields                       |
@@ -175,7 +176,7 @@ develop behold_example_cloud.npz --exposure 0.5 -o darker.png
 | `--sun-azimuth`, `--sun-elevation` | `20`, `55` | Sun, degrees |
 | `--haze` | `1e-05` | Extinction of dry haze at the ground, per metre |
 | `--relative-humidity` | `0.8` | 0 to 1; haze thickens with it |
-| `--ice-habit`, `--ice-roughness` | `8 columns`, `severe` | The ice crystals |
+| `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | The ice crystals |
 | `--wind-speed` | `5` | Over the sea, m/s |
 | `--no-ocean` | off | Black below, in place of the sea |
 | `--periodic` | off | Repeat the field without end in x and y |

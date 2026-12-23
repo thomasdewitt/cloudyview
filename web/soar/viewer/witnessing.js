@@ -10,6 +10,7 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { crystalsOf, sameCrystals } from "../crystals.js";
 import { mod360 } from "../spectral.js";
 import { demoLights, fetchLight, requireDemo } from "../lightfile.js";
 import { demoFile } from "../scene.js";
@@ -99,9 +100,20 @@ export const witnessing = {
     const light = await fetchLight(demoFile(scene.demoBase, block.file), {
       onProgress: (share) => progress?.("Loading the lighting…", share) });
     requireDemo(light, scene.demoMeta, scene.demoTrailers);
+    if (!sameCrystals(crystalsOf(light), block.ice)) {
+      throw new Error("this lighting was made with other ice crystals than the " +
+                      `case says: ${light.ice}`);
+    }
     const screen = await this._screenFor(scene, light, progress);
     screen.lightingIndex = index;
     return screen;
+  },
+
+  /** A WitnessScreen of a lighting there is already (one of precomputedSuns),
+   *  not held yet: a computed one, `light`, or the ready-made one at `index`. */
+  _lightingScreen(scene, { light, index }, progress = null) {
+    return light ? this._screenFor(scene, light, progress)
+                 : this._readyMadeScreen(scene, index, progress);
   },
 
   /** Hold `screen` as witness's lighting, letting the one held before go. */
@@ -310,8 +322,8 @@ export const witnessing = {
 
   /**
    * Draw with `kind`'s march, "glimpse" or "witness". witness's lighting is
-   * loaded first where it is not held yet, and the sun goes to the
-   * lighting's. Throws what stops it; the toggle says it.
+   * loaded first where it is not held yet, and the sun and the ice
+   * crystals go to the lighting's. Throws what stops it; the toggle says it.
    */
   async setRenderer(kind, progress = null) {
     if (!K.RENDERERS.includes(kind)) {
@@ -334,6 +346,7 @@ export const witnessing = {
         throw new Error(`the lighting's sun (elevation ${w.sunElevation} deg) ` +
                         "is outside the sun the viewer flies under");
       }
+      this._takeLightOf(w);
     }
     if (kind === "glimpse") await this._showGlimpse();
     else this._showRenderer(kind);
@@ -442,9 +455,7 @@ export const witnessing = {
         screen.destroy();
         return;
       }
-      // The sun is the lighting's, in the same step as the lighting itself.
-      this.sunAzimuth = mod360(screen.sunAzimuth);
-      this.sunElevation = screen.sunElevation;
+      this._takeLightOf(screen);
       await this._holdScreen(screen);
       this._wake("another lighting");
       if (this.ui.panel === "readySuns") this.ui.open("readySuns");

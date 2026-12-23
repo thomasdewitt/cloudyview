@@ -351,6 +351,9 @@ class TrackSettings:
     # The dry haze's extinction at the ground (m^-1), as every renderer takes
     # it.
     haze: float
+    # The ice crystals, of scattering.HABITS and scattering.ROUGHNESS; None for
+    # a field with no ice. glimpse's own march (below) knows none.
+    ice: Optional[tuple[str, str]]
     # Only glimpse's own march reads these two (glimpse.by_day).
     haze_height_dependent: bool
     lod_strength: float
@@ -397,6 +400,7 @@ def settings_from_header(header: dict, *, track_path=None,
     source = _need(header, "source", "header")
     render = _need(header, "render", "header")
     sun = _need(header, "sun", "header")
+    ice = _need(render, "ice", "render")
     city = header.get("city")
 
     if field_path is None:
@@ -447,6 +451,7 @@ def settings_from_header(header: dict, *, track_path=None,
         tone_map_white_point=float(_need(render, "tone_map_white_point", "render")),
         contrast=float(_need(render, "contrast", "render")),
         haze=float(_need(render, "haze_dry", "render")),
+        ice=None if ice is None else tuple(ice),
         haze_height_dependent=bool(_need(render, "haze_height_dependent", "render")),
         lod_strength=float(_need(render, "lod_strength", "render")),
         surface=surface,
@@ -670,8 +675,8 @@ def cli(argv: Optional[Sequence[str]] = None) -> None:
                  track (or at --output).
 
             Everything about the picture — field, sun, exposure, tone map,
-            haze, LOD, quality tier, size, the night city — comes from the
-            header, so the command needs only the track. The flags override
+            haze, ice crystals, LOD, quality tier, size, the night city — comes
+            from the header, so the command needs only the track. The flags override
             one thing at a time. Overlays (the bird, the minimap) are the
             browser's; this is the picture alone.
 

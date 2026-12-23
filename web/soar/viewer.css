@@ -469,6 +469,7 @@ button.resume kbd {
 }
 .choice-row + .choice-row { margin-top: 10px; }
 .choice-row h3 { margin: 0; }
+.choice-row + .row { margin-top: 8px; }
 /* A power of two (widgets.js powerRow): the 2, its power typed in the box, and
    what that comes to. */
 .power { font-family: var(--ui-mono); font-size: 14px; color: var(--ink-bright); }
@@ -488,6 +489,17 @@ button.resume kbd {
   cursor: var(--cursor-dart-click);
 }
 .segmented button:hover { color: var(--ink-bright); }
+.choice-row select {
+  justify-self: start;
+  font-family: var(--ui-font);
+  font-size: 12px;
+  color: var(--ink-bright);
+  color-scheme: dark;
+  background: rgba(150, 175, 210, 0.07);
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  padding: 4px 8px;
+}
 .segmented button.on {
   color: var(--ink-bright);
   border-color: var(--hot);

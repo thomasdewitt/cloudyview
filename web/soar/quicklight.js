@@ -5,8 +5,8 @@
 // the same grids, the same passes in the same order, in jobs short enough for
 // any card and for the frames drawn between them.
 //
-//   const quick = await QuickLight.create(field, sources, phase);
-//   const ask = quick.outline({ sunAzimuth, ... });     // the light, empty
+//   const quick = await QuickLight.create(field, sources);
+//   const ask = await quick.outline({ sunAzimuth, phase, ... });  // the light, empty
 //   const march = await LightMarcher.create(field, ask, sources, phase,
 //     { majorantBuf: quick.majorantBuf, lit: false });
 //   await march.take(await quick.fill(ask, march));
@@ -268,22 +268,18 @@ export class QuickLight {
   /**
    * The quick light of `field` (a FieldOnDevice): its pipelines, and the
    * field's majorants at the light's cells, which the march is given too
-   * (majorantBuf). `sources` is loadWitnessSources', `phase` the phase
-   * package the march is made with.
+   * (majorantBuf). `sources` is loadWitnessSources'.
    */
-  static async create(field, sources, phase) {
+  static async create(field, sources) {
     const q = new QuickLight();
     q.field = field;
     q.device = field.device;
     q.layout = structLayout(sources.quick, "QlParams");
     q.geom = cellGeometry({ shape: field.shape, bmin: field.bmin, bmax: field.bmax,
                             periodic: field.periodic });
-    q.meta = phase.meta;
-    const [named, made, bricks] = await Promise.all([
-      describePhase(phase, field.iceView !== null),
+    const [made, bricks] = await Promise.all([
       quickPrograms(q.device, fieldForm(field), sources.quick),
       brickBuilder(q.device, sources.bricks, { periodic: field.periodic })]);
-    q.phase = named;
     q.programs = made;
     openAllocations(q.device);
     const buf = q.device.createBuffer({
@@ -305,13 +301,14 @@ export class QuickLight {
 
   /**
    * What fill() is to make: a light that says all of what it is for and holds
-   * no light yet. `air` is witnessAir's, `margin` the clear air kept about an
-   * open field (m), `windSpeed` the sea's (m/s; null for a black floor).
+   * no light yet. `phase` is the phase package the march is made with, `air`
+   * witnessAir's, `margin` the clear air kept about an open field (m),
+   * `windSpeed` the sea's (m/s; null for a black floor).
    */
-  outline({ sunAzimuth, sunElevation, sunIrradiance = SUN_IRRADIANCE, air, windSpeed,
-            margin }) {
+  async outline({ sunAzimuth, sunElevation, sunIrradiance = SUN_IRRADIANCE, phase, air,
+                  windSpeed, margin }) {
     const f = this.field;
-    const { meta, phase } = this;
+    const { meta } = phase;
     if (!(sunElevation > 0)) throw new Error("the sun must be above the horizon");
     if (f.bmin[2] < 0) {
       throw new Error("the air stands on the floor at z = 0: the box must be above it");
@@ -328,8 +325,9 @@ export class QuickLight {
       zLevels: f.zLevels, hasIce, demo: null, floor: floorOf(windSpeed),
       sunAzimuth, sunElevation, sunHalfAngleDeg: meta.sun_half_angle_deg,
       sunIrradiance: [...sunIrradiance],
-      cellVoxels: this.geom.cellVoxels, cellDims: this.geom.cellDims, phase,
-      ice: hasIce ? meta.ice ?? null : null, air, margin: about,
+      cellVoxels: this.geom.cellVoxels, cellDims: this.geom.cellDims,
+      phase: await describePhase(phase, hasIce),
+      ice: hasIce ? [meta.ice.habit, meta.ice.roughness] : null, air, margin: about,
       levelDz: LEVEL_DZ, levels: LEVELS,
       airGridDims: [...columns, Math.min(LEVELS, Math.ceil(
         (f.bmax[2] + GRID_HEADROOM_M) / LEVEL_DZ))],
@@ -343,15 +341,15 @@ export class QuickLight {
   /**
    * The outline `light` with its light in it. `march` is the outline's
    * LightMarcher, whose grid of the optical depth toward the sun (tauTex,
-   * which lies as tauLines says) this reads. In
+   * which lies as tauLines says) and phase package's `meta` this reads. In
    * jobs of BUDGET_S on the card, or with `sharing` of what leaves the card to
    * the frames drawn meanwhile (sharedJobS). onJob(share) after every job on
    * the card and between the steps on the page; what it throws ends the
    * making, and its memory is given back. `directions` are DIRECTIONS or
    * fewer, for a light to be drawn with until a better one is made.
    */
-  async fill(light, { tauTex, tauLines }, { sharing = false, onJob = null,
-                                            directions = DIRECTIONS } = {}) {
+  async fill(light, { tauTex, tauLines, meta }, { sharing = false, onJob = null,
+                                                  directions = DIRECTIONS } = {}) {
     const t0 = performance.now();
     const f = this.field;
     const d = this.device;
@@ -359,7 +357,7 @@ export class QuickLight {
     const { cellDims } = light;
     const gridDims = light.airGridDims;
     const params = quickParams(this.layout, light, {
-      dims, bmin: f.bmin, bmax: f.bmax, meta: this.meta, hasIce: light.hasIce, tauLines,
+      dims, bmin: f.bmin, bmax: f.bmax, meta, hasIce: light.hasIce, tauLines,
       directions });
     const cells = product(dims);
     const every = multigridLevels(dims).reduce((n, l) => n + product(l), 0);

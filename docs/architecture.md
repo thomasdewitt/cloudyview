@@ -180,10 +180,13 @@ settings on the render panel, again whenever one moves (`viewer/developing.js`).
 
 Auto quality (`viewer/autotier.js`) picks the tier by timing real frames.
 
-By day the light follows the view: a sun or a haze that changes has its quick
-light made beside the frames, which go on in the old one until it is whole
-(`quickscreen.js`). Witness's own light belongs to one sun, so another is computed
-on the sun screen, or comes ready-made with a demo.
+By day the light follows the view: a sun, a haze or a kind of ice crystal that
+changes has its quick light made beside the frames, which go on in the old one
+until it is whole (`quickscreen.js`). Witness's own light belongs to one sun and
+one kind of crystal, so another is computed on the sun screen, or comes ready-made
+with a demo. The page has a file of phase tables for the droplets and one for each
+of the 27 kinds (`web/soar/phase`, made by `tools/phase_package.py`), and fetches
+those it draws with (`crystals.js` has the choice).
 
 ### The tiers
 

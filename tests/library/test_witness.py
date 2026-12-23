@@ -94,7 +94,7 @@ def test_one_bake_gives_many_views_and_each_view_many_pictures(baked):
     assert m["sun"] == {"azimuth": 200.0, "elevation": 40.0}
     assert (m["haze"], m["relative_humidity"]) == (
         scene.DEFAULT_HAZE, scene.DEFAULT_RELATIVE_HUMIDITY)
-    assert m["ice"] == ["8 columns", "severe"]
+    assert m["ice"] == ["8 columns", "moderate"]
     assert (m["ocean"], m["wind_speed"]) == (True, scene.DEFAULT_WIND_SPEED)
     assert m["periodic"] is False
     assert (m["photons"], m["seed"]) == (PHOTONS, 0)
@@ -110,7 +110,7 @@ def test_a_saved_light_gives_the_picture_the_one_in_memory_gives(baked,
     light.save(tmp_path / "light.npz")
     W.release()
     loaded = cv.load_light(tmp_path / "light.npz")
-    assert loaded.ice == ("8 columns", "severe")
+    assert loaded.ice == ("8 columns", "moderate")
     there = cv.witness(small_cloud(), camera, light=loaded, size=SIZE)
     assert np.array_equal(here.radiance, there.radiance)
     assert here.metadata == there.metadata | {"seconds":

@@ -33,6 +33,7 @@ import { CAPPED, GRID_FILL_SLAB_S, LightMarcher, MARCH_SETTINGS, encodeScreen,
 import { SEA_MODES, SEA_SKY, SEA_SKY_FIRST } from "./seasky.js";
 import { SUN_IRRADIANCE, loadPhasePackage } from "./pathtracer.js";
 import { DEFAULT_RELATIVE_HUMIDITY, DEFAULT_WIND_SPEED } from "./behold.js";
+import { crystalsOf } from "./crystals.js";
 import { retireAfterSubmittedWork } from "./gpu.js";
 import { HAZE_MIN, hazeFromEFoldingKm } from "./spectral.js";
 
@@ -65,16 +66,27 @@ export function witnessProblem(scene) {
 }
 
 const SHADERS = new URL("./shader/", import.meta.url);
-const PHASE = new URL("./phase/default.json", import.meta.url).href;
+const PHASE = new URL("./phase/phase.json", import.meta.url).href;
 
-let loaded = null;
+const loaded = new Map();
 
-/** What every screen is made with: [the shaders' sources, the phase package].
- *  Read once; a read that failed is tried again. */
-export function loadMarch() {
-  return (loaded ??= Promise.all([loadWitnessSources(SHADERS), loadPhasePackage(PHASE)])
-    .catch((err) => { loaded = null; throw err; }));
+/** `load`'s promise, kept under `key`: read once, but that a read that failed
+ *  is tried again. */
+function keep(key, load) {
+  if (!loaded.has(key)) {
+    loaded.set(key, load().catch((err) => { loaded.delete(key); throw err; }));
+  }
+  return loaded.get(key);
 }
+
+/** The shaders' sources every screen is made with. */
+export const loadMarchShaders = () => keep("shaders", () => loadWitnessSources(SHADERS));
+
+/** The phase package of the droplets and `crystals` (crystals.js; null for a
+ *  field with no ice), which behold's tracer reads too. */
+export const loadPhase = (crystals) =>
+  keep(crystals ? `${crystals.habit}|${crystals.roughness}` : "no ice",
+       () => loadPhasePackage(PHASE, crystals));
 
 // The photons the sun screen offers a lighting, the reader's choice: a
 // million for a slow machine, a hundred million for a fast one. The demos'
@@ -109,8 +121,8 @@ export function glimpsePreviewHaze(air) {
 
 /**
  * What witness's lighting of a case for the sun `sun` ({ azimuth, elevation },
- * degrees) is made with: LightBaker.bake's options but the phase and the
- * progress. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
+ * degrees) is made with: LightBaker.bake's options but the progress, and
+ * `crystals` (crystals.js; null with no ice) for its phase package. `photons` is the reader's (PHOTON_CHOICES), and so is the dry
  * haze at the ground, `hazeDry` (m^-1, from the sun screen's slider), at the
  * humidity of lightingHumidity. Where the case has a lighting already,
  * `like` (the march's light: a ready-made one, or one computed here), its
@@ -122,9 +134,13 @@ export function glimpsePreviewHaze(air) {
  * `windSpeed` (witnessWind's: null black, else the sea's wind).
  */
 export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDry,
-                                 like = null }) {
+                                 crystals, like = null }) {
   if (windSpeed === undefined) {
     throw new Error("a lighting is made over the floor witness draws: give windSpeed");
+  }
+  if (crystals === undefined) {
+    throw new Error("a lighting is made with one kind of ice crystal: give crystals, " +
+                    "null for a field with no ice");
   }
   const rounds = like ? like.rounds : DEFAULT_ROUNDS;
   if (!(Number.isInteger(photons) && photons >= rounds && photons % rounds === 0)) {
@@ -155,7 +171,7 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDr
     rounds,
     seed: like ? like.seed : 0,
     sunIrradiance: like ? [...like.sunIrradiance] : [...SUN_IRRADIANCE],
-    windSpeed,
+    windSpeed, crystals,
   };
 }
 
@@ -251,11 +267,12 @@ export async function computeLighting(device, scene, recipe,
   if (recipe.windSpeed !== null) field.setSea(scene.oceanView);
   let baker = null;
   try {
-    const [sources, phase] = await loadMarch();
+    const { crystals, ...how } = recipe;
+    const [sources, phase] = await Promise.all([loadMarchShaders(), loadPhase(crystals)]);
     baker = await LightBaker.create(field, sources);
     const t0 = performance.now();
     const baked = await baker.bake({
-      ...recipe, phase, signal,
+      ...how, phase, signal,
       onProgress: ({ photons, total }) => onProgress?.(photons / total) });
     const seconds = (performance.now() - t0) / 1000;
     if (baked.stats.violations) {
@@ -303,7 +320,8 @@ export class WitnessScreen {
     w.light = light;
     const tauDivisor = K.witnessGridDivisor(grid, w.voxels);
     try {
-      const [sources, phase] = await loadMarch();
+      const [sources, phase] = await Promise.all([
+        loadMarchShaders(), loadPhase(crystalsOf(light))]);
       w.marcher = await LightMarcher.create(w.field, light, sources, phase,
                                             { tauDivisor, onProgress });
       await w._firstSea(w.marcher, () => onProgress?.(1));

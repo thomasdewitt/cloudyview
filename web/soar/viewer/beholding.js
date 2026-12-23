@@ -17,12 +17,14 @@
 
 import * as K from "../constants.js";
 import {
-  PathTracer, loadTracerSources, loadPhasePackage, resolveFilm,
+  PathTracer, loadTracerSources, resolveFilm,
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
 import { airNumbers, beholdHighlight } from "../behold.js";
+import { kindOf } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { uneven } from "../levels.js";
+import { loadPhase } from "../witnessscreen.js";
 
 // The picture refines, and a stop keeps work, at each round's end: about every
 // ROUND_S seconds, or less often where that end (the whole film read back and
@@ -103,8 +105,6 @@ export const beholding = {
     this._beholdTracerFor = null;
     const base = new URL("../shader/", import.meta.url);
     this._beholdSources ??= await loadTracerSources(base);
-    this._beholdPhase ??= await loadPhasePackage(
-      new URL("../phase/default.json", import.meta.url).href);
     const tracer = await PathTracer.create(
       this.device, this._beholdSources,
       { periodic, unevenLevels, fieldBricks: scene.store.bricks });
@@ -112,8 +112,6 @@ export const beholding = {
       store: scene.store, zLevels: scene.zLevels, iceView: scene.iceView,
     });
     tracer.setOcean(scene.oceanView);
-    tracer.setPhase(this._beholdPhase,
-                    { peakShare: this._beholdPhase.meta.peak_share });
     this._beholdTracerFor = { scene, periodic, tracer };
     return tracer;
   },
@@ -146,7 +144,7 @@ export const beholding = {
       negative: null, picture: null, camera: null, saved: null,
       scene: this.scene, status: "starting", size, spp: this.beholdSpp,
       haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
-      wind: this.beholdWind, seed: 0,
+      crystals: this.stillCrystals, wind: this.beholdWind, seed: 0,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
       state: { ...this.renderer._sceneState(), nested: false,
@@ -219,6 +217,9 @@ export const beholding = {
         await this.readIceFraction(this.scene, () => {});
       }
       const tracer = await this._beholdTracer();
+      const phase = await loadPhase(run.crystals);
+      run.peakShare = phase.meta.peak_share;
+      tracer.setPhase(phase, { peakShare: run.peakShare });
       const pixels = run.size[0] * run.size[1];
       run.negative ??= await this._newNegative(run.size, { linear: true });
       const result = await tracer.trace(run.spp, {
@@ -311,8 +312,9 @@ export const beholding = {
         seed: run.seed,
         haze: run.haze,
         relative_humidity: run.humidity,
+        ice: kindOf(run.crystals),
         wind_speed: run.wind,
-        peak_share: this._beholdPhase?.meta.peak_share ?? null,
+        peak_share: run.peakShare,
         periodic: run.state.periodic,
         exposure: run.camera.exposure,
         tone_map_gamma: run.camera.gamma,
@@ -323,7 +325,8 @@ export const beholding = {
       reproduction_command: this.beholdCommand({
         target: { group: this.scene.groupPath ?? null }, relative: run.relative,
         camera: run.view.camera, sun: run.sun, size: run.size, spp: run.spp,
-        haze: run.haze, humidity: run.humidity, wind: run.wind, seed: run.seed,
+        haze: run.haze, humidity: run.humidity, crystals: run.crystals,
+        wind: run.wind, seed: run.seed,
         periodic: run.state.periodic, look: run.camera,
       }),
     };

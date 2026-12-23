@@ -8,8 +8,9 @@
 "use strict";
 
 import * as K from "../constants.js";
+import { sameCrystals } from "../crystals.js";
 import {
-  advanced, cameraRows, choiceRow, el, flipSwitch, item, powerRow, segmented,
+  advanced, cameraRows, choiceRow, crystalRows, el, flipSwitch, item, powerRow, segmented,
 } from "./widgets.js";
 
 /** An image's status while it is being made. */
@@ -150,7 +151,7 @@ export const capturePanel = {
 
   /**
    * Which renderer makes the image, and its size: glimpse's march, witness's
-   * from the lighting held or a ready-made one it loads first (the renderer
+   * from the lighting held or another it loads first (the renderer
    * flown until one is chosen), or behold's path tracer, which follows the
    * light where soar marches it.
    */
@@ -191,12 +192,30 @@ export const capturePanel = {
    */
   _glimpseSettings() {
     const app = this.app;
-    return [choiceRow("Quality", segmented(
+    const quality = choiceRow("Quality", segmented(
       [...K.QUALITY_TIER_NAMES.map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),
        ["Custom", "custom"]],
       (v) => v === app.captureStillTier,
-      (v) => { app.captureStillTier = v; this.open("capture"); }))];
+      (v) => { app.captureStillTier = v; this.open("capture"); }));
+    // The march of the night city and of a nest knows no crystals.
+    return app.renderer.glimpseIsQuick && app.scene.hasIce
+      ? [quality, this._stillAdvanced()] : [quality];
+  },
+
+  /** The render panel's Advanced fold, open or shut whichever the renderer:
+   *  the ice crystals, where the field has ice, and `rows`. */
+  _stillAdvanced(...rows) {
+    const app = this.app;
+    return advanced(
+      "Advanced", this._stillAdvancedOpen,
+      (open) => { this._stillAdvancedOpen = open; },
+      ...(app.scene.hasIce ? crystalRows(app.stillCrystals, (crystals) => {
+        // The view's own are followed again.
+        app.captureCrystals = sameCrystals(crystals, app.crystals) ? null : crystals;
+        this.open("capture");
+      }) : []),
+      ...rows);
   },
 
   /** Witness's settings: its rays per pixel and how it is marched. */
@@ -206,8 +225,7 @@ export const capturePanel = {
     const grid = K.witnessGridName(K.witnessGridDivisor(
       settings.grid, app.scene.shape.reduce((a, n) => a * n, 1)));
     const march = el("div", "row note",
-                (app.stillLighting !== null && !app.renderer.witness
-                  ? "Loads its ready-made lighting first. " : "") +
+                (app.stillLighting?.held === false ? "Loads its lighting first. " : "") +
                 `Marched in steps of ${settings.stepVoxels} voxel; the shadow ` +
                 `toward the sun is read from its grid at ${grid}` +
                 (settings.nearVoxels > 0
@@ -216,13 +234,11 @@ export const capturePanel = {
                   : "."));
     // The march toward the sun before the grid: sharper shadow edges where
     // the grid is at half, for minutes a still on the big fields.
-    const near = advanced(
-      "Advanced: march toward the sun first", this._stillAdvancedOpen,
-      (open) => { this._stillAdvancedOpen = open; },
-      segmented(
+    const near = this._stillAdvanced(
+      choiceRow("March toward the sun", segmented(
         K.WITNESS_STILL_NEAR.map((n) => [n ? `${n} voxels` : "None", String(n)]),
         (v) => Number(v) === app.witnessStillNear,
-        (v) => { app.witnessStillNear = Number(v); this.open("capture"); }),
+        (v) => { app.witnessStillNear = Number(v); this.open("capture"); })),
       el("div", "row note",
          "Marched from each point before the grid is read: a few percent " +
          "of the cloud's pixels nearer the march all the way where the grid " +

@@ -28,8 +28,8 @@ export const quick = {
   },
 
   /**
-   * Make glimpse's quick light for `view`'s sun and haze, the field tiled as
-   * it is, and hold it; the scene's ice must have been read where it has any.
+   * Make glimpse's quick light for `view`'s sun, haze and ice crystals, the
+   * field tiled as it is, and hold it; the scene's ice must have been read where it has any.
    * `floor` is what is drawn below the field, `sharing` whether frames are
    * drawn meanwhile. onProgress(share); what it throws ends the making.
    */

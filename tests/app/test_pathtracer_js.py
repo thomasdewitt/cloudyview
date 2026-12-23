@@ -10,6 +10,7 @@ runs the two side by side. Skips without node.
 """
 
 import base64
+import gzip
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ from cloudyview.soar import pathtracer as pt
 from cloudyview.soar import shader
 
 from tests.conftest import REPO
+from tests.phase_package import phase_package
 
 PATHTRACER_JS = REPO / "web" / "soar" / "pathtracer.js"
 
@@ -176,7 +178,7 @@ def test_the_wind_is_required_with_the_sea_in_both():
 def test_the_phase_buffer_is_pythons(ice, rests):
     liquid, crystals = scattering.liquid(), scattering.ice()
     share = scattering.PEAK_SHARE
-    data, meta = pt.phase_package(liquid, crystals, share)
+    data, meta = phase_package()
     got = run_node("""
         const data = new Float32Array(
           Buffer.from(INPUT.data, "base64").buffer.slice(0));
@@ -193,17 +195,65 @@ def test_the_phase_buffer_is_pythons(ice, rests):
 
 
 def test_the_shipped_phase_package_is_the_tables():
-    """web/soar/phase/default is what tools/phase_package.py makes from
-    phase_tables.npz today."""
-    import gzip
-    import json
-
-    from cloudyview import scattering
-    from cloudyview.soar.pathtracer import phase_package
-    from tests.conftest import REPO
+    """web/soar/phase is what tools/phase_package.py makes from
+    phase_tables.npz today, a file for the droplets and one for each kind of
+    crystal the app offers, and nothing else."""
     folder = REPO / "web/soar/phase"
-    data, meta = phase_package(scattering.liquid(), scattering.ice(),
-                               scattering.PEAK_SHARE)
-    shipped = json.loads((folder / "default.json").read_text())
-    assert {k: shipped[k] for k in meta} == meta
-    assert gzip.decompress((folder / shipped["file"]).read_bytes()) == data.tobytes()
+    index = json.loads((folder / "phase.json").read_text())
+    assert (index["schema"], index["phase_bins"]) == (pt.PHASE_PACKAGE_SCHEMA,
+                                                      pt.PHASE_BINS)
+    assert index["peak_share"] == scattering.PEAK_SHARE
+    assert index["sun_half_angle_deg"] == pt.SUN_HALF_ANGLE_DEG
+    kinds = [(habit, roughness) for habit in scattering.HABITS
+             for roughness in scattering.ROUGHNESS]
+    assert [(b["habit"], b["roughness"]) for b in index["ice"]] == kinds
+    blocks = [index["liquid"], *index["ice"]]
+    assert {p.name for p in folder.iterdir()} == {"phase.json"} | {
+        b["file"] for b in blocks}
+    for block, function in zip(blocks, [
+            scattering.liquid(), *(scattering.ice(*kind) for kind in kinds)]):
+        data, meta = pt.phase_part(function, scattering.PEAK_SHARE)
+        assert {k: block[k] for k in meta} == meta
+        packed = (folder / block["file"]).read_bytes()
+        assert gzip.decompress(packed) == data.tobytes(), block["file"]
+
+
+def test_the_app_offers_the_crystals_there_are():
+    got = run_node(f"""
+        const C = await import("{(REPO / "web/soar/crystals.js").as_uri()}");
+        console.log(JSON.stringify([C.HABITS, C.ROUGHNESSES, C.kindOf(C.DEFAULT_CRYSTALS)]));
+    """, None)
+    assert got == [list(scattering.HABITS), list(scattering.ROUGHNESS),
+                   [scattering.DEFAULT_HABIT, scattering.DEFAULT_ROUGHNESS]]
+
+
+@pytest.mark.parametrize("crystals", [
+    None, {"habit": "plate", "roughness": "smooth"}])
+def test_a_page_holds_the_droplets_and_one_kind_of_crystal(crystals):
+    """loadPhasePackage from the files as they ship: the package the other
+    tests hand a page (tests/phase_package.py), and with no ice its droplets."""
+    got = run_node("""
+        const read = [];
+        globalThis.location = { href: INPUT.url };
+        globalThis.fetch = async (url) => {
+          read.push(String(url).split("/").at(-1));
+          return new Response(readFileSync(new URL(url)));
+        };
+        const { meta, data } = await PT.loadPhasePackage(INPUT.url, INPUT.crystals);
+        console.log(JSON.stringify({ meta, read,
+          data: Buffer.from(data.buffer).toString("base64") }));
+    """, {"url": (REPO / "web/soar/phase/phase.json").as_uri(),
+          "crystals": crystals})
+    data, meta = phase_package(**(crystals or {}))
+    if crystals is None:
+        meta = {k: v for k, v in meta.items() if not k.startswith("ice_")}
+        meta["tables"] = meta["tables"][:3]
+        meta["ice"] = None
+        last = meta["tables"][-1]
+        data = data[:last["row"] + last["rows"]]
+        assert got["read"] == ["phase.json", "liquid.bin.gz"]
+    else:
+        assert sorted(got["read"]) == ["ice-plate-smooth.bin.gz", "liquid.bin.gz",
+                                       "phase.json"]
+    assert got["meta"] == meta
+    assert base64.b64decode(got["data"]) == data.tobytes()
