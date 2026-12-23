@@ -13,7 +13,7 @@ def tab(shared, demos):
 
 
 PANELS = {
-    "sun": ("sun", "Solar zenith"),
+    "sun": ("lighting", "Solar zenith"),
     "quality": ("quality", "Advanced"),
     "capture": ("capture", "Render in browser"),
     "controls": ("controls", "Strafe"),
@@ -50,19 +50,22 @@ def test_resume_goes_on(tab):
     tab.until("!soar.ui.isOpen && !soar.paused", "the flight to go on")
 
 
+SUN = "#menu .sun-cols .col:first-child"
+
+
 def test_the_sun_moves_by_preset_and_by_slider(tab):
-    tab.open("sun", "sun")
-    presets = [b for b in tab.page.locator("#menu .segmented:not(.mode, .model) button").all()]
+    tab.lighting_screen()
+    presets = tab.page.locator(f"{SUN} .segmented button")
     suns = []
-    for preset in range(len(presets)):
-        tab.page.locator("#menu .segmented:not(.mode, .model) button").nth(preset).click()
+    for preset in range(presets.count()):
+        presets.nth(preset).click()
         suns.append(tuple(tab.sun))
-        assert len(tab.lit()) == 1
-    assert len(set(suns)) == len(presets) > 1
-    name = tab.lit()[0]
+        assert len(tab.lit(SUN)) == 1
+    assert len(set(suns)) == presets.count() > 1
+    name = tab.lit(SUN)[0]
     assert f"Current: Glimpse, {name.lower()}" in tab.menu().row("sun").inner_text()
 
-    tab.open("sun", "sun").slide("Solar zenith", 40)
+    tab.lighting_screen().slide("Solar zenith", 40)
     tab.slide("Solar azimuth", 200)
     assert tab.sun == [200, 50]
     assert "Zenith 40.0°" in tab.words()

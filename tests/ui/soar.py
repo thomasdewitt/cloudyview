@@ -210,10 +210,10 @@ class Soar:
         """A choice in a row of choices: the button that says exactly `name`."""
         self.button(name, exact=True).click()
 
-    def lit(self):
-        """The choices that are on, in the open panel."""
+    def lit(self, within="#menu"):
+        """The choices that are on, in the open panel or a part of it."""
         return self.page.eval_on_selector_all(
-            "#menu .segmented:not(.mode, .model) button.on",
+            f"{within} .segmented:not(.mode) button.on",
             "(all) => all.map((b) => b.textContent)")
 
     def open(self, key, panel):
@@ -234,20 +234,27 @@ class Soar:
         """The open panel's text."""
         return self.page.locator("#menu").inner_text()
 
-    def lighting_model(self, kind):
-        """One of the two buttons at the head of the lighting screen."""
-        return self.page.locator("#menu .model button").filter(has_text=kind.capitalize())
-
     def lighting_screen(self):
         """The lighting screen, from the pause menu's row."""
-        return self.open("sun", {"glimpse": "sun", "witness": "witnessSun"}[self.drawn_by])
+        return self.open("sun", "lighting")
+
+    def precomputed_sun(self):
+        """The lighting screen's first sun there is a lighting of."""
+        return self.page.locator("#menu .sun-ready button").first
+
+    def take(self, kind):
+        """On the lighting screen, have `kind` draw, witness under the first
+        precomputed sun, and wait until the screen is over it."""
+        (self.precomputed_sun() if kind == "witness"
+         else self.button("Render using Glimpse")).click()
+        self.until(f"""soar.renderer.rendererKind === {json.dumps(kind)}
+                       && soar.ui.panel === "lighting" && !soar.sunScreen?.preview""",
+                   f"{kind} to draw", WORK_S)
+        return self
 
     def draw_with(self, kind):
-        """Pick `kind` on the lighting screen, wait until it draws, and go
-        back to the menu."""
+        """`kind` drawing, by the lighting screen, and back in the menu."""
         if self.drawn_by != kind:
-            self.lighting_screen().lighting_model(kind).click()
-            self.until(f"soar.renderer.rendererKind === {json.dumps(kind)}",
-                       f"{kind} to draw", WORK_S)
+            self.lighting_screen().take(kind)
         self.menu().settled()
         return self

@@ -169,7 +169,7 @@ export const qualityPanel = {
     // sea-level extinction applies at every altitude — unphysical, and the
     // cheapest range lever there is, because an exponential atmosphere lets
     // an upward ray leave the haze and march to the ceiling.
-    const label = r.screen ? "Haze" : ["Haze (height dependent ", inlineSwitch(
+    const label = r.screen ? "Haze length scale" : ["Haze (height dependent ", inlineSwitch(
       "Haze thins with height", () => app.hazeHeightDependent,
       (on) => { app.setHazeHeightDependent(on); noteCustom(); }), ")"];
     sliders.append(hazeRow(label, {

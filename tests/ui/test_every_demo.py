@@ -20,7 +20,7 @@ def test_it_opens_and_flies(tab, demos, each_demo, mode):
     if mode == "research":
         assert tab.row("ice").is_enabled() == bool(meta.get("ice"))
         assert "Current: Glimpse, " in tab.row("sun").inner_text()
-        assert tab.lighting_screen().lighting_model("witness").is_enabled()
+        assert tab.lighting_screen().button("Compute photon density").is_enabled()
         assert tab.js("soar.beholdProblem()") is None
         tab.menu()
     if mode == "basic":

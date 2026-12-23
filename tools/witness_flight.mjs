@@ -30,14 +30,13 @@
 //
 // --sun changes witness's sun on the sun screen (viewer/sunscreen.js) before
 // the flight, as a hand would: a computation of the photon density for that
-// sun is started and cancelled part-way, which must put back the sun and
+// sun is started and left part-way, which must keep witness under the sun and
 // the lighting there were, then one runs to the end, timed (the walk alone,
 // and all of it up to witness drawing with the new lighting).
 //
 // --retile switches the tiling under witness from the menu, as a hand would:
 // the sun screen must open with the field tiled the other way and the panel
-// saying why; Cancel must put back the tiling, witness and its lighting;
-// then the photon density for the other tiling is computed, and witness must
+// saying why; leaving it must keep glimpse and that tiling; then the photon density for the other tiling is computed, and witness must
 // draw with a lighting for the field as it now tiles (after --sun, if both).
 //
 // --stills saves two stills from the capture panel while witness flies, as
@@ -165,20 +164,18 @@ try {
   // opens it is followed by this wait.
   await tab.eval(`window.__sunScreenOpen = async () => {
     const s = window.soar, t = performance.now();
-    while (s.ui.panel !== "witnessSun") {
+    while (s.ui.panel !== "lighting") {
       if (performance.now() - t > 120000) throw new Error("the sun screen did not open");
       await new Promise((ok) => setTimeout(ok, 20));
     }
   }; true`);
   if (sunTo) {
     const [az, el] = sunTo;
-    // The Compute line's note and where the panel sits, as drawn.
+    // What the panel says of the photons' wait and where it sits, as drawn.
     const SCREEN_NOW = `(() => {
       const s = window.soar;
-      const line = [...s.ui.menu.querySelectorAll("button.item")].find(
-        (b) => b.firstChild?.textContent === "Compute photon density for this sun");
       const r = s.ui.menu.getBoundingClientRect();
-      return { note: line?.querySelector(".note")?.textContent ?? null,
+      return { note: s.ui.menu.querySelector(".sun-cols .row.note")?.textContent ?? null,
                box: [r.left, r.top, r.right, r.bottom].map(Math.round),
                page: [innerWidth, innerHeight] };
     })()`;
@@ -189,7 +186,7 @@ try {
       s.pause("main");
       s.openSunScreen();
       await window.__sunScreenOpen();
-      if (s.renderer.rendererKind !== before.kind || s.ui.panel !== "witnessSun") {
+      if (s.renderer.rendererKind !== before.kind || s.ui.panel !== "lighting") {
         throw new Error("the sun screen did not open over the picture as it was");
       }
       window.__firstScreen = ${SCREEN_NOW};
@@ -210,25 +207,25 @@ try {
         s.sunAzimuth === before.azimuth && s.sunElevation === before.elevation &&
         s.renderer.witness === before.screen;
       if (!back) {
-        throw new Error("cancelling did not put back the sun and the lighting: " +
+        throw new Error("leaving did not keep the sun and the lighting: " +
           JSON.stringify({ kind: s.renderer.rendererKind, azimuth: s.sunAzimuth,
                            elevation: s.sunElevation,
                            same: s.renderer.witness === before.screen }));
       }
       return share;
     })()`, 900000);
-    console.log(`sun screen: cancelled at ${(100 * cancelled).toFixed(0)}% of the ` +
-                "photons; the sun and the lighting were put back");
+    console.log(`sun screen: left at ${(100 * cancelled).toFixed(0)}% of the ` +
+                "photons; the sun and the lighting were kept");
     const first = await tab.eval(`window.__firstScreen`);
     const computing = await tab.eval(`window.__computingScreen`);
     const covers = (b) => ((b.box[2] - b.box[0]) / b.page[0] * 100).toFixed(0);
     console.log(`sun screen: panel at ${JSON.stringify(first.box)} of ` +
                 `${first.page.join("x")} (${covers(first)}% of the width), and at ` +
                 `${JSON.stringify(computing.box)} computing (${covers(computing)}%)`);
-    console.log(`sun screen: before any computation the Compute line says ` +
+    console.log(`sun screen: before any computation the panel says ` +
                 `"${first.note}"`);
     if (/about/.test(first.note ?? "about")) {
-      console.log("the Compute line says a time before one is known");
+      console.log("the panel says a time before one is known");
       await done(1);
     }
     const made = await tab.eval(`(async () => {
@@ -239,14 +236,13 @@ try {
       const t = performance.now();
       await s.computeSunLighting();
       const seconds = (performance.now() - t) / 1000;
-      if (s.sunScreen) throw new Error(s.sunScreen.error ?? "the sun screen is still open");
+      if (s.sunScreen?.error) throw new Error(s.sunScreen.error);
       const w = s.renderer.witness;
       if (!s.renderer.witnessActive || w.sunAzimuth !== ${az} || w.sunElevation !== ${el}) {
         throw new Error("witness is not drawing with the new lighting");
       }
-      // The next sun's Compute line, now that this machine's time is known.
-      s.openSunScreen();
-      await window.__sunScreenOpen();
+      // The next sun's wait, now that this machine's time is known: the panel
+      // is open over the lighting made.
       const next = ${SCREEN_NOW}.note;
       s.ui.open("main");
       s.resume({ capture: false });
@@ -259,9 +255,9 @@ try {
                 `(${made.photons.toLocaleString("en-US")} photons, ${made.cut} cut ` +
                 `short, ${made.dispatches} dispatches): the walk ${made.walk.toFixed(1)} s, ` +
                 `${made.seconds.toFixed(1)} s until witness drew with it`);
-    console.log(`sun screen: after it the Compute line says "${made.next}"`);
+    console.log(`sun screen: after it the panel says "${made.next}"`);
     if (!/about/.test(made.next ?? "")) {
-      console.log("the Compute line does not say the wait after a computation");
+      console.log("the panel does not say the wait after a computation");
       await done(1);
     }
   }
@@ -269,50 +265,43 @@ try {
     // The menu's row, clicked: from the pause menu, as a hand reaches it.
     const ROW = `[...window.soar.ui.menu.querySelectorAll("button.item")].find(
       (b) => b.firstChild?.textContent.startsWith("Periodic domain"))`;
-    const cancelled = await tab.eval(`(async () => {
+    const switched = await tab.eval(`(async () => {
       const s = window.soar;
-      const before = { periodic: s.renderer.periodic, screen: s.renderer.witness,
-                       kind: s.renderer.rendererKind };
       s.pause("main");
       ${ROW}.click();
       await window.__sunScreenOpen();
       const opened = { panel: s.ui.panel, kind: s.renderer.rendererKind,
                        periodic: s.renderer.periodic,
                        note: s.sunScreenTilingNote(),
-                       readyMade: [...s.ui.menu.querySelectorAll("h3")]
-                         .some((h) => h.textContent === "Ready-made"),
-                       cancel: [...s.ui.menu.querySelectorAll("button.item")]
-                         .find((b) => b.firstChild?.textContent === "Cancel")
-                         ?.querySelector(".note")?.textContent };
-      s.ui.open("main");                      // leaving the screen cancels
-      const back = { periodic: s.renderer.periodic, kind: s.renderer.rendererKind,
-                     same: s.renderer.witness === before.screen };
-      return { before: { periodic: before.periodic, kind: before.kind }, opened, back };
+                       readyMade: Boolean(s.ui.menu.querySelector(".sun-ready")) };
+      s.ui.open("main");
+      const left = { periodic: s.renderer.periodic, kind: s.renderer.rendererKind };
+      return { before: s.renderer.witness.periodic, opened, left };
     })()`);
-    const o = cancelled.opened;
+    const o = switched.opened;
     console.log(`retile: the switch under witness opened ${o.panel} with glimpse ` +
                 `drawing ${o.kind === "glimpse"}, the field ` +
                 `${o.periodic ? "tiled" : "untiled"} (was ` +
-                `${cancelled.before.periodic ? "tiled" : "untiled"}); ready-made ` +
+                `${switched.before ? "tiled" : "untiled"}); ready-made ` +
                 `offered ${o.readyMade}`);
-    console.log(`retile: the panel says "${o.note}"; Cancel: "${o.cancel}"`);
-    const b = cancelled.back;
-    if (o.panel !== "witnessSun" || o.kind !== "glimpse" ||
-        o.periodic === cancelled.before.periodic || !o.note || o.readyMade ||
-        b.periodic !== cancelled.before.periodic || b.kind !== "witness" || !b.same) {
-      console.log(`retile: wrong: ${JSON.stringify(cancelled)}`);
+    console.log(`retile: the panel says "${o.note}"`);
+    const l = switched.left;
+    if (o.panel !== "lighting" || o.kind !== "glimpse" ||
+        o.periodic === switched.before || !o.note || o.readyMade ||
+        l.periodic !== o.periodic || l.kind !== "glimpse") {
+      console.log(`retile: wrong: ${JSON.stringify(switched)}`);
       await done(1);
     }
-    console.log("retile: Cancel put back the tiling, witness and its lighting");
+    console.log("retile: leaving kept glimpse and the tiling");
     const made = await tab.eval(`(async () => {
       const s = window.soar;
-      const was = s.renderer.periodic;
-      ${ROW}.click();
+      const was = !s.renderer.periodic;
+      s.openSunScreen();
       await window.__sunScreenOpen();
       const t = performance.now();
       await s.computeSunLighting();
       const seconds = (performance.now() - t) / 1000;
-      if (s.sunScreen) throw new Error(s.sunScreen.error ?? "the sun screen is still open");
+      if (s.sunScreen?.error) throw new Error(s.sunScreen.error);
       const w = s.renderer.witness;
       const got = { was, periodic: s.renderer.periodic, witness: s.renderer.witnessActive,
                     lit: w.periodic, margin: w.light.margin, seconds,
@@ -357,7 +346,7 @@ try {
       key("i");                                // glimpse's: refused here
       out.refused = state();
       s.openSunScreen();
-      await s.pickRenderer("glimpse");
+      await s.renderWithGlimpse();
       s.resume({ capture: false });
       key("i");
       await until(() => s.iceModeOn, "ice detection on");
@@ -367,8 +356,7 @@ try {
       out.picture = c.toDataURL("image/png");
       s.pause("main");
       document.querySelector('#menu [data-menu-key="sun"]').click();
-      [...document.querySelectorAll("#menu .model button")]
-        .find((b) => b.textContent === "Witness").click();
+      document.querySelector("#menu .sun-ready button").click();
       await until(() => s.renderer.rendererKind === "witness" && /set to Witness/.test(toast()),
                   "witness after the lighting screen's button");
       out.witness = state();

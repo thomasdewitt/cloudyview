@@ -30,7 +30,7 @@ _JS = _DOM + """
     const K = await import("SOAR/constants.js");
     console.error = () => {};
 
-    const EAST = { azimuth: 100, elevation: 51.5 }, GOLDEN = { azimuth: 255, elevation: 12 };
+    const EAST = { azimuth: 100, elevation: 51.5 }, GOLDEN = { azimuth: 255, elevation: 6 };
     // A viewer in `mode`: `suns` its case's ready-made lightings, `held` the
     // one witness holds (null: one computed here), `kind` drawing, `rate` the
     // answer of witnessHoldsRate ("measured": its own, from tierMeasured).
@@ -225,7 +225,7 @@ _JS = _DOM + """
                                    Boolean(b.disabled)]);
       out.controls = ui.menu.all("input").length;
       v._readyMadeScreen = async (scene, index) => ({ lightingIndex: index, periodic: true,
-        sunAzimuth: 255, sunElevation: 12, destroy: () => log.push("destroyed") });
+        sunAzimuth: 255, sunElevation: 6, destroy: () => log.push("destroyed") });
       v._holdScreen = async (screen) => {
         log.push(`hold ${screen.lightingIndex} at ${v.sunAzimuth} ${v.sunElevation}`);
         v.renderer.witness = screen;
@@ -356,7 +356,7 @@ def test_picking_a_ready_made_sun(out):
     assert out["controls"] == 0, "no slider, no haze, no photons"
     assert out["suns"] == [["39° zenith, sun to the E", "The sun now", True],
                            ["Golden hour", "Loads its light", False]]
-    assert out["took"] == ["hold 1 at 255 12", "open readySuns"]
+    assert out["took"] == ["hold 1 at 255 6", "open readySuns"]
     assert out["late"] == ["destroyed"]
 
 

@@ -48,7 +48,7 @@ def apart(a, b):
 def test_a_panel_fits(tab, row):
     tab.menu()
     if row:
-        tab.open(row, row)
+        tab.open(row, "lighting" if row == "sun" else row)
     in_window(tab, row or "main")
     tab.js("soar.ui.say('A message of some length, as the app says them, to see where it lies.', 5)")
     tab.until("document.getElementById('toast').classList.contains('show')", "the message")
@@ -89,7 +89,7 @@ def test_a_menu_opens_at_its_top(flown):
 
 
 def test_the_sun_screen_fits(tab):
-    tab.draw_with("witness").open("sun", "witnessSun")
+    tab.draw_with("witness").lighting_screen()
     in_window(tab, "the sun screen")
     assert tab.button("Compute photon density").is_visible()
     tab.button("Back").click()

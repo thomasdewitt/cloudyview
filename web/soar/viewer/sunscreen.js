@@ -1,28 +1,25 @@
-// Viewer methods (sunscreen): the lighting screen as witness has it, where
-// its sun, air and photons are chosen. witness is lit by its lighting's sun,
-// so another sun is another lighting: one of the case's ready-made ones,
-// held at once, or one whose photon density is computed here
-// (witnessscreen.js computeLighting) for a sun aimed with glimpse's picture
-// as the preview.
+// Viewer methods (sunscreen): the lighting screen, where the sun is aimed and
+// the model that draws it chosen. glimpse draws any sun as it is aimed.
+// witness is lit by its lighting's sun, so another sun is another lighting:
+// one of the case's ready-made ones, held at once, or one whose photon
+// density is computed here (witnessscreen.js computeLighting) for a sun aimed
+// with glimpse's picture as the preview.
 //
 // A lighting is for the field as it tiles, so the other tiling is another
 // lighting too: the tiling switch under witness opens this screen with the
-// field tiled the other way (settings.js togglePeriodic), and picking
-// witness (witnessing.js pickRenderer) does where the lighting there is is
-// for the other tiling.
+// field tiled the other way (settings.js togglePeriodic).
 //
-// The screen is two menu panels (panels/light.js): witnessSun, where all of
+// The screen is two menu panels (panels/light.js): lighting, where all of
 // that is chosen, and witnessComputing, the progress with its Cancel. Opened
 // over witness it leaves witness drawing until something it cannot draw is
 // chosen: the first move of the sun or the haze brings glimpse's picture
-// (_previewSunScreen), and the panel then says whose it is. glimpse draws it
-// in the air chosen (sunScreenPreview). The screen opens at the haze of the view, and
-// a haze chosen on it is glimpse's too once it is left with a lighting or for
-// glimpse, so that both draw in one haze.
-// Nothing is computed unasked. Leaving the screen any way but with a
-// lighting or the other renderer (Cancel, Esc, Back, a resume) puts back the
-// sun, the tiling, the renderer and the lighting there were; a computation
-// in flight stops after its batch.
+// (_previewSunScreen), in the air chosen (sunScreenPreview), and the panel
+// says whose it is. The screen opens at the haze of the view, and a haze
+// chosen on it is glimpse's too when it is left or a lighting is computed, so
+// that both draw in one haze.
+// Nothing is computed unasked. A model taken leaves the screen open over it,
+// and leaving the screen keeps what is drawn as it is. A computation in flight
+// stops after its batch, by its Cancel or by leaving.
 
 "use strict";
 
@@ -31,24 +28,33 @@ import {
   lightingRecipe, lightingWait, witnessWind,
 } from "../witnessscreen.js";
 import { hazeDryOfKm } from "../hazescale.js";
+import { keepRun, runsFor } from "../lightingtimes.js";
 import { hazeEFoldingKm, mod360 } from "../spectral.js";
 import { witnessAir } from "../lightbake.js";
 import { wantedWitnessFloor } from "./witnessing.js";
 
 /** The menu panels of the sun screen. */
-export const SUN_SCREEN_PANELS = Object.freeze(["witnessSun", "witnessComputing"]);
+export const SUN_SCREEN_PANELS = Object.freeze(["lighting", "witnessComputing"]);
 
 /** A wait in words. */
 const spell = (s) => (s < 90 ? `${Math.max(1, Math.round(s))} s`
                              : `${Math.round(s / 60)} min`);
 
+/** The most the lightings computed for a case may take in memory. */
+const COMPUTED_LIGHTS_MAX_BYTES = 2 ** 28;
+
+/** A sun as the screen's sliders tell it from another, for a map's key. */
+export const sunKey = ({ azimuth, elevation }) =>
+  `${Math.round(2 * elevation)} ${Math.round(azimuth) % 360}`;
+
 export const sunscreen = {
-  /** The open sun screen, or null: { before: { kind, azimuth, elevation,
-   *  periodic }, aim, hazeDry, computing: null or { abort, stage, share,
-   *  recipe }, error }. hazeDry is the air's dry haze at the ground the
-   *  screen would compute in (m^-1): the view's on opening (flownAir).
-   *  hazeKm is its distance once the slider chose one, else null. aim is a
-   *  sun chosen while witness still draws (aimedSun), else null. */
+  /** The open sun screen, or null: { aim, hazeDry, hazeKm, computing: null or
+   *  { abort, stage, share, recipe }, error, preview }. hazeDry is the air's
+   *  dry haze at the ground the screen would compute in (m^-1): the view's on
+   *  opening (flownAir). hazeKm is the distance glimpse is to keep: the
+   *  slider's, or that of witness's air once glimpse draws in its place;
+   *  else null. aim is a sun chosen while witness still draws (aimedSun),
+   *  else null. preview is the wait for glimpse's picture, else null. */
   get sunScreen() { return this._sunScreen ?? null; },
 
   /** The sun being chosen, { azimuth, elevation }: the one the picture is
@@ -57,18 +63,6 @@ export const sunscreen = {
   get aimedSun() {
     return this._sunScreen?.aim
       ?? { azimuth: this.sunAzimuth, elevation: this.sunElevation };
-  },
-
-  /** Whether the screen has something to put back when it is left: another
-   *  sun, haze, tiling or renderer than it opened with. */
-  get sunScreenChanged() {
-    const s = this._sunScreen;
-    if (!s) return false;
-    const { azimuth, elevation } = this.aimedSun;
-    return azimuth !== s.before.azimuth || elevation !== s.before.elevation
-      || s.hazeDry !== s.before.hazeDry
-      || this.renderer.periodic !== s.before.periodic
-      || this.renderer.rendererKind !== s.before.kind;
   },
 
   /** The air the sun screen would compute in (witnessAir's): its dry haze,
@@ -105,8 +99,8 @@ export const sunscreen = {
   },
 
   /** Choose the sun screen's haze by its distance (km), as its slider does.
-   *  It is the flyer's choice of haze: glimpse keeps it on leaving, unless
-   *  by Cancel or for a ready-made lighting (_keepHaze). */
+   *  It is the flyer's choice of haze: glimpse keeps it, unless for a lighting
+   *  there was already (_keepHaze). */
   setSunScreenHazeKm(km) {
     const air = this.sunScreenAir;
     if (!air) throw new Error("the air's haze is chosen on the sun screen, which is not open");
@@ -114,7 +108,7 @@ export const sunscreen = {
     this.setSunScreenHaze(hazeDryOfKm(km, air.relative_humidity));
   },
 
-  /** What the slider of the sun screen `s` chose is glimpse's haze too. */
+  /** The haze chosen on the sun screen `s` is glimpse's own. */
   _keepHaze(s) {
     if (s.hazeKm !== null) this.setHazeKm(s.hazeKm);
   },
@@ -160,6 +154,7 @@ export const sunscreen = {
       try {
         await this._showGlimpse(() => this._sunScreen === s && !s.computing);
         if (this._sunScreen !== s || this.renderer.witnessActive) return;
+        s.hazeKm ??= this.sunScreenPreview.eFoldingKm;
         if (s.aim) {
           const aim = s.aim;
           s.aim = null;
@@ -184,22 +179,18 @@ export const sunscreen = {
   /**
    * Open the sun screen under the sun as it is, tiled as `periodic` says
    * (null: as it is). From flight, it pauses first (the panel needs the
-   * mouse).
+   * mouse). Where witness cannot draw the field the panel moves glimpse's sun
+   * and there is nothing else to choose: no sun screen is held.
    */
   openSunScreen({ periodic = null } = {}) {
-    const why = this.witnessUnavailable;
-    if (why) {
-      this.ui.say(`Witness cannot draw this field: ${why}`, 6);
+    if (this.witnessUnavailable) {
+      this._openSunScreenPanel(null);
       return;
     }
     if (!this._sunScreen) {
-      const { hazeDry } = this.flownAir;
       this._sunScreen = {
-        before: { kind: this.renderer.rendererKind, azimuth: this.sunAzimuth,
-                  elevation: this.sunElevation, periodic: this.renderer.periodic,
-                  hazeDry },
-        aim: null, hazeDry, hazeKm: null, computing: null, error: null,
-        preview: null,
+        aim: null, hazeDry: this.flownAir.hazeDry, hazeKm: null,
+        computing: null, error: null, preview: null,
       };
       if (!this.renderer.witnessActive) {
         // glimpse draws in the screen's air from here on (sunScreenPreview).
@@ -231,8 +222,8 @@ export const sunscreen = {
     if (periodic !== null && periodic !== this.renderer.periodic) {
       this._setPeriodic(periodic);
     }
-    if (this.paused) this.ui.open("witnessSun");
-    else this.pause("witnessSun");
+    if (this.paused) this.ui.open("lighting");
+    else this.pause("lighting");
   },
 
   /** Whether the case's ready-made lightings are for the field as it tiles
@@ -244,15 +235,9 @@ export const sunscreen = {
   /** Why the sun screen is computing for this tiling, in a sentence, or
    *  null where the tiling is not why. */
   sunScreenTilingNote() {
-    const s = this._sunScreen;
     const tiled = (on) => (on ? "tiled" : "untiled");
     const now = this.renderer.periodic;
     const held = this.renderer.witness;
-    if (s && s.before.periodic !== now) {
-      return `The field is ${tiled(now)} now, and Witness's light is computed ` +
-             "for the field as it tiles: this tiling needs its own photon " +
-             "density. Cancel puts the tiling back.";
-    }
     if (held && held.periodic !== now) {
       return `Witness's lighting is for the field ${tiled(held.periodic)}, and ` +
              `it is ${tiled(now)} now: this tiling needs its own photon density.`;
@@ -265,33 +250,34 @@ export const sunscreen = {
     return null;
   },
 
-  /** The computations of this case here that say how long one takes for
-   *  the sun as it is now: { runs, elevation }, those for the sun nearest it
-   *  in height, as a low sun's light is longer in the preparing (on
-   *  congestus, 8 s in all at 51 degrees and 59 s at the sunset's 4). null
+  /** The computations on this machine that say how long one takes for the sun
+   *  as it is now (lightingtimes.js runsFor): { runs, elevation, own }, those
+   *  for the sun nearest it in height, as a low sun's light is longer in the
+   *  preparing (on congestus, 8 s in all at 51 degrees and 59 s at 4). null
    *  before the first. */
   get sunScreenTimed() {
-    const all = this.scene?.lightingRuns ?? [];
+    const { runs: all, own } = runsFor(this.scene);
     if (!all.length) return null;
     const off = (r) => Math.abs(r.sunElevation - this.aimedSun.elevation);
     const { sunElevation: elevation } = all.reduce((a, b) => (off(b) < off(a) ? b : a));
-    return { runs: all.filter((r) => r.sunElevation === elevation), elevation };
+    return { runs: all.filter((r) => r.sunElevation === elevation), elevation, own };
   },
 
   /** How long a lighting of `photons` takes on this machine for this case,
-   *  Compute to witness drawing, in words ("about 12 s"), or null before a
-   *  computation for this case has said how long one takes here
-   *  (sunScreenTimed, lightingWait). */
+   *  Compute to witness drawing, in words: "about 12 s", or "roughly" that
+   *  going by another case's. null before any computation here has said how
+   *  long one takes (sunScreenTimed, lightingWait). */
   sunScreenWait(photons) {
+    const timed = this.sunScreenTimed;
     let wait;
     try {
-      wait = lightingWait(this.sunScreenTimed?.runs ?? [], photons);
+      wait = lightingWait(timed?.runs ?? [], photons);
     } catch (err) {
       // A label, not worth the sun screen: said in the console, not shown.
       console.error(`soar: the lighting's wait: ${err.message}`);
       return null;
     }
-    return wait && `${wait.kind} ${spell(wait.seconds)}`;
+    return wait && `${timed.own ? wait.kind : "roughly"} ${spell(wait.seconds)}`;
   },
 
   /** Choose the photons the sun screen computes with (PHOTON_CHOICES). */
@@ -317,8 +303,19 @@ export const sunscreen = {
       like: this.renderer.witness?.light ?? null });
   },
 
-  /** Leave the sun screen with `screen`, a WitnessScreen of this scene:
-   *  witness draws with it, and the sun is its lighting's in the same step. */
+  /** Why the sun screen cannot compute a lighting for the sun as it is now,
+   *  or null where it can. */
+  get sunScreenProblem() {
+    try {
+      this.sunScreenRecipe();
+      return null;
+    } catch (err) {
+      return err.message;
+    }
+  },
+
+  /** Take `screen`, a WitnessScreen of this scene: witness draws with it, the
+   *  sun is its lighting's in the same step, and the screen opens over it. */
   async _leaveSunScreenWith(screen) {
     this._keepHaze(this._sunScreen);
     this._sunScreen = null;
@@ -327,44 +324,82 @@ export const sunscreen = {
     await this._holdScreen(screen);
     if (!this.renderer.witnessActive) this._showRenderer("witness");
     this._wake("another lighting");
-    this.ui.open("main");
+    this.openSunScreen();
   },
 
-  /** Leave the sun screen for glimpse, under the sun aimed and tiled as it
-   *  is now, in the haze chosen or else the flyer's own: what was chosen is
-   *  kept but the lighting. Throws where glimpse cannot draw, the screen still open. */
-  async _leaveSunScreenForGlimpse() {
+  /** Draw with glimpse in witness's place, under the sun aimed. */
+  async renderWithGlimpse() {
     const s = this._sunScreen;
     if (!s || s.computing) return;
-    await this._previewSunScreen();
-    if (this._sunScreen !== s || this.renderer.witnessActive) return;
-    this._keepHaze(s);
-    this._sunScreen = null;
-    this.renderer.resetAccumulation();
-    this._wake("sun screen left");
-  },
-
-  /** Take the case's ready-made lighting `index` (sceneLightings), in the
-   *  sun and the air it was made in: where glimpse draws, the sun and the
-   *  haze move to its before witness draws with it. */
-  async useLighting(index) {
-    const s = this._sunScreen;
-    if (!s || s.computing) return;
-    const scene = this.scene;
-    s.error = null;
-    const say = (message, share) => this._sayShare(message, share);
-    let screen = null;
     try {
-      if (this.renderer.witness?.lightingIndex === index) {
-        // The lighting held: nothing to load, and the sun goes back with it.
-        this.ui.open("main");
-        return;
+      await this._previewSunScreen();
+    } catch (err) {
+      console.error(err);
+      this.ui.say(`Could not switch to Glimpse: ${err.message}`, 8);
+      return;
+    }
+    // Not so where the screen was left, or the field went, meanwhile.
+    if (this._sunScreen !== s || this.renderer.witnessActive) return;
+    this.ui.say("Lighting model set to Glimpse.", 5);
+  },
+
+  /** The suns there is a lighting of for the field as it tiles, each once:
+   *  { sun, index, light, held }. The case's ready-made ones (`index` of
+   *  sceneLightings) and those computed here (`light`), the last computed for
+   *  a sun in place of any before it. `held` is the lighting witness has. */
+  get precomputedSuns() {
+    const { witness, periodic } = this.renderer;
+    const suns = new Map();
+    const add = (sun, entry) => suns.set(sunKey(sun), { sun, index: null, light: null, ...entry });
+    if (this.readyMadeFitsTiling) {
+      this.sceneLightings.forEach(({ sun }, index) => add(sun, {
+        index, held: witness?.lightingIndex === index }));
+    }
+    for (const light of this.scene.computedLights ?? []) {
+      if (light.periodic !== periodic) continue;
+      add({ azimuth: light.sunAzimuth, elevation: light.sunElevation },
+          { light, held: witness?.light === light });
+    }
+    return [...suns.values()];
+  },
+
+  /** Keep `light`, just computed for `scene`, for its sun to be picked again:
+   *  in place of one of the same sun and tiling, and of the oldest where they
+   *  come to more than COMPUTED_LIGHTS_MAX_BYTES. */
+  _keepLight(scene, light) {
+    const key = (l) => `${sunKey({ azimuth: l.sunAzimuth, elevation: l.sunElevation })} ${l.periodic}`;
+    const bytes = (l) => l.flux.byteLength + l.grid.byteLength;
+    const all = [...(scene.computedLights ?? []).filter((l) => key(l) !== key(light)), light];
+    while (all.length > 1 && all.reduce((n, l) => n + bytes(l), 0) > COMPUTED_LIGHTS_MAX_BYTES) {
+      all.shift();
+    }
+    scene.computedLights = all;
+  },
+
+  /** Take a lighting there is already (one of precomputedSuns), in the sun
+   *  and the air it was made in. Where glimpse draws, the sun and the haze
+   *  move to its before witness draws with it. */
+  async useLighting({ index, light, held: isHeld }) {
+    const s = this._sunScreen;
+    if (!s || s.computing) return;
+    const { scene } = this;
+    const { witness, witnessActive } = this.renderer;
+    const held = isHeld ? witness : null;
+    // Drawn with already, and glimpse not on its way with another sun.
+    if (held && witnessActive && !s.preview) return;
+    s.error = null;
+    let loaded = null;
+    try {
+      if (!held) {
+        const say = (message, share) => this._sayShare(message, share);
+        loaded = await (light ? this._screenFor(scene, light, say)
+                              : this._readyMadeScreen(scene, index, say));
+        if (this._sunScreen !== s || this.scene !== scene) {
+          loaded.destroy();
+          return;
+        }
       }
-      screen = await this._readyMadeScreen(scene, index, say);
-      if (this._sunScreen !== s || this.scene !== scene) {
-        screen.destroy();
-        return;
-      }
+      const screen = held ?? loaded;
       if (screen.periodic !== this.renderer.periodic) {
         throw new Error("this lighting is for the case " +
                         `${screen.periodic ? "tiled" : "untiled"}; set the ` +
@@ -375,16 +410,15 @@ export const sunscreen = {
         this.setSunScreenHaze(screen.light.air.haze_dry);
       }
       s.hazeKm = null;                   // its own haze, not the slider's
-      const held = screen;
-      screen = null;
-      await this._leaveSunScreenWith(held);
+      loaded = null;
+      await this._leaveSunScreenWith(screen);
       this.ui.say("Lighting model set to Witness.", 5);
     } catch (err) {
-      screen?.destroy();
+      loaded?.destroy();
       if (this._sunScreen !== s) return;
       console.error(err);
       s.error = err.message;
-      this.ui.open("witnessSun");
+      this.ui.open("lighting");
     }
   },
 
@@ -405,14 +439,16 @@ export const sunscreen = {
       recipe = this.sunScreenRecipe();
     } catch (err) {
       s.error = err.message;
-      this.ui.open("witnessSun");
+      this.ui.open("lighting");
       return;
     }
     const abort = new AbortController();
     s.computing = { abort, stage: "Computing photon density", share: 0, recipe };
+    // Whether this computation is still the one awaited.
+    const wanted = () => this._sunScreen === s && s.computing?.abort === abort;
     this.ui.open("witnessComputing");
     const progress = (stage, share) => {
-      if (this._sunScreen !== s || !s.computing) return;
+      if (!wanted()) return;
       s.computing.stage = stage;
       s.computing.share = share;
       this.ui.refreshSunScreen();
@@ -447,7 +483,7 @@ export const sunscreen = {
         abort.signal.throwIfAborted();
         progress(stage, share);
       });
-      if (this._sunScreen !== s || this.scene !== scene) {
+      if (!wanted() || this.scene !== scene) {
         screen.destroy();
         return;
       }
@@ -456,51 +492,60 @@ export const sunscreen = {
         sun: { azimuth: recipe.sunAzimuth, elevation: recipe.sunElevation },
         photons: recipe.photons, walkSeconds: made.seconds,
         seconds: (performance.now() - t0) / 1000, stats: made.stats };
+      this._keepLight(scene, made.light);
       const held = screen;
       screen = null;
       await this._leaveSunScreenWith(held);
-      // What the next lighting's wait will be (sunScreenWait). Kept on the
-      // case, not the viewer: a photon's walk costs what the case's cloud
-      // makes it, and the fixed part is the case's size.
+      // What the next lighting's wait will be (sunScreenWait).
       const now = performance.now();
-      (scene.lightingRuns ??= []).push({
+      keepRun(scene, {
         photons: recipe.photons, sunElevation: recipe.sunElevation,
         seconds: (now - t1) / 1000, walkSeconds: made.stats.seconds });
+      this.ui.refreshSunScreen();
       this.ui.say("Witness photon density finished.", 6);
     } catch (err) {
       screen?.destroy();
-      // Cancelled: the screen was left, and put everything back, already.
-      if (this._sunScreen !== s) return;
+      if (!wanted()) return;             // stopped
       console.error(err);
       s.computing = null;
       s.error = err.message;
-      this.ui.open("witnessSun");
+      this.ui.open("lighting");
       // A sun aimed while witness drew is shown now that the card is free.
       if (s.aim) this._previewOrSay();
     }
   },
 
+  /** Stop the lighting being computed: the computing panel's Cancel, and Esc
+   *  there. Back to where it was asked for. */
+  stopSunLighting() {
+    const s = this._sunScreen;
+    if (!s?.computing) return;
+    this._abortSunLighting(s);
+    this.ui.open("lighting");
+    // A sun aimed while witness drew is shown now that the card is free.
+    if (s.aim) this._previewOrSay();
+  },
+
+  _abortSunLighting(s) {
+    const { abort } = s.computing;
+    s.computing = null;
+    abort.abort(new DOMException("computing the photon density was stopped", "AbortError"));
+  },
+
   /**
-   * Leave the sun screen without a new lighting: stop what is being
-   * computed, and where glimpse draws put the sun and the tiling back under
-   * it, then witness with the lighting it had where it was drawing. Where
-   * witness still draws, nothing was moved. Called by the UI whenever one of
-   * SUN_SCREEN_PANELS is left for anything else.
+   * Leave the sun screen: what draws goes on drawing, glimpse under the sun,
+   * in the haze and tiled as chosen, and what is being computed stops. Called
+   * by the UI whenever one of SUN_SCREEN_PANELS is left for anything else.
    */
-  cancelSunScreen() {
+  leaveSunScreen() {
     const s = this._sunScreen;
     if (!s) return;
     this._sunScreen = null;
+    if (s.computing) this._abortSunLighting(s);
     this._wake("sun screen left");
-    s.computing?.abort.abort(new DOMException(
-      "computing the photon density was stopped", "AbortError"));
     if (this.renderer.witnessActive) return;
-    // glimpse draws with the flyer's own haze again.
+    // From the screen's air to glimpse's own haze.
+    this._keepHaze(s);
     this.renderer.resetAccumulation();
-    this.setSun({ azimuth: s.before.azimuth, elevation: s.before.elevation });
-    if (this.renderer.periodic !== s.before.periodic) this._setPeriodic(s.before.periodic);
-    if (s.before.kind === "witness" && this.renderer.witness) {
-      this._showRenderer("witness");
-    }
   },
 };

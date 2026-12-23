@@ -79,7 +79,7 @@ def test_a_witness_still_from_a_glimpse_flight(shared, demos):
 
 
 def test_no_witness_still_under_another_sun(shared, demos):
-    tab = shared(demos.lit, own="still").open("sun", "sun")
+    tab = shared(demos.lit, own="still").lighting_screen()
     tab.slide("Solar zenith", 60)
     tab.open("capture", "capture")
     greyed = tab.button("Witness", exact=True)

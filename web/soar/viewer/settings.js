@@ -325,8 +325,8 @@ export const settings = {
   /**
    * The menu's tiling switch. Under witness the other tiling is another
    * lighting, so the sun screen opens with the field tiled the other way,
-   * to compute it (Cancel puts the tiling back). Returns whether the sun
-   * screen took the switch over: its panel is then up.
+   * drawn by glimpse, to compute it. Returns whether the sun screen took the
+   * switch over: its panel is then up.
    */
   togglePeriodic() {
     if (this.renderer.witnessActive) {

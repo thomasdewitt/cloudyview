@@ -45,7 +45,7 @@ export const beholdPanel = {
     const air = advanced(
       "Advanced: the air and the sea", this._beholdAdvancedOpen,
       (open) => { this._beholdAdvancedOpen = open; },
-      hazeRow("Haze", {
+      hazeRow("Haze length scale", {
         km: kmOfAir(app.beholdAir), clearest: CLEAR_AIR_KM,
         onInput: (km) => { app.beholdHazeKm = km; },
       }),
@@ -56,8 +56,7 @@ export const beholdPanel = {
         onInput: (v) => { app.beholdWind = v; },
       }),
       el("div", "row note",
-         "Haze is the distance at the ground over which light falls to 1/e. " +
-         "It starts at the view's. The wind roughens the sea."));
+         "The haze starts at the view's. The wind roughens the sea."));
     if (busy) {
       for (const input of air.querySelectorAll("input")) {
         input.disabled = true;

@@ -331,10 +331,10 @@ export class UI {
   }
 
   /** Leaving the sun screen's panels for anything else leaves the sun
-   *  screen (viewer/sunscreen.js cancelSunScreen); `to` null is closing. */
+   *  screen (viewer/sunscreen.js leaveSunScreen); `to` null is closing. */
   _leaving(to) {
     if (SUN_SCREEN_PANELS.includes(this.panel) && !SUN_SCREEN_PANELS.includes(to)) {
-      this.app.cancelSunScreen?.();
+      this.app.leaveSunScreen?.();
     }
   }
 
@@ -364,7 +364,8 @@ export class UI {
    * gesture.
    */
   back(capture = true) {
-    if (this.panel && this.panel !== "main") this.open("main");
+    if (this.panel === "witnessComputing") this.app.stopSunLighting();
+    else if (this.panel && this.panel !== "main") this.open("main");
     else this.app.resume({ capture });
   }
 

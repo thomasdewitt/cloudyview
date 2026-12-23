@@ -1,14 +1,16 @@
-"""The lighting screen (panels/light.js): glimpse or witness, in research
-mode only, and the one way a hand changes it (viewer/witnessing.js
-pickRenderer); what its way out says; and the picture staying witness's until
-something is chosen that witness cannot draw (viewer/sunscreen.js). And the
-keys, none of which switches, and all of which the first-flight tutorial
-refuses, since they would take the reader elsewhere.
+"""The lighting screen (panels/light.js, viewer/sunscreen.js), in research mode
+only: it says which model draws, and is the one place a hand changes it; the
+picture stays witness's until something is chosen that witness cannot draw;
+and what leaving it keeps. And the keys, none of which switches, and all of
+which the first-flight tutorial refuses, since they would take the reader
+elsewhere.
 
-Asked for by Thomas on 2026-12-21: 'one button, "Lighting model & time of
-day" ... That goes to the bake screen, with either all controls shown
-(witness), or just sun positioning (glimpse).' On 2026-12-18, of a key for
-it: "I think i dont want G."."""
+Asked for by Thomas on 2026-12-22: 'On the top bar, there could be a
+"Currently rendered with {Glimpse,Witness}" ... Sun location takes up the left
+half and is in same place. Witness/Glimpse buttons should be stacked buttons
+on top of right pane, and this is the one that says "Compute photon density and
+render using Witness" or "Render using Glimpse".' On 2026-12-18, of a key for
+the switch: "I think i dont want G."."""
 
 import json
 import re
@@ -61,12 +63,15 @@ _JS = _DOM + """
     const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     const methods = Object.defineProperties({}, Object.assign({},
       ...[witnessing, sunscreen, settings, ice].map(Object.getOwnPropertyDescriptors)));
-    const light = { air: { haze_dry: 5e-5, relative_humidity: 0.8 } };
+    const { witnessAir } = await import("SOAR/lightbake.js");
+    const light = { air: witnessAir({ hazeDry: 5e-5, relativeHumidity: 0.8 }),
+                    levelDz: 125, levels: 320, rounds: 4, seed: 3,
+                    sunIrradiance: [1500, 1800, 1900] };
 
     // A viewer over a case, with the UI's own panels on a document of stubs.
     // `slow` holds glimpse back until `ready` is called.
     const viewer = ({ kind = "glimpse", scene = {}, lit = true, tiled = true,
-                      slow = false, mode = "research" } = {}) => {
+                      slow = false, mode = "research", computed = false } = {}) => {
       const log = [];
       let ready = () => {};
       const app = Object.create(methods);
@@ -86,12 +91,15 @@ _JS = _DOM + """
       Object.assign(app, {
         ui, iceModeOn: false, _iceRequest: 0, paused: true, camera: { constrain() {} },
         scene: { bmax: [1e4, 1e4, 1e4], periodicDefault: true, ...scene },
+        setHazeKm(km) { log.push(`haze ${km}`); },
         sunAzimuth: 65, sunElevation: 45.5, haze: 1, lightingPhotons: 10_000_000,
         _wake() {}, _viewKwargs: () => ({}), _autoTier: true, _beginAutoTier() {},
         _syncIceReadout() {},
         renderer: { rendererKind: kind, periodic: tiled,
           get witnessActive() { return this.rendererKind === "witness"; },
-          witness: lit ? { periodic: true, sunAzimuth: 65, sunElevation: 45.5, light } : null,
+          witness: lit ? { periodic: true, sunAzimuth: 65, sunElevation: 45.5, light,
+                           lightingIndex: computed ? null : 0 } : null,
+          setWitness(screen) { this.witness = screen; }, async prepareScreen() {},
           resetAccumulation() {}, rebakeLightCache() {}, releaseGlimpse() {},
           glimpseReady: true, glimpseIsQuick: false, releaseLightCache() {},
           lightCacheHeld: true,
@@ -100,17 +108,24 @@ _JS = _DOM + """
         async _prepareGlimpse(wanted) {
           if (slow) await new Promise((resolve) => { ready = resolve; });
         } });
+      const inside = (name) => ui.menu.all("div").find((d) => d.className === name);
       const words = () => ({
         title: ui.menu.all("p")[0]?.textContent,
-        choices: ui.menu.all("div").find((d) => d.classList.contains("model"))
-          ?.all("button").map((b) => [b.textContent, b.classList.contains("on"),
-                                      b.dataset.tip ?? null]) ?? null,
-        out: ui.menu.all("button").filter((b) => ["Cancel", "Back"].includes(
-          b.children[0]?.textContent)).map((b) => b.children.map((c) => c.textContent)),
+        drawn: ui.menu.all("span").filter((s) => s.className === "light-now")
+          .map((s) => s.textContent + s.children[0].textContent)[0] ?? null,
+        // The two ways to draw it: what each says, what more, and whether it is grey.
+        models: inside("models")?.all("button").map((b) => [
+          b.children[0].textContent, b.children[1]?.textContent ?? "", Boolean(b.disabled)]) ?? null,
+        suns: inside("sun-ready")?.all("button").map((b) => [
+          b.textContent, b.classList.contains("on")]) ?? null,
+        out: inside("sun-foot")?.all("button").map(
+          (b) => b.children.map((c) => c.textContent).join("|"))[0] ?? null,
+        sliders: ui.menu.all("label").map((l) => l.children[0]),
         notes: ui.menu.all("div").filter((d) => d.className === "row note")
           .map((d) => d.textContent).filter((text) => text) });
       const pick = async (name) => {
-        ui.menu.all("button").find((b) => b.textContent === name).click();
+        ui.menu.all("button").find((b) => (b.children[0]?.textContent ?? b.textContent)
+          .startsWith(name)).click();
         await settle();
         await settle();
       };
@@ -130,33 +145,54 @@ _JS = _DOM + """
     for (const [name, scene] of [["nest", { nested: true }], ["city", { city: true }]]) {
       const v = viewer({ scene });
       v.ui.openLight();
-      v.log.length = 0;
-      await v.app.pickRenderer("witness");          // greyed: only a tool asks
+      v.app.setSun({ zenith: 70 });
       out[name] = { ...now(v), why: v.app.witnessUnavailable };
     }
-    { // From glimpse to witness and back, on the screen.
+    { // Over glimpse, to the sun there is a lighting of, and back to glimpse.
       const v = viewer();
       v.ui.openLight();
-      v.log.length = 0;
-      await v.pick("Glimpse");
-      out.same = now(v);
-      await v.pick("Witness");
+      out.glimpse = now(v);
+      v.app.setSun({ zenith: 20 });
+      await v.pick("44.5° zenith");
       out.toWitness = now(v);
-      await v.pick("Witness");
+      await v.pick("44.5° zenith");
       out.sameWitness = now(v);
-      await v.pick("Glimpse");
+      await v.pick("Render using Glimpse");
       out.toGlimpse = now(v);
     }
-    { // A lighting there is none of: the screen that computes one, over glimpse.
+    { // The ones computed here are suns there is a lighting of, too.
+      const made = (sunAzimuth, sunElevation, periodic = true, photons = 1e6) => ({
+        ...light, sunAzimuth, sunElevation, periodic, photons,
+        flux: new Uint16Array(3), grid: new Uint16Array(3) });
+      const v = viewer({ kind: "witness", computed: true });
+      const { app } = v;
+      const keep = (l) => app._keepLight(app.scene, l);
+      keep(made(65, 20));
+      const last = made(65, 20, true, 1e7);
+      keep(last);
+      app.renderer.witness.light = last;
+      app.renderer.witness.sunElevation = app.sunElevation = 20;
+      v.ui.openLight();
+      out.computed = now(v);
+      await v.pick("Render using Glimpse");
+      v.app.setSun({ zenith: 30 });
+      await v.pick("70° zenith");
+      out.computedAgain = now(v);
+      // One where the case has its own, one of the other tiling, one a degree
+      // of azimuth off.
+      keep(made(65, 45.5));
+      keep(made(65, 10, false));
+      keep(made(66, 20));
+      v.ui.openLight();
+      out.computedMore = { ...now(v), kept: app.scene.computedLights.map((l) => l.photons) };
+    }
+    { // Over glimpse, and left: the sun and the haze stay as chosen.
       const v = viewer({ lit: false });
       v.ui.openLight();
-      v.app.setSun({ zenith: 20 });
-      v.log.length = 0;
-      await v.pick("Witness");
-      out.unlit = now(v);
       v.app.setSun({ zenith: 70 });
+      v.app.setSunScreenHazeKm(20);
       v.ui.refreshSunScreen();
-      out.unlitAimed = now(v);
+      out.unlit = now(v);
       v.ui.open("main");
       out.unlitLeft = now(v);
     }
@@ -170,7 +206,7 @@ _JS = _DOM + """
       await v.ready();
       out.shown = now(v);
       v.ui.open("main");
-      out.cancelled = now(v);
+      out.left = now(v);
     }
     { // Left before glimpse's picture has come.
       const v = viewer({ kind: "witness", slow: true });
@@ -180,14 +216,24 @@ _JS = _DOM + """
       await v.ready();
       out.leftEarly = now(v);
     }
+    { // The sun witness has, picked before glimpse's picture has come.
+      const v = viewer({ kind: "witness", slow: true });
+      v.ui.openLight();
+      v.app.setSun({ zenith: 70 });
+      await v.pick("44.5° zenith");
+      await v.ready();
+      out.takenBack = now(v);
+    }
     { // Glimpse picked with another sun aimed: it keeps that sun.
       const v = viewer({ kind: "witness", slow: true });
       v.ui.openLight();
       v.app.setSun({ zenith: 70 });
-      const picked = v.pick("Glimpse");
+      const picked = v.pick("Render using Glimpse");
       await v.ready();
       await picked;
       out.kept = now(v);
+      v.ui.open("main");
+      out.keptLeft = now(v);
     }
     { // The tiling switch: glimpse draws the other tiling before the screen is up.
       const v = viewer({ kind: "witness", slow: true });
@@ -196,7 +242,7 @@ _JS = _DOM + """
       await v.ready();
       out.retiled = now(v);
       v.ui.open("main");
-      out.retiledBack = now(v);
+      out.retiledLeft = now(v);
     }
     { // No sun is moved under witness with the screen shut.
       const v = viewer({ kind: "witness" });
@@ -204,7 +250,7 @@ _JS = _DOM + """
     }
 
     // The menu is drawn again when the picture changes hands, whoever asked.
-    out.reopened = ["main", "quality", "witnessSun", "sun", null].map((panel) => {
+    out.reopened = ["main", "quality", "lighting", "sun", null].map((panel) => {
       const opened = [];
       witnessing._showRenderer.call({
         disableIceMode() {}, renderer: { setRendererKind() {}, releaseGlimpse() {} },
@@ -213,19 +259,28 @@ _JS = _DOM + """
       return opened;
     });
 
-    // The way out of the computing panel.
-    out.computing = {};
-    for (const [name, lit, tiled] of [["first", false, true], ["held", true, true],
-                                      ["retiled", true, false]]) {
-      const v = viewer({ lit, tiled });
-      v.app._sunScreen = {
-        before: { kind: lit ? "witness" : "glimpse", azimuth: 65, elevation: 45.5,
-                  periodic: true, hazeDry: 5e-5 },
-        aim: null, hazeDry: 5e-5, error: null, computing: {
-          stage: "Computing photon density", share: null,
-          recipe: { sunElevation: 45, sunAzimuth: 180, photons: 1e7, air: light.air } } };
-      Object.assign(v.ui, { panel: "witnessComputing" })._panel_witnessComputing();
-      out.computing[name] = v.words().out;
+    { // The ways out of the computing panel: its Cancel, Esc, and leaving.
+      const computing = () => {
+        const v = viewer({ kind: "witness" });
+        v.ui.openLight();
+        const abort = new AbortController();
+        v.app._sunScreen.computing = {
+          abort, stage: "Computing photon density", share: null,
+          recipe: { sunElevation: 45, sunAzimuth: 180, photons: 1e7, air: light.air } };
+        v.app.setSun({ zenith: 70 });
+        v.ui.open("witnessComputing");
+        v.log.length = 0;
+        return { v, abort };
+      };
+      out.computing = {};
+      for (const [name, leave] of Object.entries({
+        cancel: (v) => v.pick("Cancel"), esc: async (v) => { v.ui.back(); await settle(); },
+        leave: async (v) => { v.ui.open("main"); await settle(); } })) {
+        const { v, abort } = computing();
+        const { out: label } = v.words();
+        await leave(v);
+        out.computing[name] = { label, ...now(v), stopped: abort.signal.aborted };
+      }
     }
 
     // Every key the flight answers is refused while the tutorial runs.
@@ -252,12 +307,17 @@ def got():
     return json.loads(proc.stdout)
 
 
+COMPUTE = "Compute photon density and render using Witness"
+GLIMPSE = "Render using Glimpse"
+
+
 def test_the_choice_is_on_the_screen_in_research_alone(got):
     modes = got["modes"]
-    assert modes["research"]["choices"] == [["Glimpse", True, None], ["Witness", False, None]]
+    assert modes["research"]["panel"] == "lighting"
     assert modes["research"]["title"] == "Lighting model & time of day"
+    assert [m[0] for m in modes["research"]["models"]] == [COMPUTE, GLIMPSE]
     for mode in ("basic", "cyberpunk"):
-        assert modes[mode]["choices"] is None
+        assert modes[mode]["models"] is None and modes[mode]["drawn"] is None
         assert modes[mode]["title"] == "Time of day"
         assert modes[mode]["panel"] == "sun"
 
@@ -265,66 +325,94 @@ def test_the_choice_is_on_the_screen_in_research_alone(got):
 def test_witness_is_greyed_with_the_reason_where_it_cannot_draw(got):
     for name in ("nest", "city"):
         case = got[name]
-        assert case["choices"][1] == ["Witness", False, case["why"]], name
-        assert case["log"] == [f"say Could not switch to Witness: {case['why']}"], name
-        assert case["kind"] == "glimpse" and not case["screen"], name
+        assert case["models"] == [[COMPUTE, case["why"], True], [GLIMPSE, "", True]], name
+        assert case["sliders"] == ["Solar zenith", "Solar azimuth"], name
+        assert case["sun"] == [65, 20] and not case["screen"], name
 
 
-def test_picking_the_other_switches_and_says_so(got):
-    assert got["same"]["log"] == got["sameWitness"]["log"] == []
+def test_the_screen_says_what_draws_and_offers_the_rest(got):
+    over = got["glimpse"]
+    assert over["drawn"] == "Currently rendered with Glimpse"
+    assert over["models"] == [[COMPUTE, "", False], [GLIMPSE, "", True]]
+    assert over["suns"] == [["44.5° zenith, 65° azimuth (NE)", False]]
+    assert over["sliders"] == ["Solar zenith", "Solar azimuth", "Haze length scale"]
+    assert over["out"] == "Back"
     there, back = got["toWitness"], got["toGlimpse"]
-    assert there["panel"] == "witnessSun" and there["kind"] == "witness"
-    assert there["choices"] == [["Glimpse", False, None], ["Witness", True, None]]
-    assert there["log"] == ["draw witness", "open witnessSun",
+    assert there["panel"] == "lighting" and there["kind"] == "witness"
+    assert there["drawn"] == "Currently rendered with Witness"
+    assert there["sun"] == [65, 45.5], "the sun is the lighting's"
+    assert there["models"] == [[COMPUTE, "", False], [GLIMPSE, "", False]]
+    assert there["suns"] == [["44.5° zenith, 65° azimuth (NE)", True]]
+    assert there["log"] == ["draw witness", "open lighting",
                             "say Lighting model set to Witness."]
-    assert back["panel"] == "sun" and back["kind"] == "glimpse" and not back["screen"]
-    assert back["log"] == ["draw glimpse", "say Lighting model set to Glimpse.", "open sun"]
+    assert got["sameWitness"]["log"] == [], "drawn with already"
+    assert back["panel"] == "lighting" and back["kind"] == "glimpse"
+    assert back["log"] == ["draw glimpse", "say Lighting model set to Glimpse."]
 
 
-def test_witness_without_a_lighting_is_the_screen_that_computes_one(got):
+def test_a_lighting_computed_here_is_a_precomputed_sun(got):
+    """Beside the case's own, and lit again without computing."""
+    assert got["computed"]["suns"] == [["44.5° zenith, 65° azimuth (NE)", False],
+                                       ["70° zenith, 65° azimuth (NE)", True]]
+    again = got["computedAgain"]
+    assert again["kind"] == "witness" and again["sun"] == [65, 20]
+    # Each sun once, however often it was computed: its last.
+    more = got["computedMore"]
+    assert [s[0] for s in more["suns"]] == [
+        "44.5° zenith, 65° azimuth (NE)", "70° zenith, 65° azimuth (NE)",
+        "70° zenith, 66° azimuth (NE)"]
+    assert more["kept"] == [1e7, 1e6, 1e6, 1e6]
+    assert again["log"][-3:] == ["draw witness", "open lighting",
+                                 "say Lighting model set to Witness."]
+
+
+def test_what_is_chosen_over_glimpse_stays(got):
     unlit = got["unlit"]
-    assert unlit["log"] == ["open witnessSun"] and unlit["kind"] == "glimpse"
-    assert unlit["notes"][0] == "The picture is Glimpse's, to aim the sun by."
-    assert unlit["out"] == [["Back", ""]], "nothing to put back yet"
-    aimed = got["unlitAimed"]
-    assert aimed["sun"] == [65, 20] and aimed["out"] == [["Cancel", "Back to Glimpse"]]
+    assert unlit["kind"] == "glimpse" and unlit["suns"] is None
+    assert unlit["models"] == [[COMPUTE, "", False], [GLIMPSE, "", True]]
+    assert unlit["out"] == "Back"
     left = got["unlitLeft"]
-    assert left["sun"] == [65, 70], "the sun of the flight, not of the screen"
-    assert left["log"] == ["open main"] and not left["screen"]
+    assert left["sun"] == [65, 20] and not left["screen"]
+    assert left["log"] == ["haze 20", "open main"]
 
 
 def test_witness_draws_on_until_its_sun_is_moved(got):
-    opened, aimed, shown, back = (got[k] for k in ("opened", "aimed", "shown", "cancelled"))
-    assert opened["kind"] == "witness" and opened["log"] == ["open witnessSun"]
-    assert opened["out"] == [["Back", ""]]
-    assert not any("Glimpse's" in note for note in opened["notes"][:1])
+    opened, aimed, shown, left = (got[k] for k in ("opened", "aimed", "shown", "left"))
+    assert opened["kind"] == "witness" and opened["log"] == ["open lighting"]
+    assert opened["drawn"] == "Currently rendered with Witness" and opened["out"] == "Back"
     # Aimed, and not yet to be seen: witness never draws another sun.
     assert aimed["kind"] == "witness" and aimed["sun"] == [65, 45.5]
+    assert aimed["drawn"] == "Currently rendered with Witness"
     assert aimed["aimed"] == {"azimuth": 65, "elevation": 20}
-    assert aimed["out"] == [["Cancel", "Back to the sun and the lighting you had"]]
     assert shown["kind"] == "glimpse" and shown["sun"] == [65, 20]
-    assert shown["notes"][0] == "The picture is Glimpse's, to aim the sun by."
-    assert back["kind"] == "witness" and back["sun"] == [65, 45.5]
-    early = got["leftEarly"]
-    assert early["kind"] == "witness" and early["sun"] == [65, 45.5]
-    assert "draw glimpse" not in early["log"]
+    assert shown["drawn"] == "Currently rendered with Glimpse"
+    assert shown["models"] == [[COMPUTE, "", False], [GLIMPSE, "", True]]
+    assert shown["out"] == "Back"
+    assert shown["suns"] == [["44.5° zenith, 65° azimuth (NE)", False]]
+    # Left, the picture stays as it is.
+    assert left["kind"] == "glimpse" and left["sun"] == [65, 20] and not left["screen"]
+    for name in ("leftEarly", "takenBack"):
+        early = got[name]
+        assert early["kind"] == "witness" and early["sun"] == [65, 45.5], name
+        assert "draw glimpse" not in early["log"], name
 
 
 def test_glimpse_keeps_the_sun_aimed(got):
-    kept = got["kept"]
-    assert kept["kind"] == "glimpse" and kept["sun"] == [65, 20] and not kept["screen"]
-    assert kept["log"][-2:] == ["say Lighting model set to Glimpse.", "open sun"]
+    kept, left = got["kept"], got["keptLeft"]
+    assert kept["kind"] == "glimpse" and kept["sun"] == [65, 20]
+    assert kept["models"][1] == [GLIMPSE, "", True] and kept["out"] == "Back"
+    assert kept["log"][-1] == "say Lighting model set to Glimpse."
+    assert left["kind"] == "glimpse" and left["sun"] == [65, 20]
 
 
 def test_the_tiling_switch_under_witness_opens_the_screen_on_glimpse(got):
     assert got["retiling"]["kind"] == "witness" and got["retiling"]["panel"] is None
     there = got["retiled"]
-    assert there["panel"] == "witnessSun" and there["kind"] == "glimpse" and not there["tiled"]
-    assert there["out"] == [
-        ["Cancel", "Back to the sun, the tiling and the lighting you had"]]
+    assert there["panel"] == "lighting" and there["kind"] == "glimpse" and not there["tiled"]
+    assert there["out"] == "Back" and there["suns"] is None
     assert any("needs its own photon density" in note for note in there["notes"])
-    back = got["retiledBack"]
-    assert back["kind"] == "witness" and back["tiled"]
+    left = got["retiledLeft"]
+    assert left["kind"] == "glimpse" and not left["tiled"]
 
 
 def test_no_sun_is_moved_under_witness(got):
@@ -335,12 +423,16 @@ def test_the_pause_menu_is_drawn_again_when_the_picture_changes_hands(got):
     assert got["reopened"] == [["main"], [], [], ["light"], []]
 
 
-def test_the_way_out_names_only_a_lighting_there_is(got):
-    """Opened for witness's first lighting, there is none to put back."""
-    assert got["computing"] == {
-        "first": [["Cancel", "Back to Glimpse"]],
-        "held": [["Cancel", "Back to the sun and the lighting you had"]],
-        "retiled": [["Cancel", "Back to the sun, the tiling and the lighting you had"]]}
+def test_computing_can_be_cancelled(got):
+    """Cancel and Esc go back to the panel, with the sun aimed; leaving for
+    the menu keeps what draws, which is witness."""
+    ways = got["computing"]
+    assert all(w["stopped"] and w["label"] == "Cancel" for w in ways.values())
+    for name in ("cancel", "esc"):
+        assert ways[name]["panel"] == "lighting" and ways[name]["screen"], name
+        assert ways[name]["kind"] == "glimpse" and ways[name]["sun"] == [65, 20], name
+    assert ways["leave"]["panel"] == "main" and not ways["leave"]["screen"]
+    assert ways["leave"]["kind"] == "witness" and ways["leave"]["sun"] == [65, 45.5]
 
 
 def test_the_tutorial_refuses_every_key_the_flight_answers(got):

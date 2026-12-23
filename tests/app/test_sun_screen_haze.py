@@ -1,9 +1,10 @@
 """One haze for all three renderers (hazescale.js, viewer/sunscreen.js,
 witnessscreen.js), said as a distance. The sun screen opens at the haze of
 the view and glimpse's picture there is drawn in one about as thick
-(glimpsePreviewHaze), thinning with height. A haze chosen there is glimpse's
-too once a lighting is computed in it; Cancel, or a ready-made lighting,
-which has its own, leaves glimpse's alone. Behold starts at the view's.
+(glimpsePreviewHaze), thinning with height. A haze chosen over glimpse is
+glimpse's, and one chosen over witness is too once a lighting is computed in
+it; Cancel back to witness, or a ready-made lighting, which has its own, leaves
+glimpse's alone. Behold starts at the view's.
 Thomas, 2026-12-21: "the user tunes the haze based on what they see in
 glimpse, bake the cache, and then get 10x (that number is based on vibes)
 haze". Before it, by him too:
@@ -165,9 +166,12 @@ _VIEWER_JS = """
           log.push(`sun ${azimuth} ${elevation}`);
         },
         _setPeriodic: () => log.push("tiling"),
-        _showRenderer: (kind) => log.push(`draw ${kind}`),
+        _showRenderer: (kind) => {
+          log.push(`draw ${kind}`);
+          Object.assign(self.renderer, { rendererKind: kind, witnessActive: kind === "witness" });
+        },
         _holdScreen: async () => log.push("hold"),
-        ui: { open: (p) => log.push(`open ${p}`), say: () => {} },
+        ui: { open: (p) => log.push(`open ${p}`), say: () => {}, refreshSunScreen: () => {} },
         _wake: () => {},
       });
       return { self, log };
@@ -180,7 +184,7 @@ _VIEWER_JS = """
                              byHand: [...self._byHand] });
     const out = {};
 
-    // No lighting held: opened at glimpse's haze; Cancel's way out.
+    // No lighting held: opened at glimpse's haze, and left.
     {
       const { self, log } = viewer(null);
       out.before = look(self);
@@ -189,9 +193,22 @@ _VIEWER_JS = """
                      preview: self.sunScreenPreview, behold: self.beholdAir };
       self.setSunScreenHazeKm(km(12e-5, 0.8));
       out.moved = { look: look(self), recipe: self.sunScreenRecipe().air };
-      self.cancelSunScreen();
-      out.cancelled = { look: look(self), own: own(self), log: [...log],
-                        preview: self.sunScreenPreview };
+      self.leaveSunScreen();
+      out.leftGlimpse = { own: own(self), log: [...log], preview: self.sunScreenPreview };
+    }
+    { // The slider not touched; and over witness, glimpse in its place.
+      const { self } = viewer(null);
+      self.openSunScreen();
+      self.leaveSunScreen();
+      out.untouched = { look: look(self), own: own(self) };
+      const over = viewer({ light: { air: INPUT.heldAir } }).self;
+      Object.assign(over.renderer, { witnessActive: true, rendererKind: "witness" });
+      over._showGlimpse = async () => over._showRenderer("glimpse");
+      over.openSunScreen();
+      await over._previewSunScreen();
+      out.preview = look(over);
+      over.leaveSunScreen();
+      out.leftWitness = { look: look(over), own: own(over) };
     }
     // A lighting held and drawn with: opened at its haze; left with a new
     // lighting, the slider moved and not.
@@ -227,9 +244,9 @@ _VIEWER_JS = """
       const s = self.sunScreen;
       self.setSunScreenHazeKm(km(15e-5, 0.6));
       log.length = 0;
-      await self.useLighting(1);
+      await self.useLighting({ index: 1, light: null, held: false });
       out.ready = { hazeDry: s.hazeDry, log: [...log], error: s.error,
-                    screen: self.sunScreen, look: look(self), own: own(self) };
+                    look: look(self), own: own(self) };
     }
     process.stdout.write(JSON.stringify(out));
 """
@@ -247,10 +264,11 @@ def _viewer_run():
         "heldAir": held_air, "readyAir": ready_air}), held_air
 
 
-def test_the_screen_opens_at_glimpses_haze_and_cancel_leaves_it():
+def test_the_screen_opens_at_glimpses_haze_and_moves_it():
     """Open, glimpse draws the haze it was flying, now thinning with height;
-    the slider moves it; Cancel, and glimpse draws with the flyer's own haze
-    and switch again, not marked hand-set. Behold starts at the same haze."""
+    the slider moves it, and it stays, set by hand. Not moved, glimpse has the
+    flyer's own haze and switch again; in witness's place, it keeps the haze of
+    witness's air. Behold starts at the same haze."""
     got, _ = _viewer_run()
     rh = cv_scene.DEFAULT_RELATIVE_HUMIDITY
     assert got["before"] == {"haze": 1.6, "hazeHeightDependent": False}
@@ -267,12 +285,15 @@ def test_the_screen_opens_at_glimpses_haze_and_cancel_leaves_it():
     assert air["haze_dry"] == pytest.approx(12e-5, rel=1e-9)
     assert air == lb.air_description(Air(haze_dry=air["haze_dry"], relative_humidity=rh))
 
-    c = got["cancelled"]
-    assert c["look"] == got["before"]
-    assert c["own"] == {"haze": 1.6, "hazeHeightDependent": False, "byHand": []}
-    assert c["preview"] is None
+    left = got["leftGlimpse"]
+    assert left["own"]["haze"] == pytest.approx(haze12, rel=1e-9)
+    assert left["own"]["byHand"] == ["haze"] and left["preview"] is None
     # The frames averaged are of another sky at each change.
-    assert c["log"].count("reset") == 3
+    assert left["log"].count("reset") >= 3
+    assert got["untouched"]["look"] == got["before"]
+    assert got["untouched"]["own"] == {"haze": 1.6, "hazeHeightDependent": False,
+                                       "byHand": []}
+    assert got["leftWitness"]["look"]["haze"] == pytest.approx(got["preview"]["haze"], rel=1e-9)
 
 
 def test_a_haze_chosen_for_a_lighting_is_glimpses_too():
@@ -282,7 +303,7 @@ def test_a_haze_chosen_for_a_lighting_is_glimpses_too():
     assert left["own"]["haze"] == pytest.approx(haze3, rel=1e-9)
     assert left["own"]["byHand"] == ["haze"]
     assert left["own"]["hazeHeightDependent"] is False
-    assert left["log"][-3:] == ["hold", "draw witness", "open main"]
+    assert left["log"][-3:] == ["hold", "draw witness", "open lighting"]
     # The slider not touched, glimpse's haze is what it was.
     assert got["unmoved"] == {"haze": 1.6, "hazeHeightDependent": False, "byHand": []}
 
@@ -310,7 +331,6 @@ def test_a_ready_made_lighting_moves_the_sun_and_the_slider_to_its_own():
     assert r["hazeDry"] == 9e-5
     assert "sun 100 51.5" in r["log"]
     assert r["log"].index("sun 100 51.5") < r["log"].index("hold")
-    assert r["log"][-3:] == ["hold", "draw witness", "open main"]
+    assert r["log"][-3:] == ["hold", "draw witness", "open lighting"]
     assert "destroyed" not in r["log"]
-    assert r["screen"] is None
     assert r["own"] == {"haze": 1.6, "hazeHeightDependent": False, "byHand": []}

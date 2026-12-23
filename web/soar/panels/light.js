@@ -1,8 +1,8 @@
 // The lighting screen (UI methods): which model lights the picture, and the
-// sun; for witness also the air and the photons of its light. glimpse's is
-// the panel "sun", witness's "witnessSun" (viewer/sunscreen.js does what it
-// asks) and "witnessComputing"; a mode without the choice of model has the
-// sun alone, under witness as the case's ready-made ones ("readySuns").
+// sun; for witness also the air and the photons of its light. It is the
+// panels "lighting" and "witnessComputing" (viewer/sunscreen.js does what they
+// ask). A mode without the choice of model has the sun alone, "sun", and
+// under witness the case's ready-made ones, "readySuns".
 
 "use strict";
 
@@ -10,7 +10,8 @@ import * as K from "../constants.js";
 import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
 import { PHOTON_CHOICES } from "../witnessscreen.js";
 import { compassOf } from "../spectral.js";
-import { el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
+import { sunKey } from "../viewer/sunscreen.js";
+import { choiceRow, el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
 
 /** sunWords as the start of a line. */
 const sunTitle = (azimuth, elevation) => {
@@ -18,36 +19,25 @@ const sunTitle = (azimuth, elevation) => {
   return words[0].toUpperCase() + words.slice(1);
 };
 
+/** A sun on a button of its own: told from any other the sliders reach. */
+const sunLabel = ({ azimuth, elevation }) =>
+  (K.SUN_PRESETS.some((p) => sunKey(p) === sunKey({ azimuth, elevation }))
+    ? sunTitle(azimuth, elevation)
+    : `${Number((90 - elevation).toFixed(1))}° zenith, ${Math.round(azimuth)}° azimuth ` +
+      `(${compassOf(azimuth)})`);
+
 export const lightPanels = {
-  /** Open the lighting screen of the model that is drawing. */
+  /** Open the lighting screen, or what a mode without it has. */
   openLight() {
-    if (!this.app.renderer.witnessActive) this.open("sun");
-    else if (this.allows("lightingModel")) this.app.openSunScreen();
+    if (this.allows("lightingModel")) this.app.openSunScreen();
+    else if (!this.app.renderer.witnessActive) this.open("sun");
     else if (this._readySuns().some(({ held }) => !held)) this.open("readySuns");
     else this.open("main");
   },
 
-  /** The lighting screen's head: its title and, in a mode that has it, the
-   *  choice of model at the line's end, `on` the one chosen. */
-  _lightHead(on) {
-    if (!this.allows("lightingModel")) return this._header(null, "Time of day");
-    const app = this.app;
-    const head = this._header(null, "Lighting model & time of day");
-    head.classList.add("light-head");
-    const why = app.witnessUnavailable;
-    const choice = segmented(
-      [[K.RENDERER_NAMES.glimpse, "glimpse"],
-       [K.RENDERER_NAMES.witness, "witness", why ? { disabled: true, tip: why } : {}]],
-      (kind) => kind === on,
-      (kind) => app.pickRenderer(kind));
-    choice.classList.add("model");
-    head.append(choice);
-    return head;
-  },
-
   _panel_sun() {
     const m = this.menu;
-    m.append(this._lightHead("glimpse"));
+    m.append(this._header(null, "Time of day"));
     this._sunControls("sun", m);
     m.append(el("div", "divider"));
     m.append(this._backButton());
@@ -121,142 +111,122 @@ export const lightPanels = {
   },
 
   /**
-   * The sun screen (viewer/sunscreen.js): another sun for witness is another
-   * lighting, a ready-made one of the case's or one computed for the sun
-   * aimed here. Where the picture is glimpse's meanwhile, the panel says so.
-   * Docked under that picture, so it is laid out wide and short: the sun,
-   * the air and the photons side by side (viewer.css .sun-cols), the
-   * ready-made lightings above them, what to do with them below.
+   * The lighting screen (viewer/sunscreen.js). Its head says which model the
+   * picture is drawn with, which is glimpse once a sun is aimed that witness
+   * has no lighting of. The sun is on the left; on the right are the two ways
+   * to draw it, what witness's light is computed with, and the suns that need
+   * no computing. Docked under the picture the sun is aimed by, so it is laid
+   * out wide and short (viewer.css .sun-cols).
    */
-  _panel_witnessSun() {
+  _panel_lighting() {
     const app = this.app;
     const m = this.menu;
-    const s = app.sunScreen;
-    m.append(this._lightHead("witness"));
-    const preview = el("div", "row note");
-    m.append(preview);
+    const s = app.sunScreen;            // null where witness cannot draw the field
+    const head = this._header(null, "Lighting model & time of day");
+    head.classList.add("light-head");
+    const now = el("b");
+    const drawn = el("span", "light-now", "Currently rendered with ");
+    drawn.append(now);
+    head.append(drawn);
+    m.append(head);
     if (s?.error) m.append(el("div", "row note", `Not done: ${s.error}`));
-    const tiling = app.sunScreenTilingNote();
+    const tiling = s && app.sunScreenTilingNote();
     if (tiling) m.append(el("div", "row note", tiling));
-    // The case's own lightings are for its own tiling.
-    const lightings = app.readyMadeFitsTiling ? app.sceneLightings : [];
-    if (lightings.length) {
-      const ready = el("div", "sun-ready");
-      ready.append(el("h3", null, "Ready-made"));
-      lightings.forEach((block, i) => {
-        const held = app.renderer.witness?.lightingIndex === i;
-        ready.append(item(
-          sunTitle(block.sun.azimuth, block.sun.elevation),
-          held ? "Current" : null, () => app.useLighting(i)));
-      });
-      m.append(ready);
-    }
+
     const cols = el("div", "sun-cols");
-    const column = (title) => {
-      const col = el("div", "col");
-      col.append(el("h3", null, title));
-      cols.append(col);
-      return col;
-    };
-    this._sunControls("witnessSun", column("Sun"), () => { sayWaits(); refresh(); });
-    if (s) this._sunScreenAir(s, column("Air"));
-    let recipe = null;
-    let why = null;
-    try {
-      recipe = app.sunScreenRecipe();
-    } catch (err) {
-      why = err.message;
-    }
-    // The photons, the reader's: fewer for a slower machine. The wait of
-    // each is said once this case has been computed here: before that this
-    // machine's time is not known.
-    const million = (n) => `${(n / 1e6).toLocaleString("en-US")} million`;
-    const photons = column("Photons");
-    photons.append(segmented(
-      // "1 M", not "1 million": three words a chip wrap the row in a
-      // narrow column or a wider face. The note below spells them out.
-      PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
-      (v) => Number(v) === app.lightingPhotons,
-      (v) => { app.setLightingPhotons(Number(v)); this.open("witnessSun"); }));
-    const waitsNote = el("div", "row note");
-    photons.append(waitsNote);
+    const sun = el("div", "col");
+    const light = el("div", "col");
+    cols.append(sun, light);
     m.append(cols);
-    const compute = item("Compute photon density for this sun", recipe ? " " : why,
+    sun.append(el("h3", null, "Sun location"));
+    this._sunControls("lighting", sun, () => refresh());
+
+    const compute = item("Compute photon density and render using Witness", " ",
                          () => app.computeSunLighting());
     compute.classList.add("go");
-    // The waits are of the timed sun nearest this one in height, and named
-    // as that sun's where it is another: they follow the sun as it moves.
-    const sayWaits = () => {
-      const { elevation } = app.aimedSun;
-      const timed = app.sunScreenTimed?.elevation ?? elevation;
-      const at = Math.round(timed) === Math.round(elevation)
-        ? "" : ` with the sun at ${Math.round(timed)}°`;
-      const waits = PHOTON_CHOICES.map((n) => [n, app.sunScreenWait(n)]);
-      waitsNote.textContent = waits.every(([, w]) => w)
-        ? `On this machine${at}: ` +
-          `${waits.map(([n, w]) => `${million(n)} ${w}`).join(" · ")}.` +
-          (at && timed > elevation ? " A lower sun can take longer." : "")
-        : "More photons, less noise in the light, and a longer wait: a " +
-          "million suits a laptop, a hundred million a fast graphics card.";
-      if (!recipe) return;
-      const wait = app.sunScreenWait(recipe.photons);
-      compute.children[1].textContent =       // its note
-        `${recipe.photons.toLocaleString("en-US")} photons` +
-        (wait ? `, ${wait}${at}` : "");
-    };
-    sayWaits();
-    const foot = this._sunScreenFoot(compute);
-    m.append(foot);
-    // What a move of the sun or the haze changes: whose picture it is, and
-    // what leaving undoes.
+    const glimpse = item("Render using Glimpse", null, () => app.renderWithGlimpse());
+    const models = el("div", "models");
+    models.append(compute, glimpse);
+    light.append(models);
+    const rows = s ? [this._photonRow(light), this._sunScreenHaze(light),
+                      this._precomputedRow(light)] : [];
+    m.append(this._sunScreenFoot("Back", () => this.open("main")));
+
+    // What a move of the sun or the haze changes, or the picture changing hands.
     const refresh = () => {
-      preview.textContent = app.renderer.witnessActive
-        ? "" : "The picture is Glimpse's, to aim the sun by.";
-      foot.refresh();
+      now.textContent = K.RENDERER_NAMES[app.renderer.rendererKind];
+      const why = s ? app.sunScreenProblem : app.witnessUnavailable;
+      compute.disabled = why !== null;
+      compute.children[1].textContent = why ?? "";       // its note
+      glimpse.disabled = !s || !app.renderer.witnessActive;
+      for (const row of rows) row?.refresh?.();
     };
-    this._refreshWitnessSun = refresh;
+    this._refreshLighting = refresh;
     refresh();
   },
 
-  /** The sun screen's foot: `items`, then the way out, on one line: Cancel,
-   *  saying what it puts back, or Back where nothing was changed. */
-  _sunScreenFoot(...items) {
-    const foot = el("div", "sun-foot");
-    const back = item("Cancel", " ", () => this.open("main"));
-    foot.append(...items, back);
-    foot.refresh = () => {
-      const changed = Boolean(this.app.sunScreen?.computing) || this.app.sunScreenChanged;
-      back.children[0].textContent = changed ? "Cancel" : "Back";
-      back.children[1].textContent = changed ? this._sunScreenBack() : "";
+  /** The photons, the reader's choice, and the wait of each on this machine
+   *  (sunScreenWait). */
+  _photonRow(m) {
+    const app = this.app;
+    m.append(choiceRow("Photons", segmented(
+      PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
+      (v) => Number(v) === app.lightingPhotons,
+      (v) => { app.setLightingPhotons(Number(v)); this.open("lighting"); })));
+    const note = el("div", "row note");
+    m.append(note);
+    // The waits are of the timed sun nearest this one in height, and named
+    // as that sun's where it is another: they follow the sun as it moves.
+    note.refresh = () => {
+      const { elevation } = app.aimedSun;
+      const timed = app.sunScreenTimed;
+      if (!timed) {
+        note.textContent =
+          "Time estimates appear here once one has been computed on this machine.";
+        return;
+      }
+      const at = !timed.own || Math.round(timed.elevation) === Math.round(elevation)
+        ? "" : ` with the sun at ${Math.round(timed.elevation)}°`;
+      const waits = PHOTON_CHOICES.map(
+        (n) => `${(n / 1e6).toLocaleString("en-US")} million ${app.sunScreenWait(n)}`);
+      note.textContent = `On this machine${at}: ${waits.join(" · ")}.` +
+        (at && timed.elevation > elevation ? " A lower sun can take longer." : "");
     };
-    foot.refresh();
-    return foot;
+    return note;
   },
 
-  /** The sun screen's air: its haze, as every haze slider says it; put in the
-   *  column `m`. */
-  _sunScreenAir(s, m) {
+  /** The haze the lighting is computed in and glimpse draws. */
+  _sunScreenHaze(m) {
     const app = this.app;
-    m.append(hazeRow("Haze", {
+    m.append(hazeRow("Haze length scale", {
       km: app.sunScreenPreview.eFoldingKm, clearest: CLEAR_AIR_KM,
       onInput: (km) => {
         app.setSunScreenHazeKm(km);
-        this._refreshWitnessSun?.();
+        this._refreshLighting?.();
       },
     }));
-    m.append(el("div", "row note",
-                "The distance at the ground over which light falls to 1/e. " +
-                "It thins with height."));
   },
 
-  /** What the sun screen's Cancel puts back: glimpse alone, where witness
-   *  has no lighting to go back to. */
-  _sunScreenBack() {
-    if (!this.app.renderer.witness) return "Back to Glimpse";
-    const s = this.app.sunScreen;
-    const tiling = s && s.before.periodic !== this.app.renderer.periodic;
-    return tiling ? "Back to the sun, the tiling and the lighting you had"
-                  : "Back to the sun and the lighting you had";
+  /** The suns witness draws at once, the one it is drawing lit. */
+  _precomputedRow(m) {
+    const app = this.app;
+    const suns = app.precomputedSuns;
+    if (!suns.length) return null;
+    const choice = segmented(
+      suns.map(({ sun }, i) => [sunLabel(sun), String(i)]),
+      (i) => suns[i].held && app.renderer.witnessActive,
+      (i) => app.useLighting(suns[i]));
+    const row = el("div", "sun-ready");
+    row.append(el("h3", null, "Precomputed sun positions for Witness:"), choice);
+    m.append(row);
+    return choice;
+  },
+
+  /** The foot of one of the sun screen's panels: its way out. */
+  _sunScreenFoot(label, out) {
+    const foot = el("div", "sun-foot");
+    foot.append(item(label, null, out));
+    return foot;
   },
 
   /** The sun screen while the photon density is computed: how far it is,
@@ -281,14 +251,14 @@ export const lightPanels = {
     m.append(stage, bar);
     this._sunProgress = { stage, bar };
     this.refreshSunScreen();
-    m.append(this._sunScreenFoot());
+    m.append(this._sunScreenFoot("Cancel", () => this.app.stopSunLighting()));
   },
 
   /** Bring the panel up to the sun screen's state: whose picture it is, or
    *  the computing panel's stage and bar. A stage with no share yet (null)
    *  is its line alone over an empty bar. */
   refreshSunScreen() {
-    if (this.panel === "witnessSun") this._refreshWitnessSun?.();
+    if (this.panel === "lighting") this._refreshLighting?.();
     const c = this.app.sunScreen?.computing;
     if (this.panel !== "witnessComputing" || !this._sunProgress || !c) return;
     if (c.share === null) {

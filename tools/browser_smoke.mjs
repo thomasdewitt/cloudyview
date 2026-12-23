@@ -366,48 +366,41 @@ async function runScene(name, server, dataBase) {
     s.resume({ capture: false });
     return out.join("; ");`);
 
-  // The one switch between the two: greyed where witness cannot draw, the
-  // screen that computes a lighting where there is none, the switch where
-  // there is one.
+  // The one place the model is chosen: witness greyed where it cannot draw,
+  // and where there is a precomputed sun, to it and back.
   await step(name, "the lighting screen", `
     s.pause();
-    const row = document.querySelector('#menu [data-menu-key="sun"]');
-    const buttons = () => [...document.querySelectorAll("#menu .model button")];
-    row.click();
+    document.querySelector('#menu [data-menu-key="sun"]').click();
+    const drawn = () => document.querySelector("#menu .light-now")?.textContent;
     if (!s.ui.allows("lightingModel")) {
-      t.expect(s.ui.panel === "sun" && !buttons().length, "the sun alone in mode '" + s.ui.mode + "'");
+      t.expect(s.ui.panel === "sun" && !drawn(), "the sun alone in mode '" + s.ui.mode + "'");
       s.ui.close();
       s.resume({ capture: false });
       return "the sun alone";
     }
-    const on = () => buttons().filter((b) => b.classList.contains("on")).map((b) => b.textContent).join();
-    const button = (name) => buttons().find((b) => b.textContent === name);
-    t.expect(s.renderer.rendererKind === "glimpse" && on() === "Glimpse", "Glimpse drawing, and lit: " + on());
-    if (s.witnessUnavailable) {
-      t.expect(button("Witness").disabled && button("Witness").dataset.tip === s.witnessUnavailable,
-               "Witness greyed with the reason");
-      s.ui.close();
-      s.resume({ capture: false });
-      return "greyed: " + s.witnessUnavailable;
-    }
-    if (s.witnessNeedsLighting) {
-      button("Witness").click();
-      t.expect(s.ui.panel === "witnessSun" && s.renderer.rendererKind === "glimpse", "the sun screen over glimpse");
-      const m = document.getElementById("menu").getBoundingClientRect();
-      t.expect(Math.abs(m.left + m.right - innerWidth) < 2, "the sun screen centred");
-      t.expect(m.top > innerHeight / 2 && m.bottom < innerHeight, "it in the window's lower half");
+    t.expect(s.ui.panel === "lighting" && drawn() === "Currently rendered with Glimpse",
+             "the screen over glimpse: " + drawn());
+    const m = document.getElementById("menu").getBoundingClientRect();
+    t.expect(Math.abs(m.left + m.right - innerWidth) < 2, "the screen centred");
+    t.expect(m.top > innerHeight / 2 && m.bottom < innerHeight, "it in the window's lower half");
+    t.expect(t.button("Render using Glimpse").disabled, "glimpse drawing already");
+    const compute = t.button("Compute photon density and render using Witness");
+    t.expect(compute.disabled === Boolean(s.witnessUnavailable), "witness greyed where it cannot draw");
+    const ready = document.querySelector("#menu .sun-ready button");
+    if (!ready) {
       t.button("Back").click();
       t.expect(s.ui.panel === "main" && !s.sunScreen, "Back to bring the menu back");
       s.resume({ capture: false });
-      return "no lighting: the sun screen, bottom centre, and Back";
+      return s.witnessUnavailable ? "witness greyed: " + s.witnessUnavailable : "no precomputed sun";
     }
-    button("Witness").click();
-    await t.until(() => s.renderer.rendererKind === "witness", 180000, "witness to draw; the toast says: " + t.toast());
-    t.expect(on() === "Witness" && s.ui.panel === "witnessSun", "witness's screen, Witness lit");
-    button("Glimpse").click();
-    await t.until(() => s.renderer.rendererKind === "glimpse" && s.ui.panel === "sun", 180000,
+    ready.click();
+    await t.until(() => s.renderer.rendererKind === "witness" && s.ui.panel === "lighting"
+                        && drawn() === "Currently rendered with Witness", 180000,
+                  "witness to draw; the toast says: " + t.toast());
+    t.button("Render using Glimpse").click();
+    await t.until(() => drawn() === "Currently rendered with Glimpse"
+                        && t.button("Render using Glimpse").disabled, 180000,
                   "glimpse to draw; the toast says: " + t.toast());
-    t.expect(on() === "Glimpse", "Glimpse lit again");
     s.ui.close();
     s.resume({ capture: false });
     await t.until(t.settled, 180000, "the pipelines, the bake and the tier");

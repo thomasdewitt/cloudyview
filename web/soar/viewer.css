@@ -196,8 +196,8 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
 /* The sun screen, in the same dock. The sun is aimed by the picture above
    it, so it spends width rather than height, and never reaches the middle of
    the window, where a level view has its horizon: past that it scrolls, with
-   its foot in sight. Its head is one line, and the sun, the air and the
-   photons stand side by side as far as the width allows. */
+   its foot in sight. Its head is one line, and the sun and the ways to draw it
+   stand side by side where the width allows. */
 #menu.sun-screen {
   padding: 14px 22px 0;
   max-height: calc(50vh - 32px);
@@ -210,7 +210,7 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   padding-bottom: 6px;
   margin-bottom: 8px;
 }
-/* The lighting screen's head: the title, and which model at the line's end. */
+/* The lighting screen's head: the title, and the model drawing at the line's end. */
 .panel-head.light-head {
   display: flex;
   flex-wrap: wrap;
@@ -218,27 +218,28 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   justify-content: space-between;
   gap: 8px 14px;
 }
-.sun-screen .row.note:empty { display: none; }
-.sun-ready {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 8px;
-}
-.sun-ready h3, .sun-cols h3 { margin: 0; }
-.sun-ready .item { width: auto; padding: 4px 10px; }
-.sun-ready .item .note { display: inline; margin-left: 8px; }
+.light-now { font-size: 13px; color: var(--ink-dim); }
+.light-now b { font-weight: 600; color: var(--ink-bright); }
 .sun-cols {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
-  gap: 10px 26px;
+  grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
+  gap: 10px 32px;
   align-items: start;
   margin-top: 6px;
 }
-.sun-cols h3 { margin-bottom: 6px; }
+.sun-cols h3 { margin: 0 0 6px; }
 .sun-cols .row { gap: 8px; }
-.sun-cols .row > label { flex-basis: 6.5rem; }
+.sun-cols .row > label { flex-basis: 7.5rem; }
 .sun-cols .divider { margin: 8px 0 2px; }
+.sun-cols .choice-row h3 { margin: 0; }
+/* The two ways to draw the sun aimed, one over the other. */
+.models { display: grid; gap: 6px; margin-bottom: 10px; }
+.models .item, .models .item:disabled:hover {
+  border-color: var(--panel-line);
+  background: rgba(150, 175, 210, 0.07);
+}
+.sun-ready { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+.sun-cols .sun-ready h3 { margin: 0; }
 .sun-foot {
   position: sticky;
   bottom: 0;

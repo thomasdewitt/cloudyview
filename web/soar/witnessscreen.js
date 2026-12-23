@@ -175,7 +175,9 @@ export function lightingRecipe({ sun, periodic, bmax, windSpeed, photons, hazeDr
  * outside the walk. Below the only count computed, its time; above it,
  * its time outside the walk held and its walk scaled with the photons;
  * between two counts, the lesser of those two: each "at most", as a line
- * between two counts would promise less than it delivers.
+ * between two counts would promise less than it delivers. Where the two
+ * nearest took no longer for more photons (a page's first computation also
+ * waits for the shaders), as with one count.
  */
 export function lightingWait(runs, photons) {
   if (!(Number.isInteger(photons) && photons > 0)) {
@@ -201,16 +203,12 @@ export function lightingWait(runs, photons) {
   if (below.length && above.length) {
     return { seconds: Math.min(time(above[0]), scaledFrom(below.at(-1))), kind: "at most" };
   }
-  if (counts.length === 1) {
-    return { seconds: above.length ? time(above[0]) : scaledFrom(below[0]),
-             kind: "at most" };
-  }
+  const byNearest = { seconds: above.length ? time(above[0]) : scaledFrom(below.at(-1)),
+                      kind: "at most" };
+  if (counts.length === 1) return byNearest;
   const [n1, n2] = above.length ? above.slice(0, 2) : below.slice(-2);
   const b = (time(n2) - time(n1)) / (n2 - n1);
-  if (!(b > 0)) {
-    throw new Error("lightingWait: this case's computations took no longer for " +
-                    `more photons: ${JSON.stringify(runs)}`);
-  }
+  if (!(b > 0)) return byNearest;
   return { seconds: Math.max(time(n1) + b * (photons - n1), outside(counts[0])),
            kind: "about" };
 }

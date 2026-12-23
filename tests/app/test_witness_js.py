@@ -948,8 +948,9 @@ def test_the_wait_is_never_promised_short():
     them: the line through the two nearest, "about", never under the time
     outside the walk. The times measured on congestus
     (benchmarking/2026-12-17-browser-lighting/results.md) are never
-    promised short. Times that are not a computation's, or that fall with
-    more photons where a line is wanted, are refused."""
+    promised short. Times that fall with more photons, as where the first
+    computation waited for the shaders, go by the nearest count alone. Times
+    that are not a computation's are refused."""
     # congestus over the sea, sun 200/40: photons, seconds in all, the walk's.
     measured = {1_000_000: (3.74, 2.20), 10_000_000: (8.43, 6.48),
                 100_000_000: (40.78, 39.02)}
@@ -998,8 +999,9 @@ def test_the_wait_is_never_promised_short():
                             "kind": "about"}]
     assert got["floor"] == [{"seconds": pytest.approx(2.0, rel=1e-12),
                              "kind": "about"}]
-    for key in ("bad", "flat"):
-        assert got[key][0].startswith("refused"), key
+    assert got["flat"] == [{"seconds": pytest.approx(3.0, rel=1e-12),
+                            "kind": "at most"}]
+    assert got["bad"][0].startswith("refused")
 
 
 def test_a_block_of_allocations_that_fails_is_let_go_and_said():

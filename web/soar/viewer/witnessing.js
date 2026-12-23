@@ -455,49 +455,4 @@ export const witnessing = {
       this._takingReadyMade = false;
     }
   },
-
-  /** Whether witness has no lighting for the field as it tiles now, held
-   *  or ready-made: picking it then opens the sun screen. */
-  get witnessNeedsLighting() {
-    const held = this.renderer.witness;
-    if (held) return held.periodic !== this.renderer.periodic;
-    return !this.sceneLightings.length || !this.readyMadeFitsTiling;
-  },
-
-  /**
-   * The lighting screen's choice of model (panels/light.js), and the only
-   * way a hand changes it: `to`, "glimpse" or "witness", said on screen once
-   * it draws. Where there is no lighting for the field as it tiles, witness
-   * opens the sun screen, which computes one. Picked on that screen, glimpse
-   * keeps the sun aimed there.
-   */
-  async pickRenderer(to) {
-    const name = K.RENDERER_NAMES[to];
-    const why = to === "witness" ? this.witnessUnavailable : null;
-    if (why) {
-      this.ui.say(`Could not switch to ${name}: ${why}`, 8);
-      return;
-    }
-    if (to === this.renderer.rendererKind && !(to === "glimpse" && this.sunScreen)) return;
-    if (to === "witness" && this.witnessNeedsLighting) {
-      this.openSunScreen();
-      return;
-    }
-    const { scene } = this;
-    try {
-      if (to === "glimpse" && this.sunScreen) await this._leaveSunScreenForGlimpse();
-      else await this.setRenderer(to, (message, share) => this._sayShare(message, share));
-    } catch (err) {
-      console.error(err);
-      this.ui.say(`Could not switch to ${name}: ${err.message}`, 8);
-      return;
-    }
-    // Not so where the choice was taken back, or the field went, meanwhile.
-    if (this.scene !== scene || this.renderer.rendererKind !== to
-        || (to === "glimpse" && this.sunScreen)) return;
-    this.ui.say(`Lighting model set to ${name}.`, 5);
-    // The screen is left as it is chosen from, on the other's panel (for
-    // witness _showRenderer has seen to it).
-    if (this.ui.panel === "witnessSun" && to === "glimpse") this.ui.openLight();
-  },
 };
