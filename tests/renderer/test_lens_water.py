@@ -121,12 +121,15 @@ def test_rain_wets_it_as_cloud_of_as_much_water(field):
     raining = FieldOnDevice(np.zeros(SHAPE, np.float32), bmin=(0.0, 0.0, 0.0),
                             bmax=(SIDE,) * 3, periodic=True, bricks=False,
                             rain_fraction=np.ones(SHAPE, np.float32))
-    rain, cloud, thin = Flight(raining, 2.0**-10), Flight(field, 60 * 2.0**-10), \
-        Flight(field, 2.0**-10)
-    for flight in (rain, cloud, thin):
+    def soaked_by(air, sigma):
+        flight = Flight(air, sigma)
         flight.fly(3.0)
-    assert len(rain.drops) == len(cloud.drops) > 5 * len(thin.drops) > 0
+        return flight
+    rain = soaked_by(raining, 2.0**-10)
+    cloud = soaked_by(field, 60 * 2.0**-10)
+    assert len(rain.drops) == len(cloud.drops)
     assert rain.water == pytest.approx(cloud.water, rel=1e-3)
+    assert len(rain.drops) > 5 * len(soaked_by(field, 2.0**-10).drops) > 0
 
 
 def test_no_two_drops_lie_on_one_another(soaked):

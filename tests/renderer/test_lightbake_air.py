@@ -608,19 +608,14 @@ def test_the_air_tally_by_level_and_column(device, which):
     stride = 3 * levels * bins + lbk.LEVEL_TAIL
     level_words = lbk.LEVEL_COPIES * stride
     p = baker._params()
-    ints = p.view(np.uint32)
-    p[32:35] = 1e-9
-    p[35] = atmosphere.RAYLEIGH_HEIGHT_M
-    p[36:39] = 1.0
-    p[40] = atmosphere.HAZE_HEIGHT_M
-    ints[42] = 1
-    p[44:46] = cfg["period"]
-    p[46:48] = cfg["lo"]
-    p[48] = lbk.LEVEL_DZ
-    ints[49] = levels
-    p[52:54] = np.asarray(cfg["period"]) / np.asarray(cfg["dims"][:2])
-    ints[55] = level_words
-    ints[56:59] = cfg["dims"]
+    layout = lbk.params_layout()
+    layout.write(
+        p, rayleigh=[1e-9] * 3, rayleigh_height=atmosphere.RAYLEIGH_HEIGHT_M,
+        haze_albedo=[1.0] * 3, haze_height=atmosphere.HAZE_HEIGHT_M, air_on=1,
+        period=cfg["period"], domain_lo=cfg["lo"], level_dz=lbk.LEVEL_DZ,
+        levels=levels,
+        grid_cell=np.asarray(cfg["period"]) / np.asarray(cfg["dims"][:2]),
+        grid_base=level_words, grid_dims=cfg["dims"])
     storage = baker.storage_usage
     lane_buf = d.create_buffer(size=lbk.LANE_NBYTES, usage=storage)
     status = d.create_buffer(size=lbk.STATUS_NBYTES, usage=storage)
@@ -644,7 +639,7 @@ def test_the_air_tally_by_level_and_column(device, which):
         # Counts a metre: all the ways together, on one counter, are well
         # inside its range.
         per_m = 2.0 ** 29 / (WAYS * whole)
-        p[50] = p[54] = per_m
+        layout.write(p, level_unit=per_m, grid_unit=per_m)
         d.queue.write_buffer(baker.params_buf, 0, p.tobytes())
         lane = np.zeros(lbk.LANE_NBYTES // 4, np.float32)
         lane[0:3] = start
