@@ -482,6 +482,8 @@ class LightMarcher:
             {"binding": 15, "visibility": vis, "buffer": {"type": "storage"}},
             {"binding": 17, "visibility": vis,
              "texture": {"sample_type": "float", "view_dimension": "3d"}},
+            {"binding": 19, "visibility": vis,
+             "texture": {"sample_type": "float", "view_dimension": "3d"}},
         ]
         self.layout = d.create_bind_group_layout(entries=self.layout_entries)
         # render's pipelines, by direct_tau, each made for its first picture.
@@ -951,6 +953,9 @@ class LightMarcher:
             {"binding": 14, "resource": self.grid_sampler},
             {"binding": 15, "resource": {"buffer": self.capped_buf,
                                          "offset": 0, "size": CAPPED_NBYTES}},
+            # The coarse copies of the field are the browser's alone
+            # (web/soar/farcopy.js): lm.far_share is 0 here.
+            {"binding": 19, "resource": self.field.dummy_3d.create_view()},
         ]
 
     def drawn_layout(self):

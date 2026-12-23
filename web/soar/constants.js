@@ -425,6 +425,8 @@ export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 //                  (benchmarking/2026-12-18-witness-perf/results.md, "The tier
 //                  block"). For flight alone: a still and a video are marched
 //                  without it, and a held view drops it
+//   farDegrees     how wide a texel of the coarse copies of the field may look
+//                  from the camera where the cloud is read from them (0: never)
 //   closeAt        the share of its leg's light under which a ray in cloud is
 //                  closed (lightmarch/ray.wgsl lm_ray): the rest of it is taken
 //                  as going on through cloud like the point it stopped at, so
@@ -450,7 +452,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityRenderScale: 1.0, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
     cityCloudStride: 2, cityLodDegrees: 0.006, cityRoofDensity: 1.4,
-    witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
+    witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit", farDegrees: 0 },
   },
   medium: {
     name: "medium", label: "Medium",
@@ -460,18 +462,18 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityRenderScale: 0.5, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
     cityCloudStride: 2, cityLodDegrees: 0.018, cityRoofDensity: 1.2,
-    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 1500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.5, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.6, closeAt: 3e-3, airDtau: 0.2, airDz: 1500, sea: "table", grid: "half", farDegrees: 0 },
   },
   low: {
     name: "low", label: "Low",
-    historyScale: 0.6,
+    historyScale: 0.65,
     holdRungs: [0.50],
     holdRenderScale: 0.5, parkedFrames: 16,
     autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityRenderScale: 0.4, cityHoldRenderScale: 0.7, cityHistoryScale: 1.0,
     cityCloudStride: 3, cityLodDegrees: 0.06, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half" },
+    witness: { renderScale: 0.3, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 2.4, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half", farDegrees: 0.4 },
   },
   // The name is plain "Minimal" because it is user-facing
   // in the startup toast, on exactly the machines a jokier name would insult.
@@ -484,7 +486,7 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityRenderScale: 0.25, cityHoldRenderScale: 0.5, cityHistoryScale: 0.75,
     cityCloudStride: 2, cityLodDegrees: 0.3, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small" },
+    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 2.4, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small", farDegrees: 0.6 },
   },
 };
 export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
@@ -748,8 +750,9 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // each of DYCOMS, stratified, congestus and TWP-ICE, at a quarter of the scale,
 // a half and 1 (at a quarter and a half from 1.2 degrees up), the most of them
 // DYCOMS's (benchmarking/2026-12-22-lighter-flight/results.md). An angle a tier
-// is to have needs its number here.
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.9, 1.2: 6.8, 1.8: 8.1 };
+// is to have needs its number here. (2.4's is a guess for the trial of
+// farDegrees, benchmarking/2026-12-23-mac, not a measurement.)
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.9, 1.2: 6.8, 1.8: 8.1, 2.4: 9 };
 // The same for the air's cells, by their longest optical depth (airDtau; those
 // of 0.05 are 500 m high, the others 1500): the most of them stratified's, whose
 // low sun has most air in its light.

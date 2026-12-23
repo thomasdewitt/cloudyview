@@ -186,7 +186,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                         run = lm_empty_ahead(origin, dir, own, t1);
                     }
                     if (run <= 0.0) {
-                        sigma = sample_sigma(origin + dir * own);
+                        sigma = lm_sigma_from(origin + dir * own, before + own);
                     }
                 }
                 var lit = sigma > 0.0;
@@ -198,7 +198,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                         || ti <= clear_to) {
                         continue;
                     }
-                    let here = sample_sigma(origin + dir * ti);
+                    let here = lm_sigma_from(origin + dir * ti, before + ti);
                     if (here > 0.0 && !lit) {
                         t = ti;
                         lit = true;

@@ -94,7 +94,7 @@ export const offline = {
     this.parkedSppOverride = null;
     this.setRenderScale(1.0);
     // endOffline's setQualityTier puts the tier's back.
-    const settings = witness ?? { ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
+    const settings = witness ?? { ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0, farDegrees: 0,
                                   sea: K.WITNESS_HELD.sea };
     screen.setSettings(settings);
     this._watchWitnessGrid();

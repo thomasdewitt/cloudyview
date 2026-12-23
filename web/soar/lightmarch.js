@@ -31,6 +31,7 @@
 
 "use strict";
 
+import { farCopy } from "./farcopy.js";
 import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { structLayout } from "./structs.js";
@@ -59,12 +60,14 @@ export const CLOSE_AT = 3e-3;
 // the angle a far step is at least as long as (degrees; 0: none), the share
 // of its leg's light under which a ray in cloud is closed, the longest cells
 // of the air, in optical depth and in height (AIR_DTAU, AIR_DZ), and how the
-// sea's reflection is found (seasky.js SEA_MODES).
+// sea's reflection is found (seasky.js SEA_MODES); and the angle (degrees; 0:
+// none) a texel of the coarse copies of the field may take up where the cloud is
+// read from them.
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
   ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt",
-   "airDtau", "airDz", "sea"]);
+   "airDtau", "airDz", "sea", "farDegrees"]);
 // The air's light is read once in every cell of the ray, of at most this
 // optical depth and this height (m) for a ray with all of its light
 // (lightmarch.py AIR_DTAU).
@@ -479,7 +482,7 @@ export function marchParams(layout, {
   liquidCoalbedo, liquidAsymmetry, iceCoalbedo, iceAsymmetry, hasIce, through,
   sunDisc, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-  seaSky = null, tauLines = null,
+  seaSky = null, tauLines = null, far = null,
 }) {
   const v = {};
   v.image_size = size;
@@ -518,6 +521,10 @@ export function marchParams(layout, {
   v.near_m = nearVoxels * stepVoxel;
   v.tau_steps = tauSteps;
   Object.assign(v, sunLinesParams(tauLines));
+  if (far !== null) {
+    v.far_share = far.share;
+    v.far_levels = far.levels;
+  }
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
     v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
@@ -748,7 +755,7 @@ export function requireField(light, field) {
  *  marchers made beside it. */
 const OF_THE_FIELD = [
   "field", "device", "sources", "paramsLayout", "geom", "hasIce",
-  "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
+  "hopsTex", "far", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
   "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "linesPipeline",
   "upPipeline",
   "seaSkyPipeline", "fluxSampler", "skySampler", "airSampler",
@@ -839,6 +846,8 @@ export class LightMarcher {
     if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
     await closeAllocations(d, "witness's grid of the empty cells", geom.cells * 4 * 4,
                            m.hopsTex);
+    // A field with a nest has none: the copies are of the outer level alone.
+    m.far = f.nested ? null : await farCopy(d, f.store);
     Object.assign(m, await marchPrograms(d, fieldForm(f), sources.march));
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
@@ -1023,7 +1032,8 @@ export class LightMarcher {
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
                  onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-                 tauDivisor = this.tauDivisor, seaSky = null, sea: mode = "guided" } = {}) {
+                 tauDivisor = this.tauDivisor, seaSky = null, sea: mode = "guided",
+                 farDegrees = 0 } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -1077,6 +1087,9 @@ export class LightMarcher {
       beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),
+      far: this.far && farDegrees > 0
+        ? { share: Math.tan(radians(farDegrees)) / (this.far.per * f.voxel[0]),
+            levels: this.far.levels } : null,
     });
   }
 
@@ -1408,7 +1421,8 @@ export class LightMarcher {
       { binding: 12, resource: this.airSampler },
       { binding: 13, resource: (this.gridTex ?? this.field.dummy3d).createView() },
       { binding: 14, resource: this.gridSampler },
-      { binding: 15, resource: { buffer: cappedBuf } }];
+      { binding: 15, resource: { buffer: cappedBuf } },
+      { binding: 19, resource: (this.far?.tex ?? this.field.dummy3d).createView() }];
   }
 
   /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
@@ -1564,6 +1578,6 @@ export class LightMarcher {
                              this.fluxTex, this.profileBuf, this.airTex, this.gridTex,
                              tau ? this.tauTex : null, this.evenTex, this.upTex,
                              this.seaSky?.tex, this.phaseBuf,
-                             field ? this.hopsTex : null);
+                             field ? this.hopsTex : null, field ? this.far?.tex : null);
   }
 }

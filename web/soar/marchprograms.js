@@ -42,7 +42,7 @@ async function compile(d, form, source) {
     entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, hops),
     entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
     entry(6, samp), entry(10, ro), entry(11, tex3d),
-    entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)];
+    entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw), entry(19, tex3d)];
   p.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
     ...ray, entry(7, rw), entry(17, tex3d)] });
   p.seaSkyLayout = d.createBindGroupLayout({ label: "lm_sea_sky_fill",
@@ -91,7 +91,7 @@ export function screenLayoutOf(device) {
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
       entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
       entry(13, tex3d), entry(14, samp),
-      entry(15, { buffer: { type: "storage" } }), entry(17, tex3d)] });
+      entry(15, { buffer: { type: "storage" } }), entry(17, tex3d), entry(19, tex3d)] });
 }
 
 /** LightMarcher.screenPipeline's work, for marchPrograms' `programs`. */
