@@ -19,12 +19,12 @@ stub renderer and a stub GPU queue:
   the marching stage,
 - asking for no progress (the video path, which paces itself on a read-back
   per frame) never touches the device and never waits,
-- a still's fractions give the march STILL_MARCH_SHARE of the bar, per
-  finished pass, with the read-back owning the rest,
+- a still's fractions are its finished passes', and its light is held once they
+  all are,
 - within a pass the bar follows its samples and the rows of each, and never
   says the pass is done before the card has finished it,
-- and a still cancelled stops at the next band, reads nothing back, and
-  gives the renderer back its live state.
+- and a still cancelled stops at the next band, holds nothing, and gives the
+  renderer back its live state.
 
 No GPU is needed to count callbacks, which is the point. Skips only without
 node.
@@ -50,29 +50,13 @@ pytestmark = pytest.mark.skipif(
 _JS = textwrap.dedent("""
     import { renderAccumulated, renderStill } from "%s";
 
-    // Enough of WebGPU for the offline target and the read-back.
+    // Enough of WebGPU for the offline target.
     globalThis.GPUTextureUsage = { RENDER_ATTACHMENT: 1, COPY_SRC: 2 };
-    globalThis.GPUBufferUsage = { COPY_DST: 1, MAP_READ: 2 };
-    globalThis.GPUMapMode = { READ: 1 };
-    globalThis.ImageData = class {
-      constructor(w, h) {
-        this.width = w; this.height = h;
-        this.data = new Uint8ClampedArray(w * h * 4);
-      }
-    };
     const makeDevice = () => ({
       syncs: 0,
       limits: { maxTextureDimension2D: 8192 },
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      createBuffer: ({ size }) => ({
-        async mapAsync() {}, getMappedRange: () => new ArrayBuffer(size),
-        unmap() {}, destroy() {},
-      }),
-      createCommandEncoder: () => ({
-        copyTextureToBuffer() {}, finish: () => ({}),
-      }),
       queue: {
-        submit() {},
         async onSubmittedWorkDone() { this.device.syncs += 1; },
       },
     });
@@ -124,11 +108,24 @@ _JS = textwrap.dedent("""
     // And the whole still, to pin the fractions the bar is given.
     // "minimal" is 8 parked samples of one pass each — the recipe comes from
     // the tier rather than a frame count argument.
-    const device = stubDevice();
+    const stubNegative = () => ({ size: [4, 3], taken: 0, take() { this.taken += 1; } });
     const fractions = [];
+    const negative = stubNegative();
     await renderStill(
-      device, stubRenderer(device), { frameIndex: 0 }, [4, 3], "minimal",
-      null, (fraction) => fractions.push(fraction));
+      stubRenderer(stubDevice()), negative, { frameIndex: 0 }, "minimal",
+      { onProgress: (fraction) => fractions.push([fraction, negative.taken]) });
+    const taken = negative.taken;
+
+    // Slow passes: shown as far as they are, but for the last.
+    const slow = stubRenderer(stubDevice());
+    slow.drawFrame = async function () {
+      this.passes += 1;
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    const pictures = [];
+    const slowNegative = stubNegative();
+    await renderStill(slow, slowNegative, { frameIndex: 0 }, "minimal", {
+      frames: 4, onPicture: async () => pictures.push([slow.passes, slowNegative.taken]) });
 
     // A renderer whose frames are four bands each, reported and stopped as
     // drawFrame reports and stops them (renderer.js).
@@ -154,33 +151,28 @@ _JS = textwrap.dedent("""
     const reason = new Error("cancelled");
     const abort = new AbortController();
     const d = stubDevice();
-    let copies = 0;
-    d.queue.submit = () => { copies += 1; };
     const r = banded(d);
+    const n = stubNegative();
     let seen = 0;
-    const caught = await renderStill(
-      d, r, { frameIndex: 0 }, [4, 3], "minimal", null,
-      () => { if (++seen === 3) abort.abort(reason); },
-      { signal: abort.signal }).then(() => "finished", (err) => err);
+    const caught = await renderStill(r, n, { frameIndex: 0 }, "minimal", {
+      onProgress: () => { if (++seen === 3) abort.abort(reason); },
+      signal: abort.signal }).then(() => "finished", (err) => err);
     const cancelled = { reason: caught === reason, bands: r.bands, seen,
-                        copies, offline: r.offline };
+                        taken: n.taken, offline: r.offline };
 
-    // And at the last moment: every pass drawn, nothing read back yet.
+    // And at the last moment: every pass drawn, the light not held yet.
     const late = new AbortController();
-    const d2 = stubDevice();
-    let copies2 = 0;
-    d2.queue.submit = () => { copies2 += 1; };
-    const r2 = stubRenderer(d2);
-    const caught2 = await renderStill(
-      d2, r2, { frameIndex: 0 }, [4, 3], "minimal", null,
-      () => { if (r2.passes === 8) late.abort(reason); },
-      { signal: late.signal }).then(() => "finished", (err) => err);
-    const cancelledLate = { reason: caught2 === reason, copies: copies2,
+    const r2 = stubRenderer(stubDevice());
+    const n2 = stubNegative();
+    const caught2 = await renderStill(r2, n2, { frameIndex: 0 }, "minimal", {
+      onProgress: () => { if (r2.passes === 8) late.abort(reason); },
+      signal: late.signal }).then(() => "finished", (err) => err);
+    const cancelledLate = { reason: caught2 === reason, taken: n2.taken,
                             offline: r2.offline };
 
     process.stdout.write(JSON.stringify(
-      { reported, silent, silentNoDevice, fractions, inBands, cancelled,
-        cancelledLate }));
+      { reported, silent, silentNoDevice, fractions, taken, pictures, inBands,
+        cancelled, cancelledLate }));
 """) % CAPTURE_JS.as_posix()
 
 
@@ -222,18 +214,16 @@ def test_no_progress_asked_for_means_no_waiting(result):
     assert result["silentNoDevice"]["passes"] == 8
 
 
-def test_a_still_reports_a_fraction_per_pass_and_then_the_read_back(result):
-    """A bar and one sentence from the caller — the stages do not narrate."""
-    fractions = result["fractions"]
-    # minimal's 8 parked samples: one report per finished pass, then the
-    # read-back's report at the top of the march's share.
-    assert len(fractions) == 9
-    assert fractions == sorted(fractions)
-    assert fractions[0] == pytest.approx(0.95 / 8)
-    # The marching owns 0.95 of the bar; the read-back and the PNG encode own
-    # the rest, and the read-back is the one that actually waits on the GPU.
-    assert fractions[-2] == pytest.approx(0.95)
-    assert fractions[-1] == pytest.approx(0.95)
+def test_a_still_reports_a_fraction_per_pass_and_then_holds_its_light(result):
+    # minimal's 8 parked samples.
+    assert result["fractions"] == [[i / 8, 0] for i in range(1, 9)]
+    assert result["taken"] == 1
+
+
+def test_a_slow_still_is_shown_as_far_as_it_is(result):
+    """Every half second, of passes of 0.3 s: after the second, not the fourth,
+    which is the still itself."""
+    assert result["pictures"] == [[2, 1]]
 
 
 def test_within_a_pass_the_bar_follows_the_bands(result):
@@ -248,10 +238,10 @@ def test_a_cancelled_still_stops_at_the_next_band(result):
     c = result["cancelled"]
     assert c["reason"], "it rejects with the signal's own reason"
     assert c["bands"] == 3 and c["seen"] == 3
-    assert c["copies"] == 0, "nothing is read back"
+    assert c["taken"] == 0, "nothing is held"
     assert c["offline"] == 0, "the renderer is given back"
 
 
-def test_a_still_cancelled_after_its_last_pass_is_not_read_back(result):
-    assert result["cancelledLate"] == {"reason": True, "copies": 0,
+def test_a_still_cancelled_after_its_last_pass_is_not_kept(result):
+    assert result["cancelledLate"] == {"reason": True, "taken": 0,
                                        "offline": 0}

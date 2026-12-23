@@ -11,12 +11,15 @@ import * as K from "./constants.js";
 
 const STILL_FORMAT = "rgba8unorm";
 
+// How often a still being rendered is shown as far as it is (s).
+const SHOW_EVERY_S = 0.5;
+
 /**
- * Render `frames` accumulated passes at `size` into an offscreen target and
- * read the result back as an ImageData: the tier's parked passes
- * (captureFrames) unless `frames` is given. `witness`, with witness
- * drawing, is its march's settings for the still (K.WITNESS_STILL) in place
- * of the tier's.
+ * Render `frames` accumulated passes of `view`, as `negative.hold` gives it,
+ * into that negative (negative.js), at its size: the tier's parked passes
+ * (captureFrames) unless `frames` is given. `witness`, with witness drawing, is
+ * its march's settings for the still (K.WITNESS_STILL) in place of the tier's.
+ * `draw(encoder, view, format)` lays what flies in the scene over it.
  *
  * Render scale is forced to 1.0 for the duration: a still has no framerate to
  * protect, and capturing the flight's downscaled target would be a strictly
@@ -24,45 +27,40 @@ const STILL_FORMAT = "rgba8unorm";
  * untouched, which also means the accumulation the viewer had built up is
  * spent — the caller resets it.
  *
+ * `onProgress(fraction)`, as the rows are drawn. `onPicture()` is awaited every
+ * SHOW_EVERY_S or so, with the average so far in the negative.
+ *
  * `signal` (an AbortSignal) aborted rejects with its reason: at once while
  * witness's grid is filled for the still, and at the next sample or band of
- * the march; nothing is read back then.
+ * the march.
  */
-export async function renderStill(device, renderer, view, size, tier,
-                                  overlays = null, onProgress = null,
-                                  { frames = null, witness = null,
-                                    signal = null } = {}) {
-  const target = createOfflineTarget(device, size, "soar-still");
+export async function renderStill(renderer, negative, view, tier,
+                                  { frames = captureFrames(tier), witness = null,
+                                    draw = null, signal = null,
+                                    onProgress = null, onPicture = null } = {}) {
+  const { size } = negative;
+  const take = () => negative.take(renderer.accumulated, draw);
+  const target = createOfflineTarget(renderer.device, size, "soar-still");
   await renderer.beginOffline(tier, { witness, signal });
   try {
-    await renderAccumulated(
-      renderer, target.view, size, view, frames ?? captureFrames(tier), {
-        overlays, signal,
-        onProgress: onProgress && ((done, total) =>
-          onProgress(STILL_MARCH_SHARE * done / total)),
-      });
+    let shown = performance.now();
+    await renderAccumulated(renderer, target.view, size, view, frames, {
+      signal,
+      onProgress: (done, total) => onProgress?.(done / total),
+      onPass: onPicture && (async (done) => {
+        if (done === frames || performance.now() - shown < 1000 * SHOW_EVERY_S) return;
+        take();
+        await onPicture();
+        shown = performance.now();
+      }),
+    });
     signal?.throwIfAborted();
-    // The read-back is where the GPU is actually waited on. It gets the rest
-    // of the bar rather than a stage name of its own — the caller says what
-    // is happening once, and the bar says how far along it is.
-    onProgress?.(STILL_MARCH_SHARE);
-    const readback = new Readback(device, size);
-    try {
-      return await readback.read(target.texture);
-    } finally {
-      readback.destroy();
-    }
+    take();
   } finally {
     target.texture.destroy();
     renderer.endOffline();
   }
 }
-
-/** How much of a still's progress bar the marching owns; the rest is the
- *  read-back and the PNG encode. Progress is measured in what is drawn
- *  (see renderAccumulated), so the march genuinely owns almost all of the
- *  wall time and the tail is small. */
-export const STILL_MARCH_SHARE = 0.95;
 
 /**
  * One offscreen colour target for an offline render.
@@ -117,13 +115,16 @@ export function captureFrames(tier) {
  * which read-backs every frame anyway, does not ask for progress; its queue
  * depth is bounded by _submit like every other offline render's.
  *
+ * `onPass(done)`, with `onProgress`, is awaited after each whole pass.
+ *
  * `signal` (an AbortSignal) aborted rejects with its reason before the next
  * pass or band (drawFrame).
  */
 export async function renderAccumulated(renderer, targetView, size, view,
                                         frames,
                                         { overlays = null, onProgress = null,
-                                          lens = null, signal = null } = {}) {
+                                          onPass = null, lens = null,
+                                          signal = null } = {}) {
   renderer.resetAccumulation();
   for (let i = 0; i < frames; i++) {
     signal?.throwIfAborted();
@@ -144,6 +145,7 @@ export async function renderAccumulated(renderer, targetView, size, view,
     if (!onProgress) continue;
     await renderer.device.queue.onSubmittedWorkDone();
     onProgress(i + 1, frames);
+    await onPass?.(i + 1);
   }
 }
 

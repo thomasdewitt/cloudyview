@@ -220,8 +220,9 @@ export const input = {
       // A still or a video can own the GPU for minutes. Escape is a way out
       // of it, as its Cancel is, and must not also open the menu on top of
       // the progress bar.
-      if (this.ui.shrinkPicture()) return;
-      if (this._capturing) { this.cancelCapture(); return; }
+      if (this._capture) { this.cancelCapture(); return; }
+      if (this.ui.fullPanel) { this.ui.setFullPanel(false); return; }
+      if (this._capturing) return;             // behold: its panel has a Stop
       const now = performance.now();
       if (e.repeat) return;
       if (now - (this._lockLostAt ?? -1e9) < 400) return;

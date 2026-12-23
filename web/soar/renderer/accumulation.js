@@ -52,6 +52,9 @@ export const accumulation = {
   /** Samples blended into the picture on screen. The stats readout's "spp". */
   get accumCount() { return this._accumCount; },
 
+  /** The average on screen: a texture, good until the next frame is drawn. */
+  get accumulated() { return this._lastPresented; },
+
   _resetAccumulation({ keepHistory = false } = {}) {
     // Whatever restarts the average also ends the history's validity: it
     // holds frames of a scene that no longer applies. A change of sampling

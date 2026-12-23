@@ -44,8 +44,9 @@ def _module_source():
     shoulder = re.search(r"^const TONE_MAP_SHOULDER: f32 = [^;]+;", source,
                          re.M)
     assert shoulder, "TONE_MAP_SHOULDER is gone from raymarch.wgsl"
-    functions = "\n\n".join(_extract(source, f) for f in (
-        "tone_map", "tone_unmap_channels", "tone_unmap"))
+    held = re.search(r"^const HELD_WHITE_POINT: f32 = [^;]+;", source, re.M)
+    functions = held.group(0) + "\n\n".join(_extract(source, f) for f in (
+        "tone_map_most", "tone_map", "tone_unmap_channels", "tone_unmap"))
     return textwrap.dedent("""
         struct Uniforms { white_point: f32, gamma: f32, contrast: f32,
                           pad: f32, }

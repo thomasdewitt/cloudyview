@@ -174,7 +174,9 @@ When the camera stops, the average begins again and takes the place of the
 history over its first samples, while the march climbs to finer settings one
 step at a time as long as each stays affordable (`renderer/holding.js`). A still
 or a video frame is the top of that climb with a set number of rays a pixel, drawn
-off screen (`renderer/offline.js`).
+off screen (`renderer/offline.js`). A still's light is kept on the card
+(`negative.js`), as behold's is, and its picture made from that at the camera's
+settings on the render panel, again whenever one moves (`viewer/developing.js`).
 
 Auto quality (`viewer/autotier.js`) picks the tier by timing real frames.
 

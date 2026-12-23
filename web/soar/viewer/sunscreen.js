@@ -108,9 +108,13 @@ export const sunscreen = {
     this.setSunScreenHaze(hazeDryOfKm(km, air.relative_humidity));
   },
 
-  /** The haze chosen on the sun screen `s` is glimpse's own. */
+  /** The haze chosen on the sun screen `s` is glimpse's own, and chosen by
+   *  hand where it is another than glimpse has. */
   _keepHaze(s) {
-    if (s.hazeKm !== null) this.setHazeKm(s.hazeKm);
+    if (s.hazeKm === null) return;
+    if (Math.abs(hazeEFoldingKm(this.haze) / s.hazeKm - 1) > 1e-3) {
+      this.setHazeKm(s.hazeKm);
+    }
   },
 
   /** Choose the dry haze at the ground (m^-1) the sun screen computes in;

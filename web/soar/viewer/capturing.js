@@ -11,9 +11,9 @@ import {
 } from "../track.js";
 import {
   renderStill, imageDataToPng, download, timestampedName, createOfflineTarget,
-  renderAccumulated, captureFrames, Readback, STILL_MARCH_SHARE,
+  renderAccumulated, captureFrames, Readback,
 } from "../capture.js";
-import { autoExposureTarget } from "./exposure.js";
+import { exposureOf } from "./developing.js";
 import { timeLeft } from "./beholding.js";
 import { mod360 } from "../spectral.js";
 
@@ -58,7 +58,7 @@ export const capturing = {
     if (abort.signal.aborted) return;                 // it says "Cancelling…"
     if (still) {
       Object.assign(still, { stage, fraction });
-      this.ui.refreshStill();
+      this.ui.refreshImage();
       return;
     }
     this.ui.showProgress(stage, fraction, () => this.cancelCapture());
@@ -72,7 +72,7 @@ export const capturing = {
     const { still } = this._capture;
     if (still) {
       still.status = "stopping";
-      this.ui.refreshStill();
+      this.ui.refreshImage();
     } else {
       this.ui.progressStopping();
     }
@@ -196,8 +196,8 @@ export const capturing = {
    *  its exposure; the haze and LOD are glimpse's and ride along unread),
    *  marched with witnessStillSettings at `rays` per pixel. */
   _witnessStillLook(rays) {
-    if (!K.WITNESS_STILL_RAYS.includes(rays)) {
-      throw new Error(`a witness still takes ${K.WITNESS_STILL_RAYS.join(", ")} ` +
+    if (!(Number.isInteger(rays) && rays >= 1 && rays <= K.WITNESS_STILL_RAYS_MOST)) {
+      throw new Error(`a witness still takes 1 to ${K.WITNESS_STILL_RAYS_MOST} ` +
                       `rays per pixel; got ${rays}`);
     }
     return { ...this._captureLook("high"), tier: "witness", rays, meter: true };
@@ -252,23 +252,27 @@ export const capturing = {
    * tier instead, which carries it verbatim, and a named tier means the
    * same picture on every machine and every session.
    *
-   * `meter` says the exposure is still to be measured: the tier's AE default
-   * is on, so _meterCaptureExposure replaces `exposure` with the converged
-   * target before the march. Custom never meters — the session's exposure is
-   * already where the live loop (or the hand) put it. hazeHeightDependent is
+   * `meter` says the exposure is still to be measured: automatic exposure is
+   * the tier's default, or for Custom is on in the session, so
+   * _meterCaptureExposure replaces `exposure` with the converged target before
+   * the march. hazeHeightDependent is
    * not tier-varying, so the session value rides through either way.
    */
   _captureLook(tier) {
+    const curve = { whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
+                    gamma: this.toneMapGamma };
     if (tier === "custom") {
       return {
+        ...curve,
         tier: "custom", preset: this.capturePresetTier(tier),
         haze: this.haze, hazeHeightDependent: this.hazeHeightDependent,
         lodStrength: this.lodStrength,
-        exposure: this.exposure, meter: false,
+        exposure: this.exposure, meter: this.autoExposure,
       };
     }
     this.capturePresetTier(tier);   // validates the name
     return {
+      ...curve,
       tier, preset: tier,
       haze: this.tierHaze(tier),
       hazeHeightDependent: this.hazeHeightDependent,
@@ -287,6 +291,9 @@ export const capturing = {
       haze: look.haze,
       hazeHeightDependent: look.hazeHeightDependent,
       exposure: look.exposure,
+      toneMapWhitePoint: look.whitePoint,
+      contrast: look.contrast,
+      toneMapGamma: look.gamma,
     };
   },
 
@@ -304,17 +311,19 @@ export const capturing = {
    */
   async _meterCaptureExposure(look, size, overrides = {}) {
     if (!look.meter) return look.exposure;
+    return exposureOf(await this._meterCapture(look, size, overrides), look.whitePoint);
+  },
+
+  /** What the automatic exposure of a capture at `look` goes by: the meter's
+   *  highlight (exposure.js autoExposureTarget), 0 with no light. */
+  async _meterCapture(look, size, overrides = {}) {
     // The light first, all of it, of the capture's own sun and haze: the
     // exposure must not depend on how far the making of it had got.
     const view = { ...this._captureViewKwargs(look), ...overrides };
     await this.renderer.lightReady(view);
     for (;;) {
       const highlight = await this.renderer.meterLuminance(size, view);
-      if (highlight !== null) {
-        return highlight > 0
-          ? autoExposureTarget(highlight, this.toneMapWhitePoint)
-          : K.DEFAULT_EXPOSURE;
-      }
+      if (highlight !== null) return highlight;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   },
@@ -519,26 +528,37 @@ export const capturing = {
       // bounce, fall and shake; the tumble is the flyer's, handed over here
       // at the age it has on this frame.
       for (const knock of knocks) this.flyer.knock(knock);
-      this.flyer.writeUniforms(pose, size, {
-        sunAzimuth: this.sunAzimuth, sunElevation: this.sunElevation,
-        exposure: look.exposure,
-        toneMapGamma: this.toneMapGamma,
-        toneMapWhitePoint: this.toneMapWhitePoint,
-        contrast: this.contrast,
-      });
+      this._exposeFlyer(pose, size, look);
       overlays.push((enc, view, format) =>
         this.flyer.encodePass(enc, view, format, size));
     }
     if (this.minimap && this.minimapMode !== "off") {
-      this.minimap.update({
-        ...pose,
-        relativePosition: () => worldToRelative(
-          pose.position, this.scene.bmin, this.scene.bmax),
-      }, this.scene, size, false, haze);
-      overlays.push((enc, view, format) =>
-        this.minimap.encodePass(enc, view, format));
+      overlays.push(this._minimapOver(pose, size, haze));
     }
     return overlays;
+  },
+
+  /** Set the flyer for a capture from `pose`, at the capture's own size and
+   *  through its curve { exposure, whitePoint, contrast, gamma }. */
+  _exposeFlyer(pose, size, { exposure, whitePoint, contrast, gamma }) {
+    this.flyer.writeUniforms(pose, size, {
+      sunAzimuth: this.sunAzimuth, sunElevation: this.sunElevation,
+      exposure, toneMapGamma: gamma, toneMapWhitePoint: whitePoint, contrast,
+    });
+  },
+
+  /** The minimap as a capture from `pose` shows it, laid out when it is drawn:
+   *  the flight's own takes its place between. */
+  _minimapOver(pose, size, haze) {
+    const camera = {
+      ...pose,
+      relativePosition: () => worldToRelative(
+        pose.position, this.scene.bmin, this.scene.bmax),
+    };
+    return (encoder, view, format) => {
+      this.minimap.update(camera, this.scene, size, false, haze);
+      this.minimap.encodePass(encoder, view, format);
+    };
   },
 
   /**
@@ -585,10 +605,16 @@ export const capturing = {
   /** Whether a still is being made. */
   get stillRendering() { return Boolean(this._capture?.still); },
 
+  /** What a still by `kind` marches as the panel is set, but for its camera
+   *  (developing.js cameraOf): witness's own, or the tier chosen. */
+  _stillLook(kind) {
+    return kind === "witness" ? this._witnessStillLook(this.witnessStillRays)
+                              : this._captureLook(this.captureStillTier);
+  },
+
   /** Render in browser: a still by glimpse or witness, held in `this.still`
-   *  and shown on the render panel, for downloadStill to save. */
+   *  and shown on the render panel as it comes. */
   async renderImage() {
-    const overlays = this.captureOverlays;
     if (this._capturing) return;
     const kind = this.captureKind;
     if (!K.RENDERERS.includes(kind)) {
@@ -602,92 +628,107 @@ export const capturing = {
       }
     }
     const size = this.captureDimensions();
-    const before = this.still;
-    const still = { kind, size, status: "rendering", stage: "", fraction: 0,
-                    picture: null, file: null, saved: false, error: null };
-    this.still = still;
-    // A still is rendered at the capture size, not the window's, so the
-    // overlays are re-laid-out for it. The bird holds the pose it had when
-    // the button was pressed rather than flying on through the accumulation.
-    const stillOverlays = [];
-    const flyerDrawn = overlays && this.flyer && this.flyerEnabled;
-    if (flyerDrawn) {
-      stillOverlays.push((enc, view, format) =>
-        this.flyer.encodePass(enc, view, format, size));
-    }
     // The capture's look, not the session's: a named tier is the pure parked
     // preset (Custom carries the session's values); witness's is its own.
-    // Built before the minimap below so the overlay draws the haze the
-    // picture actually has.
-    const look = kind === "witness" ? this._witnessStillLook(this.witnessStillRays)
-                                    : this._captureLook(this.captureStillTier);
-    if (overlays && this.minimap && this.minimapMode !== "off") {
-      this.minimap.update(this.camera, this.scene, size, false, look.haze);
-      stillOverlays.push((enc, view, format) =>
-        this.minimap.encodePass(enc, view, format));
-    }
+    const look = this._stillLook(kind);
+    // A still is rendered at the capture size, not the window's, so what is
+    // drawn over it is laid out for that. The bird holds the pose it had when
+    // the button was pressed, and is in the light, exposed as it is; the map
+    // is on the picture.
+    const pose = this._stillPose();
+    const bird = this.captureOverlays && this.flyer && this.flyerEnabled;
+    const map = this.captureOverlays && this.minimap && this.minimapMode !== "off";
+    const before = this.still;
+    const still = {
+      kind, size, status: "rendering", stage: "", fraction: 0, done: 0, error: null,
+      negative: null, over: map ? this._minimapOver(pose, size, look.haze) : null,
+      highlight: null, meter: look.meter, exposure: look.exposure,
+      picture: null, camera: null, meta: null, saved: null,
+    };
+    this.still = still;
     const stage = `Rendering a ${size[0]}x${size[1]} still…`;
     const render = async (signal) => {
-      look.exposure = await this._meterCaptureExposure(look, size);
+      still.highlight = await this._meterCapture(look, size);
       signal.throwIfAborted();
-      if (flyerDrawn) {
-        // After the metering, so the flyer is exposed like the picture.
-        this.flyer.writeUniforms(this.camera, size, {
-          sunAzimuth: this.sunAzimuth, sunElevation: this.sunElevation,
-          exposure: look.exposure,
-          toneMapGamma: this.toneMapGamma,
-          toneMapWhitePoint: this.toneMapWhitePoint,
-          contrast: this.contrast,
-        });
-      }
+      still.negative = await this._newNegative(size);
+      Object.assign(look, this.cameraOf(still));
+      const view = still.negative.hold(this._captureViewKwargs(look));
+      if (bird) this._exposeFlyer(pose, size, still.negative.curve);
       // The time left is counted from the first report on: before it are
       // the pipelines and the stored light, which no later sample pays.
       let first = null;
-      const image = await renderStill(
-        this.device, this.renderer,
-        this._captureViewKwargs(look), size,
-        look.preset, stillOverlays,
-        (fraction) => {
+      await renderStill(this.renderer, still.negative, view, look.preset, {
+        signal,
+        draw: bird ? (enc, at, format) => this.flyer.encodePass(enc, at, format, size) : null,
+        onProgress: (fraction) => {
           const now = performance.now() / 1000;
           first ??= { now, fraction };
           const took = now - first.now;
-          const eta = took * (STILL_MARCH_SHARE - fraction) /
-                      (fraction - first.fraction);
+          const eta = took * (1 - fraction) / (fraction - first.fraction);
           this._captureProgress(
             took > TIME_LEFT_AFTER_S ? `${stage} ${timeLeft(eta)} left` : stage,
             fraction);
         },
-        { signal,
-          ...(kind === "witness"
-            ? { frames: look.rays, witness: this.witnessStillSettings() } : {}) });
-      this._captureProgress("Encoding…", 0.95);
-      const blob = await imageDataToPng(image, this.renderMetadata(size, look));
+        onPicture: () => this._develop(still),
+        ...(kind === "witness"
+          ? { frames: look.rays, witness: this.witnessStillSettings() } : {}),
+      });
+      still.meta = this.renderMetadata(size, look);
+      await this._develop(still);
       signal.throwIfAborted();
-      Object.assign(still, { picture: image,
-                             file: { blob, name: timestampedName("cloudyview_soar", ".png") } });
     };
     try {
       await this._captureWith(kind, stage, render, still);
       still.status = "done";
+      this._dropImage(before);
     } catch (err) {
+      this._dropImage(still);
       if (err === CANCELLED) {
         this.still = before;
         this.ui.say("Render cancelled.", 5);
       } else {
         console.error(err);
+        this._dropImage(before);
         Object.assign(still, { status: "failed", error: err.message });
       }
     }
-    this.ui.refreshStill();
+    this.ui.refreshImage();
   },
 
-  /** Save the still made last as a PNG. */
-  downloadStill() {
-    const { still } = this;
-    if (still?.status !== "done") return;
-    download(still.file.blob, still.file.name);
-    still.saved = true;
-    this.ui.say(`Saved a ${still.size.join("x")} ${K.RENDERER_NAMES[still.kind]} still.`, 3);
+  /** Where the camera is, for a still to keep. */
+  _stillPose() {
+    const { position, azimuth, elevation, fov, surfacePosition } = this.camera;
+    return { position: [...position], azimuth, elevation, fov,
+             surfacePosition: surfacePosition ? [...surfacePosition] : null };
+  },
+
+  /** Let go of the still made last. */
+  dropStill() {
+    this._dropImage(this.still);
+    this.still = null;
+  },
+
+  /** Save the picture on the render panel as a PNG, at its camera's settings,
+   *  with what made it. */
+  async downloadImage() {
+    const image = this.shownImage;
+    if (!image?.picture) return;
+    const behold = image === this.beholdRun;
+    try {
+      // At the settings as they are, even where the picture waits for them.
+      await this._develop(image);
+      // What the file holds: a slider or a round can move on as it encodes.
+      const { done, camera, picture } = image;
+      const meta = behold ? this.beholdMetadata(image)
+                          : this.developedMetadata(image.meta, camera);
+      download(await imageDataToPng(picture, meta),
+               timestampedName(behold ? "cloudyview_behold" : "cloudyview_soar", ".png"));
+      image.saved = { done, camera };
+      this.ui.say(`Saved a ${image.size.join("x")} ${K.RENDERER_NAMES[image.kind]} picture` +
+                  (behold ? `, ${done} samples per pixel.` : "."), 4);
+    } catch (err) {
+      this.ui.say(`The picture could not be saved: ${err.message}`, 8);
+    }
   },
 
   /**
@@ -708,11 +749,13 @@ export const capturing = {
     const size = this.captureDimensions();
     const look = this._captureLook(this.captureStillTier);
     try {
-      if (look.meter) {
+      let highlight = null;
+      if (this.cameraOf(look).auto) {
         await this._captureWith("glimpse", "Reading the exposure…", async () => {
-          look.exposure = await this._meterCaptureExposure(look, size);
+          highlight = await this._meterCapture(look, size);
         });
       }
+      Object.assign(look, this.cameraOf({ ...look, highlight }));
       this.terminalCommand = this._stillCommand(size, look);
       this.ui.open("terminal");
     } catch (err) {

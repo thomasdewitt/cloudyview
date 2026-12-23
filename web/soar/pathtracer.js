@@ -544,12 +544,14 @@ export class PathTracer {
    *   sunIrradiance (SUN_IRRADIANCE), sunHalfAngleDeg, shadowRoulette,
    *   weightRoulette, aim, sunRoulette, seed, steps, walk, lanes,
    *   seaRangeM, escapeRadiance, airUnshadowed — as pathtracer.py's render;
-   *   roundSpp — the most samples a pixel takes in one round;
+   *   roundSpp — the most samples a pixel takes in one round, or a function
+   *     that says so at each round's start, given { traced }: when the round
+   *     before it had its last sample (performance.now(), s);
    *   budgetS — a batch's time on the GPU (BUDGET_S);
    *   onProgress({ samples, total, seconds }) — after every batch;
    *   signal — an AbortSignal: stops after the batch in flight;
-   *   onCheckpoint({ film, pixelWords, base, spp, key }) — at each round's
-   *     end but the last: the film's words and how many a pixel has
+   *   onCheckpoint({ film, pixelWords, base, spp, key }) — awaited at each
+   *     round's end but the last: the film's words and how many a pixel has
    *     (PIXEL_WORDS), the samples each pixel has (base), and what the
    *     trace must match to carry it on; resume — one of those, or a
    *     stopped result's checkpoint, to carry on from.
@@ -723,9 +725,10 @@ export class PathTracer {
       return words;
     };
     const total = pixels * spp;
-    const perRound = Math.min(Math.floor(MAX_ROUND_TICKETS / pixels),
-                              roundSpp ?? Infinity);
-    if (!(perRound >= 1)) throw new Error(`roundSpp is 1 or more; got ${roundSpp}`);
+    const roundMost = Math.floor(MAX_ROUND_TICKETS / pixels);
+    const samplesOfRound = typeof roundSpp === "function" ? roundSpp
+      : () => roundSpp ?? Infinity;
+    let traced = null;
     const batch = new BatchSize({ budgetS, lanesMost: lanes, workgroup: WORKGROUP,
                                   stepsMost: steps });
     let lanesUsed = 0;
@@ -736,7 +739,9 @@ export class PathTracer {
     const tStart = performance.now();
     let first = true;
     while (base < spp && !signal?.aborted) {
-      const thisRound = Math.min(spp - base, perRound);
+      const perRound = samplesOfRound({ traced });
+      if (!(perRound >= 1)) throw new Error(`roundSpp is 1 or more; got ${perRound}`);
+      const thisRound = Math.min(spp - base, roundMost, perRound);
       const tickets = pixels * thisRound;
       batch.beginRound();
       this.paramsLayout.write(params, { tickets, sample_base: base,
@@ -820,9 +825,10 @@ export class PathTracer {
       totalSteps += roundSteps;
       if (got < tickets) break;           // stopped part way through
       base += thisRound;
+      traced = performance.now() / 1000;
       keep();
       if (onCheckpoint && base < spp) {
-        onCheckpoint({ film: new Uint32Array(await this._read(film)),
+        await onCheckpoint({ film: new Uint32Array(await this._read(film)),
                        pixelWords: PIXEL_WORDS, base, spp, key });
       }
     }

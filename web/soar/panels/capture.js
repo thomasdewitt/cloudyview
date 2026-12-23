@@ -1,168 +1,184 @@
 // The render panel (UI methods): on the left its renderer, its size and that
-// renderer's settings; on the right the picture, how far it is, and the
-// buttons that make it, here or in a terminal, and save it. behold's side of
-// it is in behold.js, the command in terminal.js.
+// renderer's settings, the buttons that make the picture, here or in a
+// terminal, and under them the camera's settings and the button that saves it;
+// on the right the picture, and how far it is. behold's own settings are in
+// behold.js, the command in terminal.js; what the camera's settings do to a
+// picture made is viewer/developing.js.
 
 "use strict";
 
 import * as K from "../constants.js";
-import { advanced, choiceRow, el, flipSwitch, item, segmented } from "./widgets.js";
+import {
+  advanced, cameraRows, choiceRow, el, flipSwitch, item, powerRow, segmented,
+} from "./widgets.js";
 
-/** The note of a button that renders over a picture there is. */
-export const AGAIN = "With the settings on the left, from here";
+/** An image's status while it is being made. */
+const BUSY = ["starting", "running", "rendering", "stopping"];
 
 export const capturePanel = {
   /** Stills only. Video options live in the track panel, which appears when
    *  a recording stops — they mean nothing before a track exists. */
   _panel_capture() {
     const app = this.app;
-    const m = this.menu;
-    m.append(this._header(null, "Render image"));
+    const kind = app.captureKind;
+    const head = this._header(null, "Render image");
+    const full = el("button", "chip");
+    full.addEventListener("click", () => this.setFullPanel(!this.fullPanel));
+    head.classList.add("render-head");
+    head.append(full);
 
-    // Which renderer makes the image: glimpse's march, witness's from the
-    // lighting held or a ready-made one it loads first (the renderer flown
-    // until one is chosen), or behold's path tracer, which follows the light
-    // where soar marches it.
+    const cols = el("div", "render-cols");
+    const left = el("div", "col");
+    const right = el("div", "col");
+    cols.append(left, right);
+
+    // The settings are the running render's until it ends.
+    const settings = el("fieldset");
+    settings.append(...this._renderHead(), ...{
+      glimpse: () => this._glimpseSettings(),
+      witness: () => this._witnessSettings(),
+      behold: () => this._beholdSettings(),
+    }[kind]());
+    if (kind !== "behold") {
+      settings.append(this._overlaysSwitch(),
+        el("div", "row note", "For video: press R while flying to record a track."));
+    }
+    const buttons = el("div", "render-go");
+    const camera = cameraRows(app.panelCamera, () => app.panelCamera.auto, {
+      onSet: (name, value) => app.setImageCamera(name, value),
+      onAuto: (on) => app.setImageAutoExposure(on),
+    });
+    const save = el("div", "render-go");
+    left.append(settings, buttons, el("div", "divider"),
+                camera.exposure, camera.whitePoint, camera.contrast, camera.gamma, save);
+
+    const preview = el("canvas", "render-picture empty");
+    [preview.width, preview.height] = app.shownImage?.size ?? app.captureDimensions();
+    preview.addEventListener("click", () => this.setFullPanel(!this.fullPanel));
+    const bar = el("div", "render-bar");
+    bar.append(el("span"));
+    const status = el("div", "row render-status");
+    right.append(preview, bar, status);
+
+    const back = this._backButton();
+    this.menu.append(head, cols, el("div", "divider"), back);
+    this._image = { full, settings, buttons, camera, save, preview, bar, status, back,
+                    shown: null, state: null };
+    this.setFullPanel(this.fullPanel);
+    this.refreshImage();
+  },
+
+  /** Whether the render panel is up. */
+  get imageOnPanel() {
+    return this.panel === "capture" && !this.menu.hidden &&
+      Boolean(this._image?.preview.isConnected);
+  },
+
+  /** The panel over the whole window, the picture as large as that leaves it,
+   *  or back in its corner. */
+  setFullPanel(on) {
+    this.fullPanel = on;
+    this.menu.classList.toggle("full", on);
+    if (this._image) this._image.full.textContent = on ? "Leave full screen" : "⛶ Full screen";
+  },
+
+  /**
+   * Bring the panel up to its image: the picture, how far it is, the buttons it
+   * has now, and the exposure where the meter has it. In place, so that a
+   * slider under the hand is left there.
+   */
+  refreshImage() {
+    if (!this.imageOnPanel) return;
+    const { app } = this;
+    const view = this._image;
+    const image = app.shownImage;
+    const status = image?.status ?? null;
+    const busy = BUSY.includes(status);
+    const picture = image?.picture ?? null;
+    const state = `${status} ${Boolean(picture)}`;
+    if (state !== view.state) {
+      view.state = state;
+      view.settings.disabled = busy;
+      // A still has the renderer until it ends or is cancelled.
+      view.back.disabled = app.stillRendering;
+      view.buttons.replaceChildren(...this._renderButtons(status, busy));
+      view.save.replaceChildren(...(picture && !app.stillRendering
+        ? [goButton("Download", () => app.downloadImage())] : []));
+    }
+    if (picture !== view.shown) {
+      view.shown = picture;
+      const { preview } = view;
+      const [w, h] = image?.size ?? app.captureDimensions();
+      if (preview.width !== w || preview.height !== h) {
+        [preview.width, preview.height] = [w, h];
+      }
+      preview.classList.toggle("empty", !picture);
+      const canvas = preview.getContext("2d");
+      if (picture) canvas.putImageData(picture, 0, 0);
+      else canvas.clearRect(0, 0, w, h);
+    }
+    const { auto, exposure } = app.panelCamera;
+    if (auto) view.camera.exposure.setValue(exposure);
+    view.camera.auto.refresh();
+    const { fraction, words } = !image ? { fraction: 0, words: "" }
+      : image.kind === "behold" ? this._beholdProgress(image) : stillProgress(image);
+    view.bar.hidden = !(busy || (image?.kind === "behold" && status !== "failed"));
+    view.bar.firstChild.style.width = `${Math.min(1, fraction) * 100}%`;
+    view.status.textContent = words;
+  },
+
+  /** The buttons under the settings, by where the image is. */
+  _renderButtons(status, busy) {
+    const { app } = this;
+    if (app.stillRendering) {
+      return [item("Cancel", null, () => app.cancelCapture(),
+                   { disabled: status === "stopping" })];
+    }
+    if (busy) return [item("Stop", null, () => app.stopBehold())];
+    const behold = app.captureKind === "behold";
+    const cannot = Boolean(behold ? app.beholdProblem()
+      : app.captureKind === "witness" && app.witnessStillWhyNot());
+    return [
+      ...(status === "stopped" ? [goButton("Resume", () => app.resumeBehold())] : []),
+      goButton("Render in browser",
+               () => (behold ? app.startBehold() : app.renderImage()), cannot),
+      // None draws a view as witness does, so it has no command.
+      ...(this.allows("terminal") && app.captureKind !== "witness"
+        ? [goButton("Render in terminal", () => app.openTerminal(), cannot)] : []),
+    ];
+  },
+
+  /**
+   * Which renderer makes the image, and its size: glimpse's march, witness's
+   * from the lighting held or a ready-made one it loads first (the renderer
+   * flown until one is chosen), or behold's path tracer, which follows the
+   * light where soar marches it.
+   */
+  _renderHead() {
+    const app = this.app;
     const names = K.RENDERER_NAMES;
-    const running = app.beholdRun?.status === "running";
-    const busy = running ? { disabled: true, tip: "Behold is rendering" } : null;
     const whyNotWitness = app.witnessStillWhyNot();
-    // The size is the running render's until it ends.
-    const head = [
+    return [
       choiceRow("Renderer", segmented(
-        [[names.glimpse, "glimpse", busy ?? {}],
-         [names.witness, "witness", busy ?? (whyNotWitness
-           ? { disabled: true, tip: whyNotWitness } : {})],
+        [[names.glimpse, "glimpse"],
+         [names.witness, "witness", whyNotWitness
+           ? { disabled: true, tip: whyNotWitness } : {}],
          [names.behold, "behold", app.scene.city
            ? { disabled: true, tip: app.beholdProblem() } : {}]],
         (v) => v === app.captureKind,
-        (v) => { app.captureRenderer = v; this.open("capture"); })),
+        (v) => {
+          app.captureRenderer = v;
+          this.open("capture");
+          app.developShown();
+        })),
       choiceRow("Size", segmented(
-        [["Window", "window", busy ?? {}],
-         ...K.CAPTURE_SIZE_PRESETS.map(([label, size]) =>
-           [label, size.join("x"), busy ?? {}])],
+        [["Window", "window"],
+         ...K.CAPTURE_SIZE_PRESETS.map(([label, size]) => [label, size.join("x")])],
         (v) => v === (app.captureSize ? app.captureSize.join("x") : "window"),
         (v) => {
           app.captureSize = v === "window" ? null : v.split("x").map(Number);
           this.open("capture");
         }))];
-    if (app.captureKind === "behold") this._captureBehold(head);
-    else this._captureStill(head, whyNotWitness);
-    m.append(el("div", "divider"));
-    const back = this._backButton();
-    // A still has the renderer until it ends or is cancelled.
-    back.disabled = app.stillRendering;
-    m.append(back);
-  },
-
-  /**
-   * The panel's two columns, put on the menu: { left, right, preview, bar,
-   * status }. On the right is the picture, of `size`, which a click enlarges;
-   * under it the bar and the line that say how far it is.
-   */
-  _renderColumns(size) {
-    const cols = el("div", "render-cols");
-    const left = el("div", "col");
-    const right = el("div", "col");
-    cols.append(left, right);
-    this.menu.append(cols);
-    const preview = el("canvas", "render-picture empty");
-    preview.width = size[0];
-    preview.height = size[1];
-    preview.addEventListener("click", () => this._enlarge(preview));
-    const bar = el("div", "render-bar");
-    bar.append(el("span"));
-    const status = el("div", "row render-status");
-    right.append(preview, bar, status);
-    return { left, right, preview, bar, status };
-  },
-
-  /** Put `picture` (an ImageData) in `preview`, and in the window where it
-   *  is enlarged. */
-  _showPicture(preview, picture) {
-    for (const canvas of [preview, this._enlarged?.firstChild]) {
-      canvas?.getContext("2d").putImageData(picture, 0, 0);
-    }
-    preview.classList.remove("empty");
-  },
-
-  /** The picture of `preview` over the whole window, until a click or Esc. */
-  _enlarge(preview) {
-    if (preview.classList.contains("empty")) return;
-    const canvas = el("canvas");
-    canvas.width = preview.width;
-    canvas.height = preview.height;
-    canvas.getContext("2d").drawImage(preview, 0, 0);
-    this._enlarged = el("div", "enlarged");
-    this._enlarged.append(canvas);
-    this._enlarged.addEventListener("click", () => this.shrinkPicture());
-    this.menu.parentElement.append(this._enlarged);
-  },
-
-  /** Put an enlarged picture away; whether there was one. */
-  shrinkPicture() {
-    const was = this._enlarged ?? null;
-    was?.remove();
-    this._enlarged = null;
-    return was !== null;
-  },
-
-  /** An image by glimpse or witness (viewer/capturing.js renderImage), whose
-   *  last one is kept with the panel until it is saved. */
-  _captureStill(head, whyNotWitness) {
-    const app = this.app;
-    const kind = app.captureKind;
-    const still = app.still?.kind === kind ? app.still : null;
-    const rendering = app.stillRendering;
-    const view = this._renderColumns(still?.size ?? app.captureDimensions());
-    const { left, right } = view;
-    const whyNot = kind === "witness" ? whyNotWitness : null;
-    left.append(...head,
-                ...(kind === "witness" ? this._witnessSettings() : this._glimpseSettings()),
-                this._overlaysSwitch(),
-                el("div", "row note", "For video: press R while flying to record a track."));
-    if (rendering) {
-      for (const control of left.querySelectorAll("button, input")) control.disabled = true;
-    }
-    if (whyNot) right.append(el("div", "row warn", whyNot));
-
-    const render = () => app.renderImage();
-    if (rendering) {
-      right.append(this._renderActions([["Cancel", "Esc", () => app.cancelCapture(),
-                                         { disabled: still.status === "stopping" }]]));
-    } else if (still?.status === "done") {
-      right.append(this._renderActions(
-        [["Download", "As a PNG", () => app.downloadStill()],
-         ["Render another", AGAIN, render, { disabled: Boolean(whyNot) }],
-         ...(this._hasCommand ? [["Render in terminal", "The command for it",
-                                  () => app.openTerminal()]] : [])]));
-    } else {
-      right.append(this._renderButtons(render, Boolean(whyNot)));
-    }
-    this._stillView = { ...view, state: still?.status ?? null };
-    if (still?.picture) this._showPicture(view.preview, still.picture);
-    this.refreshStill();
-  },
-
-  /** Bring the panel up to the still's state: the bar and the line where only
-   *  they moved, the whole panel where its buttons are other ones. */
-  refreshStill() {
-    const view = this._stillView;
-    if (this.panel !== "capture" || this.menu.hidden || !view?.preview.isConnected) return;
-    const { still } = this.app;
-    const mine = still?.kind === this.app.captureKind ? still : null;
-    if ((mine?.status ?? null) !== view.state) {
-      this.open("capture");
-      return;
-    }
-    view.bar.hidden = !this.app.stillRendering;
-    view.bar.firstChild.style.width = `${Math.min(1, mine?.fraction ?? 0) * 100}%`;
-    view.status.textContent = !mine ? "" : {
-      rendering: mine.stage,
-      stopping: "Cancelling…",
-      done: `Done: ${mine.size.join("x")}. Click the picture to enlarge it.`,
-      failed: `Failed: ${mine.error}`,
-    }[mine.status];
   },
 
   /**
@@ -211,11 +227,12 @@ export const capturePanel = {
          "Marched from each point before the grid is read: a few percent " +
          "of the cloud's pixels nearer the march all the way where the grid " +
          "is at half, and many times the still's time on the big fields."));
-    const rays = choiceRow("Rays per pixel", segmented(
-      K.WITNESS_STILL_RAYS.map((n) => [String(n), String(n)]),
-      (v) => Number(v) === app.witnessStillRays,
-      (v) => { app.witnessStillRays = Number(v); this.open("capture"); }));
-    return [rays, march, near];
+    const rays = powerRow("Rays per pixel", {
+      count: app.witnessStillRays, most: K.WITNESS_STILL_RAYS_MOST,
+      onInput: (n) => { app.witnessStillRays = n; },
+    });
+    const whyNot = app.witnessStillWhyNot();
+    return [rays, march, near, ...(whyNot ? [el("div", "row warn", whyNot)] : [])];
   },
 
   /** For the still and the track panel alike: a capture shows the flight
@@ -226,37 +243,21 @@ export const capturePanel = {
                       () => app.captureOverlays,
                       (v) => { app.captureOverlays = v; });
   },
-
-  /** A row of buttons that say more: [label, note, press, options]. */
-  _renderActions(actions) {
-    const row = el("div", "render-actions");
-    for (const [label, ...rest] of actions) {
-      const b = item(label, ...rest);
-      if (label === "Download") b.classList.add("go");
-      row.append(b);
-    }
-    return row;
-  },
-
-  /** Whether the mode has a terminal's command, and there is one for the
-   *  renderer chosen: none draws a view as witness does. */
-  get _hasCommand() {
-    return this.allows("terminal") && this.app.captureKind !== "witness";
-  },
-
-  /** Render in browser, which is `render`, and Render in terminal. */
-  _renderButtons(render, disabled = false) {
-    const app = this.app;
-    const go = (label, fn) => {
-      const b = item(label, null, fn, { disabled });
-      b.classList.add("go");
-      return b;
-    };
-    const row = el("div", "render-go");
-    row.append(go("Render in browser", render));
-    if (this._hasCommand) {
-      row.append(go("Render in terminal", () => app.openTerminal()));
-    }
-    return row;
-  },
 };
+
+/** A button of the panel's rows. */
+function goButton(label, onClick, disabled = false) {
+  const button = item(label, null, onClick, { disabled });
+  button.classList.add("go");
+  return button;
+}
+
+/** How far a still is: { fraction, words }. */
+function stillProgress({ status, stage, fraction, size, error }) {
+  return { fraction, words: {
+    rendering: stage,
+    stopping: "Cancelling…",
+    done: `Done: ${size.join("x")}.`,
+    failed: `Failed: ${error}`,
+  }[status] };
+}

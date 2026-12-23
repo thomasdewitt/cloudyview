@@ -250,7 +250,6 @@ _SURFACE_JS = textwrap.dedent("""
         canvas: { width: 1920, height: 961 },
         renderer: { periodic: true },
         sunAzimuth: 181.0, sunElevation: 20.0, sceneTime: c.sceneTime,
-        toneMapGamma: 1.66, toneMapWhitePoint: 15.0, contrast: 1.0,
         _selectionFlags: P._selectionFlags,
         _surfaceOffsetM: P._surfaceOffsetM,
         _surfaceOriginFlags: P._surfaceOriginFlags,
@@ -258,7 +257,8 @@ _SURFACE_JS = textwrap.dedent("""
       out[c.name] = {
         command: P.glimpseCommand.call(self, {
           size: [640, 360], lodStrength: 1.0, haze: 0.35,
-          hazeHeightDependent: false, exposure: 2.5, quality: "high" }),
+          hazeHeightDependent: false, quality: "high",
+          look: { exposure: 2.5, gamma: 1.66, whitePoint: 15.0, contrast: 1.0 } }),
         surfaceOffsetM: P._surfaceOffsetM.call(self),
         position,
       };
@@ -483,7 +483,6 @@ _COARSE_JS = textwrap.dedent("""
       canvas: { width: 640, height: 360 },
       renderer: { periodic: true },
       sunAzimuth: 181.0, sunElevation: 20.0, sceneTime: 0.0,
-      toneMapGamma: 1.66, toneMapWhitePoint: 15.0, contrast: 1.0,
       _selectionFlags: P._selectionFlags,
       _surfaceOffsetM: P._surfaceOffsetM,
       _surfaceOriginFlags: P._surfaceOriginFlags,
@@ -491,7 +490,8 @@ _COARSE_JS = textwrap.dedent("""
     process.stdout.write(JSON.stringify({
       command: P.glimpseCommand.call(self, {
         size: [64, 36], lodStrength: 1.0, haze: 0.35,
-        hazeHeightDependent: false, exposure: 2.5, quality: "high" }),
+        hazeHeightDependent: false, quality: "high",
+          look: { exposure: 2.5, gamma: 1.66, whitePoint: 15.0, contrast: 1.0 } }),
       position,
     }));
 """)

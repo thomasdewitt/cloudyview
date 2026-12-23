@@ -10,6 +10,8 @@
 //
 //     display = 0.5 + c (clamp(m, 0, 1)^(1 / gamma) - 0.5),
 //
+// clamped to [0, 1] again,
+//
 // c the contrast (u.contrast; 1.0 is the identity). The white point
 // is the exposed radiance that displays as 1.0: plain Reinhard e / (1 + e)
 // only reaches 1 at infinity, which holds sunlit cloud faces under a grey
@@ -25,6 +27,17 @@
 // (y < 1) take the per-channel curve alone.
 const TONE_MAP_SHOULDER: f32 = 0.35;
 
+// The white point that says a picture is not for the screen yet: the browser
+// holds a still's light through the curve at it, for the picture to be made
+// from later, at settings of its own (web/soar/negative.js). Nothing is clamped
+// at 1 then. A saturated colour in the shoulder passes 1 well below the white
+// point, and would come back paler at a lower exposure.
+const HELD_WHITE_POINT: f32 = 100.0;
+
+fn tone_map_most() -> vec3<f32> {
+    return vec3<f32>(select(1.0, 1e4, u.white_point >= HELD_WHITE_POINT));
+}
+
 fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
     let exposed = hdr * exposure;
     let wp = u.white_point;
@@ -34,11 +47,11 @@ fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
     let chroma_preserving = exposed * (1.0 + y / w2) / (1.0 + y);
     let k = TONE_MAP_SHOULDER * smoothstep(1.0, 3.0, y);
     let mapped = mix(per_channel, chroma_preserving, k);
-    let encoded = pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)),
+    let encoded = pow(clamp(mapped, vec3<f32>(0.0), tone_map_most()),
                       vec3<f32>(1.0 / gamma));
     let c = u.contrast;
     return clamp(vec3<f32>(0.5) + (encoded - vec3<f32>(0.5)) * c,
-                 vec3<f32>(0.0), vec3<f32>(1.0));
+                 vec3<f32>(0.0), tone_map_most());
 }
 
 // tone_map inverted: the linear radiance a display value came from. The live
@@ -60,7 +73,7 @@ fn tone_map(hdr: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
 fn tone_unmap(display: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
     let c = u.contrast;
     let encoded = clamp((display - vec3<f32>(0.5)) / c + vec3<f32>(0.5),
-                        vec3<f32>(0.0), vec3<f32>(1.0));
+                        vec3<f32>(0.0), tone_map_most());
     let m = pow(encoded, vec3<f32>(gamma));
     let w2 = u.white_point * u.white_point;
     let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -68,11 +81,12 @@ fn tone_unmap(display: vec3<f32>, exposure: f32, gamma: f32) -> vec3<f32> {
     if (dot(e0, lum) < 1.0) {
         return e0 / exposure;
     }
-    // y lies in [1, y_hi]. Every channel has m <= 1, and with k at most
-    // TONE_MAP_SHOULDER the per-channel part alone bounds e by the value at
-    // which the plain curve reaches 1 / (1 - TONE_MAP_SHOULDER).
+    // y lies in [1, y_hi]. With M the largest m, 1 at least, and k at most
+    // TONE_MAP_SHOULDER, the per-channel part alone bounds e by the value at
+    // which the plain curve reaches M / (1 - TONE_MAP_SHOULDER).
+    let most = max(max(m.x, m.y), max(m.z, 1.0));
     var lo = 1.0;
-    var hi = tone_unmap_channels(vec3<f32>(1.0 / (1.0 - TONE_MAP_SHOULDER)),
+    var hi = tone_unmap_channels(vec3<f32>(most / (1.0 - TONE_MAP_SHOULDER)),
                                  0.0, 1.0, w2).x;
     for (var i: i32 = 0; i < 24; i = i + 1) {
         let y = 0.5 * (lo + hi);

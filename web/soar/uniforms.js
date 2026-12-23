@@ -180,7 +180,8 @@ export function packUniforms(state, view) {
   }
   {
     const [lo, hi] = K.TONE_MAP_WHITE_POINT_LIMITS;
-    if (!(Number(toneMapWhitePoint) >= lo && Number(toneMapWhitePoint) <= hi)) {
+    if (!(Number(toneMapWhitePoint) >= lo && Number(toneMapWhitePoint) <= hi) &&
+        toneMapWhitePoint !== K.HELD_WHITE_POINT) {
       throw new Error(
         `tone_map_white_point must be in [${lo}, ${hi}]; got ${toneMapWhitePoint}.`);
     }

@@ -82,6 +82,7 @@ FINGERPRINT_PATTERNS = (
     "hud.wgsl",
     "bird.wgsl",
     "dart.wgsl",
+    "negative.wgsl",
     "style.css",
     "viewer.css",
 )

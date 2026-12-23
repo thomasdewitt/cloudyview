@@ -404,11 +404,11 @@ try {
           const panel = { on: chips.filter((b) => b.classList.contains("on"))
                                    .map((b) => b.textContent),
                           witnessDisabled: chip("Witness")?.disabled ?? null,
-                          rays: chip("${STILL_RAYS}") !== undefined };
+                          rays: 2 ** Number(s.ui.menu.querySelector(".power input")?.value) };
           const t = performance.now();
           await s.renderImage();
           const seconds = (performance.now() - t) / 1000;
-          s.downloadStill();
+          s.downloadImage();
           const said = document.getElementById("toast").textContent;
           s.resume({ capture: false });
           const png = blobs.at(-1);
@@ -434,7 +434,7 @@ try {
         }
       })()`, 1800000);
       console.log(`still (${kind}): the panel's chips on ${JSON.stringify(got.panel.on)}, ` +
-                  `witness disabled ${got.panel.witnessDisabled}, rays row ${got.panel.rays}; ` +
+                  `witness disabled ${got.panel.witnessDisabled}, rays ${got.panel.rays}; ` +
                   `"${got.said}" in ${got.seconds.toFixed(1)} s; flying ${got.flying} after; ` +
                   `metadata march ${got.march}` +
                   (got.witness ? `, ${got.witness.rays_per_pixel} rays, near ` +
@@ -443,7 +443,7 @@ try {
                   `, command ${got.command ? "given" : "none"}`);
       const ok = got.flying === "witness" && got.march === kind &&
         got.panel.on.includes(kind === "witness" ? "Witness" : "Glimpse") && (kind === "witness"
-          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays && !got.command &&
+          ? got.witness?.rays_per_pixel === STILL_RAYS && got.panel.rays === STILL_RAYS && !got.command &&
             got.witness.near_voxels === STILL_NEAR && [1, 2, 4].includes(got.witness.tau_divisor)
           : got.witness === null && Boolean(got.command));
       if (outDir) {

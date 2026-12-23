@@ -45,6 +45,8 @@ export class UI {
     // Which menu the pause screen offers. Persisted, so a research session
     // stays a research session across a reload.
     this.mode = readMode();
+    // The render panel, over the whole window or not (panels/capture.js).
+    this.fullPanel = false;
     this._build();
   }
 
@@ -344,9 +346,9 @@ export class UI {
     // the last round made, so the picture is not held frozen behind the
     // flight.
     if (this.app.beholdRun?.status === "running") this.app.stopBehold();
-    this.shrinkPicture();
+    this.setFullPanel(false);
     // A still is kept for its Download, and once saved let go.
-    if (this.app.still?.saved) this.app.still = null;
+    if (this.app.still && this.app.imageSaved(this.app.still)) this.app.dropStill();
     this.menu.hidden = true;
     this.panel = null;
     this._syncQualityPreview();
@@ -380,6 +382,7 @@ export class UI {
     const held = again ? this._controls().indexOf(document.activeElement) : -1;
     const words = held < 0 ? null : document.activeElement.textContent;
     this._leaving(name);
+    if (name !== "capture") this.setFullPanel(false);
     this.panel = name;
     this.menu.hidden = false;
     // Panels whose controls change the picture dock to the bottom edge so

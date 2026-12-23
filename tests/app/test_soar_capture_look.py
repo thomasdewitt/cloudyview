@@ -57,7 +57,7 @@ _JS = textwrap.dedent("""
         renderer: { periodic: true, cameraMoving: false,
                     rendererKind: "glimpse" },
         sunAzimuth: 20, sunElevation: 55,
-        exposure: 2.5, toneMapGamma: 1.66, toneMapWhitePoint: 15,
+        exposure: 2.5, autoExposure: false, toneMapGamma: 1.66, toneMapWhitePoint: 15,
         contrast: 1.0,
         haze: 1.7, hazeHeightDependent: true, lodStrength: 1.3,
         qualityTier: "medium",
@@ -273,7 +273,7 @@ def test_custom_carries_the_session_verbatim(js):
     assert custom["haze"] == 1.7
     assert custom["lodStrength"] == 1.3
     assert custom["exposure"] == 2.5
-    assert custom["meter"] is False              # the session already metered
+    assert custom["meter"] is False              # its exposure is by hand
     assert custom["preset"] == "medium"          # the LIVE tier's methods
     # Hand-set look selects Custom on both panels by itself...
     assert js["customSelected"] == ["custom", "custom"]

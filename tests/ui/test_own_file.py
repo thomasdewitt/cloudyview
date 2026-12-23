@@ -143,7 +143,7 @@ def test_a_behold_still_stopped_resumed_and_saved(opened):
     tab.press("p")
     tab.pick("Behold")
     tab.pick("1280 x 720")
-    tab.pick("64")
+    tab.page.get_by_label("Samples per pixel, as a power of 2").fill("6")
     tab.button("Render in browser").click()
     tab.until("soar.beholdRun?.picture", "the first round", WORK_S)
     if tab.js("soar.beholdRun.status") == "running":

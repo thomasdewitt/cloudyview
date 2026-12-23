@@ -34,6 +34,7 @@ import { ice } from "./viewer/ice.js";
 import { FLYERS, overlays } from "./viewer/overlays.js";
 import { flyerShader } from "./flyer.js";
 import { capturing } from "./viewer/capturing.js";
+import { developing, unsetCamera } from "./viewer/developing.js";
 import { beholding } from "./viewer/beholding.js";
 import {
   DEFAULT_WIND_SPEED as BEHOLD_DEFAULT_WIND_SPEED,
@@ -247,6 +248,8 @@ export class Viewer {
     this.shaders = null;
     this.lensSource = null;
     this.mathSource = null;
+    this.toneSource = null;
+    this.negativeSource = null;
     this.hudSource = null;
     this.birdSource = null;
     this.dartSource = null;
@@ -282,10 +285,12 @@ export class Viewer {
     // lens setting the last track was recorded with.
     this._capturing = false;
     this._capture = null;
-    // The still made last (capturing.js renderImage), null with none: { kind,
-    // size, status: "rendering", "stopping", "done" or "failed", stage,
-    // fraction, picture, file: { blob, name }, saved, error }.
+    // The still made last (capturing.js renderImage), null with none: an image
+    // (developing.js), with { kind, size, status: "rendering", "stopping",
+    // "done" or "failed", stage, fraction, error, meta }. And the camera's
+    // settings its and behold's pictures are made at.
     this.still = null;
+    this.imageCamera = unsetCamera();
     this._trackLensWater = null;
   }
 
@@ -304,6 +309,8 @@ export class Viewer {
     this.surfaceGraphs = shaders.graphs;
     this.lensSource = shaders.lens;
     this.mathSource = shaders.math;
+    this.toneSource = shaders.tone;
+    this.negativeSource = await (await fetch("negative.wgsl")).text();
     this.hudSource = await (await fetch("hud.wgsl")).text();
     this.birdSource = flyerShader(await (await fetch("bird.wgsl")).text(),
                                   shaders.fieldBricks);
@@ -346,7 +353,8 @@ export class Viewer {
 // sees the same `this`.
 for (const methods of [
   load, autotier, loop, input, settings, exposure,
-  ice, overlays, capturing, beholding, commands, zen, witnessing, sunscreen,
+  ice, overlays, capturing, developing, beholding, commands, zen, witnessing,
+  sunscreen,
 ]) {
   Object.defineProperties(Viewer.prototype,
                           Object.getOwnPropertyDescriptors(methods));

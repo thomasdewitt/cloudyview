@@ -8,6 +8,14 @@ import { worldToRelative } from "../camera.js";
 import { dryOfHaze } from "../hazescale.js";
 import { LEVEL_NUMBERS } from "../levels.js";
 
+/** A number as a command takes it. */
+const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
+
+/** A picture's curve as both commands' flags; no exposure is theirs to meter. */
+const curveFlags = ({ exposure, gamma, whitePoint, contrast }) => [
+  ...(exposure === null ? [] : ["--exposure", n(exposure)]),
+  "--gamma", n(gamma), "--white-point", n(whitePoint), "--contrast", n(contrast)];
+
 export const commands = {
   /**
    * What made this picture, so the picture can be made again.
@@ -90,9 +98,9 @@ export const commands = {
         // false for a still, which is always dry.
         lens_water: Boolean(lensWater),
         accumulate_frames: K.QUALITY_PRESETS[look.preset].parkedFrames,
-        tone_map_gamma: this.toneMapGamma,
-        tone_map_white_point: this.toneMapWhitePoint,
-        contrast: this.contrast,
+        tone_map_gamma: look.gamma,
+        tone_map_white_point: look.whitePoint,
+        contrast: look.contrast,
         // The look the CAPTURE marched, not the session's: a
         // named tier is the pure parked preset — its haze default, its
         // parked LOD, a once-metered exposure — and Custom is the session's
@@ -136,9 +144,23 @@ export const commands = {
       lodStrength: look.lodStrength,
       haze: look.haze,
       hazeHeightDependent: look.hazeHeightDependent,
-      exposure: look.exposure,
+      look,
       quality: look.preset,
     });
+  },
+
+  /** What made a still (renderMetadata), its picture made at `camera` since. */
+  developedMetadata(meta, camera) {
+    const { exposure, tone_map_gamma: gamma, tone_map_white_point: whitePoint,
+            contrast } = meta.render;
+    const was = curveFlags({ exposure, gamma, whitePoint, contrast }).join(" ");
+    return {
+      ...meta,
+      render: { ...meta.render, exposure: camera.exposure, tone_map_gamma: camera.gamma,
+                tone_map_white_point: camera.whitePoint, contrast: camera.contrast },
+      reproduction_command: meta.reproduction_command &&
+        meta.reproduction_command.replace(was, curveFlags(camera).join(" ")),
+    };
   },
 
   /** What a witness still was made with (renderMetadata): its lighting,
@@ -309,10 +331,9 @@ export const commands = {
                   humidity = this.beholdAir.relativeHumidity,
                   wind = this.beholdWind, seed = 0,
                   periodic = this.renderer.periodic,
-                  look = { exposure: null, gamma: this.toneMapGamma,
-                           whitePoint: this.toneMapWhitePoint,
-                           contrast: this.contrast } } = {}) {
-    const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
+                  look = this.panelCamera.auto
+                    ? { ...this.panelCamera, exposure: null }
+                    : this.panelCamera } = {}) {
     const q = (v) => (/\s/.test(String(v))
       ? JSON.stringify(String(v)) : String(v));
     // A browser never learns where the file it was handed lives, so the
@@ -331,9 +352,7 @@ export const commands = {
       "--haze", n(haze), "--relative-humidity", n(humidity),
       "--wind-speed", n(wind), "--seed", String(seed),
       ...(periodic ? ["--periodic"] : []),
-      ...(look.exposure === null ? [] : ["--exposure", n(look.exposure)]),
-      "--gamma", n(look.gamma), "--white-point", n(look.whitePoint),
-      "--contrast", n(look.contrast),
+      ...curveFlags(look),
     ].join(" ");
   },
 
@@ -357,7 +376,7 @@ export const commands = {
    * CLI render uses — so the flag appears exactly when this flight's cloud
    * crossings have moved the surface frame off it.
    */
-  _surfaceOriginFlags(n) {
+  _surfaceOriginFlags() {
     const off = this._surfaceOffsetM();
     if (!off) return [];
     const t = this.camera.surfaceTileExtent;
@@ -388,10 +407,11 @@ export const commands = {
                    lodStrength = this.lodStrength,
                    haze = this.haze,
                    hazeHeightDependent = this.hazeHeightDependent,
-                   exposure = this.exposure,
+                   look = { exposure: this.exposure, gamma: this.toneMapGamma,
+                            whitePoint: this.toneMapWhitePoint,
+                            contrast: this.contrast },
                    quality = this.capturePresetTier(this.captureStillTier),
                  } = {}) {
-    const n = (v) => Number(v).toPrecision(12).replace(/\.?0+$/, "");
     const q = (v) => (/\s/.test(String(v))
       ? JSON.stringify(String(v)) : String(v));
     const source = this.scene.sourceName ?? "<your-file.nc>";
@@ -428,11 +448,8 @@ export const commands = {
       // Only when period crossings moved this view off the scene's static
       // surface offset: the folded camera position above no longer says
       // which district is underneath, so the offset has to.
-      ...this._surfaceOriginFlags(n),
-      "--exposure", n(exposure),
-      "--gamma", n(this.toneMapGamma),
-      "--white-point", n(this.toneMapWhitePoint),
-      "--contrast", n(this.contrast),
+      ...this._surfaceOriginFlags(),
+      ...curveFlags(look),
       "--haze", n(dryOfHaze(haze)),
       // Two settings of the march of the night city and of nested fields
       // (cloudyview/glimpse.py by_day), which by day glimpse refuses. Always

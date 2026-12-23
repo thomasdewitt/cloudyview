@@ -5,7 +5,9 @@
 import * as K from "../constants.js";
 import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
 import { hazeEFoldingKm } from "../spectral.js";
-import { el, hazeRow, inlineSwitch, item, segmented, sliderRow } from "./widgets.js";
+import {
+  cameraRows, el, hazeRow, inlineSwitch, item, segmented, sliderRow,
+} from "./widgets.js";
 
 export const qualityPanel = {
   _panel_quality() {
@@ -109,25 +111,21 @@ export const qualityPanel = {
       format: (v) => v.toFixed(2),
       onInput: (v) => { app.setMotionSmoothing(v); noteCustom(); },
     }));
-    // Exposure is a slider full stop, with auto as its mode, so auto is a
-    // switch inside the label rather than a row of its own. Dragging the
-    // slider is choosing manual: setExposure turns auto off, and the switch
-    // has to be repainted where it stands, since nothing rebuilds the panel
-    // under a hand that is still on the slider.
-    const auto = inlineSwitch("Auto exposure", () => app.autoExposure,
-                              (on) => { app.setAutoExposure(on); noteCustom(); });
-    const exposureRow = sliderRow(["Exposure (auto ", auto, ")"], {
-      min: K.EXPOSURE_LIMITS[0], max: K.EXPOSURE_LIMITS[1], step: 0.05,
-      value: app.exposure, format: (v) => v.toFixed(2),
-      onInput: (v) => { app.setExposure(v); auto.refresh(); noteCustom(); },
-    });
-    sliders.append(exposureRow);
-    this._exposureRow = exposureRow;
-    sliders.append(sliderRow("Tone-map gamma", {
-      min: K.TONE_MAP_GAMMA_LIMITS[0], max: K.TONE_MAP_GAMMA_LIMITS[1],
-      step: 0.01, value: app.toneMapGamma, format: (v) => v.toFixed(2),
-      onInput: (v) => { app.setToneMapGamma(v); noteCustom(); },
-    }));
+    const camera = cameraRows(
+      { exposure: app.exposure, whitePoint: app.toneMapWhitePoint,
+        contrast: app.contrast, gamma: app.toneMapGamma },
+      () => app.autoExposure, {
+        onSet: (name, v) => {
+          ({ exposure: () => app.setExposure(v),
+             whitePoint: () => app.setToneMapWhitePoint(v),
+             contrast: () => app.setContrast(v),
+             gamma: () => app.setToneMapGamma(v) })[name]();
+          noteCustom();
+        },
+        onAuto: (on) => { app.setAutoExposure(on); noteCustom(); },
+      });
+    this._exposureRow = camera.exposure;
+    sliders.append(camera.exposure, camera.whitePoint, camera.contrast, camera.gamma);
     this._qualityHaze(sliders, noteCustom);
     // Only glimpse's own march has it: witness's takes the tier's steps.
     if (!r.screen) {
@@ -138,16 +136,6 @@ export const qualityPanel = {
         onInput: (v) => { app.setLodStrength(v); noteCustom(); },
       }));
     }
-    sliders.append(sliderRow("White point", {
-      min: 4.0, max: 40.0, step: 0.5, value: app.toneMapWhitePoint,
-      format: (v) => v.toFixed(1),
-      onInput: (v) => { app.setToneMapWhitePoint(v); noteCustom(); },
-    }));
-    sliders.append(sliderRow("Contrast", {
-      min: 0.5, max: 1.6, step: 0.01, value: app.contrast,
-      format: (v) => v.toFixed(2),
-      onInput: (v) => { app.setContrast(v); noteCustom(); },
-    }));
     m.append(el("div", "divider"));
     m.append(this._backButton());
   },

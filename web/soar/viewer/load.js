@@ -14,6 +14,7 @@ import { CityTile, CityLots } from "../citylots.js";
 import { CityProps } from "../cityprops.js";
 import { CityCollider } from "../collide.js";
 import { FLYERS, destroyFlyers } from "./overlays.js";
+import { unsetCamera } from "./developing.js";
 import { fieldForm } from "../lightbake.js";
 import { warmMarch } from "../marchwarm.js";
 import { witnessProblem } from "../witnessscreen.js";
@@ -53,7 +54,8 @@ export const load = {
    */
   async _releaseField() {
     await this.releaseBehold();
-    this.still = null;
+    this.dropStill();
+    this.imageCamera = unsetCamera();
     this._stopLoop();
     // Zen's flight was laid over this field's bounds or this city, and a
     // track is a flight through this field.

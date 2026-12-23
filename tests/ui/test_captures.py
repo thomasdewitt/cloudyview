@@ -39,15 +39,16 @@ def still(tab, kind):
     file = save(tab, "Download")
     assert re.fullmatch(r"cloudyview_soar.*\.png", file.suggested_filename)
     assert png_size(file.path()) == (1280, 720)
-    tab.hear(f"Saved a 1280x720 {kind.capitalize()} still.", 30)
+    tab.hear(f"Saved a 1280x720 {kind.capitalize()} picture.", 30)
     return file
 
 
 def render(tab):
     """Press the panel's render button and wait for the picture on it."""
-    again = tab.js("soar.still?.kind === soar.captureKind && soar.still.status === 'done'")
-    tab.button("Render another" if again else "Render in browser").click()
-    tab.until("soar.still?.status === 'done' && !soar._capturing", "the picture", WORK_S)
+    tab.js("() => { window.__before = soar.still; }")
+    tab.button("Render in browser").click()
+    tab.until("soar.still !== window.__before && soar.still?.status === 'done' && !soar._capturing",
+              "the picture", WORK_S)
     assert tab.panel == "capture" and tab.button("Download").is_visible()
 
 
@@ -141,31 +142,111 @@ def test_a_cancelled_still_is_not_saved(tab, flown, kind, how):
     assert len(saved) == 1, "the cancelled still gave a file"
 
 
-def test_the_picture_is_enlarged_by_a_click(tab):
+# The picture on the panel: the mean of its three colours.
+SHOWN = """() => { const c = document.querySelector("#menu .render-picture");
+  const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+  return sum / (3 * d.length / 4); }"""
+
+
+def shown(tab):
+    """The picture's mean level, once it is made at the camera as it is set."""
+    tab.until("soar.shownImage.picture && !soar.shownImage.developing", "the picture", 30)
+    return tab.js(SHOWN)
+
+
+def test_the_camera_is_set_on_a_picture_made(tab):
+    """The light is not rendered again for it, the flight's own camera stays as
+    it is, and the file holds the picture as it is set."""
     tab.press("p")
     tab.pick("Glimpse")
     tab.pick("1280 x 720")
-    picture = tab.page.locator("#menu .render-picture")
-    picture.click()
-    assert not tab.page.locator(".enlarged").count(), "nothing to enlarge yet"
     render(tab)
-    large = tab.page.locator(".enlarged canvas")
-    for close in (lambda: large.click(), lambda: tab.press("Escape")):
-        picture.click()
-        small, whole = picture.bounding_box(), large.bounding_box()
-        assert whole["width"] > 1.5 * small["width"]
-        same = """() => { const [a, b] = [".render-picture", ".enlarged canvas"].map((s) => {
-          const c = document.querySelector(s);
-          return c.getContext("2d").getImageData(0, 0, c.width, c.height).data; });
-          return a.some((v) => v > 0 && v < 255) && a.every((v, i) => v === b[i]); }"""
-        assert tab.js(same), "it is the picture"
-        close()
-        assert not large.count() and tab.panel == "capture"
+    flight = tab.js("[soar.exposure, soar.toneMapWhitePoint, soar.contrast, soar.toneMapGamma]")
+    metered = tab.js("soar.panelCamera")
+    assert metered["auto"]
+    made = shown(tab)
+    tab.slide("Exposure", metered["exposure"] / 2)
+    assert not tab.js("soar.panelCamera.auto")
+    dark = shown(tab)
+    assert dark < 0.9 * made
+    tab.slide("Tone-map gamma", 3)
+    assert shown(tab) > dark
+    tab.slide("Contrast", 0.5)
+    tab.slide("White point", 40)
+    set_ = shown(tab)
+    picture = np.asarray(Image.open(save(tab, "Download").path()).convert("RGB"))
+    assert abs(picture.mean() - set_) < 0.01
+    # And back: the same picture as at first.
+    tab.slide("Tone-map gamma", flight[3])
+    tab.slide("Contrast", flight[2])
+    tab.slide("White point", flight[1])
+    tab.page.locator("#menu").get_by_label("Auto exposure").click()
+    assert abs(shown(tab) - made) < 0.01
+    assert flight == tab.js(
+        "[soar.exposure, soar.toneMapWhitePoint, soar.contrast, soar.toneMapGamma]")
+
+
+def test_the_panel_over_the_whole_window(tab):
+    tab.press("p")
+    tab.pick("Glimpse")
+    tab.pick("1280 x 720")
+    render(tab)
+    picture = tab.page.locator("#menu .render-picture")
+    small = picture.bounding_box()
+    window = tab.page.viewport_size
+    ways = ((picture.click, picture.click),
+            (tab.page.get_by_text("Full screen").click, lambda: tab.press("Escape")))
+    for enter, leave in ways:
+        enter()
+        menu, large = tab.page.locator("#menu").bounding_box(), picture.bounding_box()
+        assert (menu["width"], menu["height"]) == (window["width"], window["height"])
+        assert large["width"] > 1.5 * small["width"]
+        before = shown(tab)
+        tab.slide("Exposure", 9)
+        assert shown(tab) > before
+        tab.page.locator("#menu").get_by_label("Auto exposure").click()
+        assert tab.button("Download").is_visible() and tab.button("Back").is_visible()
+        leave()
+        assert picture.bounding_box() == small and tab.panel == "capture"
+    picture.click()
     tab.resume()
-    # Not saved: it is there when the panel is opened again.
+    # Not saved: it is there when the panel is opened again, in its corner.
     assert tab.js("soar.still.status") == "done"
     tab.press("p")
+    assert picture.bounding_box()["width"] == small["width"]
     save(tab, "Download")
+
+
+def test_behold_shows_its_picture_early_and_is_stopped_and_resumed(tab):
+    tab.press("p")
+    tab.pick("Behold")
+    tab.pick("1280 x 720")
+    box = tab.page.get_by_label("Samples per pixel, as a power of 2")
+    box.fill("8")
+    assert "= 256" in tab.words()
+    tab.button("Render in browser").click()
+    tab.until("soar.beholdRun?.picture", "the first picture", WORK_S)
+    assert tab.js("soar.beholdRun.done") <= 5
+    first = shown(tab)
+    tab.slide("Contrast", 0.6)
+    assert shown(tab) != first
+    tab.button("Stop").click()
+    tab.until("soar.beholdRun.status === 'stopped'", "the stop", WORK_S)
+    done = tab.js("soar.beholdRun.done")
+    assert 0 < done < 256 and f"Stopped at {done} of 256" in tab.words()
+    assert tab.button("Render in browser").is_enabled()
+    tab.button("Resume").click()
+    tab.until("soar.beholdRun.status === 'done'", "the rest", WORK_S)
+    assert "Done: 256 samples per pixel." in tab.words()
+    save(tab, "Download")
+    tab.hear("Saved a 1280x720 Behold picture, 256 samples per pixel.", 30)
+    assert not tab.js("soar.beholdUnsaved")
+    tab.slide("Contrast", 1)
+    assert tab.js("soar.beholdUnsaved")
+    tab.js("soar.imageCamera.contrast = null")
+    tab.js("soar.releaseBehold()")
 
 
 def test_a_recording_stops_short_of_a_track(tab):
@@ -244,7 +325,7 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
     tab.press("p")
     tab.pick("Witness")
     tab.pick("1280 x 720")
-    tab.pick("4")
+    assert tab.js("soar.witnessStillRays") == 4
 
     def whole():
         # The samples' seeds follow the flight's count of frames.

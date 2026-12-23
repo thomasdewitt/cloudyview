@@ -113,6 +113,10 @@ const setup = `(async () => {
                 code: async () => F.flyerShader(await text(f),
                                                 loaded.fieldBricks) });
   }
+  const N = await import(base + "negative.js");
+  jobs.push({ label: "negative.wgsl + shader/tonemap.wgsl",
+              code: async () => N.negativeShader(
+                { tone: loaded.tone, negative: await text("negative.wgsl") }) });
   jobs.push({ label: "hud.wgsl", code: () => text("hud.wgsl") });
   // lens.wgsl is not a module on its own: the present shader includes it.
   jobs.push({ label: "present + shader/lens.wgsl",

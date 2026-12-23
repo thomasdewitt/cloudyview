@@ -449,7 +449,8 @@ async function runScene(name, server, dataBase) {
     await t.until(() => !s._capturing, 240000, "the still to finish");
     t.expect(t.blobs.length === n, "no download before it is asked for");
     t.button("Download").click();
-    t.expect(t.blobs.length === n + 1, "one download; the toast says: " + t.toast());
+    await t.until(() => t.toast().startsWith("Saved"), 10000, "the download; the toast says: " + t.toast());
+    t.expect(t.blobs.length === n + 1, "one download");
     const blob = t.blobs.at(-1);
     t.expect(blob.type === "image/png", "a PNG blob, got " + blob.type);
     t.expect(/^cloudyview_soar_.*\\.png$/.test(t.downloads.at(-1)), "a .png filename, got " + t.downloads.at(-1));
@@ -472,7 +473,7 @@ async function runScene(name, server, dataBase) {
     t.expect(text.startsWith(key + "\\0"), "the render metadata chunk");
     const meta = JSON.parse(text.slice(key.length + 1));
     delete meta.timestamp;
-    t.expect(t.toast() === "Saved a 320x180 Glimpse still.", "the saved toast, got: " + t.toast());
+    t.expect(t.toast() === "Saved a 320x180 Glimpse picture.", "the saved toast, got: " + t.toast());
     t.expect(s.ui.panel === "capture" && s.paused, "the render panel up, still paused");
     s.ui.close();
     return { detail: "PNG 320x180 with metadata\\n        " + JSON.stringify(meta),
@@ -681,8 +682,16 @@ async function runScene(name, server, dataBase) {
       s.captureSize = [160, 90];
       s.ui.open("capture");
       t.button("Behold").click();
-      t.button("64").click();
+      const power = document.querySelector("#menu .power input");
+      power.value = "6";
+      power.dispatchEvent(new Event("input"));
       t.expect(s.beholdSpp === 64, "64 samples per pixel");
+      const exposure = (value) => {
+        const slider = [...document.querySelectorAll("#menu .row")]
+          .find((row) => row.textContent.startsWith("Exposure")).querySelector("input");
+        slider.value = value;
+        slider.dispatchEvent(new Event("input"));
+      };
       t.expect(s.beholdProblem() === null, "behold can trace this file, but: " + s.beholdProblem());
       const n = t.blobs.length;
       const leaving = () => !window.dispatchEvent(
@@ -691,10 +700,10 @@ async function runScene(name, server, dataBase) {
       let askedRunning = null;
       // Stop at the first round's end, where the picture is first made: a
       // render this small could finish before a click after it landed.
-      s._beholdDevelop = (run, mean) => {
+      s._beholdDevelop = async (...args) => {
+        await Object.getPrototypeOf(s)._beholdDevelop.apply(s, args);
         askedRunning ??= leaving();
-        t.button("Stop").click();
-        return Object.getPrototypeOf(s)._beholdDevelop.call(s, run, mean);
+        t.button("Stop")?.click();
       };
       t.button("Render in browser").click();
       t.expect(s.beholdRun?.status === "running", "a render running");
@@ -702,42 +711,32 @@ async function runScene(name, server, dataBase) {
       delete s._beholdDevelop;
       const run = s.beholdRun;
       t.expect(run.status === "stopped", "stopped, got " + run.status + " " + run.error);
-      t.expect(run.done === 6 && run.picture, "the first round's 6 samples a pixel and its picture, got " + run.done);
+      t.expect(run.done === 1 && run.picture, "the first round's sample a pixel and its picture, got " + run.done);
       t.expect(askedRunning === true, "a leave prompt while the run goes");
       t.expect(leaving(), "a leave prompt for the stopped run's picture");
       t.expect(document.querySelector("#menu .render-status").textContent.startsWith("Stopped at"),
                "the status line to say so");
       const kept = run.done;
-      // The exposure is image.py's automatic one, on this picture's radiance.
-      const B = await import(new URL("behold.js", location.href).href);
-      t.expect(run.mean instanceof Float32Array && run.mean.length === 160 * 90 * 3,
-               "the run's radiance kept");
-      const metered = B.beholdExposure(run.mean, run.look.whitePoint);
-      t.expect(!run.exposureByHand && run.look.exposure === metered,
-               "the metered exposure " + metered + ", got " + run.look.exposure);
+      const metered = s.panelCamera.exposure;
+      t.expect(s.panelCamera.auto && run.camera.exposure === metered,
+               "the metered exposure " + metered + ", got " + run.camera.exposure);
       // The slider remakes the picture from the radiance, and holds.
-      const slider = document.querySelector("#menu .behold-exposure input");
-      t.expect(slider, "an exposure slider");
       const before = run.picture;
-      slider.value = "7";
-      slider.dispatchEvent(new Event("input"));
-      t.expect(run.look.exposure === 7 && run.exposureByHand, "the slider's exposure");
+      exposure(7);
+      t.expect(s.panelCamera.exposure === 7 && !s.panelCamera.auto, "the slider's exposure");
       await t.until(() => run.picture !== before, 5000, "the picture remade");
       t.button("Resume").click();
       await t.until(() => s.beholdRun.status !== "running", 240000, "the rest of the samples");
       t.expect(s.beholdRun.status === "done", "done, got " + s.beholdRun.status + " " + s.beholdRun.error);
-      t.expect(s.beholdRun.look.exposure === 7, "the hand's exposure kept through the rounds, got " + s.beholdRun.look.exposure);
+      t.expect(s.beholdRun.camera.exposure === 7, "the hand's exposure kept through the rounds, got " + s.beholdRun.camera.exposure);
       t.expect(t.blobs.length === n, "no download before Save");
       t.expect(leaving(), "a leave prompt for the finished picture, not saved");
       t.button("Download").click();
       await t.until(() => t.blobs.length > n, 10000, "the download; the toast says: " + t.toast());
       t.expect(!leaving(), "no leave prompt once it is saved");
-      const exposureSlider = document.querySelector("#menu .behold-exposure input");
-      exposureSlider.value = "8";
-      exposureSlider.dispatchEvent(new Event("input"));
+      exposure(8);
       t.expect(leaving(), "a leave prompt at an exposure not saved");
-      exposureSlider.value = "7";
-      exposureSlider.dispatchEvent(new Event("input"));
+      exposure(7);
       t.expect(!leaving(), "none back at the saved exposure");
       t.expect(/^cloudyview_behold_.*\\.png$/.test(t.downloads.at(-1)), "a .png filename, got " + t.downloads.at(-1));
       const blob = t.blobs.at(-1);

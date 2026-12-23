@@ -13,6 +13,8 @@
 /** The shared file the reprojection pass also includes (reproject.js): the
  *  stratified sequences, to know where each march sample's ray went. */
 const MATH_FILE = "math.wgsl";
+/** The one a negative is developed with (negative.js): the tone curve. */
+const TONE_FILE = "tonemap.wgsl";
 /** And the one the flyers' shaders include (flyer.js flyerShader): the read
  *  of a field stored as bricks. */
 const FIELD_BRICKS_FILE = "fieldbricks.wgsl";
@@ -100,7 +102,8 @@ export async function loadPrograms(baseUrl, programs) {
 /**
  * Fetch the manifest under `baseUrl` and every file it names. Returns each
  * surface's module source, the lens-water source the present pass includes,
- * math.wgsl for the reprojection pass and fieldbricks.wgsl for the flyers:
+ * math.wgsl for the reprojection pass, tonemap.wgsl for the pictures developed
+ * from a negative (negative.js) and fieldbricks.wgsl for the flyers:
  * `{ modules: { ocean: "...", city: "..." }, graphs: { city: { targets,
  * passes } }, lens: "...", math: "...", fieldBricks: "..." }`, the graphs
  * being the passes of a surface that is traced before the march
@@ -117,7 +120,7 @@ export async function loadShaders(baseUrl) {
   const surfaces = Object.keys(manifest.surfaces);
   const names = [...surfaces.flatMap((s) => shaderFiles(manifest, s)),
                  manifest.lens];
-  for (const file of [MATH_FILE, FIELD_BRICKS_FILE]) {
+  for (const file of [MATH_FILE, TONE_FILE, FIELD_BRICKS_FILE]) {
     if (!names.includes(file)) {
       throw new Error(`the shader manifest does not list ${file}.`);
     }
@@ -132,6 +135,7 @@ export async function loadShaders(baseUrl) {
         return [s, { targets, passes }];
       })),
     lens: texts[manifest.lens],
+    tone: texts[TONE_FILE],
     math: texts[MATH_FILE],
     fieldBricks: texts[FIELD_BRICKS_FILE],
   };

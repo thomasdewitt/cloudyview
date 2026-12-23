@@ -377,10 +377,10 @@ button.resume kbd {
   font-size: 12px;
   color: var(--ink-bright);
 }
-/* The grid-spacing question: one meters box per axis that needs it. */
-.row.spacing input[type="number"] {
-  flex: 1 1 auto;
-  min-width: 0;
+/* The boxes for a number; of the grid-spacing question, one per axis that
+   needs it. */
+.row.spacing input[type="number"] { flex: 1 1 auto; min-width: 0; }
+#menu input[type="number"] {
   font-family: var(--ui-mono);
   font-size: 13px;
   color: var(--ink-bright);
@@ -389,7 +389,7 @@ button.resume kbd {
   border-radius: var(--control-radius);
   padding: 4px 6px;
 }
-.row.spacing input[type="number"]:focus {
+#menu input[type="number"]:focus {
   outline: none;
   border-color: var(--hot);
 }
@@ -469,6 +469,11 @@ button.resume kbd {
 }
 .choice-row + .choice-row { margin-top: 10px; }
 .choice-row h3 { margin: 0; }
+/* A power of two (widgets.js powerRow): the 2, its power typed in the box, and
+   what that comes to. */
+.power { font-family: var(--ui-mono); font-size: 14px; color: var(--ink-bright); }
+.power sup { line-height: 1; vertical-align: 0.45em; margin: 0 8px 0 2px; }
+#menu .power input[type="number"] { width: 3.4em; font-size: 11.5px; padding: 2px 4px; }
 @media (max-width: 560px) {
   .choice-row { grid-template-columns: 1fr; }
 }
@@ -872,28 +877,50 @@ details.advanced > summary {
   padding: 4px 0;
 }
 details.advanced > summary:hover { color: var(--ink-bright); }
-/* The picture, letterboxed into the column; a click enlarges it. */
+.render-cols fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.render-cols fieldset:disabled { opacity: 0.6; }
+.render-cols fieldset > button.flip { margin-top: 12px; }
+.render-cols .render-go { margin-top: 10px; }
+.render-cols .render-go:empty { display: none; }
+.render-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+/* The picture, letterboxed into the column; a click gives it the window. */
 canvas.render-picture {
   display: block;
   width: 100%;
-  max-height: 30vh;
+  max-height: 40vh;
   object-fit: contain;
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--panel-line);
   border-radius: var(--control-radius);
 }
 canvas.render-picture:not(.empty) { cursor: zoom-in; }
-/* And the picture enlarged, over the menu and all else. */
-.enlarged {
-  position: absolute;
+/* The panel over the whole window: the settings a column at its left, the
+   picture in all the rest, on a ground that does not colour it. */
+#menu.full:not([hidden]) {
   inset: 0;
-  z-index: 6;
-  padding: 12px;
-  background: rgba(3, 5, 8, 0.92);
-  cursor: zoom-out;
+  transform: none;
+  width: auto;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: #0b0c0e;
+  display: flex;
+  flex-direction: column;
 }
-.enlarged canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
-.render-cols > .col > button.flip { margin-top: 12px; }
+.full .render-cols {
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / 24rem minmax(0, 1fr);
+  align-items: stretch;
+}
+.full .render-cols > .col:first-child { overflow-y: auto; padding-right: 8px; }
+.full .render-cols > .col:last-child { display: flex; flex-direction: column; min-height: 0; }
+.full canvas.render-picture { flex: 1 1 0; min-height: 0; max-height: none; border: 0; }
+.full canvas.render-picture:not(.empty) { cursor: zoom-out; }
 .render-bar, .progress-bar {
   height: 3px;
   background: rgba(150, 175, 210, 0.16);
@@ -916,9 +943,3 @@ canvas.render-picture:not(.empty) { cursor: zoom-in; }
   display: block;
 }
 .render-status:empty { display: none; }
-.behold-exposure { margin-top: 4px; }
-.render-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.render-cols .render-go { margin-top: 10px; }
-/* One row however many there are (three when stopped), their notes wrapping:
-   two rows would make the docked panel scroll at 1600x1000. */
-.render-actions .item { width: auto; flex: 1 1 0; min-width: 0; }

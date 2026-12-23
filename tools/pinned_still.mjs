@@ -99,10 +99,12 @@ try {
         try {
           const look = s._captureLook(${JSON.stringify(tier)});
           look.exposure = 2.0;
-          const view = { ...s._captureViewKwargs(look), frameIndex: 0,
-                         sceneTime: 0.0 };
-          const img = await cap.renderStill(s.device, s.renderer, view,
-                                            [${w}, ${h}], ${JSON.stringify(tier)});
+          const negative = await s._newNegative([${w}, ${h}]);
+          const view = negative.hold({ ...s._captureViewKwargs(look), frameIndex: 0,
+                                       sceneTime: 0.0 });
+          await cap.renderStill(s.renderer, negative, view, ${JSON.stringify(tier)});
+          const img = await negative.develop(look);
+          negative.destroy();
           const d = await crypto.subtle.digest("SHA-256", img.data);
           let sum = 0;
           for (let i = 0; i < img.data.length; i += 4) {

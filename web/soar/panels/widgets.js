@@ -51,6 +51,59 @@ export function hazeRow(label, { km, clearest, onInput }) {
 }
 
 /**
+ * The camera's settings, a slider each: { exposure, whitePoint, contrast,
+ * gamma }, rows, and `auto`, the exposure's switch. Exposure is a slider full
+ * stop, with auto as its mode, so auto is a switch inside the label rather
+ * than a row of its own. `onSet(name, value)` is given a slider's, and moving
+ * the exposure's is choosing it by hand: the switch is repainted where it
+ * stands, since nothing rebuilds the panel under a hand on the slider.
+ */
+export function cameraRows(camera, isAuto, { onSet, onAuto }) {
+  const auto = inlineSwitch("Auto exposure", isAuto, onAuto);
+  const slider = (label, name, [min, max], step, digits) => sliderRow(label, {
+    min, max, step, value: camera[name], format: (v) => v.toFixed(digits),
+    onInput: (v) => { onSet(name, v); auto.refresh(); },
+  });
+  return {
+    auto,
+    exposure: slider(["Exposure (auto ", auto, ")"], "exposure", K.EXPOSURE_LIMITS, 0.05, 2),
+    whitePoint: slider("White point", "whitePoint", K.TONE_MAP_WHITE_POINT_LIMITS, 0.5, 1),
+    contrast: slider("Contrast", "contrast", K.CONTRAST_LIMITS, 0.01, 2),
+    gamma: slider("Tone-map gamma", "gamma", K.TONE_MAP_GAMMA_LIMITS, 0.01, 2),
+  };
+}
+
+/** A count that is a power of two, `most` at most: the power typed in a box,
+ *  as 2 to it, and what that comes to, which `onInput` is given. */
+export function powerRow(label, { count, most, onInput }) {
+  const highest = Math.log2(most);
+  let power = Math.log2(count);
+  const box = el("input");
+  box.type = "number";
+  box.min = 0; box.max = highest; box.step = 1; box.value = power;
+  box.setAttribute("aria-label", `${label}, as a power of 2`);
+  const comesTo = el("span", "value", `= ${count}`);
+  box.addEventListener("input", () => {
+    const typed = box.value === "" ? NaN : Number(box.value);
+    const one = Number.isInteger(typed) && typed >= 0 && typed <= highest;
+    comesTo.textContent = one ? `= ${2 ** typed}` : `0 to ${highest}`;
+    if (!one) return;
+    power = typed;
+    onInput(2 ** power);
+  });
+  // Left with no power in it, the box goes back to the last one.
+  box.addEventListener("change", () => {
+    box.value = power;
+    comesTo.textContent = `= ${2 ** power}`;
+  });
+  const raised = el("sup");
+  raised.append(box);
+  const two = el("span", "power", "2");
+  two.append(raised, comesTo);
+  return choiceRow(label, two);
+}
+
+/**
  * A row of mutually exclusive chips. An option may carry a third element,
  * `{ disabled, tip }` — a segment naming something real that this menu
  * cannot reach has to be visible to be honest about, unclickable to be true,

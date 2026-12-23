@@ -9,11 +9,9 @@
 // the end of each round. A stop keeps the last round's end, and Resume
 // carries on from there.
 //
-// The picture is made from that radiance at an exposure, and remade at once
-// when the exposure moves, during the render or after it: one radiance
-// image, many exposures. The exposure starts where image.py's automatic
-// exposure puts it for the radiance so far, metered again at each round's
-// end until the visitor moves the slider.
+// The picture is made from that radiance at the camera's settings on the panel
+// (developing.js). Its automatic exposure is image.py's, for the radiance so
+// far, metered again at each round's end.
 
 "use strict";
 
@@ -22,14 +20,15 @@ import {
   PathTracer, loadTracerSources, loadPhasePackage, resolveFilm,
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
-import { airNumbers, beholdPicture, beholdExposure } from "../behold.js";
+import { airNumbers, beholdHighlight } from "../behold.js";
 import { hazeDryOfKm } from "../hazescale.js";
-import { imageDataToPng, download, timestampedName } from "../capture.js";
 import { uneven } from "../levels.js";
 
-// Rounds a run is cut into, at most: the picture refines and a stop keeps
-// work at each round's end, and each end reads the whole film back.
-const BEHOLD_ROUNDS = 12;
+// The picture refines, and a stop keeps work, at each round's end: about every
+// ROUND_S seconds, or less often where that end (the whole film read back and
+// its picture made) would be more than ROUND_END_SHARE of the time.
+const ROUND_S = 1.0;
+const ROUND_END_SHARE = 0.1;
 // pathtracer.js's radiance scale with no light from beyond the scene: the
 // brightest channel of the sun (pathParams), which a checkpoint's film is
 // summed in.
@@ -73,7 +72,7 @@ export const beholding = {
 
   /**
    * Whether leaving the page would lose a picture: a run is going, or its
-   * picture is not the one last saved (its samples or its exposure have
+   * picture is not the one last saved (its samples or its camera have
    * moved since). A finished picture is not downloaded by itself, so the
    * page asks before it goes (viewer/input.js, beforeunload).
    */
@@ -81,10 +80,7 @@ export const beholding = {
     const run = this.beholdRun;
     if (!run) return false;
     if (run.status === "starting" || run.status === "running") return true;
-    if (!run.picture) return false;
-    const saved = run.saved;
-    return !(saved && saved.done === run.done &&
-             saved.exposure === run.look.exposure);
+    return Boolean(run.picture) && !this.imageSaved(run);
   },
 
   /** A note on what behold leaves out of this scene, or null. */
@@ -144,16 +140,13 @@ export const beholding = {
       position: [...cam.position], azimuth: cam.azimuth,
       elevation: cam.elevation, fov: cam.fov, surfacePosition: null,
     };
-    // The picture's tone curve and contrast are the app's. Its exposure is
-    // metered on its own radiance at the first round's end (_beholdDevelop).
-    const look = {
-      exposure: null, gamma: this.toneMapGamma,
-      whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
-    };
+    this._dropImage(this.beholdRun);
     this.beholdRun = {
+      kind: "behold", ...this._imageStart("behold"), highlight: null, over: null,
+      negative: null, picture: null, camera: null, saved: null,
       scene: this.scene, status: "starting", size, spp: this.beholdSpp,
       haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
-      wind: this.beholdWind, seed: 0, look,
+      wind: this.beholdWind, seed: 0,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
       state: { ...this.renderer._sceneState(), nested: false,
@@ -164,7 +157,6 @@ export const beholding = {
         frameIndex: 0,
       },
       done: 0, seconds: 0, checkpoint: null, error: null,
-      mean: null, exposureByHand: false, picture: null, saved: null,
     };
     await this._traceBehold();
   },
@@ -181,13 +173,6 @@ export const beholding = {
     this.beholdRun?.controller?.abort();
   },
 
-  /** Forget the run and its picture. */
-  discardBehold() {
-    if (this.beholdRun?.status === "running") return;
-    this.beholdRun = null;
-    this.ui.refreshBehold();
-  },
-
   /**
    * Stop any run, wait for it, and give back the tracer: before the field
    * it traces is released (load.js), so nothing is dispatched against a
@@ -197,10 +182,11 @@ export const beholding = {
     const run = this.beholdRun;
     run?.controller?.abort();
     await run?.promise;
+    this._dropImage(run);
     this.beholdRun = null;
     this._beholdTracerFor?.tracer.destroy();
     this._beholdTracerFor = null;
-    this.ui.refreshBehold();
+    this.ui.refreshImage();
   },
 
   _traceBehold() {
@@ -224,7 +210,7 @@ export const beholding = {
     const say = (text, fraction) => {
       run.progress = text;
       run.fraction = fraction;
-      this.ui.refreshBehold();
+      this.ui.refreshImage();
     };
     say("Behold: getting ready…", 0);
     try {
@@ -234,11 +220,11 @@ export const beholding = {
       }
       const tracer = await this._beholdTracer();
       const pixels = run.size[0] * run.size[1];
-      const roundSpp = Math.max(1, Math.ceil(run.spp / BEHOLD_ROUNDS));
+      run.negative ??= await this._newNegative(run.size, { linear: true });
       const result = await tracer.trace(run.spp, {
         state: run.state, view: run.view,
         air: airNumbers({ hazeDry: run.haze, relativeHumidity: run.humidity }),
-        windSpeed: run.wind, seed: run.seed, roundSpp,
+        windSpeed: run.wind, seed: run.seed, roundSpp: roundLengths(),
         signal: controller.signal, resume,
         onProgress: ({ samples, total }) => {
           const now = performance.now();
@@ -253,25 +239,21 @@ export const beholding = {
               `samples per pixel${eta === null ? "" : ` · ${timeLeft(eta)} left`}` +
               " · keep this tab open", fraction);
         },
-        onCheckpoint: (cp) => {
+        onCheckpoint: async (cp) => {
           run.checkpoint = cp;
-          run.done = cp.base;
-          this._beholdDevelop(
-            run, resolveFilm(cp.film, pixels, FILM_SCALE).mean);
-          this.ui.refreshBehold();
+          await this._beholdDevelop(
+            run, resolveFilm(cp.film, pixels, FILM_SCALE).mean, cp.base);
         },
       });
       if (result.violations) {
         // Wrong where the bound was broken, so neither kept nor resumed.
         run.checkpoint = null;
-        run.mean = null;
         run.picture = null;
         throw new Error(`${result.violations} reads of the cloud were above ` +
                         "the bound they are sampled against, so the picture " +
                         "would be wrong there");
       }
-      if (result.film) this._beholdDevelop(run, result.mean);
-      run.done = result.spp;
+      if (result.film) await this._beholdDevelop(run, result.mean, result.spp);
       if (result.complete) {
         run.status = "done";
         run.checkpoint = null;
@@ -297,90 +279,17 @@ export const beholding = {
       this._capturing = false;
       this._wake("behold finished");
       this._lastTime = performance.now();
-      this.ui.refreshBehold();
+      this.ui.refreshImage();
     }
   },
 
-  /**
-   * Keep `mean`, the run's mean radiance so far, and make its picture: at
-   * the exposure image.py's automatic exposure picks for it, unless the
-   * visitor has set one. Kept in float32, as behold's RadianceImage keeps
-   * it, so the CLI meters the same numbers.
-   */
-  _beholdDevelop(run, mean) {
-    run.mean = Float32Array.from(mean);
-    this._beholdMeter(run);
-    this._beholdRedraw(run);
-  },
-
-  /** Meter the run's exposure on its radiance, unless the hand set it. */
-  _beholdMeter(run) {
-    if (run.exposureByHand) return;
-    // A picture with no light at all is black at any exposure, so there is
-    // nothing to meter, and the number stays as it was: the app's default
-    // until there is light.
-    run.look.exposure = beholdExposure(run.mean, run.look.whitePoint) ??
-      run.look.exposure ?? K.DEFAULT_EXPOSURE;
-  },
-
-  /** Remake the run's picture from its radiance at its exposure. */
-  _beholdRedraw(run) {
-    const [w, h] = run.size;
-    run.picture = new ImageData(
-      beholdPicture(run.mean, w, h, run.look), w, h);
-  },
-
-  /**
-   * The exposure slider: the picture is remade from the radiance at once,
-   * at most once a frame, and no round's metering moves it again.
-   */
-  setBeholdExposure(exposure) {
-    const run = this.beholdShown;
-    if (!run?.mean) return;
-    run.look.exposure = exposure;
-    run.exposureByHand = true;
-    this._beholdRedrawSoon(run);
-  },
-
-  /** Back to the metered exposure, metered now and at each round's end. */
-  setBeholdAutoExposure() {
-    const run = this.beholdShown;
-    if (!run?.mean) return;
-    run.exposureByHand = false;
-    this._beholdMeter(run);
-    this._beholdRedraw(run);
-    this.ui.refreshBehold();
-  },
-
-  _beholdRedrawSoon(run) {
-    if (this._beholdRedrawFrame) return;
-    this._beholdRedrawFrame = requestAnimationFrame(() => {
-      this._beholdRedrawFrame = 0;
-      if (!run.mean || run !== this.beholdShown) return;
-      this._beholdRedraw(run);
-      this.ui.refreshBehold();
-    });
-  },
-
-  /** Download the run's picture, at its exposure now, as a PNG with what
-   *  made it. */
-  async saveBehold() {
-    const run = this.beholdShown;
-    if (!run?.picture) return;
-    // At the slider's value even where its redraw waits for a frame.
-    this._beholdRedraw(run);
-    // What the file holds: the slider or a round can move on as it encodes.
-    const saving = { done: run.done, exposure: run.look.exposure };
-    try {
-      const blob = await imageDataToPng(run.picture, this.beholdMetadata(run));
-      download(blob, timestampedName("cloudyview_behold", ".png"));
-      run.saved = saving;
-    } catch (err) {
-      this.ui.say(`The picture could not be saved: ${err.message}`, 8);
-      return;
-    }
-    this.ui.say(`Saved a ${run.size[0]}x${run.size[1]} Behold picture, ` +
-                `${run.done} samples per pixel.`, 4);
+  /** Keep the run's mean radiance after `spp` samples a pixel, and make its
+   *  picture. */
+  async _beholdDevelop(run, mean, spp) {
+    run.negative.put(mean, SUN_IRRADIANCE.map((s) => Math.PI / s));
+    run.highlight = beholdHighlight(mean);
+    run.done = spp;
+    await this._develop(run);
   },
 
   /** What made a behold picture, so it can be made again. */
@@ -405,21 +314,42 @@ export const beholding = {
         wind_speed: run.wind,
         peak_share: this._beholdPhase?.meta.peak_share ?? null,
         periodic: run.state.periodic,
-        exposure: run.look.exposure,
-        tone_map_gamma: run.look.gamma,
-        tone_map_white_point: run.look.whitePoint,
-        contrast: run.look.contrast,
+        exposure: run.camera.exposure,
+        tone_map_gamma: run.camera.gamma,
+        tone_map_white_point: run.camera.whitePoint,
+        contrast: run.camera.contrast,
       },
       timestamp: new Date().toISOString(),
       reproduction_command: this.beholdCommand({
         target: { group: this.scene.groupPath ?? null }, relative: run.relative,
         camera: run.view.camera, sun: run.sun, size: run.size, spp: run.spp,
         haze: run.haze, humidity: run.humidity, wind: run.wind, seed: run.seed,
-        periodic: run.state.periodic, look: run.look,
+        periodic: run.state.periodic, look: run.camera,
       }),
     };
   },
 };
+
+/**
+ * The samples of each round of a run in turn, for PathTracer.trace: one, then
+ * as many as the last round says take ROUND_S, at most four times as many as
+ * it. A round's end is what passes between its last sample and the next's.
+ */
+function roundLengths() {
+  let spp = 0, asked = 0;
+  return ({ traced }) => {
+    const now = performance.now() / 1000;
+    if (spp === 0) {
+      spp = 1;
+    } else {
+      const want = Math.max(ROUND_S, (now - traced) / ROUND_END_SHARE);
+      const rate = spp / Math.max(traced - asked, 1e-3);
+      spp = Math.max(1, Math.min(4 * spp, Math.round(want * rate)));
+    }
+    asked = now;
+    return spp;
+  };
+}
 
 /** A duration that reads at its own size. */
 export function timeLeft(seconds) {

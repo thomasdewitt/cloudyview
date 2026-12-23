@@ -13,7 +13,7 @@ import { isPending } from "./pipelines.js";
 // correct place for the dither — see `DITHER_WGSL`, and see
 // cloudyview/image.py's quantize_uint8 for glimpse's matching encode.
 // Anything dithered earlier would be averaged back out by accumulation.
-const DITHER_WGSL = `
+export const DITHER_WGSL = `
 // TPDF dither, ~1 LSB, for the float -> unorm8 present.
 //
 // A smooth ramp (the low-sun sky above all, open water, a cloud flank)

@@ -1,5 +1,5 @@
 """web/soar/behold.js against its Python, under node: the air a capture
-traces in (atmosphere.py, pathtracer.air_numbers) and the picture made of
+traces in (atmosphere.py, pathtracer.air_numbers) and the exposure metered on
 what it traced (image.py). No GPU. Skips without node."""
 
 import json
@@ -18,6 +18,7 @@ from cloudyview.soar import pathtracer as pt
 from tests.conftest import REPO
 
 BEHOLD_JS = REPO / "web" / "soar" / "behold.js"
+DEVELOPING_JS = REPO / "web" / "soar" / "viewer" / "developing.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -48,9 +49,8 @@ def test_the_constants_are_pythons():
     got = run_node("""
         console.log(JSON.stringify(Object.fromEntries(INPUT.map((k) => [k, B[k]]))));
     """, ["RAYLEIGH", "RAYLEIGH_HEIGHT_M", "HAZE_HEIGHT_M", "HAZE_ALBEDO",
-          "HAZE_G", "HAZE_GROWTH", "RH_CAP", "TONE_MAP_SHOULDER",
-          "DEFAULT_HAZE", "DEFAULT_RELATIVE_HUMIDITY", "DEFAULT_WIND_SPEED"])
-    assert got.pop("TONE_MAP_SHOULDER") == image.TONE_MAP_SHOULDER
+          "HAZE_G", "HAZE_GROWTH", "RH_CAP", "DEFAULT_HAZE",
+          "DEFAULT_RELATIVE_HUMIDITY", "DEFAULT_WIND_SPEED"])
     for name in ("DEFAULT_HAZE", "DEFAULT_RELATIVE_HUMIDITY",
                  "DEFAULT_WIND_SPEED"):
         assert got.pop(name) == getattr(behold, name), name
@@ -72,38 +72,6 @@ def test_the_air_is_air_numbers(haze, humidity):
     assert got == want
 
 
-def test_the_picture_is_image_pys():
-    """Relative radiance (radiance pi / SUN_IRRADIANCE) through the tone
-    curve, as image.to_image makes a picture at a given exposure."""
-    rng = np.random.default_rng(2)
-    radiance = np.concatenate([
-        rng.uniform(0.0, 800.0, (200, 3)),          # sky and shade
-        rng.uniform(800.0, 30000.0, (200, 3)),      # sunlit cloud, the shoulder
-        np.zeros((1, 3)), np.full((1, 3), 1e7)])
-    radiance = np.concatenate([
-        radiance, rng.uniform(0.0, 1.0, (2000, 3)) ** 6 * 40000.0])
-    # A contrast below 1 never reaches black or white: bytes that are
-    # always or never reached.
-    looks = [dict(exposure=4.0, gamma=1.66, whitePoint=15.0, contrast=1.0),
-             dict(exposure=1.3, gamma=2.2, whitePoint=6.0, contrast=1.4),
-             dict(exposure=7.0, gamma=1.66, whitePoint=15.0, contrast=0.6),
-             dict(exposure=0.5, gamma=1.0, whitePoint=40.0, contrast=1.0)]
-    got = run_node("""
-        const { mean, looks } = INPUT;
-        console.log(JSON.stringify(looks.map((look) =>
-          Array.from(B.beholdPicture(mean, mean.length / 3, 1, look)))));
-    """, {"mean": radiance.ravel().tolist(), "looks": looks})
-    relative = radiance * (np.pi / np.asarray(SUN_IRRADIANCE))
-    for look, rgba in zip(looks, got):
-        want = image.tone_map(relative, look["exposure"], look["gamma"],
-                              look["whitePoint"], look["contrast"])
-        rgba = np.asarray(rgba, np.float64).reshape(-1, 4)
-        assert np.all(rgba[:, 3] == 255)
-        # Rounded to nearest: within half a level, and a level apart only
-        # where the value sits on a half.
-        assert np.max(np.abs(rgba[:, :3] - want * 255)) <= 0.5 + 1e-9
-
-
 @pytest.mark.parametrize("brightness, shape", [
     (4.0, (50, 80)),         # so bright the meter stops at its floor
     (1.0, (90, 160)),        # a bright picture: the meter darkens it
@@ -117,24 +85,28 @@ def test_the_exposure_is_image_pys(brightness, shape):
     rng = np.random.default_rng(int(brightness * 1000) + shape[0])
     radiance = (rng.uniform(0.0, 1.0, shape + (3,)) ** 4
                 * 30000.0 * brightness).astype(np.float32)
-    got = run_node("""
+    got = run_node(f"""
+        import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
         console.log(JSON.stringify(
-          B.beholdExposure(Float32Array.from(INPUT.mean), INPUT.whitePoint)));
+          exposureOf(B.beholdHighlight(Float32Array.from(INPUT.mean)), INPUT.whitePoint)));
     """, {"mean": radiance.ravel().astype(float).tolist(), "whitePoint": 15.0})
     want = image.auto_exposure(image.RadianceImage(radiance), 15.0)
     assert got == pytest.approx(want, rel=1e-12, abs=0)
 
 
-def test_no_light_meters_nothing():
-    """image.auto_exposure raises on a picture with no light; the panel's
-    meter says there is nothing to meter."""
+def test_no_light_is_black_at_the_default():
+    """image.auto_exposure raises on a picture with no light; the panel keeps
+    to the default exposure."""
     radiance = np.zeros((4, 5, 3), np.float32)
     with pytest.raises(ValueError, match="no light"):
         image.auto_exposure(image.RadianceImage(radiance))
-    got = run_node("""
-        console.log(JSON.stringify(B.beholdExposure(new Float32Array(60), 15)));
+    got = run_node(f"""
+        import * as K from "{(BEHOLD_JS.parent / "constants.js").as_uri()}";
+        import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
+        const highlight = B.beholdHighlight(new Float32Array(60));
+        console.log(JSON.stringify([highlight, exposureOf(highlight, 15) - K.DEFAULT_EXPOSURE]));
     """, None)
-    assert got is None
+    assert got == [0, 0]
 
 
 def test_the_saved_command_is_this_render(monkeypatch):
@@ -151,8 +123,8 @@ def test_the_saved_command_is_this_render(monkeypatch):
            "state": {"periodic": True},
            "view": {"camera": {"azimuth": 270.0, "elevation": -3.5,
                                "fov": 60.0}},
-           "look": {"exposure": 2.5, "gamma": 1.66, "whitePoint": 15.0,
-                    "contrast": 1.1}}
+           "camera": {"exposure": 2.5, "gamma": 1.66, "whitePoint": 15.0,
+                      "contrast": 1.1}}
     got = run_node(f"""
         import {{ beholding }} from "{beholding}";
         import {{ commands }} from "{commands}";

@@ -212,6 +212,10 @@ export const TONE_MAP_GAMMA_LIMITS = [1.0, 4.0];
 export const DEFAULT_TONE_MAP_WHITE_POINT = 15.0;
 export const TONE_MAP_WHITE_POINT_LIMITS = [4.0, 40.0];
 
+// The white point a still's light is held through until its picture is made
+// (negative.js): tonemap.wgsl's, at which nothing is clamped.
+export const HELD_WHITE_POINT = 100.0;
+
 // Display-space contrast about mid-grey, after the gamma encode. 1.0 is
 // exactly the identity — see tonemap.wgsl's tone_map for why that is written
 // as a multiply-add. Past 1.6 the sky posterizes and the shadows block up;
@@ -784,14 +788,14 @@ export const WITNESS_GRID_SLOW_MS = 60;
 
 // The march of witness's stills (the render panel), finer than any it flies or
 // holds: half a voxel a step, on from the sea as through cloud. The rays per
-// pixel are chosen from WITNESS_STILL_RAYS (Thomas, 2026-12-20: "let's have
-// options be 1 or 4", having seen no difference between 64 and 256), and the
+// pixel are a power of two, WITNESS_STILL_RAYS_MOST at most (Thomas saw no
+// difference between 64 and 256, 2026-12-20), and the
 // march toward the sun before the grid from WITNESS_STILL_NEAR (under Advanced;
 // 0 by default: 16 voxels take minutes on the big fields, for a few percent
 // of Utah's cloud pixels where the grid is at half).
 export const WITNESS_STILL = Object.freeze({
   ...WITNESS_HELD, stepVoxels: 0.5, onStepVoxels: 0.5 });
-export const WITNESS_STILL_RAYS = Object.freeze([1, 4]);
+export const WITNESS_STILL_RAYS_MOST = 2 ** 10;
 export const DEFAULT_WITNESS_STILL_RAYS = 4;
 export const WITNESS_STILL_NEAR = Object.freeze([0, 4, 16]);
 export const DEFAULT_WITNESS_STILL_NEAR = 0;
@@ -1460,10 +1464,10 @@ export const CAPTURE_SIZE_PRESETS = [
 export const DEFAULT_VIDEO_FPS = 60.0;
 export const VIDEO_FPS_LIMITS = [12.0, 120.0];
 
-// Samples per pixel the behold command asks for. Noise falls as one over the
-// square root: each of these is half as noisy as the one before.
-export const BEHOLD_SPP_CHOICES = [64, 256, 1024, 4096];
-export const DEFAULT_BEHOLD_SPP = 1024;
+// Samples per pixel behold takes from the render panel, a power of two: noise
+// falls as one over the square root, so it halves for every two powers.
+export const BEHOLD_SPP_MOST = 2 ** 16;
+export const DEFAULT_BEHOLD_SPP = 2 ** 10;
 
 // --- extinction (optical_depth.py) ---------------------------------------
 //
