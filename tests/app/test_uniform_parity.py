@@ -316,8 +316,6 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
     slots, nbytes = _struct_slots()
     assert nbytes == sh.UNIFORM_NBYTES == 16 * 16
     assert _python_block({}, {}).nbytes == nbytes
-    row, col = sh.SLOT_LENS_DT
-    assert slots["lens_dt"] == 4 * row + col
     row, col = sh.SLOT_TILE_CELL
     assert slots["tile_cell"] == 4 * row + col
     js = json.loads(subprocess.run(
@@ -329,7 +327,7 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
         "CAM_ORIGIN": slots["cam_origin"], "CAM_FORWARD": slots["cam_forward"],
         "FRAME_INDEX": slots["frame_index"],
         "IMAGE_WIDTH": slots["image_width"],
-        "SCENE_CLOCK": slots["scene_clock"], "LENS_DT": slots["lens_dt"],
+        "SCENE_CLOCK": slots["scene_clock"],
         "SUBPIXEL_JITTER": slots["subpixel_jitter"],
         "JITTER_SCALE": slots["jitter_scale"],
         "TILE_CELL": slots["tile_cell"]}

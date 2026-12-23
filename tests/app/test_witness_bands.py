@@ -230,6 +230,7 @@ _JS = textwrap.dedent("""
       r._targetsFor = async () => { r._targets = targets; return targets; };
       r._blitPipeline = () => ({});
       r._encodeBlit = () => {};
+      r.water = { startRead() {} };
       const state = () => ({
         bmin: r.scene.bmin, bmax: r.scene.bmax,
         periodic: false, oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,

@@ -122,7 +122,8 @@ export function captureFrames(tier) {
  */
 export async function renderAccumulated(renderer, targetView, size, view,
                                         frames,
-                                        { overlays = null, onProgress = null,
+                                        { flyers = null, overlays = null,
+                                          onProgress = null,
                                           onPass = null, lens = null,
                                           signal = null } = {}) {
   renderer.resetAccumulation();
@@ -139,7 +140,7 @@ export async function renderAccumulated(renderer, targetView, size, view,
       // overlays each time composites them once, not sixty-four times. Lens
       // water steps once per rendered frame — on its last pass, the one that
       // stays on the target — and a still passes none: stills are dry.
-      { deltaSeconds: null, overlays,
+      { deltaSeconds: null, flyers, overlays,
         lens: i === frames - 1 ? lens : null,
         onBand, signal });
     if (!onProgress) continue;

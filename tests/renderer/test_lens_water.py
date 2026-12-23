@@ -1,49 +1,34 @@
-"""Lens water: its state's step (shader/lenswater.wgsl), and a picture seen
-through it (shader/lens.wgsl), as soar/lens.py drives them.
+"""Lens water: the drops and what they do (shader/lens/water.wgsl), and a
+picture seen through them (shader/lens/view.wgsl), as soar/lens.py drives them.
 
-The wetness a replay draws must not depend on how its frames split the
-time: the browser's video export and `soar TRACK.json` both step the state
-with the resampled track's fixed dt, and the law is linear in the wetness,
-so a step of any length is exact at constant extinction. These pin the GPU
-state pass against a numpy reference of that law, on a field of uniform
-extinction (so sigma at the camera is known exactly), and that a dry lens
-changes nothing.
+The air is a field of one extinction, so that how fast the lens wets is known.
 """
 
 import math
-import re
 
 import numpy as np
 import pytest
 
-from cloudyview.soar import fieldbricks, shader
+from cloudyview.soar import fieldbricks, lens as L
 from cloudyview.soar.uniforms import ViewState
 from tests.conftest import soar_gpu_adapter
 
-# The shader's lens-water constants (lenswater.wgsl).
-L_WET, K_WET, K_DRY, K_DRY_CLEAR, DRY_FLOOR = 30.0, 0.6, 0.2, 0.6, 0.002
-SIGMA = 0.0625           # m^-1: exact in half and single float
-
-
-def reference_step(w, sigma, dt):
-    """One step of dw/dt = K_WET f (1 - w) - k_dry (1 - f) w, exactly, with
-    k_dry = K_DRY in cloud and K_DRY_CLEAR in clear air: where the first
-    law's level is under DRY_FLOOR."""
-    f = 1.0 - math.exp(-sigma * L_WET)
-    w_first = K_WET * f / (K_WET * f + K_DRY * (1.0 - f))
-    k_dry = K_DRY if w_first >= DRY_FLOOR else K_DRY_CLEAR
-    a = K_WET * f + k_dry * (1.0 - f)
-    w_star = K_WET * f / a
-    w = w_star + (w - w_star) * math.exp(-a * dt)
-    return 0.0 if (w < DRY_FLOOR and w_star < DRY_FLOOR) else w
-
-
+CLOUD = 0.0625           # m^-1: exact in half and single float
 SHAPE, SIDE = (16, 16, 16), 1600.0
-VIEW = ViewState(camera_position=[0.5 * SIDE] * 3, azimuth=30.0, elevation=0.0,
-                 fov=70.0, output_size=(64, 36), render_size=(64, 36),
-                 sun_azimuth=310.0, sun_elevation=35.0)
-# Something with edges to see through the lens.
-PICTURE = np.random.default_rng(4).random((36, 64, 3)).astype(np.float32)
+SIZE = (320, 180)
+X, Y, R, V = range(4)    # struct Drop
+
+
+def view(**other):
+    return ViewState(**{**dict(
+        camera_position=[0.5 * SIDE] * 3, azimuth=30.0, elevation=0.0, fov=70.0,
+        output_size=SIZE, render_size=SIZE, sun_azimuth=210.0,
+        sun_elevation=35.0), **other})
+
+
+# Bright above and dark below, with an edge between them to see bent.
+PICTURE = np.where(np.arange(SIZE[1])[:, None, None] < SIZE[1] // 2, 0.8, 0.1) \
+    * np.ones((SIZE[1], SIZE[0], 3))
 
 
 @pytest.fixture(scope="module")
@@ -59,126 +44,180 @@ def field():
 class Flight:
     """A new lens, and the air about it."""
 
-    def __init__(self, field, sigma):
-        from cloudyview.soar.lens import Lens
-        self.field, self.lens = field, Lens(field)
+    def __init__(self, field, sigma, **view_options):
+        self.field, self.lens = field, L.Lens(field)
+        self.view = view(**view_options)
         self.into(sigma)
 
     def into(self, sigma):
         fieldbricks.write_r16(self.field.device, self.field.vol_tex,
                               np.full(SHAPE, sigma, np.float32))
+        return self
 
-    def step(self, dt):
-        """The picture `dt` seconds on."""
-        return self.lens.through(PICTURE, VIEW, dt)
+    def fly(self, seconds, dt=0.5):
+        """The picture `seconds` on, in frames of `dt`."""
+        for _ in range(round(seconds / dt)):
+            seen = self.lens.through(PICTURE, self.view, dt)
+        return seen
 
     @property
-    def state(self):
-        """Wetness, the level it heads for, 0, 0."""
+    def drops(self):
         return self.lens.state()
 
-
-def test_wetness_follows_the_exact_law_through_a_cloud_and_out(field):
-    flight = Flight(field, SIGMA)
-    w = 0.0
-    trace = []
-    # In: 4 s of dense cloud at 20 fps; out: 6 s of clear air.
-    for sigma, n in ((SIGMA, 80), (0.0, 120)):
-        flight.into(sigma)
-        for _ in range(n):
-            flight.step(0.05)
-            w = reference_step(w, sigma, 0.05)
-            trace.append((float(flight.state[0]), w))
-    got, want = np.array(trace).T
-    assert np.max(np.abs(got - want)) < 2e-4, (
-        f"GPU wetness strays from the law by {np.max(np.abs(got - want)):.2e}")
-    # Wetted toward w* = 0.94 (the in-cloud law, K_DRY 0.2), then drained
-    # out of cloud at K_DRY_CLEAR: 0.83 exp(-0.6/s * 6 s) = 0.023.
-    assert want[79] > 0.8 and want[-1] < 0.03
+    @property
+    def water(self):
+        return float((self.drops[:, R].astype(np.float64) ** 3).sum())
 
 
-@pytest.mark.parametrize("sigma", [SIGMA, SIGMA / 8.0, SIGMA / 64.0])
-def test_in_cloud_the_law_is_the_first_one(field, sigma):
-    # Only the drain in clear air got faster: in cloud, thin cloud included,
-    # w* is the first law's K_WET f / (K_WET f + 0.2 (1 - f)).
-    flight = Flight(field, sigma)
-    flight.step(0.5)
-    f = 1.0 - math.exp(-sigma * L_WET)
-    w_star_first = 0.6 * f / (0.6 * f + 0.2 * (1.0 - f))
-    assert abs(float(flight.state[1]) - w_star_first) < 1e-6
+@pytest.fixture(scope="module")
+def soaked(field):
+    """After 8 s of dense cloud: the drops, and the picture."""
+    flight = Flight(field, CLOUD)
+    seen = flight.fly(8.0)
+    return flight.drops, seen
 
 
-def test_out_of_cloud_the_lens_drains_at_three_times_the_rate(field):
-    flight = Flight(field, SIGMA)
-    flight.step(4.0)
-    w0 = float(flight.state[0])
-    flight.into(0.0)
-    flight.step(2.0)
-    w1 = float(flight.state[0])
-    assert abs(w1 / w0 - math.exp(-3.0 * 0.2 * 2.0)) < 1e-4
+def test_the_frame_is_the_shader_s_struct():
+    assert L.STEPS_PER_SECOND == 60 and "LENS_STEP: f32 = 1.0 / 60.0" in L.SOURCE
+    assert L.DROPS == 32 * int(L._const("LENS_WORDS").rstrip("u"))
+    assert set(L.FRAME.members) == {"aspect", "focal", "down", "pixel", "sun",
+                                    "glint", "since"}
 
 
-def test_a_faint_tail_of_extinction_is_clear_air(field):
-    # A field's clear air can carry a tiny positive extinction (the RCE
-    # demo's tail): it drains at the clear rate, not the in-cloud one.
-    flight = Flight(field, SIGMA)
-    flight.step(4.0)
-    w0 = float(flight.state[0])
-    flight.into(1e-6)
-    flight.step(2.0)
-    w1, w_star = (float(v) for v in flight.state[:2])
-    assert 0.0 < w_star < DRY_FLOOR
-    ratio = (w1 - w_star) / (w0 - w_star)
-    assert abs(ratio - math.exp(-K_DRY_CLEAR * 2.0)) < 1e-4
-
-
-def test_one_long_step_equals_many_short_ones(field):
-    long, short = Flight(field, SIGMA), Flight(field, SIGMA)
-    long.step(1.0)
-    for _ in range(10):
-        short.step(0.1)
-    one, ten = long.state, short.state
-    assert abs(one[0] - ten[0]) < 2e-5
-    assert abs(one[1] - ten[1]) < 1e-6                         # w*, the same
-    assert np.array_equal(one[2:], np.zeros(2, np.float32))
-
-
-def test_a_zero_step_holds_the_lens_still(field):
-    flight = Flight(field, SIGMA)
-    for _ in range(20):
-        flight.step(0.1)
-    before = flight.state
-    for _ in range(5):
-        flight.step(0.0)
-    assert np.array_equal(before, flight.state)
+def test_the_clock_takes_whole_steps_and_loses_no_time():
+    for rate in (24, 30, 59.94, 60, 144):
+        clock = L.LensClock()
+        steps = sum(clock.advance(1.0 / rate) for _ in range(1000))
+        assert abs(steps / 60 + clock.since - 1000 / rate) < 1e-4, rate
+    # A frame of two steps is always two.
+    clock = L.LensClock()
+    assert {clock.advance(1.0 / 30.0) for _ in range(5000)} == {2}
 
 
 def test_a_dry_lens_draws_nothing(field):
     flight = Flight(field, 0.0)
-    seen = flight.step(0.5)                               # clear air: dry
-    assert flight.state[0] == 0.0
+    assert np.array_equal(flight.fly(1.0), PICTURE)
+    assert len(flight.drops) == 0
+
+
+def test_a_faint_tail_of_extinction_is_clear_air(field):
+    # A field's clear air can carry a tiny positive extinction.
+    flight = Flight(field, 1e-6)
+    assert np.array_equal(flight.fly(2.0), PICTURE)
+
+
+def test_cloud_wets_it_with_drops_of_many_sizes(soaked):
+    drops, seen = soaked
+    r = drops[:, R]
+    assert len(drops) > 300
+    assert np.percentile(r, 99) > 4 * np.median(r)
+    covered = np.any(seen != PICTURE, axis=-1).mean()
+    assert 0.03 < covered < 0.4, f"{covered:.3f} of the frame under water"
+    assert np.all(np.isfinite(seen)) and seen.min() >= 0.0 and seen.max() <= 1.0
+
+
+def test_no_two_drops_lie_on_one_another(soaked):
+    drops, _ = soaked
+    # Any that touch become one. A few have only just met.
+    at, r = drops[:, :2], drops[:, R]
+    apart = np.linalg.norm(at[:, None] - at[None], axis=-1)
+    inside = apart < 0.8 * np.maximum(r[:, None], r[None])
+    np.fill_diagonal(inside, False)
+    assert inside.any(axis=1).mean() < 0.03
+
+
+def test_the_large_ones_run_and_the_small_ones_stay(soaked):
+    drops, _ = soaked
+    running = drops[:, V] > 0.01
+    assert 3 <= running.sum() < 0.2 * len(drops)
+    assert np.median(drops[running, R]) > 3 * np.median(drops[~running, R])
+
+
+def test_two_that_meet_keep_their_water(field):
+    # Two drops side by side, in clear air for one step: what is lost is what
+    # dries, and there is one, with the volume of both, between them.
+    flight = Flight(field, 0.0)
+    drops = np.zeros((L.DROPS, 8), np.float32)
+    drops[7, :3] = 0.0, 0.0, 0.010
+    drops[900, :3] = 0.013, 0.0, 0.006
+    flight.lens.device.queue.write_buffer(flight.lens.drops[0], 0, drops.tobytes())
+    flight.fly(1 / 60, dt=1 / 60)
+    (one,) = flight.drops
+    volume = 0.010 ** 3 + 0.006 ** 3
+    assert one[R] ** 3 == pytest.approx(volume, rel=0.01)
+    assert one[X] == pytest.approx(0.013 * 0.006 ** 3 / volume, rel=1e-3)
+    assert one[4] > 0.05                     # wider than high
+
+
+def test_a_heavy_drop_runs_and_leaves_beads(field):
+    flight = Flight(field, 0.0)
+    drops = np.zeros((L.DROPS, 8), np.float32)
+    drops[0, :3] = 0.1, -0.4, 0.025
+    flight.lens.device.queue.write_buffer(flight.lens.drops[0], 0, drops.tobytes())
+    before = flight.water
+    flight.fly(1.0, dt=0.1)
+    now = flight.drops
+    head = now[np.argmax(now[:, R])]
+    assert head[Y] > -0.3 and head[V] > 0
+    beads = now[now[:, R] < 0.5 * head[R]]
+    assert len(beads) >= 3 and np.all(beads[:, Y] < head[Y])
+    assert flight.water < before
+
+
+def test_drops_on_a_lens_that_looks_straight_down_stay(field):
+    flight = Flight(field, 0.0, elevation=-90.0)
+    drops = np.zeros((L.DROPS, 8), np.float32)
+    drops[0, :3] = 0.1, -0.4, 0.025
+    flight.lens.device.queue.write_buffer(flight.lens.drops[0], 0, drops.tobytes())
+    flight.fly(1.0)
+    (one,) = flight.drops
+    assert abs(one[Y] + 0.4) < 1e-6
+
+
+def test_out_of_the_cloud_it_clears(field):
+    flight = Flight(field, CLOUD)
+    flight.fly(8.0)
+    wet = flight.water
+    flight.into(0.0).fly(8.0)
+    assert flight.water < 0.15 * wet
+    seen = flight.fly(30.0, dt=1.0)
+    assert len(flight.drops) == 0
     assert np.array_equal(seen, PICTURE)
 
 
-def test_a_wet_lens_draws_drops(field):
-    flight = Flight(field, SIGMA)
-    for _ in range(40):
-        seen = flight.step(0.1)
-    changed = np.any(seen != PICTURE, axis=-1).mean()
-    assert 0.02 < changed < 0.6, f"{changed:.3f} of the frame under water"
+def test_a_flight_s_drops_are_the_same_at_any_frame_rate(field):
+    long, short = Flight(field, CLOUD), Flight(field, CLOUD)
+    long.fly(4.0, dt=0.5)
+    short.fly(4.0, dt=1 / 30)
+    assert np.array_equal(long.drops, short.drops)
+
+
+def test_a_zero_step_holds_the_lens_still(field):
+    flight = Flight(field, CLOUD)
+    seen = flight.fly(4.0)
+    before = flight.drops
+    for _ in range(3):
+        again = flight.lens.through(PICTURE, flight.view, 0.0)
+    assert np.array_equal(before, flight.drops)
+    assert np.array_equal(seen, again)
+
+
+def test_a_drop_shows_the_scene_upside_down(field):
+    # One large drop over the picture's edge, with the sun behind the camera:
+    # dark in its upper half, where the ray bends down, and bright below.
+    flight = Flight(field, 0.0)
+    drops = np.zeros((L.DROPS, 8), np.float32)
+    drops[0, :3] = 0.0, 0.0, 0.2
+    flight.lens.device.queue.write_buffer(flight.lens.drops[0], 0, drops.tobytes())
+    seen = flight.lens.through(PICTURE, flight.view, 0.0)[..., 0]
+    w, h = SIZE
+    column = seen[:, w // 2]
+    up, down = (column[int(h * (0.5 + s * 0.12))] for s in (-1, 1))
+    assert up < 0.25 and down > 0.6
 
 
 def test_a_step_back_in_time_is_refused(field):
     with pytest.raises(ValueError, match="dt"):
-        Flight(field, 0.0).step(-0.1)
-
-
-def test_only_the_lens_state_pass_reads_the_lens_dt():
-    """u.lens_dt is written for the state pass alone, and left over in the
-    uniform block for the passes after it: no other program reads it."""
-    reads = {name: len(re.findall(r"\bu\.lens_dt\b", re.sub(
-                r"//[^\n]*", "", shader.assemble(name))))
-             for name in ("lensstate", "lightmarch", "city", "citymarch",
-                          "pathtrace")}
-    assert reads.pop("lensstate") >= 1
-    assert not any(reads.values()), reads
+        Flight(field, 0.0).lens.through(PICTURE, view(), -0.1)
+    with pytest.raises(ValueError, match="dt"):
+        L.LensClock().advance(math.nan)

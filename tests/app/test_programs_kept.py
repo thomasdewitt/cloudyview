@@ -20,7 +20,7 @@ _JS = textwrap.dedent("""
     const dir = "%(shader)s/";
     const manifest = JSON.parse(readFileSync(dir + "manifest.json", "utf8"));
     const modules = {};
-    for (const p of ["city", "citymarch", "lensstate"]) {
+    for (const p of ["city", "citymarch", "lensair"]) {
       modules[p] = S.assembleProgram(manifest, Object.fromEntries(
         S.programFiles(manifest, p).map((f) => [f, readFileSync(dir + f, "utf8")])), p);
     }
@@ -74,7 +74,7 @@ _JS = textwrap.dedent("""
     // One that fails says what the compiler said, and says it again until the
     // next field asks afresh.
     fails = true;
-    const say = async () => { try { await p.lensPipeline(form); return "built"; }
+    const say = async () => { try { await p.lensAirPipeline(form); return "built"; }
                               catch (err) { return err.message; } };
     out.failed = await say();
     take();

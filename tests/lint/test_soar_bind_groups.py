@@ -107,7 +107,7 @@ def test_the_browsers_layouts_keep_to_what_every_device_has():
         capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     laid = json.loads(out.stdout)
-    # The lens's, the city's passes', and its clouds', picture's and steam's.
+    # The lens's air's, the city's passes', and its clouds', picture's and steam's.
     assert len(laid) == len(shader.manifest()["city"]["passes"]) + 4
     for counts in laid:
         assert counts["texture"] >= 8       # the scene's own: the count counts

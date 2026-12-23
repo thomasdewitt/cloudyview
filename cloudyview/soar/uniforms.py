@@ -32,10 +32,9 @@ from .tiers import CITY_ROOF_DENSITY_RANGE
 # Rows of vec4<f32> in the block (shader/uniforms.wgsl lists what each holds).
 UNIFORM_ROWS = 16
 UNIFORM_NBYTES = UNIFORM_ROWS * 16          # 256
-# Where two slots sit in the block, as (row, column), for the passes that
-# write them into a packed block themselves.
+# Where a slot sits in the block, as (row, column), for the passes that write
+# it into a packed block themselves.
 SLOT_TILE_CELL = (10, 0)
-SLOT_LENS_DT = (11, 3)
 
 DEG = math.pi / 180.0
 

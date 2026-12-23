@@ -263,10 +263,10 @@ export const settings = {
   setLensWater(on) {
     this.lensWater = Boolean(on);
     writeLensWater(this.lensWater);
-    if (!this.lensWater) this.renderer?.resetLens();
+    if (!this.lensWater) this.renderer?.water.reset();
     // Switched on while parked in cloud, the lens has wetting to do before
     // any read-back can say so: keep the loop up until one does.
-    else if (this.renderer) this.renderer.lensSettled = false;
+    else if (this.renderer) this.renderer.water.begin();
     this._wake("lens water");
   },
 

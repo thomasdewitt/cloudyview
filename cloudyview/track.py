@@ -357,7 +357,7 @@ class TrackSettings:
     # What the flight stood on: "ocean" or "city", from which surface block
     # the header carries (none means the ocean).
     surface: str
-    # Lens water (cloudyview/soar/shader/lens.wgsl): what the flight's switch was.
+    # Lens water (cloudyview/soar/lens.py): what the flight's switch was.
     lens_water: bool
 
 

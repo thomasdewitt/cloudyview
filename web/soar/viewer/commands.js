@@ -92,7 +92,7 @@ export const commands = {
         quality: look.preset,
         render_scale: 1.0,
         periodic: this.renderer.periodic,
-        // Lens water (lens.wgsl): on for a track flown with the switch on,
+        // Lens water (renderer/lens.js): on for a track flown with the switch on,
         // false for a still, which is always dry.
         lens_water: Boolean(lensWater),
         accumulate_frames: K.QUALITY_PRESETS[look.preset].parkedFrames,

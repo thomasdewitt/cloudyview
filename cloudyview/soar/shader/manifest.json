@@ -10,7 +10,10 @@
     "camera.wgsl",
     "guide.wgsl"
   ],
-  "lens": "lens.wgsl",
+  "lens": [
+    "lens/water.wgsl",
+    "lens/view.wgsl"
+  ],
   "programs": {
     "lightmarch": [
       "city/absent.wgsl",
@@ -48,8 +51,8 @@
     "bricks": [
       "bricks.wgsl"
     ],
-    "lensstate": [
-      "lenswater.wgsl"
+    "lensair": [
+      "lens/air.wgsl"
     ],
     "city": [
       "city/frame.wgsl",

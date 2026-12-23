@@ -260,7 +260,7 @@ export const loop = {
     // accumulation, so a changing lens never disturbs the parked picture's
     // convergence. Capped at a second, which only bites after a hidden tab
     // or a stall (a wake resets the frame clock, and the loop does not
-    // sleep until the lens has settled); the law is exact for any step.
+    // sleep until the lens is dry).
     this._lensDt = Math.min(elapsed, LENS_MAX_STEP_S);
 
     if (this._probe) {
@@ -282,8 +282,9 @@ export const loop = {
       this.canvas.height = outH;
     }
 
-    // Bird first, minimap second: the bird lives in the scene and takes the
-    // scene's depth, the map is chrome laid over the finished picture.
+    // The bird lives in the scene and takes the scene's depth, behind the
+    // water on the lens; the map is chrome laid over the finished picture.
+    const flyers = [];
     const overlays = [];
     if (flyer) {
       flyer.writeUniforms(this.camera, [outW, outH], {
@@ -293,7 +294,7 @@ export const loop = {
         toneMapWhitePoint: this.toneMapWhitePoint,
         contrast: this.contrast,
       });
-      overlays.push((enc, view, format) =>
+      flyers.push((enc, view, format) =>
         flyer.encodePass(enc, view, format, [outW, outH]));
     }
     if (this.minimap && this.minimapMode !== "off") {
@@ -355,7 +356,7 @@ export const loop = {
         const marched = await this.renderer.drawFrame(
           () => this.context.getCurrentTexture().createView(), this.canvasFormat,
           [outW, outH], () => this._viewKwargs(),
-          { deltaSeconds: dt, overlays, waitForPipeline: false,
+          { deltaSeconds: dt, flyers, overlays, waitForPipeline: false,
             lens: this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
             liveSteam: true });
         if (!marched) {
@@ -374,9 +375,10 @@ export const loop = {
       } else {
         this.renderer.presentLast(
           this.context.getCurrentTexture().createView(), this.canvasFormat,
-          [outW, outH], overlays,
-          this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
-          { sceneTime: this.sceneTime });
+          [outW, outH],
+          { flyers, overlays,
+            lens: this.lensWater ? { dt: this._lensDt ?? 0.0 } : null,
+            steam: { sceneTime: this.sceneTime } });
       }
       if (drawn) this._countFrameOut();
       if (queueClock && measuring) {
@@ -504,8 +506,8 @@ export const loop = {
     // NEXT flight slower.
     const animating = this._overlaysAnimate() || this.recorder.recording
       || this._capturing || probing
-      // A lens still wetting or drying is motion too.
-      || (this.lensWater && !this.renderer.lensSettled)
+      // Water on the lens is motion too.
+      || (this.lensWater && !this.renderer.water.dry)
       // And the city's live steam, which keeps the live clock, wherever any
       // can be in view.
       || Boolean(this.renderer.liveSteamActive

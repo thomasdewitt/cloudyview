@@ -105,6 +105,7 @@ _JS = textwrap.dedent("""
       r._witnessPixelCost = () => 1;
       r._timeWitnessMarch = () => null;
       r._marchWitnessNow = (enc, into) => log.push({ march: into.sample.label });
+      r.water = { startRead() {} };
       r._encodeBlit = (enc, src, view, fmt, exact) => {
         log.push({ blit: src.label });
       };

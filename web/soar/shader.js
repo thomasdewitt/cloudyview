@@ -16,8 +16,8 @@ const TONE_FILE = "tonemap.wgsl";
  *  of a field stored as bricks. */
 const FIELD_BRICKS_FILE = "fieldbricks.wgsl";
 /** The programs whose passes the renderer draws itself: the night city's, its
- *  clouds', and the lens's. */
-const DRAWN = ["city", "citymarch", "lensstate"];
+ *  clouds', and the air the lens is in. */
+const DRAWN = ["city", "citymarch", "lensair"];
 
 /** The files of a program's module, in the order they are joined. */
 export function programFiles(manifest, program) {
@@ -74,11 +74,11 @@ export async function loadPrograms(baseUrl, programs) {
 
 /**
  * What the renderer draws with, from the manifest under `baseUrl`: the modules
- * of DRAWN, the passes that trace the city (passgraph.js), the lens-water
- * source the present pass includes, math.wgsl for the reprojection pass,
+ * of DRAWN, the passes that trace the city (passgraph.js), the module of the
+ * water on the lens (renderer/lens.js), math.wgsl for the reprojection pass,
  * tonemap.wgsl for the pictures developed from a negative (negative.js) and
  * fieldbricks.wgsl for the flyers: `{ modules: { city: "...", citymarch:
- * "...", lensstate: "..." }, graph: { targets, passes }, lens, tone, math,
+ * "...", lensair: "..." }, graph: { targets, passes }, lens, tone, math,
  * fieldBricks }`.
  *
  * A deployed manifest carries a `root`: tools/stage_deploy.py stages the
@@ -89,7 +89,7 @@ export async function loadPrograms(baseUrl, programs) {
  */
 export async function loadShaders(baseUrl) {
   const { manifest, fetchFiles } = await openShaders(baseUrl);
-  const names = [...DRAWN.flatMap((p) => programFiles(manifest, p)), manifest.lens];
+  const names = [...DRAWN.flatMap((p) => programFiles(manifest, p)), ...manifest.lens];
   for (const file of [MATH_FILE, TONE_FILE, FIELD_BRICKS_FILE]) {
     if (!names.includes(file)) {
       throw new Error(`the shader manifest does not list ${file}.`);
@@ -100,7 +100,7 @@ export async function loadShaders(baseUrl) {
     modules: Object.fromEntries(
       DRAWN.map((p) => [p, assembleProgram(manifest, texts, p)])),
     graph: manifest.city,
-    lens: texts[manifest.lens],
+    lens: joined(texts, manifest.lens),
     tone: texts[TONE_FILE],
     math: texts[MATH_FILE],
     fieldBricks: texts[FIELD_BRICKS_FILE],
@@ -161,7 +161,7 @@ export function switchesRead(entryPoint) {
     // The wet street sees the clouds; the rest of the city's passes see the
     // city alone.
     case "fs_city_mirror": return FIELD_FORM;
-    case "fs_lens_state": return FIELD_FORM;
+    case "fs_lens_air": return FIELD_FORM;
     case "fs_clouds": return [...FIELD_FORM, "motionGuide"];
     case "fs_steam_live": return [];
     case "fs_over_clouds": return ["periodic", "toneMap", "motionGuide"];

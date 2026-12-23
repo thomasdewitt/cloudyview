@@ -19,7 +19,6 @@ import { ACCUM_FORMAT, SURFACE_FORMAT } from "./renderer/formats.js";
 import { FRAME_VARIANT, isPending } from "./renderer/pipelines.js";
 import { programsOf, shaderErrors } from "./renderer/programs.js";
 import { ACCUM_SHADER } from "./renderer/accumulation.js";
-import { presentShader, encodeOverlays } from "./renderer/present.js";
 import { quality } from "./renderer/quality.js";
 import { holding } from "./renderer/holding.js";
 import { quick } from "./renderer/quick.js";
@@ -31,9 +30,9 @@ import { nightcity } from "./renderer/nightcity.js";
 import { accumulation } from "./renderer/accumulation.js";
 import { history } from "./renderer/history.js";
 import { offline } from "./renderer/offline.js";
-import { lens } from "./renderer/lens.js";
+import { LensWater } from "./renderer/lens.js";
 import { steam } from "./renderer/steam.js";
-import { present } from "./renderer/present.js";
+import { PRESENT_SHADER, present } from "./renderer/present.js";
 import { meter } from "./renderer/meter.js";
 
 export class Renderer {
@@ -134,49 +133,24 @@ export class Renderer {
       entries: [{
         binding: 0, visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
-      }, {
-        // Lens water's state texel (lenswater.wgsl fs_lens_state).
-        binding: 1, visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
       }],
     });
-    // Lens water's state: two 1x1 texels ping-ponged by the state pass, and a
-    // dry one (all zeros) that every capture and the toggle-off present.
-    const lensTex = (usage) => device.createTexture({
-      size: [1, 1, 1], format: SURFACE_FORMAT, usage,
-    });
-    const stateUsage = GPUTextureUsage.RENDER_ATTACHMENT
-      | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-      | GPUTextureUsage.COPY_SRC;                // the wetness read-back
-    this._lensState = [lensTex(stateUsage), lensTex(stateUsage)];
-    this._lensDry = lensTex(GPUTextureUsage.TEXTURE_BINDING);   // zeros
-    this._lensIndex = 0;
-    this._lensGroups = null;
-    this._lastLensTex = this._lensDry;
-    // The wetness, read back to the CPU a frame or so late (never waited
-    // on): all the viewer needs to know is whether the lens is still
-    // changing, so the loop stays awake while it wets or dries and may sleep
-    // once it has settled. `lensSettled` starts true (dry).
-    this._lensReadBuf = device.createBuffer({
-      size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    this._lensReadQueued = false;
-    this._lensReadBusy = false;
-    this._lensReadW = 0.0;
-    this.lensSettled = true;
+    // The water on the camera's lens. While there is any the loop stays awake;
+    // dry, it may sleep.
+    this.water = new LensWater(device, shaders.lens, { night: Boolean(scene.city) });
     this.blitPipelineLayout = device.createPipelineLayout({
       bindGroupLayouts: [this.blitLayout],
     });
-    // The bridge present (fs_bridge): the two above, the picture carried
-    // over from, and the average's share.
+    // The bridge present (fs_bridge): the one above, the picture carried over
+    // from, and the average's share.
     const presentTexture = (binding) => ({
       binding, visibility: GPUShaderStage.FRAGMENT,
       texture: { sampleType: "unfilterable-float", viewDimension: "2d" },
     });
     this.bridgeLayout = device.createBindGroupLayout({
       label: "present-bridge",
-      entries: [presentTexture(0), presentTexture(1), presentTexture(2),
-                { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} }],
+      entries: [presentTexture(0), presentTexture(1),
+                { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} }],
     });
     this.bridgeUniformBuf = device.createBuffer({
       label: "soar-bridge-uniforms", size: 16,
@@ -235,10 +209,10 @@ export class Renderer {
 
     const accumModule = device.createShaderModule({ code: ACCUM_SHADER });
     const presentModule = device.createShaderModule({
-      code: presentShader(shaders.lens),
+      code: PRESENT_SHADER,
     });
     this.presentModule = presentModule;
-    this._shaderModules = [accumModule, presentModule, resolveModule];
+    this._shaderModules = [accumModule, presentModule, resolveModule, this.water.module];
     this.accumPipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({
         bindGroupLayouts: [this.accumLayout],
@@ -265,7 +239,7 @@ export class Renderer {
     // All that the first picture takes is asked for at once, and only then
     // waited for: a program compiles beside the others. (Witness's march is
     // compiled with its light: lightGlimpse.)
-    const first = [this._lensPipeline()];
+    const first = [this._lensAirPipeline()];
     if (this.scene.city) {
       first.push(...this._programs.cityPipelines(this._form(), FRAME_VARIANT(this.reproject.on)),
                  this._programs.steamPipeline(),
@@ -281,7 +255,7 @@ export class Renderer {
     }
 
     // Awaited, so a pipeline that fails to build rejects here with its own
-    // message: lens water's state step, which runs every live frame while the
+    // message: the lens's look at the air, which runs every live frame while the
     // switch is on (the default), and all that draws the night city.
     await made;
     this.device.pushErrorScope("validation");
@@ -335,7 +309,7 @@ export class Renderer {
    */
   async drawFrame(target, targetFormat, outputSize, view,
                   { deltaSeconds = null,
-                    overlays = null, waitForPipeline = true,
+                    flyers = null, overlays = null, waitForPipeline = true,
                     lens = null, liveSteam = false,
                     onBand = null, signal = null } = {}) {
     // `onBand` and `signal`, an offline render's: onBand({ done, total })
@@ -348,10 +322,10 @@ export class Renderer {
                       "(beginOffline)");
     }
 
-    // `lens`: null draws a dry lens (captures, stills, the switch off);
-    // { dt } steps lens water's state by dt seconds before the present draws
-    // it — the live view's wall-clock frame time, a video's resampled frame
-    // interval (see lenswater.wgsl).
+    // `flyers` are drawn in the picture, `overlays` on top of everything, and
+    // the water on the lens between them. `lens`: null leaves it out (captures,
+    // stills, the switch off); { dt } takes it dt seconds on first, the live
+    // view's wall-clock frame time or a video's resampled frame interval.
     if (lens !== null && !(Number.isFinite(lens.dt) && lens.dt >= 0)) {
       throw new Error(`drawFrame: lens.dt must be a finite dt >= 0; got ${lens.dt}.`);
     }
@@ -378,7 +352,7 @@ export class Renderer {
     const { city } = this.scene;
     let screen;
     let pipelines;            // the sample's: _samplePipelines
-    let lensPipeline;
+    let airPipeline;
     let steamPipeline;
     let renderSize;
     let targets;
@@ -387,9 +361,9 @@ export class Renderer {
       if (!screen) throw new Error("drawFrame: there is no light to draw in yet");
       const { cloudStride } = this;
       pipelines = this._samplePipelines(screen);
-      lensPipeline = lens ? this._lensPipeline() : null;
+      airPipeline = lens ? this._lensAirPipeline() : null;
       steamPipeline = steamLive ? this._programs.steamPipeline() : null;
-      const pending = [...pipelines, lensPipeline, steamPipeline].filter(isPending);
+      const pending = [...pipelines, airPipeline, steamPipeline].filter(isPending);
       if (pending.length > 0) {
         if (!waitForPipeline) {
           // Recorded; thrown when next requested.
@@ -502,11 +476,8 @@ export class Renderer {
     u[SLOT.SCENE_CLOCK] = steamClock;
     u[SLOT.SUBPIXEL_JITTER] = plan.subpixel ? 1.0 : 0.0;
     u[SLOT.JITTER_SCALE] = plan.jitterScale;
-    // u.lens_dt: lens water's dt for the state pass, which reads nothing
-    // else of this frame but the camera. Written after the plan, like the
-    // sampling flags, so it is never part of the scene key.
-    u[SLOT.LENS_DT] = lens ? lens.dt : 0.0;
     this.device.queue.writeBuffer(screen.frameUniformBuf, 0, u);
+    this._lastBlock = u;
 
     const encoder = this.device.createCommandEncoder();
 
@@ -566,34 +537,38 @@ export class Renderer {
     const overHistory = () => (steamLive
       ? this._encodeSteamOnHistory(encoder, targets, history, u, steamPipeline)
       : histTex);
-    const lensTex = this._encodeLensState(encoder, lens, lensPipeline);
+    if (lens) {
+      this.water.encodeStep(encoder, { dt: lens.dt, airPipeline,
+                                       sceneGroup: screen.frameScene, u,
+                                       height: outputH });
+    }
     // How much of a held view's picture is its own average yet (1: all
     // of it), the rest being the history it is carried over from.
     const own = !historyOn ? 1.0
       : !inPlace ? 0.0
       : this._bridgeWeight(plan.nextCount);
     const exact = (tex) => tex.width === outputW && tex.height === outputH;
+    let shown;
     if (own >= 1.0) {
       outTex = accTex;
-      const shown = overAccum();
-      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown),
-                       lensTex);
+      shown = overAccum();
+      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown));
     } else if (own <= 0.0) {
       outTex = histTex;
-      const shown = overHistory();
-      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown),
-                       lensTex);
+      shown = overHistory();
+      this._encodeBlit(encoder, shown, targetView, targetFormat, exact(shown));
     } else {
       outTex = accTex;
-      this._encodeBridge(encoder, overHistory(), overAccum(), own, targetView,
-                         targetFormat, lensTex);
+      const from = overHistory();
+      shown = overAccum();
+      this._encodeBridge(encoder, from, shown, own, targetView, targetFormat);
     }
     this._lastSteamOnHistory = steamLive && outTex === histTex;
-    encodeOverlays(overlays, encoder, targetView, targetFormat);
+    this._encodeOver(encoder, shown, targetView, targetFormat, { flyers, overlays, lens });
     await this._submit(encoder.finish());
     marchTimed?.();
     onBand?.({ done: targets.h, total: targets.h });
-    this._startLensRead();
+    this.water.startRead();
 
     this._accumIndex = 1 - this._accumIndex;
     this._accumCount = plan.nextCount;
@@ -606,10 +581,7 @@ export class Renderer {
 
   /** Release the render targets. Pipelines and modules go with the object. */
   destroy() {
-    for (const tex of [...(this._lensState ?? []), this._lensDry]) {
-      tex?.destroy();
-    }
-    this._lensReadBuf?.destroy();
+    this.water.destroy();
     this._releaseMeterTargets();
     this._releaseTargetPool();
     this._targets = null;
@@ -629,7 +601,7 @@ export class Renderer {
 // They are methods of the one class: what they keep is the constructor's.
 for (const methods of [
   quality, holding, quick, witness, witnessbands, nightcity, pipelines, targets,
-  accumulation, history, offline, lens, steam, present, meter,
+  accumulation, history, offline, steam, present, meter,
 ]) {
   Object.defineProperties(Renderer.prototype,
                           Object.getOwnPropertyDescriptors(methods));

@@ -37,6 +37,13 @@ def assemble(program: str) -> str:
 
 
 @lru_cache(maxsize=None)
+def lens_source() -> str:
+    """The module of the water on the lens, which shares no file with the
+    programs and takes no switches."""
+    return "\n".join((SHADER_DIR / f).read_text() for f in manifest()["lens"])
+
+
+@lru_cache(maxsize=None)
 def program_struct(program: str, name: str) -> Layout:
     """The layout of struct `name` as `program` declares it: what a host
     packs its parameters with (structs.py)."""

@@ -182,8 +182,18 @@ asks it, and the library stops and names the option that answers it.
    says one motion fits the pixel. That is how a march of a sixteenth of the pixels
    fills a finer grid within a few frames; every sample in it is a real ray
    through the field.
-4. **Present**: the average, with lens water, the minimap and the bird or paper
-   plane.
+4. **Present**: the average, then the bird or paper plane, then the water on the
+   lens, then the minimap.
+
+**The water on the lens** (`shader/lens/`) is some two thousand drops, each with
+a place, a size, a speed and a trail. In cloud they land and grow by what the
+air there holds (`lens/air.wgsl`); two that touch become one with the water of
+both; one too heavy for the glass to hold runs, takes up what it meets and leaves
+beads behind it; out of cloud they dry, the small ones first. They move in steps of
+1/60 s whatever the frame rate, so a flight drawn again has the same drops
+(`lens/water.wgsl`). Each is drawn as a cap of water that bends the picture behind
+it (`lens/view.wgsl`), over the finished frame, so water never enters the
+average.
 
 When the camera stops, the average begins again and takes the place of the
 history over its first samples, while the march climbs to finer settings one

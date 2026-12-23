@@ -6,7 +6,7 @@
 import { SLOT, sceneClock } from "../uniforms.js";
 import { isPending } from "./pipelines.js";
 
-// This pass is also the ONLY place a float value in this renderer becomes an
+// This pass, and what is drawn over it, is also the ONLY place a float value in this renderer becomes an
 // 8-bit one: the march writes float, accumulation averages float,
 // and the canvas is a plain (non-srgb) unorm8 swapchain, so the hardware
 // quantizes exactly what fs_main/fs_exact return. That makes it the one
@@ -65,36 +65,24 @@ fn dither_present(rgb: vec3<f32>, frag_xy: vec2<f32>) -> vec3<f32> {
 }
 `;
 
-// The present shader carries lens water (lens.wgsl, shared with the Python
-// host's post pass): the accumulated image through the lens state at
-// binding 1, before the dither. A dry state (every capture, the toggle off,
-// the lens drained) returns the pixel untouched, bit for bit.
-export const presentShader = (lensSource) => `
+export const PRESENT_SHADER = `
 ${DITHER_WGSL}
-${lensSource}
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
-@group(0) @binding(1) var lens_state_tex: texture_2d<f32>;
-fn lens_src(uv: vec2<f32>) -> vec3<f32> { return lens_bilinear(src_tex, uv); }
-fn lens_here(rgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let dims = vec2<f32>(textureDimensions(src_tex, 0));
-    let st = textureLoad(lens_state_tex, vec2<i32>(0, 0), 0);
-    return lens_apply(rgb, uv, dims.x / dims.y, vec2<f32>(1.0) / dims, st);
-}
 
 // Clamp-to-edge bilinear, by hand. Matches a linear sampler's texel space:
 // the texel centre of texel i is at (i + 0.5) / size.
-fn sample_bilinear(uv: vec2<f32>) -> vec3<f32> {
-    let size = vec2<f32>(textureDimensions(src_tex, 0));
+fn sample_bilinear(tex: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(tex, 0));
     let p = uv * size - vec2<f32>(0.5);
     let base = floor(p);
     let f = p - base;
     let hi = vec2<i32>(size) - vec2<i32>(1);
     let i0 = clamp(vec2<i32>(base), vec2<i32>(0), hi);
     let i1 = clamp(vec2<i32>(base) + vec2<i32>(1), vec2<i32>(0), hi);
-    let c00 = textureLoad(src_tex, vec2<i32>(i0.x, i0.y), 0).rgb;
-    let c10 = textureLoad(src_tex, vec2<i32>(i1.x, i0.y), 0).rgb;
-    let c01 = textureLoad(src_tex, vec2<i32>(i0.x, i1.y), 0).rgb;
-    let c11 = textureLoad(src_tex, vec2<i32>(i1.x, i1.y), 0).rgb;
+    let c00 = textureLoad(tex, vec2<i32>(i0.x, i0.y), 0).rgb;
+    let c10 = textureLoad(tex, vec2<i32>(i1.x, i0.y), 0).rgb;
+    let c01 = textureLoad(tex, vec2<i32>(i0.x, i1.y), 0).rgb;
+    let c11 = textureLoad(tex, vec2<i32>(i1.x, i1.y), 0).rgb;
     return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
 }
 
@@ -113,33 +101,31 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VOut {
 }
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
-    let rgb = lens_here(sample_bilinear(in.uv), in.uv);
+    let rgb = sample_bilinear(src_tex, in.uv);
     return vec4<f32>(dither_present(rgb, floor(in.position.xy)), 1.0);
 }
 @fragment
 fn fs_exact(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let dims = vec2<f32>(textureDimensions(src_tex, 0));
-    let rgb = lens_here(textureLoad(src_tex, vec2<i32>(frag_pos.xy), 0).rgb,
-                        frag_pos.xy / dims);
+    let rgb = textureLoad(src_tex, vec2<i32>(frag_pos.xy), 0).rgb;
     return vec4<f32>(dither_present(rgb, floor(frag_pos.xy)), 1.0);
 }
 
 // A held view on its way from the picture it stopped on to its own average:
 // src_tex is the average, bridge_tex what it is carried over from, each read
 // bilinearly at its own size, and bridge.x the average's share.
-@group(0) @binding(2) var bridge_tex: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> bridge: vec4<f32>;
+@group(0) @binding(1) var bridge_tex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> bridge: vec4<f32>;
 @fragment
 fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
-    let carried = lens_bilinear(bridge_tex, in.uv);
-    let rgb = lens_here(mix(carried, sample_bilinear(in.uv), bridge.x), in.uv);
+    let rgb = mix(sample_bilinear(bridge_tex, in.uv), sample_bilinear(src_tex, in.uv),
+                  bridge.x);
     return vec4<f32>(dither_present(rgb, floor(in.position.xy)), 1.0);
 }
 `;
 
 /**
- * Run whatever wants to draw on top of the finished frame — the minimap, the
- * bird. Each is `(encoder, targetView, targetFormat)` and encodes its own
+ * Run whatever wants to draw on top of the finished frame: what flies in it,
+ * then, over the lens's water, the minimap. Each is `(encoder, targetView, targetFormat)` and encodes its own
  * load-op-"load" pass; nulls are skipped so a caller can pass a fixed-shape
  * list of things that are individually on or off.
  *
@@ -148,7 +134,7 @@ fn fs_bridge(in: VOut) -> @location(0) vec4<f32> {
  * but would let the compositor pick up the bare frame in between, which
  * reads as the minimap flickering.
  */
-export function encodeOverlays(overlays, encoder, targetView, targetFormat) {
+function encodeOverlays(overlays, encoder, targetView, targetFormat) {
   if (!overlays) return;
   for (const overlay of overlays) {
     overlay?.(encoder, targetView, targetFormat);
@@ -187,8 +173,7 @@ export const present = {
 
   /** The bridge present: `toTex` (a held view's average) at share `own`
    *  over `fromTex` (the picture it is carried over from). */
-  _encodeBridge(encoder, fromTex, toTex, own, targetView, targetFormat,
-                lensTex = this._lensDry) {
+  _encodeBridge(encoder, fromTex, toTex, own, targetView, targetFormat) {
     let pipeline = this._bridgePipelines.get(targetFormat);
     if (!pipeline) {
       pipeline = this.device.createRenderPipeline({
@@ -215,19 +200,16 @@ export const present = {
     p.setBindGroup(0, this.device.createBindGroup({
       layout: this.bridgeLayout, entries: [
         { binding: 0, resource: toTex.createView() },
-        { binding: 1, resource: lensTex.createView() },
-        { binding: 2, resource: fromTex.createView() },
-        { binding: 3, resource: { buffer: this.bridgeUniformBuf } },
+        { binding: 1, resource: fromTex.createView() },
+        { binding: 2, resource: { buffer: this.bridgeUniformBuf } },
       ],
     }));
     p.draw(3);
     p.end();
   },
 
-  _encodeBlit(encoder, srcTex, targetView, targetFormat, exact,
-              lensTex = this._lensDry) {
-    const entries = [{ binding: 0, resource: srcTex.createView() },
-                     { binding: 1, resource: lensTex.createView() }];
+  _encodeBlit(encoder, srcTex, targetView, targetFormat, exact) {
+    const entries = [{ binding: 0, resource: srcTex.createView() }];
     const p = encoder.beginRenderPass({
       colorAttachments: [{
         view: targetView, loadOp: "clear", storeOp: "store",
@@ -242,6 +224,17 @@ export const present = {
     p.end();
   },
 
+  /** What goes over the picture `shown` once it is in `targetView`: what flies
+   *  in it, the water on the lens, and what is laid over both. A live lens that
+   *  was dry a moment ago (LensWater.dry) has nothing to draw. */
+  _encodeOver(encoder, shown, targetView, targetFormat, { flyers, overlays, lens }) {
+    encodeOverlays(flyers, encoder, targetView, targetFormat);
+    if (lens && (this._offline || !this.water.dry)) {
+      this.water.encodeDrops(encoder, shown, targetView, targetFormat);
+    }
+    encodeOverlays(overlays, encoder, targetView, targetFormat);
+  },
+
   /** Whether there is a finished frame to re-present without marching. */
   get canPresentLast() {
     return Boolean(this._lastPresented && this._targets);
@@ -249,15 +242,15 @@ export const present = {
 
   /**
    * Re-present the last accumulated frame without marching again, drawing
-   * `overlays` over it as drawFrame would.
+   * `flyers`, the lens's water and `overlays` over it as drawFrame would.
    *
    * This is the cheap half of the live loop once the view has converged: the
    * volume is not traversed at all, and the frame costs one full-screen blit
    * plus whatever the overlays are. The bird is why the loop still runs at
    * all in that state — it flies whether or not the camera does.
    */
-  presentLast(targetView, targetFormat, outputSize, overlays = null,
-              lens = null, steam = null) {
+  presentLast(targetView, targetFormat, outputSize,
+              { flyers = null, overlays = null, lens = null, steam = null } = {}) {
     if (!this.canPresentLast) return false;
     const encoder = this.device.createCommandEncoder();
     // The steps below read the last march's uniform block, which is in the
@@ -284,27 +277,25 @@ export const present = {
                                   this._lastPresented, pipeline);
       }
     }
-    // Lens water keeps its own time on a converged view: step it here too,
-    // with only u.lens_dt rewritten (the rest of the block is still the last
-    // march's, and the camera has not moved). A state pipeline still
-    // compiling skips the step and keeps the last texel.
-    let lensTex = this._lastLensTex;
+    // Lens water keeps its own time on a converged view: step it here too, the
+    // camera where the last march left it. A program still compiling skips the
+    // step.
     if (lens && same) {
-      const pipeline = this._lensPipeline();
-      if (isPending(pipeline)) {
-        pipeline.catch(() => {});
+      const airPipeline = this._lensAirPipeline();
+      if (isPending(airPipeline)) {
+        airPipeline.catch(() => {});
       } else {
-        rewrite(SLOT.LENS_DT, lens.dt);
-        lensTex = this._encodeLensState(encoder, lens, pipeline);
+        this.water.encodeStep(encoder, {
+          dt: lens.dt, airPipeline, sceneGroup: screen.frameScene,
+          u: this._lastBlock, height: outputSize[1] });
       }
     }
     this._encodeBlit(
       encoder, shown, targetView, targetFormat,
-      shown.width === outputSize[0] && shown.height === outputSize[1],
-      lensTex);
-    encodeOverlays(overlays, encoder, targetView, targetFormat);
+      shown.width === outputSize[0] && shown.height === outputSize[1]);
+    this._encodeOver(encoder, shown, targetView, targetFormat, { flyers, overlays, lens });
     this.device.queue.submit([encoder.finish()]);
-    this._startLensRead();
+    this.water.startRead();
     return true;
   },
 };

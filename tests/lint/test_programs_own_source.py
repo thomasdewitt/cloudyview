@@ -34,7 +34,7 @@ _JS = textwrap.dedent("""
       motionGuide: true, unevenLevels: true, fieldBricks: true, directTau: true };
     const switches = S.specializeShader("", spec).match(/(?<=const )\\w+/g);
     const out = { switches, programs: {} };
-    for (const program of ["city", "citymarch", "lensstate"]) {
+    for (const program of ["city", "citymarch", "lensair"]) {
       const files = S.programFiles(manifest, program);
       const source = S.assembleProgram(manifest, Object.fromEntries(
         files.map((f) => [f, readFileSync(dir + f, "utf8")])), program);

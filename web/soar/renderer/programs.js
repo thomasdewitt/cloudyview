@@ -1,6 +1,6 @@
 // What the renderer draws itself, beside witness's march (marchprograms.js),
-// on a graphics device: the night city, the clouds over it, and the water on
-// the lens. The layouts their bind groups are made to, and their pipelines,
+// on a graphics device: the night city, the clouds over it, and the air the
+// lens is in. The layouts their bind groups are made to, and their pipelines,
 // each compiled once and kept for the device, so the next field compiles only
 // what no field before it needed.
 //
@@ -66,14 +66,14 @@ class Programs {
     // Group 0 is witness's march's: the uniform block, the field and what it
     // stands on.
     this.sceneLayout = witnessLayouts(device).scene;
-    // Group 1 of the passes that continue a picture, the lens's water and the
-    // live steam: how far the city is, and the picture or the state so far.
+    // Group 1 of the pass that continues a picture, the live steam: how far the
+    // city is, and the picture so far.
     this.surfaceLayout = device.createBindGroupLayout({
       label: "soar-surface-layout",
       entries: [texture(0, "unfilterable-float"), texture(1, "unfilterable-float")],
     });
-    this.lensLayout = device.createPipelineLayout({
-      bindGroupLayouts: [this.sceneLayout, this.surfaceLayout] });
+    this.lensAirLayout = device.createPipelineLayout({
+      bindGroupLayouts: [this.sceneLayout] });
   }
 
   /** What the night city is drawn with beside the march: its passes, from the
@@ -120,7 +120,7 @@ class Programs {
     }
     const code = specializeShader(
       only(this._declarations.get(program), entryPoints),
-      { ...spec, city: program !== "lensstate" });
+      { ...spec, city: program !== "lensair" });
     return this.device.createShaderModule({ label, code });
   }
 
@@ -171,11 +171,12 @@ class Programs {
                          { layout: this.city.steamPipelineLayout });
   }
 
-  /** The step of the lens's water (lenswater.wgsl), in a field of `form`. */
-  lensPipeline(form) {
-    return this.pipeline("fs_lens_state", [SURFACE_FORMAT],
-                         { ...PLAIN, ...formSwitches(form), program: "lensstate" },
-                         { layout: this.lensLayout });
+  /** The air at the camera, for the water on its lens (lens/air.wgsl), in a
+   *  field of `form`. */
+  lensAirPipeline(form) {
+    return this.pipeline("fs_lens_air", [SURFACE_FORMAT],
+                         { ...PLAIN, ...formSwitches(form), program: "lensair" },
+                         { layout: this.lensAirLayout });
   }
 
   /** Begin on what the night city draws with whatever the clouds over it are:

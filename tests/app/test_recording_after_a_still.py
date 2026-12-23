@@ -28,7 +28,7 @@ _JS = """
       let asked = 0;
       const viewer = {
         recorder: new TrackRecorder(), paused, _capturing: capturingNow,
-        minimapMode: "corner", renderer: { resetLens() {} },
+        minimapMode: "corner", renderer: { water: { reset() {} } },
         camera: { keys: new Set() }, captured: false,
         canvas: { requestPointerLock: () => { asked += 1; } },
         ui: { isOpen: false, close() {}, say: (m) => said.push(m) },

@@ -104,7 +104,7 @@ const setup = `(async () => {
     for (const [, entry] of source.matchAll(/^fn ((?:fs|cs)_\\w+)/gm)) {
       jobs.push({ label: program + " " + entry, code: () => S.specializeShader(
         S.only(declarations, [entry]),
-        { periodic: true, city: program !== "lensstate", fieldBricks: true }) });
+        { periodic: true, city: program !== "lensair", fieldBricks: true }) });
     }
   }
   const F = await import(base + "flyer.js");
@@ -117,10 +117,9 @@ const setup = `(async () => {
               code: async () => N.negativeShader(
                 { tone: loaded.tone, negative: await text("negative.wgsl") }) });
   jobs.push({ label: "hud.wgsl", code: () => text("hud.wgsl") });
-  // lens.wgsl is not a module on its own: the present shader includes it.
-  jobs.push({ label: "present + shader/lens.wgsl",
-              code: () => present.presentShader(loaded.lens) });
-  // Nor is math.wgsl: the reprojection pass includes it.
+  jobs.push({ label: "present", code: () => present.PRESENT_SHADER });
+  jobs.push({ label: "the lens", code: () => loaded.lens });
+  // math.wgsl is not a module on its own: the reprojection pass includes it.
   const P = await import(base + "reproject.js");
   jobs.push({ label: "resolve + shader/math.wgsl",
               code: () => P.resolveShader(loaded.math) });

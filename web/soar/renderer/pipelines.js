@@ -33,7 +33,7 @@ export const pipelines = {
       : [screen.pipeline(variant)];
   },
 
-  _lensPipeline() { return this._programs.lensPipeline(this._form()); },
+  _lensAirPipeline() { return this._programs.lensAirPipeline(this._form()); },
 
   /** Compile what `screen` draws with, before it is asked for: the frame's
    *  pipelines and the meter's. */

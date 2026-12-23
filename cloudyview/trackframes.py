@@ -28,7 +28,8 @@ class Frames:
     def __init__(self, s, field, *, nest=None, lens: bool):
         self.s = s
         self.held = Held(field, s.periodic, True, nest=nest)
-        self.lens = Lens(self.held.device) if lens else None
+        self.lens = (Lens(self.held.device, night=s.surface == "city")
+                     if lens else None)
 
     def draw(self, frame, index: int, surface_offset,
              lens_dt: Optional[float]) -> np.ndarray:

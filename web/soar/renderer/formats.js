@@ -26,7 +26,7 @@ export const ACCUM_FORMAT = "rgba32float";
 // (radiance, t) of the traced city under each render pixel, as its passes
 // (the shader manifest's `surface` target) leave it for the march. t runs to
 // 1e30 on a miss, so it is float32; the march only textureLoad()s it. The
-// lens-water state has the format too.
+// air the lens is in (lens/air.wgsl) has the format too.
 export const SURFACE_FORMAT = "rgba32float";
 
 /** The night city's cloud layer (city/cloudlayer.wgsl): half floats packed as

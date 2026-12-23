@@ -23,7 +23,6 @@ export const SLOT = Object.freeze({
   FRAME_INDEX: 4 * 4 + 3,
   TILE_CELL: 10 * 4,
   SCENE_CLOCK: 11 * 4 + 2,
-  LENS_DT: 11 * 4 + 3,
   IMAGE_WIDTH: 12 * 4,            // row 12: width, height
   SUBPIXEL_JITTER: 12 * 4 + 2,
   JITTER_SCALE: 12 * 4 + 3,
@@ -258,8 +257,7 @@ export function packUniforms(state, view) {
   if (!Number.isFinite(Number(sceneTime))) {
     throw new Error(`scene_time must be finite; got ${sceneTime}.`);
   }
-  row(11, surfaceOff[0], surfaceOff[1], sceneClock(sceneTime, clockPeriodS),
-      0.0);                                   // w: the lens-water time step
+  row(11, surfaceOff[0], surfaceOff[1], sceneClock(sceneTime, clockPeriodS), 0.0);
   // The two sampling flags (SLOT.SUBPIXEL_JITTER, SLOT.JITTER_SCALE) are
   // excluded from scene identity; see sceneKey.
   row(12, w, h, subpixel ? 1.0 : 0.0, jitterScale);

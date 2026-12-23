@@ -362,7 +362,7 @@ export const capturing = {
     // and flown by the video; and a dry start, as every replay starts dry.
     this._trackLensWater = this.lensWater;
     this._trackPausedS = 0.0;
-    this.renderer.resetLens();
+    this.renderer.water.reset();
     // A recording holds the loop awake outright — a track's samples are its
     // timeline, and a sleeping loop would record a pause as nothing at all.
     this._wake("track recording");
@@ -445,19 +445,19 @@ export const capturing = {
       // frame interval — what `soar TRACK.json` steps it by — never by how
       // long a frame took to render; on or off as the track was flown (the
       // header says the same).
-      this.renderer.resetLens();
+      this.renderer.water.reset();
       const lensWater = this._trackLensWater ?? this.lensWater;
 
       const t0 = performance.now();
       for (let i = 0; i < frames.length; i++) {
         signal.throwIfAborted();
         const pose = this._trackPose(frames[i]);
-        const overlays = this.captureOverlays
+        const over = this.captureOverlays
           ? this._offlineOverlays(pose, size, 1.0 / this.videoFps, look,
                                   knocksDue(knocks,
                                             i > 0 ? frames[i - 1].t : -Infinity,
                                             frames[i].t))
-          : [];
+          : {};
         await renderAccumulated(
           this.renderer, target.view, size,
           // The frame's own scene clock: the city's steam moves as it
@@ -467,7 +467,7 @@ export const capturing = {
             camera: pose, frameIndex: i * 1024,
             sceneTime: frames[i].sceneTime },
           framesPerVideoFrame, {
-            overlays, signal,
+            ...over, signal,
             lens: lensWater
               ? { dt: i > 0 ? frames[i].t - frames[i - 1].t : 0.0 } : null,
           });
@@ -500,7 +500,7 @@ export const capturing = {
         if (offline) this.renderer.endOffline();
         // The video stepped the lens along the track; the live flight
         // resumes with a dry one rather than the replay's last drops.
-        this.renderer.resetLens();
+        this.renderer.water.reset();
         // And back to the live flight, which the replay's last pose is not.
         this.flyer?.calm();
       } finally {
@@ -527,12 +527,14 @@ export const capturing = {
     };
   },
 
-  /** The overlays an offline frame draws, laid out for that frame's size.
+  /** What an offline frame draws over its picture, laid out for that frame's
+   *  size: { flyers, overlays }, as drawFrame takes them.
    *  `look` is the CAPTURE's, so the flyer is exposed like the picture it
    *  flies in and the minimap carries that picture's haze, not the session's
    *  it was launched from. */
   _offlineOverlays(pose, size, dt, look, knocks = []) {
     const haze = look.haze;
+    const flyers = [];
     const overlays = [];
     if (this.flyer && this.flyerEnabled) {
       this.flyer.update(dt, pose);
@@ -541,13 +543,13 @@ export const capturing = {
       // at the age it has on this frame.
       for (const knock of knocks) this.flyer.knock(knock);
       this._exposeFlyer(pose, size, look);
-      overlays.push((enc, view, format) =>
+      flyers.push((enc, view, format) =>
         this.flyer.encodePass(enc, view, format, size));
     }
     if (this.minimap && this.minimapMode !== "off") {
       overlays.push(this._minimapOver(pose, size, haze));
     }
-    return overlays;
+    return { flyers, overlays };
   },
 
   /** Set the flyer for a capture from `pose`, at the capture's own size and

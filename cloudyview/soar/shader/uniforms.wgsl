@@ -107,11 +107,10 @@ struct Uniforms {
     // matter, because everything drawn on the surface is periodic in the
     // tile. A scene whose surface is fixed in the world writes its static
     // offset, which for the sea is exactly 0.0. scene_clock is the scene's
-    // time (s; scene_time). lens_dt is the time step of the lens-water
-    // state (s), read by fs_lens_state only and 0 in every other pass.
+    // time (s; scene_time). A slot is left over.
     surface_offset: vec2<f32>,
     scene_clock: f32,
-    lens_dt: f32,
+    left_over: f32,
     // Row 12. The image size (px); the sub-pixel camera-ray jitter enable
     // (0.0 or 1.0); and the jitter amplitude in [0, 1], a scale on it.
     image_width: f32,
@@ -199,8 +198,7 @@ struct Uniforms {
 // Binding 0: the opaque surface under the clouds as the surface passes left it
 // for this frame, (radiance, t) per render pixel, with t = 1e30 on a miss.
 @group(1) @binding(0) var surface_buf: texture_2d<f32>;
-// Binding 1: what a pass continues: the previous lens state (fs_lens_state),
-// the accumulated image (fs_steam_live).
+// Binding 1: what a pass continues: the accumulated image (fs_steam_live).
 @group(1) @binding(1) var surface_plain: texture_2d<f32>;
 // Binding 2, the veil: one semi-transparent layer per pixel in front of the
 // surface (the steam), as its own pass left it: premultiplied in-scattered

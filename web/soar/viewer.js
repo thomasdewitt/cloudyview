@@ -132,7 +132,7 @@ export class Viewer {
     // over the clouds. One switch for both overlays, shared by both panels:
     // a capture either shows the flight apparatus or it doesn't.
     this.captureOverlays = true;
-    // Lens water (lens.wgsl): drops on the lens after flying through cloud,
+    // Lens water (renderer/lens.js): drops on the lens after flying through cloud,
     // in the live view and in videos; stills and captures are always dry.
     this.lensWater = readLensWater();
     // True once any Advanced quality setting was hand-changed: the tier row
