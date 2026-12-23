@@ -264,18 +264,17 @@ _FILL_JS = textwrap.dedent("""
     await run;
     out.last = [b.tauDivisor, b.calls, b.gridFilling];
     // High on stratified's field, its full grid asked for without the
-    // fill (the auto tier's choice in flight): noted, not filled; then
+    // fill (the auto tier's choice in flight): not filled; then
     // asked again with it.
     const c = screen(null);
-    Object.assign(c, { voxels: 1024 * 1024 * 300, field: { shape: [1024, 1024, 300] },
-                       _gridAsked: 2 });
+    c.voxels = 1024 * 1024 * 300;
     const high = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
     c.setSettings(high, { fillGrid: false });
-    out.held = [c.gridFilling, c.grid.divisor, c.grid.waiting, [...c.calls]];
+    out.held = [c.gridFilling, c.tauDivisor, [...c.calls]];
     c.setSettings(high);
-    out.releasing = [c.gridFilling, c.grid.wanted, c.grid.waiting];
+    out.releasing = [c.gridFilling, c.gridWanted];
     await c.gridReady;
-    out.released = [c.tauDivisor, c.grid.waiting, [...c.calls]];
+    out.released = [c.tauDivisor, c.gridWanted, [...c.calls]];
     process.stdout.write(JSON.stringify(out));
 """)
 
@@ -293,8 +292,8 @@ def test_a_grid_that_fails_to_fill_is_kept_and_not_tried_again():
     assert got["other"] == "done" and got["after"] == [4, [1, 4], 1]
     assert got["during"] is True
     assert got["last"] == [4, [1, 4], False]
-    assert got["held"] == [False, 2, 1, []]
-    assert got["releasing"] == [True, 1, None]
+    assert got["held"] == [False, 2, []]
+    assert got["releasing"] == [True, 1]
     assert got["released"] == [1, None, [1]]
 
 
@@ -335,7 +334,7 @@ _LEFT_JS = textwrap.dedent("""
       w._bindGrid = () => { w.drawn = marcher.tauTex; };
       w._bindGrid();
       Object.assign(w, { marcher, voxels: 640 * 640 * 200, field: { shape: [640, 640, 200] },
-                         _gridWanted: divisor, _gridAsked: divisor, _gridRun: null,
+                         _gridWanted: divisor, _gridRun: null,
                          _gridFailed: null, _destroyed: false });
       return { w, log };
     }

@@ -46,21 +46,6 @@ export const qualityPanel = {
     tierRow = buildTierRow();
     head.append(tierRow);
     m.append(head);
-    // Where witness's march draws, for witness or for glimpse by day: the grid
-    // of the depth toward the sun in use, one being filled, and one the auto
-    // tier's choice waits to fill until the camera is still.
-    if (r.screen) {
-      const g = r.screen.grid;
-      const size = (bytes) => (bytes < 0.1 * 2 ** 30
-        ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : `${(bytes / 2 ** 30).toFixed(2)} GiB`);
-      m.append(el("div", "row note", g.wanted !== null
-        ? `Depth toward the sun: ${K.witnessGridName(g.divisor)}, being filled at ` +
-          `${K.witnessGridName(g.wanted)}…`
-        : `Depth toward the sun: ${K.witnessGridName(g.divisor)}, ${size(g.bytes)}` +
-          (g.divisor > 1 ? ` (full resolution: ${size(g.fullBytes)})` : "") +
-          (g.waiting !== null
-            ? `; ${K.witnessGridName(g.waiting)} once the camera is still` : "") + "."));
-    }
     // Called from every Advanced control's first hand-change: flips the
     // custom state and re-renders the tier row IN PLACE — the panel must not
     // rebuild wholesale under a hand still dragging a slider.

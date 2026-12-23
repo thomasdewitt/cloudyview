@@ -42,10 +42,8 @@ def test_the_screen_switches_and_says_so(lit, demos):
     assert "Current: Glimpse, " in lit.menu().row("sun").inner_text()
 
 
-def test_under_witness_the_panels_say_what_is_witnesss(lit):
-    lit.draw_with("witness").open("quality", "quality")
-    assert "Depth toward the sun:" in lit.words()
-    lit.open("capture", "capture")
+def test_under_witness_the_capture_panel_says_what_is_witnesss(lit):
+    lit.draw_with("witness").open("capture", "capture")
     assert lit.button("Render in browser").is_visible()
     assert not lit.button("Render in terminal").is_visible(), "witness has no command"
     lit.pick("Glimpse")

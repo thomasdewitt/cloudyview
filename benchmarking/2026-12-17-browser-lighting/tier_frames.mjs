@@ -84,7 +84,7 @@ try {
       window.__said.length = 0;
       const t0 = performance.now();
       s.setQualityTier(${JSON.stringify(tier)});
-      const filling = r.witness.grid.wanted;
+      const filling = r.witness.gridWanted;
       await r.witness.gridReady;
       const fill = (performance.now() - t0) / 1000;
       await new Promise((ok) => setTimeout(ok, 300));

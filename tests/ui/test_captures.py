@@ -224,7 +224,7 @@ def test_a_still_cancelled_before_its_first_sample(coarse):
         const w = soar.renderer.witness;
         const still = soar.saveScreenshot();
         while (!w.gridFilling) await new Promise((r) => setTimeout(r, 0));
-        const wanted = w.grid.wanted;
+        const wanted = w.gridWanted;
         soar.cancelCapture();
         await still;
         return { wanted, grid: w.tauDivisor, capture: soar._capture };

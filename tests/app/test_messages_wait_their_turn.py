@@ -55,9 +55,9 @@ _JS = """
 
     { // A witness still: the grid at full, "Saved", the grid at half.
       const { ui, up } = fresh();
-      const renderer = { witnessActive: true, witness: { grid: { wanted: 1 } } };
+      const renderer = { witnessActive: true, witness: { gridWanted: 1 } };
       const slow = (divisor) => {
-        renderer.witness.grid.wanted = divisor;
+        renderer.witness.gridWanted = divisor;
         witnessing._witnessGridEvent.call({ ui, renderer }, { state: "slow", divisor });
       };
       slow(1);
@@ -75,7 +75,7 @@ _JS = """
       // And where the grid is in place before its turn comes, nothing.
       ui.say("Saved a still.", 3);
       slow(2);
-      renderer.witness.grid.wanted = null;
+      renderer.witness.gridWanted = null;
       pass(3);
       out.done = up();
     }

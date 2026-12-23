@@ -772,7 +772,7 @@ export function witnessGridDivisor(rule, voxels) {
   return 4;
 }
 
-/** A grid's resolution in words, for the menu and its notes. */
+/** A grid's resolution in words. */
 export function witnessGridName(divisor) {
   const names = { 1: "full resolution", 2: "half resolution", 4: "a quarter of full resolution" };
   if (!(divisor in names)) throw new Error(`witness's grid has no name for divisor ${divisor}`);

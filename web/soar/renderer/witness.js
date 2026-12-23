@@ -70,7 +70,7 @@ export const witness = {
    */
   _watchWitnessGrid() {
     const w = this.screen;
-    const wanted = w?.grid.wanted ?? null;
+    const wanted = w?.gridWanted ?? null;
     if (wanted === null || this._witnessGridWatched === w.gridReady) return;
     const run = w.gridReady;
     this._witnessGridWatched = run;
