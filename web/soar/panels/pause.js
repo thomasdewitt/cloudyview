@@ -76,7 +76,7 @@ export const pausePanels = {
     // The tier's name and nothing else. The render scale, and whether the
     // machine chose the tier, are the quality panel's business.
     add(appearance, "quality", item(
-      "Quality…",
+      "Quality & picture…",
       K.QUALITY_PRESETS[app.renderer.qualityTier].label.split(" —")[0],
       () => this.open("quality")));
     // False-color phase. Research only, and the row appears whatever the

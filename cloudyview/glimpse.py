@@ -366,7 +366,7 @@ def glimpse(
     size: Tuple[int, int] = DEFAULT_SIZE,
     sun_azimuth: float = DEFAULT_SUN_AZIMUTH,
     sun_elevation: float = DEFAULT_SUN_ELEVATION,
-    exposure: float = DEFAULT_EXPOSURE,
+    exposure: Optional[float] = None,
     tone_map_gamma: float = DEFAULT_TONE_MAP_GAMMA,
     tone_map_white_point: float = DEFAULT_TONE_MAP_WHITE_POINT,
     contrast: float = DEFAULT_CONTRAST,
@@ -403,8 +403,10 @@ def glimpse(
         Sun direction in degrees: a meteorological bearing (0 north, 90
         east) and the angle above the horizon, over 0. The moon's over the
         night city.
-    exposure : float
-        Scales the radiance before the tone map.
+    exposure : float, optional
+        Scales the radiance before the tone map. Default: by day set from the
+        picture's own light (image.auto_exposure), over the night city 4, at
+        which its lights were made.
     tone_map_gamma, tone_map_white_point, contrast : float
         The tone map: the display gamma, the exposed radiance that maps to
         white, and a contrast about mid-grey applied after the gamma.
@@ -505,7 +507,8 @@ def glimpse(
     view = dataclasses.replace(
         scene.view_of(camera, held.bmin, held.bmax, size, sun_azimuth,
                       sun_elevation), scene_time=float(scene_time),
-        exposure=exposure, tone_map_gamma=tone_map_gamma,
+        exposure=DEFAULT_EXPOSURE if exposure is None else exposure,
+        tone_map_gamma=tone_map_gamma,
         tone_map_white_point=tone_map_white_point, contrast=contrast)
     if verbose:
         side = np.subtract(held.bmax, held.bmin) / 1e3
@@ -528,6 +531,8 @@ def glimpse(
         picture = render_day(held, view, haze=haze, ice=ice, quality=quality,
                              rays=accumulate, surface_origin=surface_origin)
         if not return_linear:
+            if exposure is None:
+                exposure = image.metered(picture)
             picture = image.tone_map(picture, exposure, tone_map_gamma,
                                      tone_map_white_point, contrast)
     if verbose:
@@ -724,9 +729,9 @@ def cli():
                         help=f"Image size in pixels (default: {DEFAULT_SIZE[0]} "
                              f"{DEFAULT_SIZE[1]})")
     parser.add_argument("--exposure", type=float,
-                        help="Tone-map exposure (linear pre-scale; default "
-                             f"{DEFAULT_EXPOSURE}). "
-                             "Soar's auto-exposure writes its metered value here "
+                        help="Tone-map exposure (linear pre-scale; default: set "
+                             "from the picture's light, and over the night city "
+                             f"{DEFAULT_EXPOSURE:g}). Soar's auto-exposure writes its metered value here "
                              "so a terminal render reproduces the flown frame")
     parser.add_argument("--gamma", type=float,
                         help=f"Tone-map gamma (default: {DEFAULT_TONE_MAP_GAMMA})")

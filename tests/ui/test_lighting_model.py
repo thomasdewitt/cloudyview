@@ -73,33 +73,50 @@ def test_leaving_keeps_what_is_drawn(lit):
     assert lit.lighting_screen().take("witness").sun == sun
 
 
-@pytest.mark.parametrize("which", ["frame", "meter"])
-def test_witness_back_while_a_frame_waits_for_the_card(lit, which):
-    """A frame, or the exposure meter, held where it waits for its targets
-    while witness is given back with its own sun."""
+def test_witness_back_while_a_frame_waits_for_the_card(lit):
+    """A frame held where it waits for its targets while witness is given back
+    with its own sun."""
     sun = lit.draw_with("witness").sun
     aim(lit.lighting_screen(), 60)
     lit.settled()
-    # On whatever tier the card settled at: Minimal, a busy card's, has no meter.
-    lit.js("soar.setAutoExposure(true)")
-    lit.js("""(which) => {
+    lit.js("""() => {
       const r = soar.renderer, real = r._ensureCityTargets;
       window.__held = false;
       r._ensureCityTargets = async function (targets, stride) {
         await real.call(this, targets, stride);
-        if (__held || (targets === this._meterTargets) !== (which === "meter")) return;
+        if (__held) return;
         window.__held = true;
         await new Promise((go) => { window.__go = () => {
           r._ensureCityTargets = real; go(); }; });
       };
-    }""", which)
+    }""")
     lit.slide("Solar zenith", 70)
-    # Each slide marches again, and the meter reads what is marched.
-    lit.until("window.__held", f"the {which} to wait", 30)
+    lit.until("window.__held", "the frame to wait", 30)
     assert lit.take("witness").sun == sun
     frame = lit.js("window.__go(); soar.frameIndex")
     lit.until(f"soar.frameIndex > {frame} + 2 || soar.stop", "frames to go on")
     assert not lit.js("soar.stop"), lit.page.locator("#loading").inner_text()
+
+
+def test_the_exposure_follows_the_light_and_not_the_tier(lit):
+    """A field opens exposed as its view asks; a low sun is exposed for longer;
+    and Minimal is metered as every tier is."""
+    lit.draw_with("glimpse")
+    lit.open("quality", "quality")
+    assert "Haze" not in lit.words()
+    lit.pick("Minimal")
+    assert lit.js("soar.autoExposure")
+    aim(lit.lighting_screen(), 30)
+    glided = "soar._aeSettled && !soar.renderer._meterBusy"
+    lit.until(glided, "the exposure")
+    high = lit.js("soar.exposure")
+    lit.slide("Solar zenith", 84)
+    lit.until(f"soar.exposure > 1.2 * {high} && {glided}", "more exposure")
+    assert high > 4
+    lit.slide("Solar zenith", 30)
+    lit.until(f"soar.exposure < 1.1 * {high} && {glided}", "less exposure")
+    lit.button("Back").click()
+    lit.resume()
 
 
 def test_another_tiling_needs_its_own_light(lit):

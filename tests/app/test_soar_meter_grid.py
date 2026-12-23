@@ -1,12 +1,10 @@
 """The auto-exposure meter's pixels are square, whatever the window's shape.
 
-The meter marches a tiny linear render of the live view and reads its
-highlight statistic. The shader takes the frame's aspect from the OUTPUT
+The meter marches a tiny linear render of the live view. The shader takes the frame's aspect from the OUTPUT
 size (row 1.w) and its pixel angle from the grid's width, so a meter grid
 of any other shape than the window's has oblong pixels: the fixed 64x36 did
 everywhere but 16:9, and in a portrait window each meter pixel was ~3x
-taller than wide. meterSize (uniforms.js) now
-gives the grid the output's shape at about AUTO_EXPOSURE_METER_RAYS rays.
+taller than wide. meterSize (autoexposure.js) gives the grid the output's shape at about AUTO_EXPOSURE_METER_RAYS rays.
 
 Needs node, not a GPU.
 """
@@ -21,8 +19,7 @@ import pytest
 from tests.conftest import REPO
 
 CONSTANTS_JS = REPO / "web" / "soar" / "constants.js"
-UNIFORMS_JS = REPO / "web" / "soar" / "uniforms.js"
-RENDERER_JS = REPO / "web" / "soar" / "renderer" / "meter.js"
+AUTOEXPOSURE_JS = REPO / "web" / "soar" / "autoexposure.js"
 
 # Window shapes: 16:9 desktop and capture, 16:10 laptop, 4:3, square,
 # portrait phone, and a sliver.
@@ -35,7 +32,7 @@ _JS = textwrap.dedent("""
     const sizes = JSON.parse(process.argv[1]);
     console.log(JSON.stringify({ rays: K.AUTO_EXPOSURE_METER_RAYS,
                                  grids: sizes.map((s) => meterSize(s)) }));
-""") % (CONSTANTS_JS.as_uri(), UNIFORMS_JS.as_uri())
+""") % (CONSTANTS_JS.as_uri(), AUTOEXPOSURE_JS.as_uri())
 
 
 @pytest.fixture(scope="module")
@@ -64,12 +61,3 @@ def test_meter_pixels_are_square(grids, k):
     assert abs(oblong - 1.0) <= 0.5 / mw + 0.5 / mh + 1e-9, (mw, mh, oblong)
     # About the same number of rays at any shape.
     assert abs(mw * mh / grids["rays"] - 1.0) < 0.1, (mw, mh)
-
-
-def test_the_meter_is_sized_by_meter_size():
-    """The renderer's meter grid comes from meterSize (and its readback rows
-    are padded, so any width copies), not from a fixed size."""
-    src = RENDERER_JS.read_text()
-    assert "const [mw, mh] = meterSize(outputSize);" in src
-    assert "AUTO_EXPOSURE_METER_SIZE" not in src
-    assert "bytesPerRow: this._meterRowBytes" in src

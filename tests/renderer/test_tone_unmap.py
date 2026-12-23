@@ -28,7 +28,7 @@ TONEMAP = REPO / "cloudyview" / "soar" / "shader" / "tonemap.wgsl"
 # The sliders' ends and defaults (constants.js: TONE_MAP_GAMMA_LIMITS,
 # TONE_MAP_WHITE_POINT_LIMITS, CONTRAST_LIMITS; DEFAULT_* in the middle).
 GAMMAS = (1.0, 1.66, 4.0)
-WHITE_POINTS = (4.0, 15.0, 40.0)
+WHITE_POINTS = (4.0, 30.0, 40.0)
 CONTRASTS = (0.5, 1.0, 1.6)
 EXPOSURE = 2.0
 

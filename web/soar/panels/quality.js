@@ -3,15 +3,14 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
-import { cameraRows, el, hazeRow, item, segmented, sliderRow } from "./widgets.js";
+import { cameraRows, el, item, segmented, sliderRow } from "./widgets.js";
 
 export const qualityPanel = {
   _panel_quality() {
     const app = this.app;
     const r = app.renderer;
     const m = this.menu;
-    m.append(this._header(null, "Quality"));
+    m.append(this._header(null, "Quality & picture"));
 
     // The tiers and the preview share one line. This panel is docked at the
     // bottom to be looked PAST, and every row it does not spend is sky —
@@ -123,25 +122,7 @@ export const qualityPanel = {
       });
     this._exposureRow = camera.exposure;
     sliders.append(camera.exposure, camera.whitePoint, camera.contrast, camera.gamma);
-    this._qualityHaze(sliders, noteCustom);
     m.append(el("div", "divider"));
     m.append(this._backButton());
-  },
-
-  /** The haze glimpse draws in. Witness's light was made in an air of its own,
-   *  so there it is only said. */
-  _qualityHaze(sliders, noteCustom) {
-    const app = this.app;
-    const km = kmOfAir(app.flownAir);
-    if (app.renderer.witnessActive) {
-      sliders.append(el("div", "row note",
-        `Haze: ${spellKm(km)}, part of this lighting. ` +
-        "Another haze needs another lighting."));
-      return;
-    }
-    sliders.append(hazeRow("Haze length scale", {
-      km, clearest: CLEAR_AIR_KM,
-      onInput: (v) => { app.setHazeKm(v); noteCustom(); },
-    }));
   },
 };

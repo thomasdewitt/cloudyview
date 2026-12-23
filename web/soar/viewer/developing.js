@@ -3,23 +3,16 @@
 // after it, and the picture made again from the light (negative.js) as they do.
 //
 // An image is a still (capturing.js) or a behold run (beholding.js). Of each
-// this keeps, besides its own: { negative, over, highlight, meter, exposure,
-// picture, camera }: the light held and what is laid over the picture; what the
-// automatic exposure goes by; whether that is how the image is exposed unless
-// the panel says otherwise, and at what where it is not; and the picture made
-// last with the settings it was made at.
+// this keeps, besides its own: { negative, over, metered, meter, exposure,
+// picture, camera }: the light held and what is laid over the picture; its
+// automatic exposure (null until its light is there); whether that is how the
+// image is exposed unless the panel says otherwise, and at what where it is
+// not; and the picture made last with the settings it was made at.
 
 "use strict";
 
 import * as K from "../constants.js";
 import { Negative } from "../negative.js";
-import { autoExposureTarget } from "./exposure.js";
-
-/** The exposure a meter's `highlight` asks for. A view with no light at all is
- *  black at any, so there it is the default. */
-export function exposureOf(highlight, whitePoint) {
-  return highlight > 0 ? autoExposureTarget(highlight, whitePoint) : K.DEFAULT_EXPOSURE;
-}
 
 /** The panel's camera settings before one is moved: null is as the flight has
  *  it, and for `auto` (the automatic exposure) as the image itself says. */
@@ -29,15 +22,13 @@ export const unsetCamera = () =>
 export const developing = {
   /** The camera's settings for `image`: { auto, exposure, whitePoint,
    *  contrast, gamma }. */
-  cameraOf({ highlight = null, meter, exposure }) {
+  cameraOf({ metered = null, meter, exposure }) {
     const set = this.imageCamera;
     const auto = set.auto ?? meter;
-    const whitePoint = set.whitePoint ?? this.toneMapWhitePoint;
     return {
       auto,
-      exposure: !auto ? set.exposure ?? exposure
-        : highlight === null ? exposure : exposureOf(highlight, whitePoint),
-      whitePoint,
+      exposure: (auto ? metered : set.exposure) ?? exposure,
+      whitePoint: set.whitePoint ?? this.toneMapWhitePoint,
       contrast: set.contrast ?? this.contrast,
       gamma: set.gamma ?? this.toneMapGamma,
     };
@@ -57,9 +48,9 @@ export const developing = {
 
   /** How an image by `kind` is exposed before its light is there. */
   _imageStart(kind) {
-    if (kind === "behold") return { meter: true, exposure: K.DEFAULT_EXPOSURE };
-    const { meter, exposure } = this._stillLook(kind);
-    return { meter, exposure: meter ? this.exposure : exposure };
+    const { meter, exposure } = kind === "behold" ? { meter: true, exposure: this.exposure }
+      : this._stillLook(kind);
+    return { meter, exposure };
   },
 
   /** A slider of the panel's camera moved. Moving the exposure is choosing it

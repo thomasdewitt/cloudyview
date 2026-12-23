@@ -610,7 +610,7 @@ export class Renderer {
       tex?.destroy();
     }
     this._lensReadBuf?.destroy();
-    this._releaseMeterTargets();
+    this._releaseMeterTarget();
     this._releaseTargetPool();
     this._targets = null;
     this._lastPresented = null;

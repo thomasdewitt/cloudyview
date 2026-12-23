@@ -267,8 +267,9 @@ export class Tutorial {
    * runs it, by which point the menu chapter has the menu open.
    */
   replay() {
-    this.app.ui.close();
     if (this.app.paused) this.app.resume({ capture: false });
+    if (this.app.paused) return;       // for a picture that is not saved
+    this.app.ui.close();
     this.app.tutorialSpawn();
     this._pendingResearch = this.app.ui.mode === "research";
     // An explicit replay overrides "already seen once" — that flag is what

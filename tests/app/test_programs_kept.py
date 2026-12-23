@@ -60,12 +60,12 @@ _JS = textwrap.dedent("""
     out.done = p.counts;
 
     // A field: what sees its clouds is left, once for its form, and the
-    // clouds again without the motion guide, as the meter takes them.
+    // clouds again without the motion guide.
     const draw = await Promise.all(p.cityPipelines(form, { guide: true }));
     out.order = draw.map((x) => x.entry);
     out.forField = take();
-    await Promise.all(p.cityPipelines(form, { toneMap: false }));
-    out.forMeter = take();
+    await Promise.all(p.cityPipelines(form));
+    out.unguided = take();
     await Promise.all(p.cityPipelines({ ...form, bricks: false }, { guide: true }));
     out.otherForm = take();
     out.switched = draw[out.order.indexOf("fs_city_mirror")].code
@@ -127,7 +127,7 @@ def test_a_field_compiles_what_no_field_before_it_did(got):
     assert got["order"] == [*_draws(), "fs_clouds", "fs_over_clouds"]
     assert got["forField"] == ["fs_city_mirror", "fs_clouds", "fs_over_clouds"]
     assert got["switched"]
-    assert got["forMeter"] == ["fs_clouds", "fs_over_clouds"]
+    assert got["unguided"] == ["fs_clouds", "fs_over_clouds"]
     assert got["otherForm"] == ["fs_city_mirror", "fs_clouds"]
 
 

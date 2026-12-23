@@ -26,10 +26,9 @@ export const commands = {
    * What made this picture, so the picture can be made again.
    *
    * `look` is what the capture actually marched (_captureLook, with the
-   * metered exposure filled in) — the honesty trail: a named-tier capture no
-   * longer marches the session's haze or exposure, so recording the live
-   * values would misreport both of them. A saved track's header is a
-   * capture too: the video's look, metered at its first frame (_trackLook).
+   * metered exposure filled in), which is not what the flight shows. A saved
+   * track's header is a capture too: the video's look, metered at its first
+   * frame (_trackLook).
    */
   renderMetadata(size, look, { lensWater = false } = {}) {
     const preset = K.QUALITY_PRESETS[look.preset];
@@ -99,10 +98,6 @@ export const commands = {
         tone_map_gamma: look.gamma,
         tone_map_white_point: look.whitePoint,
         contrast: look.contrast,
-        // The look the CAPTURE marched, not the session's: a named tier is
-        // the pure parked preset — the default haze, a once-metered
-        // exposure — and Custom is the session's values, so `look` is right
-        // in both cases where the live fields are right in neither.
         // The haze is the extinction of dry haze at the ground (m^-1).
         haze_dry: look.haze,
         // The ice crystals, [habit, roughness]; null with no ice.

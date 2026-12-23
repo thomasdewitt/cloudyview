@@ -1,6 +1,7 @@
 """web/soar/behold.js against its Python, under node: the air a capture
-traces in (atmosphere.py, pathtracer.air_numbers); and web/soar/highlight.js,
-what every renderer's automatic exposure goes by, against image.py's. No GPU. Skips without node."""
+traces in (atmosphere.py, pathtracer.air_numbers); and web/soar/autoexposure.js,
+every renderer's automatic exposure, against image.py's. No GPU. Skips without
+node."""
 
 import json
 import os
@@ -14,12 +15,12 @@ import pytest
 from cloudyview import atmosphere, image
 from cloudyview.radiance import SUN_IRRADIANCE
 from cloudyview.soar import pathtracer as pt
+from cloudyview.soar.uniforms import DEFAULT_EXPOSURE
 
 from tests.conftest import REPO
 
 BEHOLD_JS = REPO / "web" / "soar" / "behold.js"
-DEVELOPING_JS = REPO / "web" / "soar" / "viewer" / "developing.js"
-HIGHLIGHT_JS = REPO / "web" / "soar" / "highlight.js"
+AUTOEXPOSURE_JS = REPO / "web" / "soar" / "autoexposure.js"
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None,
                                 reason="needs node")
@@ -73,70 +74,74 @@ def test_the_air_is_air_numbers(haze, humidity):
     assert got == want
 
 
+WALL = np.asarray(SUN_IRRADIANCE) / np.pi        # a sunlit white wall's
+
+
+def exposures(*pictures):
+    """web/soar/autoexposure.js's of each, (light, its options but for scale)."""
+    return run_node(f"""
+        import {{ autoExposure }} from "{AUTOEXPOSURE_JS.as_uri()}";
+        console.log(JSON.stringify(INPUT.pictures.map(([light, options]) =>
+          autoExposure(Float32Array.from(light), {{ scale: INPUT.scale, ...options }}))));
+    """, {"scale": (1 / WALL).tolist(), "pictures": [
+        [light.ravel().astype(float).tolist(), options] for light, options in pictures]})
+
+
 @pytest.mark.parametrize("brightness, shape", [
-    (4.0, (50, 80)),         # so bright the meter stops at its floor
-    (1.0, (90, 160)),        # a bright picture: the meter darkens it
-    (0.05, (73, 101)),       # a dim one: up to the cap
-    (0.25, (37, 61)),        # in between, and pixels not a multiple of 100
-    (1e-3, (1, 1)),          # one pixel
+    (400.0, (50, 80)),       # so bright the exposure stops at its floor
+    (1.0, (90, 160)),
+    (0.05, (73, 101)),       # dimmer, and more is asked for
+    (1e-4, (30, 200)),       # up to the most there is
+    (0.25, (37, 61)),        # fewer pixels than the meter has cells
+    (1.0, (400, 9)),         # a sliver
+    (0.3, (1, 1)),           # one pixel
 ])
 def test_the_exposure_is_image_pys(brightness, shape):
-    """The exposure the panel meters is image.auto_exposure's, on the same
-    float32 radiance behold's CLI meters."""
-    rng = np.random.default_rng(int(brightness * 1000) + shape[0])
-    radiance = (rng.uniform(0.0, 1.0, shape + (3,)) ** 4
-                * 30000.0 * brightness).astype(np.float32)
-    got = run_node(f"""
-        import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
-        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
-        console.log(JSON.stringify(
-          exposureOf(highlight(Float32Array.from(INPUT.mean), {{ scale: INPUT.scale }}),
-                     INPUT.whitePoint)));
-    """, {"mean": radiance.ravel().astype(float).tolist(), "whitePoint": 15.0,
-          "scale": (np.pi / np.asarray(SUN_IRRADIANCE)).tolist()})
-    want = image.auto_exposure(image.RadianceImage(radiance), 15.0)
+    """On the same float32 radiance the page and the behold command agree."""
+    rng = np.random.default_rng(int(brightness * 10000) + shape[0])
+    radiance = (rng.uniform(0.0, 1.0, shape + (3,)) ** 4 * WALL * brightness).astype(np.float32)
+    [got] = exposures((radiance, {"size": shape[::-1]}))
+    want = image.auto_exposure(image.RadianceImage(radiance))
     assert got == pytest.approx(want, rel=1e-12, abs=0)
+    lo, hi = image.AUTO_LIMITS
+    assert want == {400.0: lo, 1e-4: hi}.get(brightness, want) and lo <= want <= hi
+
+
+def test_a_view_is_exposed_alike_whatever_its_size_and_noise():
+    """Its pixels are averaged into the meter's cells: a noisy picture is not
+    taken for a dark one, nor a large one for another than a small one. Padded
+    rows, as the page's meter reads them, are metered as packed."""
+    rng = np.random.default_rng(3)
+    cells = rng.uniform(0.02, 1.0, (36, 64, 1)) * WALL
+    large = np.repeat(np.repeat(cells, 20, 0), 20, 1)
+    noisy = large * rng.exponential(1.0, large.shape[:2] + (1,))
+    padded = np.full((36, 80, 4), 1e9, np.float32)
+    padded[:, :64, :3] = cells
+    small, as_large, as_noisy, as_padded = exposures(
+        (cells, {"size": [64, 36]}), (large, {"size": [1280, 720]}),
+        (noisy, {"size": [1280, 720]}),
+        (padded, {"size": [64, 36], "stride": 4, "row": 320}))
+    assert as_padded == small and as_large == pytest.approx(small, rel=1e-6)
+    assert as_noisy == pytest.approx(small, rel=5e-3)
 
 
 def test_the_suns_disc_does_not_set_the_exposure():
     """A few pixels of the disc, some 46000 walls bright, count as SATURATION
-    each: the same view with the disc behind something small is exposed alike.
-    And padded rows, as the page's meter reads them, are metered as packed."""
+    each: the view is exposed much as with the disc behind something small."""
     rng = np.random.default_rng(5)
-    wall = np.asarray(SUN_IRRADIANCE) / np.pi
-    radiance = (rng.uniform(0.0, 2.0, (108, 192, 1)) * wall).astype(np.float32)
+    radiance = (rng.uniform(0.0, 1.0, (108, 192, 1)) * WALL).astype(np.float32)
     without = image.auto_exposure(image.RadianceImage(radiance))
-    radiance[50, 100:102] = 46000 * wall
-    sun = image.auto_exposure(image.RadianceImage(radiance))
-    assert without == image.AUTO_LIMITS[1] and sun == without
-    padded = np.full((108, 256, 4), 1e9, np.float32)
-    padded[:, :192, :3] = radiance
-    got = run_node(f"""
-        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
-        const {{ scale }} = INPUT;
-        console.log(JSON.stringify([
-          highlight(Float32Array.from(INPUT.packed), {{ scale }}),
-          highlight(Float32Array.from(INPUT.padded),
-                    {{ scale, stride: 4, width: 192, row: 1024 }})]));
-    """, {"scale": (1 / wall).tolist(), "packed": radiance.ravel().astype(float).tolist(),
-          "padded": padded.ravel().astype(float).tolist()})
-    assert got[0] == got[1] < 2.5
+    radiance[50, 100:102] = 46000 * WALL
+    assert image.auto_exposure(image.RadianceImage(radiance)) == pytest.approx(without, rel=2e-3)
 
 
 def test_no_light_is_black_at_the_default():
-    """image.auto_exposure raises on a picture with no light; the panel keeps
+    """image.auto_exposure raises on a picture with no light; the page keeps
     to the default exposure."""
     radiance = np.zeros((4, 5, 3), np.float32)
     with pytest.raises(ValueError, match="no light"):
         image.auto_exposure(image.RadianceImage(radiance))
-    got = run_node(f"""
-        import * as K from "{(BEHOLD_JS.parent / "constants.js").as_uri()}";
-        import {{ exposureOf }} from "{DEVELOPING_JS.as_uri()}";
-        import {{ highlight }} from "{HIGHLIGHT_JS.as_uri()}";
-        const none = highlight(new Float32Array(60));
-        console.log(JSON.stringify([none, exposureOf(none, 15) - K.DEFAULT_EXPOSURE]));
-    """, None)
-    assert got == [0, 0]
+    assert exposures((radiance, {"size": [5, 4]})) == [DEFAULT_EXPOSURE]
 
 
 def test_the_saved_command_is_this_render(monkeypatch):

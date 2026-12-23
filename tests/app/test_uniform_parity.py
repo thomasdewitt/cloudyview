@@ -350,10 +350,10 @@ def test_the_shader_struct_is_the_block_both_hosts_pack():
 
 
 def test_both_hosts_say_whether_the_picture_is_tone_mapped():
-    """The city's surface passes are compiled once for the frame and for the
-    exposure meter and read from the block which of the two they draw for
-    (u.tone_mapped), so a host that left it out would meter the city by its
-    own exposure, or show it as the meter sees it."""
+    """The city's surface passes are compiled once for a picture and for its
+    linear light and read from the block which of the two they draw
+    (u.tone_mapped), so a host that left it out would draw the one as the
+    other."""
     at = _struct_slots()[0]["tone_mapped"]
     state, view = sh.SceneState(**BASE_SCENE), sh.ViewState(**BASE_VIEW)
     ours = [sh.pack_uniforms(state, view, field=FIELD_SHAPE, **k).ravel()

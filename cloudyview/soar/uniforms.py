@@ -58,7 +58,7 @@ TONE_MAP_GAMMA_LIMITS = (1.0, 4.0)
 # grey. Below 4 the whole picture clips; above 40 the curve is within a
 # fraction of a percent of linear through the shoulder and the number does
 # nothing.
-DEFAULT_TONE_MAP_WHITE_POINT = 15.0
+DEFAULT_TONE_MAP_WHITE_POINT = 30.0
 TONE_MAP_WHITE_POINT_LIMITS = (4.0, 40.0)
 
 # Display-space contrast about mid-grey, applied after the gamma encode.

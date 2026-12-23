@@ -46,6 +46,7 @@ export const DEFAULT_SUN_ELEVATION = 55.0;
 // It binds on the sunset demos (STEAM stratified cirrus and the coarse marine
 // congestus are at 4.5 degrees); DYCOMS, at 30.5, is just clear of it.
 export const MIN_START_SUN_ELEVATION = 30.0;
+// The exposure until a view is metered, and the night city's (below).
 export const DEFAULT_EXPOSURE = 4.0;
 // Twin of soar/uniforms.py DEFAULT_OCEAN_REFLECTANCE; behold's sea uses the
 // same values.
@@ -138,10 +139,9 @@ export const TONE_MAP_GAMMA_LIMITS = [1.0, 4.0];
 
 // The extended-Reinhard white point: the exposed radiance that maps to 1.0,
 // and so what decides whether a sunlit face is white or a bright grey it
-// cannot escape: the second knob worth reaching for after gamma. Default
-// 15.0 — the tuned value. Below 4 the picture clips; above 40 the shoulder
-// is so close to linear that the slider stops doing anything.
-export const DEFAULT_TONE_MAP_WHITE_POINT = 15.0;
+// cannot escape. Below 4 the picture clips; the higher it is the less it
+// changes, and above 40 the slider stops doing anything.
+export const DEFAULT_TONE_MAP_WHITE_POINT = 30.0;
 export const TONE_MAP_WHITE_POINT_LIMITS = [4.0, 40.0];
 
 // The white point a still's light is held through until its picture is made
@@ -157,63 +157,30 @@ export const CONTRAST_LIMITS = [0.5, 1.6];
 
 // --- auto exposure --------------------------------------------------------
 //
-// The light about the sun is orders of magnitude over a diffusely-lit base, so
-// under a fixed exposure it is white and the base is the grey it always was.
-// A video camera stops down for the highlights, and THAT is what makes a base
-// seen toward the sun read dark. So: meter the linear frame, place a high
-// percentile of its luminance just under the tone map's white point, and glide
-// the exposure there.
+// By day the exposure follows the light of the whole view, as a camera's own
+// does (autoexposure.js; cloudyview/image.py is its twin): the key over the
+// square root of the view's log-average luminance. Of the square root, half
+// the light is made up for and the other half shows, so a low sun is seen well
+// and still looks lower than noon. The key was fitted to two views exposed by
+// hand, one under an overhead sun at about 5.5 and one toward the sun at
+// golden hour at about 9 (2026-12-23).
 //
-// This is HIGHLIGHT PROTECTION, not a full AE loop, and the difference was
-// measured before it was chosen: a mid-tone meter (key / log-average) drives
-// the dark-base views — the ones the transition retune just darkened on
-// purpose — up 3-4x, because to an average meter an intentionally dark scene
-// and an underexposure are the same thing. So the tuned DEFAULT_EXPOSURE is
-// a CEILING the controller never exceeds; the meter can only stop DOWN from
-// it, and only when the highlight statistic would clip. On the judge set
-// that leaves every no-sun-in-frame view at exactly the shipped look and
-// stops the toward-sun / low-sun frames to ~1, which is where the dark
-// bottoms come from.
-// Auto is a per-tier default: on everywhere the meter
-// is affordable — which measurement says is everywhere but Minimal, where
-// the frame budget is so tight that even the glide's accumulation restarts
-// hurt. The meter itself is ~0.1-0.5% of a frame's rays. A hand-touched
-// toggle survives tier changes, like haze.
-// Per tier: QUALITY_PRESETS[tier].autoExposure.
-// Metered on a tiny linear render (TONE_MAP compiled out) of the live view:
-// about 2304 rays per meter (64x36 at 16:9), beneath measurement next to a
-// frame's march. The grid takes the window's shape (uniforms.js meterSize):
-// a fixed 64x36 would have square pixels only at 16:9, and in a portrait
-// window each meter pixel would be ~3x taller than wide.
+// The night city is not metered: it is at DEFAULT_EXPOSURE, for which its
+// lights were made. Metered, the dark would always ask for the most there is.
+export const AUTO_EXPOSURE_KEY = 2.3;
+export const AUTO_EXPOSURE_LIMITS = [1.0, 16.0];
+// The least light a part of the view counts for, so that a black one does not
+// decide.
+export const AUTO_EXPOSURE_DARKEST = 1e-4;
+// A view is metered on a tiny linear march of it, of about this many rays,
+// 64x36 at 16:9: 7 % of a Minimal frame's at 1920x1080 and 0.1 % of High's.
 export const AUTO_EXPOSURE_METER_RAYS = 64 * 36;
-// Every frame: a 200 ms interval steps visibly. The real
-// cadence is set by the readback round-trip — one meter is in flight at a
-// time — and the glide's time constant is computed from measured elapsed
-// time, so the feel is frame-rate independent.
-export const AUTO_EXPOSURE_INTERVAL_MS = 0;
-// The highlight statistic: the MEAN of the pixels above this rank. The mean
-// (not the percentile itself) is what keeps the sun's aureole and a bright
-// veil from hiding inside the top bin — measured, p95 alone reads the
-// toward-sun frame at 3.3 where its top-1% mean is 15.7.
-export const AUTO_EXPOSURE_PERCENTILE = 0.99;
-// Where the highlight statistic would be placed, as exposed radiance
-// relative to the white point, at full response.
-export const AUTO_EXPOSURE_HIGHLIGHT_FRACTION = 0.90;
-// Response strength: the fraction of the log-distance below the ceiling the
-// controller actually applies. Full protection (1.0) puts the toward-sun
-// STEAM frame 8x down, which reads as too dark — a real
-// camera lets the region around the sun clip rather than crush the scene.
-// At 0.5 that frame stops ~3.5x down and a mild highlight barely moves.
-export const AUTO_EXPOSURE_RESPONSE = 0.5;
-// Floor and ceiling of the AUTO range. The ceiling is DEFAULT_EXPOSURE by
-// design (see above). The manual slider spans EXPOSURE_LIMITS instead.
-export const AUTO_EXPOSURE_LIMITS = [1.0, 4.0];
-// The hand slider's range: wider than auto's, because manual means manual.
+// The hand slider's range.
 export const EXPOSURE_LIMITS = [0.5, 16.0];
-// Glide, deadband, hysteresis: the loop adapts over ~half a second, stops
-// once within the stop band so a parked view's accumulation can converge
-// (every exposure step restarts it — exposure is in the scene key), and
-// wakes again only past the start band.
+// Every frame of flight is metered, one reading at a time, and the exposure
+// glides to it over about half a second, by the clock and not by the frame. It
+// stops within the stop band, so that a parked view can converge (an exposure
+// step begins its average again), and moves again only past the start band.
 export const AUTO_EXPOSURE_TIME_CONSTANT_S = 0.5;
 export const AUTO_EXPOSURE_DEADBAND_STOP_LOG2 = 0.05;
 export const AUTO_EXPOSURE_DEADBAND_START_LOG2 = 0.25;
@@ -372,7 +339,6 @@ export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 //
 //   held             holdRungs, holdRenderScale, parkedFrames (the hold
 //                    ladder and the capture sections)
-//   the camera       autoExposure
 //   the history      historyScale, motionSmoothing, motionAlphaFloor
 //   the night city   city*
 //   the march        witness
@@ -446,7 +412,6 @@ export const QUALITY_PRESETS = {
     name: "high", label: "High",
     historyScale: 1.0,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 32,
-    autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
     cityRenderScale: 1.0, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
     cityCloudStride: 2, cityLodDegrees: 0.006, cityRoofDensity: 1.4,
@@ -456,7 +421,6 @@ export const QUALITY_PRESETS = {
     name: "medium", label: "Medium",
     historyScale: 1.0,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 24,
-    autoExposure: true,
     motionSmoothing: 0.50, motionAlphaFloor: 0.24,
     cityRenderScale: 0.5, cityHoldRenderScale: 1.0, cityHistoryScale: 1.0,
     cityCloudStride: 2, cityLodDegrees: 0.018, cityRoofDensity: 1.2,
@@ -467,7 +431,6 @@ export const QUALITY_PRESETS = {
     historyScale: 0.6,
     holdRungs: [0.50],
     holdRenderScale: 0.5, parkedFrames: 16,
-    autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityRenderScale: 0.4, cityHoldRenderScale: 0.7, cityHistoryScale: 1.0,
     cityCloudStride: 3, cityLodDegrees: 0.06, cityRoofDensity: 0.7,
@@ -480,7 +443,6 @@ export const QUALITY_PRESETS = {
     historyScale: 0.375,
     holdRungs: [0.25],
     holdRenderScale: 0.25, parkedFrames: 8,
-    autoExposure: false,
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityRenderScale: 0.25, cityHoldRenderScale: 0.5, cityHistoryScale: 0.75,
     cityCloudStride: 2, cityLodDegrees: 0.3, cityRoofDensity: 0.5,

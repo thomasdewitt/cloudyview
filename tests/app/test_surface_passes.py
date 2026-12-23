@@ -223,11 +223,11 @@ def test_both_hosts_run_the_same_passes(js):
 
 
 def test_the_citys_passes_do_not_ask_whether_the_picture_is_tone_mapped():
-    """They are the city's longest compile, and one set of them serves the
-    frame and the exposure meter: what differs between the two they read from
+    """They are the city's longest compile, and one set of them serves a
+    picture and its linear light: what differs between the two they read from
     the block (city_picture_shown). A TONE_MAP in any of their code would draw
-    the meter's picture as the frame's, with no error. The clouds over the city
-    are not one of these passes."""
+    the one as the other, with no error. The clouds over the city are not one of
+    these passes."""
     city = shader.SHADER_DIR / "city"
     asks = sorted(
         str(path.relative_to(city)) for path in city.rglob("*.wgsl")
