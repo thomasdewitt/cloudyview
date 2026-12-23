@@ -116,6 +116,19 @@ def test_cloud_wets_it_with_drops_of_many_sizes(soaked):
     assert np.all(np.isfinite(seen)) and seen.min() >= 0.0 and seen.max() <= 1.0
 
 
+def test_rain_wets_it_as_cloud_of_as_much_water(field):
+    from cloudyview.soar.lightbake import FieldOnDevice
+    raining = FieldOnDevice(np.zeros(SHAPE, np.float32), bmin=(0.0, 0.0, 0.0),
+                            bmax=(SIDE,) * 3, periodic=True, bricks=False,
+                            rain_fraction=np.ones(SHAPE, np.float32))
+    rain, cloud, thin = Flight(raining, 2.0**-10), Flight(field, 60 * 2.0**-10), \
+        Flight(field, 2.0**-10)
+    for flight in (rain, cloud, thin):
+        flight.fly(3.0)
+    assert len(rain.drops) == len(cloud.drops) > 5 * len(thin.drops) > 0
+    assert rain.water == pytest.approx(cloud.water, rel=1e-3)
+
+
 def test_no_two_drops_lie_on_one_another(soaked):
     drops, _ = soaked
     # Any that touch become one. A few have only just met.
