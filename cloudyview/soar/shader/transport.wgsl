@@ -551,10 +551,10 @@ fn mc_beckmann_visible(n: vec3<f32>, o: vec3<f32>, alpha2: f32, u1: f32,
 // sea water's at 20 C (Mobley 1994, Light and Water), which changes by under
 // 1% from 450 to 650 nm. Its reflectance at normal incidence,
 // ((n - 1) / (n + 1))^2. The slope variance of the whole wave tile
-// (ocean.wgsl's fif_slope_variance at its last level).
+// (ocean.wgsl's sea_variance_at at its last level).
 const MC_WATER_N: f32 = 1.34;
 const MC_SEA_F0: f32 = 0.0211118;
-const MC_SEA_TILE_VARIANCE: f32 = 0.009703;
+const MC_SEA_TILE_VARIANCE: f32 = 0.0158;
 // The share of rays that go on from the sea by reflection off a facet; the
 // rest go on from the water below it (mc_sea_onward).
 const MC_SEA_REFLECT_SHARE: f32 = 0.9;
@@ -579,20 +579,23 @@ fn mc_sea_body(water: vec3<f32>, c_in: f32, c_out: f32) -> vec3<f32> {
 // meets the sea, and how far that is, are reckoned from the camera.
 fn mc_sea_surface(at_sea: vec3<f32>, d: vec3<f32>, camera: bool,
                   pixel_angle: f32, sea_alpha2: f32) -> vec4<f32> {
-    var lod = u.tile_max_lod;
+    var lod = u.tile_max_lod + SEA_LONG_LEVELS;
     var tile_xy = at_sea.xy;
     if (camera) {
         let t_camera = (u.surface_z - u.cam_origin.z) / d.z;
         tile_xy = u.cam_origin.xy + d.xy * t_camera;
         lod = clamp(log2(max(t_camera * pixel_angle / u.tile_cell, 1.0)),
-                    0.0, u.tile_max_lod);
+                    0.0, u.tile_max_lod + SEA_LONG_LEVELS);
     }
-    var normal = ocean_wave_normal_mipped(tile_xy, lod);
+    let waves = sea_waves(tile_xy, lod);
+    // @domain: 1 or more long
+    var normal = normalize(vec3<f32>(-waves.slope, 1.0));
     if (dot(normal, -d) <= 1e-3) {
         normal = vec3<f32>(0.0, 0.0, 1.0);
     }
-    let alpha2 = max(sea_alpha2 - (MC_SEA_TILE_VARIANCE
-                                   - fif_slope_variance_removed(lod)), 1e-4);
+    // The slopes no tile holds follow the long waves as the short ones do.
+    let alpha2 = max((sea_alpha2 - MC_SEA_TILE_VARIANCE) * waves.gain
+                     + waves.variance, 1e-4);
     return vec4<f32>(normal, alpha2);
 }
 

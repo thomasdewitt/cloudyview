@@ -9,7 +9,7 @@ const OCEAN_MIP_BIAS: f32 = -0.5;
 // the ripples smaller than a tile texel. With the tile's own slope variance
 // the sea's mean square slope is Cox and Munk's at a wind of about 7 m/s.
 const OCEAN_GLINT_STRENGTH: f32 = 0.85;
-const OCEAN_GLINT_ROUGHNESS: f32 = 0.170;
+const OCEAN_GLINT_ROUGHNESS: f32 = 0.151;
 // The fraction of the unresolved slope variance that the sky reflection
 // integrates over. The glint takes all of it, as lobe width.
 const OCEAN_SLOPE_RESOLVED_FRACTION: f32 = 0.5;
@@ -17,64 +17,83 @@ const OCEAN_SLOPE_RESOLVED_FRACTION: f32 = 0.5;
 const OCEAN_SKY_SHADOW_FLOOR: f32 = 0.75;
 
 // ---------------------------------------------------------------------------
-// The wave field: a static FIF (fractionally integrated flux) tile, 1024^2
-// texels of 0.1 m (102.4 m, repeated), stored as unit normals with
-// box-filtered mips at binding 3. A pixel reads the mip its footprint
-// covers. What that mip averaged away is handed back as slope variance: to
-// the glint's microfacet lobe, and in part to the sky reflection's integral
-// over slope.
+// The wave field: a wind sea at 5 m/s over a faint swell, still, as slopes
+// (tools/ocean_waves.py). One periodic tile at binding 3 holds two layers of
+// it: the waves under 9 m in its red and green, 1024^2 texels of 0.1 m (102.4
+// m), and the longer ones in its blue and alpha, the same texels read
+// SEA_LONG_RATIO times as wide (1638.4 m, the period the hosts fold
+// u.surface_offset at). Each has box-filtered mips. A pixel reads the mips its
+// footprint covers, one filtered read a layer. What they averaged away is
+// handed back as slope variance: to the glint's microfacet lobe, and in part
+// to the sky reflection's integral over slope.
+//
+// The short waves are steeper on the long waves' forward faces and flatter
+// behind them, as the wind's ripples are on a swell: their slope variance goes
+// as 1 + SEA_MODULATION times the long waves' slope along the wind. Its mean is
+// 1, so the sea's variance is what it was; and as the long waves do not repeat
+// with the short tile, neither does what is seen of the short ones.
+const SEA_LONG_RATIO: f32 = 16.0;
+const SEA_LONG_LEVELS: f32 = 4.0;                 // log2(SEA_LONG_RATIO)
+const SEA_WIND: vec2<f32> = vec2<f32>(0.848048, 0.529919);
+const SEA_MODULATION: f32 = 5.0;
 
-// The slope variance each mip level has removed from the tile's normals:
-// none at level 0, and by the top level the tile's whole variance (an RMS
-// slope of 0.098). The table belongs to the tile and changes with it. It is
-// a switch and not a const array because a module-scope array indexed at run
-// time costs a private variable at fs_main's entry, which enlarges every
-// scene's fragment program.
-fn fif_slope_variance(k: i32) -> f32 {
+// The slope variance each mip level has removed from a layer, x the short
+// waves' and y the long ones': none at level 0, and by the top level all of
+// it. The tables belong to the tile and change with it. They are a switch and
+// not a const array because a module-scope array indexed at run time costs a
+// private variable at fs_main's entry, which enlarges every scene's fragment
+// program.
+fn sea_variance_at(k: i32) -> vec2<f32> {
     switch k {
-        case 0: { return 0.000000; }
-        case 1: { return 0.000523; }
-        case 2: { return 0.001609; }
-        case 3: { return 0.003032; }
-        case 4: { return 0.004580; }
-        case 5: { return 0.006378; }
-        case 6: { return 0.008571; }
-        case 7: { return 0.009524; }
-        case 8: { return 0.009662; }
-        case 9: { return 0.009699; }
-        default: { return 0.009703; }
+        case 0: { return vec2<f32>(0.000000, 0.000000); }
+        case 1: { return vec2<f32>(0.002359, 0.000342); }
+        case 2: { return vec2<f32>(0.005122, 0.001254); }
+        case 3: { return vec2<f32>(0.007812, 0.002187); }
+        case 4: { return vec2<f32>(0.010336, 0.002406); }
+        case 5: { return vec2<f32>(0.012267, 0.002440); }
+        case 6: { return vec2<f32>(0.013255, 0.002455); }
+        case 7: { return vec2<f32>(0.013329, 0.002457); }
+        case 8: { return vec2<f32>(0.013342, 0.002457); }
+        case 9: { return vec2<f32>(0.013344, 0.002457); }
+        default: { return vec2<f32>(0.013344, 0.002457); }
     }
 }
 
-// The table, linearly interpolated at a fractional mip level.
-fn fif_slope_variance_removed(lod: f32) -> f32 {
-    let l0 = clamp(floor(lod), 0.0, 10.0);
-    let l1 = min(l0 + 1.0, 10.0);
-    let f = clamp(lod - l0, 0.0, 1.0);
-    return mix(fif_slope_variance(i32(l0)), fif_slope_variance(i32(l1)), f);
+// The tables at a fractional mip level of the short waves, and the long waves'
+// SEA_LONG_LEVELS below it.
+fn sea_variance_removed(lod: f32) -> vec2<f32> {
+    let at = clamp(vec2<f32>(lod, lod - SEA_LONG_LEVELS), vec2<f32>(0.0),
+                   vec2<f32>(10.0));
+    let lo = min(floor(at), vec2<f32>(9.0));
+    let short = mix(sea_variance_at(i32(lo.x)).x,
+                    sea_variance_at(i32(lo.x) + 1).x, at.x - lo.x);
+    let long = mix(sea_variance_at(i32(lo.y)).y,
+                   sea_variance_at(i32(lo.y) + 1).y, at.y - lo.y);
+    return vec2<f32>(short, long);
 }
 
-// The tile's normal at one mip level. The tile is read at
-// (world - surface offset) / extent; the half-texel shift puts texel i's
-// centre at i cells.
-fn ocean_normal_mip_sample(world_xy: vec2<f32>, level: f32) -> vec3<f32> {
-    let dims = vec2<f32>(textureDimensions(ocean_normals, i32(level)));
-    let coord = (world_xy - u.surface_offset) / u.tile_extent
-        + 0.5 / dims;
-    return textureSampleLevel(ocean_normals, ocean_samp, coord, level).rgb;
-}
+// The waves over a footprint of 2^lod short texels at `world_xy`: their mean
+// slope, the slope variance the footprint averaged away, and what the variance
+// of every slope too short for the tile is multiplied by there.
+struct SeaWaves {
+    slope: vec2<f32>,
+    variance: f32,
+    gain: f32,
+};
 
-// The footprint's mean normal at a fractional mip: the two levels blended.
-fn ocean_wave_normal_mipped(world_xy: vec2<f32>, lod: f32) -> vec3<f32> {
-    let level0 = floor(lod);
-    let level1 = min(level0 + 1.0, u.tile_max_lod);
-    let f = lod - level0;
-    var n = ocean_normal_mip_sample(world_xy, level0);
-    if (level1 > level0 && f > 0.0) {
-        n = mix(n, ocean_normal_mip_sample(world_xy, level1), f);
-    }
-    // @domain: every texel of every mip has z >= 0.923 (the tile's bytes), and filtering and the mip mix are convex
-    return normalize(n);
+fn sea_waves(world_xy: vec2<f32>, lod: f32) -> SeaWaves {
+    // The half texel puts texel i's centre at i cells, at every level.
+    let half_texel = 0.5 / vec2<f32>(textureDimensions(ocean_normals, 0));
+    let q = (world_xy - u.surface_offset) / u.tile_extent;
+    let short = textureSampleLevel(ocean_normals, ocean_samp, q + half_texel,
+                                   lod).rg;
+    let long = textureSampleLevel(ocean_normals, ocean_samp,
+                                  q / SEA_LONG_RATIO + half_texel,
+                                  lod - SEA_LONG_LEVELS).ba;
+    let gain = max(1.0 + SEA_MODULATION * dot(long, SEA_WIND), 0.1);
+    let removed = sea_variance_removed(lod);
+    return SeaWaves(long + sqrt(gain) * short, removed.y + gain * removed.x,
+                    gain);
 }
 
 // Glitter. The glint lobe is the mean of what the unresolved facets in a
@@ -310,7 +329,7 @@ fn ocean_shade(hit: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>,
     let along = across / grazing;
     let texel_span = max(along / u.tile_cell, 1.0);
     var lod = log2(texel_span) + OCEAN_MIP_BIAS;
-    lod = clamp(lod, 0.0, u.tile_max_lod);
+    lod = clamp(lod, 0.0, u.tile_max_lod + SEA_LONG_LEVELS);
 
     let h_len = length(dir.xy);
     var h = vec2<f32>(1.0, 0.0);
@@ -319,9 +338,9 @@ fn ocean_shade(hit: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>,
     }
     // The footprint's mean slope from the tile's mip, and the slope variance
     // that mip averaged away.
-    let n_mip = ocean_wave_normal_mipped(hit.xy, lod);
-    let sea_slope = -n_mip.xy / max(n_mip.z, 1e-4);
-    let sea_variance = fif_slope_variance_removed(lod);
+    let waves = sea_waves(hit.xy, lod);
+    let sea_slope = waves.slope;
+    let sea_variance = waves.variance;
     // The glitter's cell: half the footprint, rounded up to a power of two
     // of facets and folded at the tile. It is smaller than the pixel, so the
     // jittered samples of one pixel see several cells and a sparkle lands as
@@ -393,7 +412,7 @@ fn ocean_shade(hit: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>,
                 let alpha = clamp(
                     // @domain: a square plus a variance: >= 0
                     sqrt(OCEAN_GLINT_ROUGHNESS * OCEAN_GLINT_ROUGHNESS
-                         + sea_variance),
+                         * waves.gain + sea_variance),
                     0.02, 0.75
                 );
                 let alpha_squared = alpha * alpha;

@@ -34,7 +34,8 @@ import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
 import { checkBox, heightAt, heightTable, heightTableDummy,
          heightTableTexture, uneven } from "./levels.js";
-import { DEFAULT_OCEAN_REFLECTANCE, UNIFORM_NBYTES } from "./constants.js";
+import { DEFAULT_OCEAN_REFLECTANCE, SURFACE_FRAME_TILES,
+         UNIFORM_NBYTES } from "./constants.js";
 import { BUDGET_S, COX_MUNK, LUM, SUN_HALF_ANGLE_DEG, SUN_IRRADIANCE,
          WIND_RANGE_M_S, phaseBufferOf } from "./pathtracer.js";
 import { airNumbers } from "./behold.js";
@@ -678,7 +679,9 @@ export class FieldOnDevice {
     return { bmin: this.bmin, bmax: this.bmax, dtView: 0.5 * small,
              dtLight: 0.5 * small, periodic: this.periodic, oceanZ: 0.0,
              oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
-             oceanTileExtent: 102.4, oceanEnabled: false, oceanMaxLod: 10,
+             oceanTileExtent: 102.4,
+             surfacePeriodM: SURFACE_FRAME_TILES.ocean * 102.4,
+             oceanEnabled: false, oceanMaxLod: 10,
              nested: false, clockPeriodS: null,
              fieldShape: this.store.shape };
   }

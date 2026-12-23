@@ -82,7 +82,7 @@ LUM = np.array((0.2126, 0.7152, 0.0722))
 # wind is at least the one whose slopes exceed it by the shader's least
 # facet variance, and at most the strongest Cox and Munk measured.
 COX_MUNK = (0.003, 0.00512)
-SEA_TILE_SLOPE_VARIANCE = 0.009703
+SEA_TILE_SLOPE_VARIANCE = 0.0158
 WIND_RANGE_M_S = ((SEA_TILE_SLOPE_VARIANCE + 1e-4 - 0.003) / 0.00512, 14.0)
 
 
@@ -711,7 +711,7 @@ class PathTracer:
     # -- rendering ----------------------------------------------------------
 
     def _ocean_tile(self):
-        """The ocean's wave normals (surfaces.ocean_tile_texture), loaded
+        """The ocean's wave slopes (surfaces.ocean_tile_texture), loaded
         once."""
         if self._ocean_tex is None:
             self._ocean_tex = ocean_tile_texture(self.device, self.wgpu)

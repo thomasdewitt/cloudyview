@@ -57,7 +57,7 @@ def generate_city_density(
         print(f"  city FIF: {N}x{N} alpha={alpha} C1={C1} H={H} "
               f"outer={outer_scale_cells:.0f} cells")
 
-    # Same discipline as ocean_fif: hand the noise in, or the rng steers
+    # Hand the noise in, or the rng steers
     # nothing and two calls with the same generator differ.
     levy = extremal_levy(
         alpha, size=N * N, seed=int(rng.integers(0, 2 ** 32))

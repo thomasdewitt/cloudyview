@@ -136,7 +136,7 @@ struct Uniforms {
     // the surface's z (m): sea level, or the city's ground.
     water_reflectance: vec3<f32>,
     surface_z: f32,
-    // Row 15. The surface tile (the sea's wave normals, or the city's tile):
+    // Row 15. The surface tile (the sea's wave slopes, or the city's tile):
     // its cell size (m), its extent (m), whether the surface is drawn (0.0
     // or 1.0), and its highest mip level.
     tile_cell: f32,
@@ -227,7 +227,7 @@ struct Uniforms {
 @group(0) @binding(1) var vol: texture_3d<f32>;
 // Trilinear, clamp-to-edge on all three axes.
 @group(0) @binding(2) var vol_samp: sampler;
-// The surface tile: the sea's wave normals under the ocean, the city's tile
+// The surface tile: the sea's wave slopes under the ocean, the city's tile
 // under CITY.
 @group(0) @binding(3) var ocean_normals: texture_2d<f32>;
 // Repeat-wrapping trilinear sampler for binding 3.

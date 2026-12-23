@@ -132,7 +132,7 @@ export function decodeSurfaceLevel(bytes, side, meta) {
 }
 
 /**
- * A binding-3 surface tile: the ocean's wave normals (rgba16float) or the
+ * A binding-3 surface tile: the ocean's wave slopes (rgba16float) or the
  * night city's density tile (rgba16float) — one mip-chain loader, each tile's meta
  * saying its format, files, encoding and compression. The texel size is
  * dx_m (the ocean's) or cell_m.

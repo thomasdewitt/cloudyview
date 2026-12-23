@@ -1,23 +1,24 @@
 """The shader's numbers about the sea tile, held to the tile's bytes.
 
-The shader (ocean.wgsl) carries two facts measured from cloudyview/soar/ocean/: the
-slope variance each mip level removed (fif_slope_variance — the glint lobe
-hands it back), and the bound its two normalize() calls rest on (the
-@domain notes: every texel's normal has z >= 0.923). Neither is derived at
-run time, so a new tile (tools/export_web_assets.py ocean --rebake) would
-leave both silently stale. Here they are re-measured on the CPU.
-
-The table is the mean-square slope (slope = -n.xy / n.z, both axes) of
-level 0 less that of level k: what box-filtering to level k took away.
+ocean.wgsl carries what was measured from cloudyview/soar/ocean/: the slope
+variance each mip level removed from the tile's short waves and from its long
+ones (sea_variance_at), which the facets' lobe hands back; transport.wgsl and the
+path tracer's hosts carry their total. None is derived at run time, so a new
+tile (tools/export_web_assets.py ocean) would leave them silently stale. Here
+they are measured again on the CPU, with what the shader takes for granted of the
+two layers: that they are slopes of mean 0, and how much wider the long one is.
 """
 import gzip
 import json
 import re
+from pathlib import Path
 
 import numpy as np
-import pytest
 
-from cloudyview.soar.surfaces import (SURFACE_DIRS, decode_surface_level,
+from cloudyview.soar.pathtracer import SEA_TILE_SLOPE_VARIANCE
+from cloudyview.soar.shader import SHADER_DIR
+from cloudyview.soar.surfaces import (SURFACE_DIRS, SURFACE_FRAME_TILES,
+                                      decode_surface_level,
                                       surface_level_files)
 from cloudyview.soar.uniforms import SceneState
 
@@ -26,7 +27,7 @@ from tests.conftest import ShaderModule
 OCEAN_DIR = SURFACE_DIRS["ocean"]
 
 SHADER = ShaderModule("ocean")
-Z_BOUND = 0.923
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _levels():
@@ -40,35 +41,57 @@ def _levels():
     return out
 
 
-def _mean_square_slope(level):
-    sx = -level[..., 0] / level[..., 2]
-    sy = -level[..., 1] / level[..., 2]
-    return float(np.mean(sx * sx + sy * sy))
+def _mean_square_slopes(level):
+    """Of the short waves (channels 0, 1) and the long ones (2, 3)."""
+    return [float(np.mean(np.sum(level[..., c:c + 2] ** 2, axis=-1)))
+            for c in (0, 2)]
 
 
 def _shader_table():
-    body = re.search(r"fn fif_slope_variance\(k: i32\) -> f32 \{(.*?)\n\}",
+    body = re.search(r"fn sea_variance_at\(k: i32\) -> vec2<f32> \{(.*?)\n\}",
                      SHADER.read_text(), re.S).group(1)
-    cases = {int(k): float(v) for k, v in
-             re.findall(r"case (\d+): \{ return ([0-9.]+); \}", body)}
-    default = float(re.search(r"default: \{ return ([0-9.]+); \}",
-                              body).group(1))
-    return [cases.get(k, default) for k in range(max(cases) + 2)]
+    pair = r"\{ return vec2<f32>\(([0-9.]+), ([0-9.]+)\); \}"
+    cases = {int(k): (float(a), float(b)) for k, a, b in
+             re.findall(rf"case (\d+): {pair}", body)}
+    a, b = re.search(rf"default: {pair}", body).groups()
+    return [cases.get(k, (float(a), float(b))) for k in range(max(cases) + 2)]
 
 
 def test_the_slope_variance_table_is_the_tiles():
     levels = _levels()
     table = _shader_table()
     assert len(table) == len(levels)
-    top = _mean_square_slope(levels[0])
-    measured = [top - _mean_square_slope(lv) for lv in levels]
+    slopes = np.array([_mean_square_slopes(lv) for lv in levels])
     # The shader states six decimals.
-    np.testing.assert_allclose(table, measured, atol=5.1e-7, rtol=0)
-    # And fif_slope_variance_removed clamps its lod at the table's top.
-    clamps = re.findall(r"fn fif_slope_variance_removed.*?clamp\(floor\(lod\), "
-                        r"0\.0, ([0-9.]+)\);\s*let l1 = min\(l0 \+ 1\.0, ([0-9.]+)\)",
-                        SHADER.read_text(), re.S)
-    assert clamps and all(float(v) == len(levels) - 1 for v in clamps[0])
+    np.testing.assert_allclose(table, slopes[0] - slopes, atol=5.1e-7, rtol=0)
+
+
+def test_the_tiles_whole_variance_is_what_the_hosts_take_off_the_winds():
+    whole = sum(_mean_square_slopes(_levels()[0]))
+    transport = (SHADER_DIR / "transport.wgsl").read_text()
+    stated = float(re.search(r"MC_SEA_TILE_VARIANCE: f32 = ([0-9.]+);",
+                             transport).group(1))
+    script = (REPO / "web/soar/pathtracer.js").read_text()
+    browser = float(re.search(r"SEA_TILE_SLOPE_VARIANCE = ([0-9.]+);",
+                              script).group(1))
+    assert stated == browser == SEA_TILE_SLOPE_VARIANCE
+    assert abs(whole - stated) < 1e-5
+
+
+def test_both_layers_are_slopes_of_mean_zero():
+    """A mean would tilt the whole sea, and its sun's glint with it."""
+    assert np.abs(_levels()[-1]).max() < 1e-3
+
+
+def test_the_long_layer_repeats_with_the_surfaces_frame():
+    """The hosts fold where the tile sits at the frame's period, which has to be
+    a whole number of the long layer's."""
+    ratio = float(re.search(r"const SEA_LONG_RATIO: f32 = ([0-9.]+);",
+                            SHADER.read_text()).group(1))
+    levels = float(re.search(r"const SEA_LONG_LEVELS: f32 = ([0-9.]+);",
+                             SHADER.read_text()).group(1))
+    assert SURFACE_FRAME_TILES["ocean"] % ratio == 0
+    assert 2.0 ** levels == ratio
 
 
 def test_the_scene_defaults_are_the_tiles():
@@ -78,14 +101,3 @@ def test_the_scene_defaults_are_the_tiles():
     state = SceneState(bmin=(0, 0, 0), bmax=(1, 1, 1), dt_view=1, dt_light=1)
     assert (state.ocean_fif_dx, state.ocean_tile_extent, state.ocean_max_lod) \
         == (meta["dx_m"], meta["tile_extent_m"], meta["mips"] - 1)
-
-
-def test_the_normalize_bound_is_the_tiles():
-    """Bilinear filtering and the mip mix are convex, so a sampled normal's
-    z is at least the smallest texel's — the @domain notes' bound."""
-    assert min(float(lv[..., 2].min()) for lv in _levels()) >= Z_BOUND
-    notes = re.findall(r"// @domain: every texel of every mip has z >= "
-                       r"([0-9.]+)", SHADER.read_text())
-    # On the normalize() of the tile's mipped normals.
-    assert len(notes) == 1
-    assert all(float(v) == pytest.approx(Z_BOUND) for v in notes)

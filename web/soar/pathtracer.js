@@ -62,7 +62,7 @@ export const PHASE_BINS = 1024;
 export const SUN_HALF_ANGLE_DEG = 0.2665;
 export const LUM = [0.2126, 0.7152, 0.0722];
 export const COX_MUNK = [0.003, 0.00512];
-export const SEA_TILE_SLOPE_VARIANCE = 0.009703;
+export const SEA_TILE_SLOPE_VARIANCE = 0.0158;
 export const WIND_RANGE_M_S = [
   (SEA_TILE_SLOPE_VARIANCE + 1e-4 - 0.003) / 0.00512, 14.0];
 // radiance.SUN_IRRADIANCE: the sun above the air, W m^-2 um^-1 per channel.

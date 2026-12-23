@@ -49,7 +49,7 @@ from .batches import BatchSize
 from .bricks import BrickBuilder
 from .pathtracer import (COX_MUNK, SUN_HALF_ANGLE_DEG, WIND_RANGE_M_S,
                          phase_buffer)
-from .surfaces import ocean_tile_texture
+from .surfaces import SURFACE_FRAME_TILES, ocean_tile_texture
 from .uniforms import UNIFORM_NBYTES, SceneState, ViewState, pack_uniforms
 
 # The tally's cell, in voxels a side (the majorant grid's brick).
@@ -481,7 +481,9 @@ class FieldOnDevice:
         return SceneState(bmin=list(self.bmin), bmax=list(self.bmax),
                           dt_view=0.5 * small, dt_light=0.5 * small,
                           periodic=self.periodic, ocean_enabled=False,
-                          surface_offset_m=surface_offset)
+                          surface_offset_m=surface_offset,
+                          surface_period_m=SURFACE_FRAME_TILES["ocean"]
+                          * SceneState.ocean_tile_extent)
 
     def cell_faces_z(self, per: int, count: int) -> np.ndarray:
         """The heights of the z faces of `count` cells of `per` levels

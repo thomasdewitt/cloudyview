@@ -27,14 +27,14 @@ SURFACE_DIRS = {"ocean": Path(__file__).resolve().parent / "ocean",
 # with. A tile of another schema is refused, because an old city tile decoded
 # with the new layout draws a different city without any error.
 SURFACE_TILE_SCHEMAS = {
-    "ocean": "cloudyview.web.ocean.v2",
+    "ocean": "cloudyview.web.ocean.v3",
     "city": "cloudyview.web.city.v2",
 }
 
 # How many tiles each surface's frame folds at (surface_period_m). The city
 # folds at its tile: its frame is the district, so a recorded flight must
-# come back to the same one. The sea folds at 16 tiles (1638.4 m). Its tile
-# repeats every 102.4 m, so any whole number of tiles folds invisibly, and a
+# come back to the same one. The sea folds at 16 tiles (1638.4 m). Its long
+# waves repeat there and its short ones every tile, so the fold is invisible, and a
 # long frame is what a recorded track can carry between two samples: the
 # track resamplers (track.py, track.js) unwrap the surface position at half
 # the period, 819 m here. At one tile that would be 51 m, less than the 75 m
@@ -134,7 +134,7 @@ def decode_surface_level(raw: bytes, side: int, meta: dict) -> bytes:
 
 
 def ocean_tile_texture(device, wgpu):
-    """The ocean's wave normals as a texture on `device`, mips and all, as
+    """The ocean's wave slopes as a texture on `device`, mips and all, as
     SoarRenderer loads them (its _load_surface_tile): for the Monte Carlo
     programs, the path tracer and witness's march, which bind it at binding 3
     when the scene has the sea."""

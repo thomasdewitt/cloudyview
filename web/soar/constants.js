@@ -133,7 +133,7 @@ export const CITY_TILE_OFFSET_M = [8100.0, -44190.0];
 // every visitor past any cache. Pinned against the tiles and against
 // soar/surfaces.py SURFACE_TILE_SCHEMAS by tests/city/test_city_lots.py.
 export const SURFACE_TILE_SCHEMAS = {
-  ocean: "cloudyview.web.ocean.v2",
+  ocean: "cloudyview.web.ocean.v3",
   city: "cloudyview.web.city.v2",
 };
 // The one meta.json schema of a demo that this viewer reads (scene.js

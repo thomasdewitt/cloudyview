@@ -2,19 +2,13 @@
 
 Destinations (name the ones to write):
 
-  web/soar/ocean/   the FIF ocean normal tile. Field-independent (it is a
-                    periodic 100 m patch of sea surface, not anything about
-                    your data), generated from a multifractal that only
-                    exists in Python, so it ships WITH the tool and works
-                    offline. Committed, and the seed is fixed; the shipped
-                    tile was baked under scaleinvariance 0.14.0, and a
-                    re-run under any other version is refused unless
-                    --rebake says a new sea is meant (another FIF may draw
-                    another field from the same seed). A new tile also
-                    needs ocean.wgsl's fif_slope_variance table, the
-                    @domain bound on its normals and OCEAN_GLINT_ROUGHNESS
-                    re-measured (tests/renderer/test_ocean_tile_bytes.py holds the
-                    first two to the bytes).
+  web/soar/ocean/   the sea's waves, as slopes (ocean_waves.py): a periodic
+                    patch of sea surface and not anything about your data.
+                    Committed, and the seed is fixed. A new tile also needs
+                    ocean.wgsl's sea_variance_at, which the export prints, and
+                    where its whole slope variance changes MC_SEA_TILE_VARIANCE
+                    and its copies (tests/renderer/test_ocean_tile_bytes.py
+                    holds all of them to the bytes).
 
 Cloud fields are not exported here. Each demo field is baked separately by
 tools/prebake_demos.py into web/soar/demos/<id>/, which is what the browser
@@ -44,7 +38,7 @@ from city_fif import (
     generate_city_density,
 )
 from city_lots import bake_lots, glow_weight, pack_channels
-from ocean_fif import generate_fif_normals
+from ocean_waves import make_waves
 
 REPO = Path(__file__).resolve().parents[1]
 SOAR_OUT = REPO / "web" / "soar"
@@ -62,15 +56,16 @@ CITY_SEED = 20260820
 # octave's cycles and the hosts' wrap of the clock there shows nothing.
 CITY_CLOCK_PERIOD_S = 2600.0
 
-# 1024 texels of 0.1 m: the 102.4 m tile, twice as fine as 512 of 0.2 m,
-# so a low pass over the water still resolves wave
-# texture a few hundred metres out. Stored byte-shuffled and gzipped
-# (5.2 MiB on the wire, 10.7 MiB on the card).
-FIF_N = 1024
-FIF_DX_M = 0.1
-FIF_SEED = 20260717
-# The scaleinvariance release (PyPI) the shipped tile was baked with.
-OCEAN_BAKED_WITH = "0.14.0"
+# 1024 texels of 0.1 m: a 102.4 m patch of the short waves, and one 16 times as
+# wide of the long ones in the same texels (ocean_waves.py).
+SEA_N = 1024
+SEA_DX_M = 0.1
+SEA_SEED = 20261223
+# The mean square slope of the tile's waves, all those over 0.2 m long: Cox and
+# Munk's (1954) for a sea at 5 m/s whose shorter ripples an oil slick has
+# smoothed away, 0.008 + 0.00156 U.
+SEA_SLOPE_VARIANCE = 0.0158
+SEA_SLOPE_STEP = 1.0 / 512.0
 
 
 def _volume_aabb(field: CloudField):
@@ -87,32 +82,22 @@ def _volume_aabb(field: CloudField):
     return bmin, bmax
 
 
-def _build_fif_normal_mips(base: np.ndarray) -> list:
-    """Average and renormalize a periodic normal-map mip chain on the CPU."""
+def _box_mips(base: np.ndarray) -> list:
+    """The level and its box-filtered mips, each texel the mean of four."""
     mips = [np.ascontiguousarray(base, dtype=np.float32)]
-    cur = mips[0]
-    while cur.shape[0] > 1 or cur.shape[1] > 1:
-        h, w, _ = cur.shape
-        nh = max(1, h // 2)
-        nw = max(1, w // 2)
-        y0 = (np.arange(nh) * 2) % h
-        y1 = (y0 + 1) % h
-        x0 = (np.arange(nw) * 2) % w
-        x1 = (x0 + 1) % w
-        down = (
-            cur[y0[:, None], x0[None, :], :3]
-            + cur[y1[:, None], x0[None, :], :3]
-            + cur[y0[:, None], x1[None, :], :3]
-            + cur[y1[:, None], x1[None, :], :3]
-        ) * np.float32(0.25)
-        length = np.linalg.norm(down, axis=-1, keepdims=True)
-        down = down / np.maximum(length, np.float32(1e-12))
-        level = np.empty((nh, nw, 4), dtype=np.float32)
-        level[..., :3] = down
-        level[..., 3] = 1.0
-        mips.append(np.ascontiguousarray(level))
-        cur = mips[-1]
+    while mips[-1].shape[0] > 1:
+        c = mips[-1]
+        mips.append(0.25 * (c[::2, ::2] + c[1::2, ::2] + c[::2, 1::2]
+                            + c[1::2, 1::2]))
     return mips
+
+
+def slope_variance_table(mips: list) -> np.ndarray:
+    """What each level has averaged away of the mean square slope of the short
+    and the long waves: (levels, 2), ocean.wgsl's sea_variance_at."""
+    left = np.array([[np.mean(np.sum(np.square(m[..., c:c + 2], dtype=np.float64),
+                                     axis=-1)) for c in (0, 2)] for m in mips])
+    return left[0] - left
 
 
 def remove_tile(out: Path) -> None:
@@ -143,20 +128,25 @@ def remove_tile(out: Path) -> None:
 
 def export_ocean() -> dict:
     OCEAN_OUT.mkdir(parents=True, exist_ok=True)
-    print(f"FIF ocean tile {FIF_N}^2 at dx={FIF_DX_M} m (seeded {FIF_SEED})")
-    nx, ny, nz, dx = generate_fif_normals(
-        N=FIF_N, dx_m=FIF_DX_M, rng=np.random.default_rng(FIF_SEED)
-    )
-    base = np.empty((FIF_N, FIF_N, 4), dtype=np.float32)
-    base[..., 0], base[..., 1], base[..., 2] = nx, ny, nz
-    base[..., 3] = 1.0
-    mips = _build_fif_normal_mips(base)
+    print(f"Ocean waves {SEA_N}^2 at dx={SEA_DX_M} m (seeded {SEA_SEED})")
+    base = make_waves(SEA_N, SEA_DX_M, SEA_SEED)
+    # The slope variance the two layers have together.
+    base *= np.sqrt(SEA_SLOPE_VARIANCE
+                    / np.mean(np.sum(np.square(base, dtype=np.float64), -1)))
+    # Rounded, which halves the download: a step is a sixtieth of the spread of
+    # the slopes too short for the tile. As the card holds them, so that the
+    # table is the shipped tile's.
+    mips = [(np.round(m / SEA_SLOPE_STEP) * SEA_SLOPE_STEP).astype(np.float16)
+            for m in _box_mips(base)]
+    print("  ocean.wgsl sea_variance_at:")
+    for k, (short, long) in enumerate(slope_variance_table(mips)):
+        case = "default" if k == len(mips) - 1 else f"case {k}"
+        print(f"        {case}: {{ return vec2<f32>({short:.6f}, {long:.6f}); }}")
     remove_tile(OCEAN_OUT)
     files, wire = [], 0
     for i, mip in enumerate(mips):
         # Planar and byte-shuffled (planar-byte-shuffle): gzip then sees
-        # each normal component's smoothness, and the constant alpha plane
-        # costs nothing.
+        # each slope's smoothness.
         packed = gzip.compress(encode_surface_level(mip), compresslevel=9,
                                mtime=0)
         files.append(f"mip{i}.bin.gz")
@@ -164,18 +154,18 @@ def export_ocean() -> dict:
         wire += len(packed)
     meta = {
         "schema": SURFACE_TILE_SCHEMAS["ocean"],
-        "n": FIF_N,
-        "dx_m": float(dx),
+        "n": SEA_N,
+        "dx_m": SEA_DX_M,
         "mips": len(mips),
         "format": "rgba16float",
         "encoding": "planar-byte-shuffle",
         "compression": "gzip",
         "files": files,
-        "tile_extent_m": float(FIF_N * dx),
+        "tile_extent_m": SEA_N * SEA_DX_M,
         # The sea has no clock: nothing on it moves (surfaces.
         # surface_clock_period_s; null, not a period of 0).
         "clock_period_s": None,
-        "seed": FIF_SEED,
+        "seed": SEA_SEED,
     }
     (OCEAN_OUT / "meta.json").write_text(json.dumps(meta, indent=1))
     print(f"  {len(mips)} mips, tile extent {meta['tile_extent_m']:.1f} m, "
@@ -269,21 +259,7 @@ def main() -> None:
     # that scene, not a no-op (0.14's N-D normalization fix scaled every N-D
     # FIF by ~1.57).
     parser.add_argument("tiles", nargs="+", choices=sorted(EXPORTS))
-    parser.add_argument("--rebake", action="store_true",
-                        help="write the ocean under a scaleinvariance other "
-                             f"than the {OCEAN_BAKED_WITH} it was baked with: "
-                             "a new sea, not a reproduction")
     args = parser.parse_args()
-    if "ocean" in args.tiles and not args.rebake:
-        import scaleinvariance
-        if scaleinvariance.__version__ != OCEAN_BAKED_WITH:
-            parser.error(
-                f"the shipped ocean tile was baked with scaleinvariance "
-                f"{OCEAN_BAKED_WITH}; this is {scaleinvariance.__version__}, "
-                "whose FIF may draw another field from the same seed. Pass "
-                "--rebake to write a new sea, then re-measure ocean.wgsl's "
-                "fif_slope_variance and @domain bound and re-fit "
-                "OCEAN_GLINT_ROUGHNESS.")
     SOAR_OUT.mkdir(parents=True, exist_ok=True)
     for name in args.tiles:
         EXPORTS[name]()

@@ -46,14 +46,13 @@ errors.)
 
 ## Assets
 
-`ocean/` and `city/` are committed. The sea is a periodic 100 m patch of
-surface normals at 0.1 m, drawn from a multifractal that only exists in
-Python, so it ships as data. Regenerate either with
+`ocean/` and `city/` are committed. The sea is two periodic layers
+of wave slopes, 102.4 m and 1638.4 m wide, made in Python from a measured wave
+spectrum (`tools/ocean_waves.py`), so it ships as data. Regenerate either with
 
     uv run --extra dev python tools/export_web_assets.py ocean
 
-The seed in `ocean/meta.json` reproduces the tile's levels exactly under the
-scaleinvariance version the exporter names. The gzip around them depends on
+The seed in `ocean/meta.json` reproduces the tile's levels. The gzip around them depends on
 the zlib that packed it, so a re-run on another machine can rewrite the
 files without changing the sea.
 
