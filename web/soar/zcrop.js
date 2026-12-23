@@ -95,3 +95,16 @@ export function occupiedBand(occupied) {
   }
   return { lo, hi, count: hi - lo + 1, cropped: hi - lo + 1 < n };
 }
+
+/**
+ * `band` (occupiedBand's) grown, as far as there are levels, until the box of
+ * the levels in it reaches from height `bottom` to `top`: a field is cropped to
+ * its own cloud and to all of the finer field inside it, whose cloud may stand
+ * higher or lower. `z` is the heights of all the levels, ascending.
+ * (cloudyview/glimpse.py cover_band is the same rule.)
+ */
+export function coverBand({ lo, hi }, z, [bottom, top]) {
+  while (lo > 0 && z[lo] - 0.5 * (z[lo + 1] - z[lo]) > bottom) lo--;
+  while (hi < z.length - 1 && z[hi] + 0.5 * (z[hi] - z[hi - 1]) < top) hi++;
+  return { lo, hi, count: hi - lo + 1, cropped: hi - lo + 1 < z.length };
+}

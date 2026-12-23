@@ -14,6 +14,7 @@ odd capture sizes snap to even, and a missing key names itself.
 The resample tests skip without node; the header tests need nothing.
 """
 
+import importlib
 import json
 import shutil
 import subprocess
@@ -308,8 +309,8 @@ def test_a_coarse_demo_track_loads_the_grid_it_flew(monkeypatch, tmp_path):
         loads.append(kwargs)
         raise Loaded               # the render itself is not this test's
 
-    import cloudyview.field
-    monkeypatch.setattr(cloudyview.field, "load", fake_load)
+    monkeypatch.setattr(importlib.import_module("cloudyview.glimpse"),
+                        "_load_field", fake_load)
     monkeypatch.setattr(tr.shutil, "which", lambda name: "/usr/bin/" + name)
     for coarsen in (2, None):
         header = _header(tmp_path, surface="ocean")

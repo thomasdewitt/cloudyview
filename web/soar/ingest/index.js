@@ -602,11 +602,15 @@ export async function loadFileScene(
       }
     }
 
-    // Outer level first, then the nest.
+    // The nest first: the outer level is cropped to its own cloud and to all of
+    // the nest (zcrop.js coverBand), so where that lies has to be known.
     const built = [];
-    for (const [index, level] of chosen.entries()) {
+    let cover = null;
+    for (const index of [...chosen.keys()].reverse()) {
+      const level = chosen[index];
       const label = level.path || "(root)";
       const share = 0.9 / chosen.length;
+      const before = 0.05 + share * built.length;
       // Two phases, and they are worth naming separately: the read is the
       // slow one and ends at the crop, then the upload.
       // Each gets half the level's share so neither appears to stall.
@@ -615,10 +619,10 @@ export async function loadFileScene(
           `${phase === "read" ? "Reading" : "Uploading"} ${label} — ` +
           `part ${n} of ${of}` +
           (level.shape ? ` (${level.shape.join(" x ")} cells)` : ""),
-          0.05 + share * (index + (phase === "read" ? done : 1 + done) / 2)),
+          before + share * (phase === "read" ? done : 1 + done) / 2),
         (bytes) => link.notify("ack", { bytes }), { nest: index > 0 });
       receivers.set(label, receiver);
-      progress(`Reading ${label}…`, 0.05 + share * index);
+      progress(`Reading ${label}…`, before);
       // Whichever comes first: the worker finishing, or the upload failing.
       // Losing the race throws out of here, and the catch below releases what
       // was allocated while `finally` terminates the worker mid-read — which
@@ -629,7 +633,7 @@ export async function loadFileScene(
         // (loadIceVolume) rather than paid for by everybody at load. The ice
         // itself is read now either way — it is part of the extinction.
         link.call("extinction", {
-          group: level.path, units, label, slabBudget, choice,
+          group: level.path, units, label, slabBudget, choice, cover,
           // Only the outer level. iceFrom is offered for single-level loads
           // (see above), so `index` is 0 whenever it is set; the guard is
           // there so that a later nested case cannot pick it up by accident.
@@ -683,7 +687,10 @@ export async function loadFileScene(
       if (!receiver.state.albedo) {
         throw new Error(`The overhead map for '${label}' never arrived.`);
       }
-      built.push({ level, receiver });
+      built.unshift({ level, receiver });
+      const { x, y, z } = crop.coords;
+      const box = volumeAABB(x, y, z);
+      if (index > 0) cover = [box.bmin[2], box.bmax[2]];
     }
 
     progress("Loading the ocean surface…", 0.95);
@@ -769,7 +776,7 @@ export async function loadFileScene(
             label: outer.level.path || "(root)",
             // The z band the field was cropped to: the ice pass's blocks
             // start at its floor (worker.js extinction, iceCrop).
-            zCrop: outer.receiver.state.volume.zCrop }
+            zCrop: outer.receiver.state.volume.zCrop, zCover: cover }
         : null,
       // Why the mode is not on offer, when it is not. Distinguishes "this
       // file has no ice" from "you were offered an ice file and skipped",
@@ -870,7 +877,8 @@ export async function loadIceVolume(device, source, { progress, slabBudget } = {
     await Promise.race([
       link.call("extinction",
                 { group, units, label, slabBudget, choice, iceFrom,
-                  iceOnly: true, iceCrop: source.zCrop }),
+                  iceOnly: true, iceCrop: source.zCrop,
+                  cover: source.zCover ?? null }),
       receiver.failed,
     ]);
     await receiver.settled();

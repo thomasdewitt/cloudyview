@@ -174,8 +174,9 @@ def test_a_file_dropped_where_none_is_opened(tab, demos):
 
 
 def test_a_field_with_a_finer_one_in_it(new_tab, nested_file):
-    """Both are asked for and drawn, by glimpse alone; the finer one can be taken
-    away, and the flight goes on in the light of what is left."""
+    """Both are asked for, and drawn by glimpse, by witness once it has lit them,
+    and by behold. The finer one can be taken away under any of the three, and
+    the flight goes on in glimpse's light of what is left."""
     tab = new_tab()
     tab.visit("research")
     tab.page.wait_for_selector("#capability.good, #capability.warn")
@@ -186,7 +187,7 @@ def test_a_field_with_a_finer_one_in_it(new_tab, nested_file):
     tab.button("No ice").click()
     tab.loaded()
     assert tab.js("soar.scene.nested && soar.renderer.screen.field.nested")
-    assert "has a nest" in tab.js("soar.witnessUnavailable")
+    assert tab.js("soar.witnessUnavailable") is None
     assert "4× finer" in tab.menu().row("open").inner_text()
 
     picture = """async () => {
@@ -199,11 +200,37 @@ def test_a_field_with_a_finer_one_in_it(new_tab, nested_file):
     tab.until("soar.ui.panel === 'terminal'", "the command", 60)
     assert "--nest-group" in tab.words() and "inner" in tab.words()
 
+    def traced():
+        """The mean of behold's picture of the view, and its terminal command."""
+        tab.open("capture", "capture").pick("Behold")
+        tab.page.get_by_label("Samples per pixel, as a power of 2").fill("4")
+        tab.button("Render in browser").click()
+        tab.until("soar.beholdRun?.status === 'done'", "behold's picture", WORK_S)
+        mean = tab.js("""(() => { const { data } = soar.beholdRun.picture;
+                         return data.reduce((sum, v) => sum + v, 0) / data.length; })()""")
+        tab.button("Render in terminal").click()
+        tab.until("soar.ui.panel === 'terminal'", "the command")
+        return mean, tab.words()
+
+    both_traced, command = traced()
+    assert command.count("behold") == 1 and "--group outer" in command.replace("/", "")
+    assert "--nest-group" in command and "inner" in command
+
+    tab.lighting_screen().pick("1 M")
+    tab.button("Compute photon density and render using Witness", exact=True).click()
+    tab.until("soar.renderer.witnessActive && soar.ui.panel === 'lighting'",
+              "witness to draw", WORK_S)
+    assert tab.js("soar.renderer.witness.field.nested && soar.scene.computedLights.length") == 1
+
     tab.menu().row("removeNest").click()
-    tab.until("!soar.scene.nested && !soar.renderer.screen.field.nested",
-              "the finer field to go", WORK_S)
+    tab.until("!soar.scene.nested && !soar.renderer.screen.field.nested"
+              " && !soar.renderer.witness", "the finer field to go", WORK_S)
     tab.settled()
+    assert tab.drawn_by == "glimpse" and tab.js("soar.scene.computedLights.length") == 0
+    tab.open("capture", "capture").pick("Glimpse")
     assert abs(tab.js(picture) - both) > 0.01
+    outer_traced, command = traced()
+    assert abs(outer_traced - both_traced) > 0.01 and "--nest-group" not in command
     errors = tab.errors
     tab.page.context.close()
     assert errors == []

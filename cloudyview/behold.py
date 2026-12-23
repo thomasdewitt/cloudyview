@@ -37,7 +37,7 @@ from .cli import (
     dataset_selection_kwargs,
 )
 from .field import CloudField
-from .glimpse import _field_level
+from .glimpse import field_pair
 from .radiance import RadianceImage
 from .scene import (
     DEFAULT_HAZE,
@@ -71,6 +71,7 @@ def behold(
     ocean: bool = True,
     wind_speed: float = DEFAULT_WIND_SPEED,
     periodic: bool = False,
+    nest: Optional[CloudField] = None,
     peak_share: float = scattering.PEAK_SHARE,
     seed: int = 0,
     progress: Optional[Callable[[float, float], None]] = None,
@@ -107,6 +108,10 @@ def behold(
     periodic : bool
         Repeat the field without end in x and y. Its sides must be a multiple
         of 4 cells.
+    nest : CloudField, optional
+        A finer field that lies inside this one, by the metres of both: where
+        it is, it is rendered in this one's place. Its cloud scatters with
+        this field's share of ice there.
     peak_share : float
         The share of each scattering in cloud that shadow rays take as
         straight on, the narrow forward peak. 0 traces the peak whole, which
@@ -138,21 +143,23 @@ def behold(
         raise ValueError(f"spp is a whole number, 1 or more; got {spp}")
     spp = int(spp)
 
-    level = _field_level(field, "single", verbose=verbose)
+    level, fine = field_pair(field, nest, verbose=verbose)
     sigma, share, humidity = scene.cloud(field, level, relative_humidity)
     result = trace_volume(
         (sigma, share, level.bmin, level.bmax, level.z), camera, spp=spp,
         size=size, sun_azimuth=sun_azimuth, sun_elevation=sun_elevation,
         air=Air(haze_dry=haze, relative_humidity=humidity),
         ice_habit=ice_habit, ice_roughness=ice_roughness, ocean=ocean,
-        wind_speed=wind_speed, periodic=periodic, peak_share=peak_share,
-        seed=seed, progress=progress, verbose=verbose)
+        wind_speed=wind_speed, periodic=periodic,
+        nest=fine, peak_share=peak_share, seed=seed, progress=progress,
+        verbose=verbose)
     return RadianceImage(result.mean, result.luminance_se, scene.metadata(
         "behold", field, camera, sun_azimuth=sun_azimuth,
         sun_elevation=sun_elevation, haze=haze,
         relative_humidity=relative_humidity,
         ice=None if share is None else (ice_habit, ice_roughness),
-        periodic=periodic, spp=spp, seed=int(seed), ocean=bool(ocean),
+        periodic=periodic, nest=nest, spp=spp, seed=int(seed),
+        ocean=bool(ocean),
         wind_speed=float(wind_speed) if ocean else None,
         peak_share=float(peak_share), seconds=round(result.seconds, 2)))
 
@@ -163,19 +170,21 @@ def trace_volume(volume: tuple, camera: Camera, *, spp: int,
                  ice_habit: str = scattering.DEFAULT_HABIT,
                  ice_roughness: str = scattering.DEFAULT_ROUGHNESS,
                  ocean: bool = True, wind_speed: float = DEFAULT_WIND_SPEED,
-                 periodic: bool = False,
+                 periodic: bool = False, nest=None,
                  peak_share: float = scattering.PEAK_SHARE, seed: int = 0,
                  progress: Optional[Callable[[float, float], None]] = None,
                  verbose: bool = False):
     """behold()'s tracing (a PathTraceResult) of an extinction field as the
     GPU holds it: (sigma, the ice's share of it or None, bmin, bmax, z_levels
-    or None), as held.Held takes one."""
+    or None), as held.Held takes one; `nest` a finer one inside it
+    (PathTracer.upload_volume's)."""
     from .soar.pathtracer import PathTracer
 
     sigma, share, bmin, bmax, z_levels = volume
     width, height = (int(n) for n in size)
     tracer = PathTracer(periodic=periodic)
-    tracer.upload_volume(sigma, ice_fraction=share, z_levels=z_levels)
+    tracer.upload_volume(sigma, ice_fraction=share, z_levels=z_levels,
+                         nest=nest, box=(bmin, bmax))
     tracer.set_phase(
         scattering.liquid(),
         None if share is None else scattering.ice(ice_habit, ice_roughness),
@@ -190,12 +199,16 @@ def trace_volume(volume: tuple, camera: Camera, *, spp: int,
                    ocean_max_lod=int(meta["mips"]) - 1)
     state = SceneState(bmin=[float(v) for v in bmin],
                        bmax=[float(v) for v in bmax],
-                       periodic=periodic, ocean_enabled=ocean, **sea)
+                       periodic=periodic, ocean_enabled=ocean, **sea,
+                       **({} if nest is None else dict(
+                           nested=True, nest_bmin=[float(v) for v in nest.bmin],
+                           nest_bmax=[float(v) for v in nest.bmax])))
     view = scene.view_of(camera, bmin, bmax, (width, height), sun_azimuth,
                          sun_elevation)
     if verbose:
         position = np.asarray(view.camera_position)
-        print(f"  Grid {sigma.shape}, camera at "
+        inside = "" if nest is None else f" with {nest.sigma.shape} inside it"
+        print(f"  Grid {sigma.shape}{inside}, camera at "
               f"{np.round(position / 1e3, 2)} km; {width} x {height} pixels, "
               f"{spp} samples each")
 
@@ -216,12 +229,14 @@ def trace_volume(volume: tuple, camera: Camera, *, spp: int,
 
 def main(filename: str, output: Optional[str] = None, radiance: bool = False,
          camera: Optional[dict] = None, load: Optional[dict] = None,
-         picture: Optional[argparse.Namespace] = None, **options) -> None:
+         picture: Optional[argparse.Namespace] = None,
+         nest_group: Optional[str] = None, **options) -> None:
     """The behold command: load a file, trace it, write the results."""
     options = {k: v for k, v in options.items() if v is not None}
-    scene.run("behold", lambda field, cam: behold(
-        field, cam, progress=scene.progress_line(), verbose=True, **options),
-        filename, output, radiance, camera, load, picture)
+    scene.run("behold", lambda field, nest, cam: behold(
+        field, cam, nest=nest, progress=scene.progress_line(), verbose=True,
+        **options), filename, output, radiance, camera, load, picture,
+        nest_group)
 
 
 def cli(argv=None) -> None:
@@ -261,6 +276,7 @@ def cli(argv=None) -> None:
     scene.add_air_and_ice_arguments(world)
     scene.add_sea_arguments(world)
     scene.add_periodic_argument(world)
+    scene.add_nest_argument(world)
     add_picture_arguments(parser)
     add_dataset_selection_arguments(parser)
 
@@ -273,7 +289,7 @@ def cli(argv=None) -> None:
          haze=args.haze, relative_humidity=args.relative_humidity,
          ice_habit=args.ice_habit, ice_roughness=args.ice_roughness,
          ocean=not args.no_ocean, wind_speed=args.wind_speed,
-         periodic=args.periodic)
+         periodic=args.periodic, nest_group=args.nest_group)
 
 
 if __name__ == "__main__":

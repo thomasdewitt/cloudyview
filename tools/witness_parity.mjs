@@ -7,11 +7,12 @@
 //       --input cases.json --output lights.json
 //
 // cases.json: { phase: { meta, data }, cases: [ { label, periodic, shape,
-// bmin, bmax, zLevels, sigma, ice, bricks, bake, views } ] }, with sigma the
+// bmin, bmax, zLevels, sigma, ice, bricks, nest, bake, views } ] }, with sigma the
 // field's halves and ice its eight-bit fraction (or null), both base64 in (x, y, z)
 // order, z fastest (the texture's (nz, ny, nx)), bricks whether the field is
 // stored as its bricks (true or false; null for web/soar/fieldbricks.js's
-// rule), and phase.data the package's rows, base64. `bake` is LightBaker.bake's options but for air
+// rule), nest the finer field inside ({ sigma, shape, bmin, bmax, zLevels }) or
+// null, and phase.data the package's rows, base64. `bake` is LightBaker.bake's options but for air
 // and phase, with hazeDry and relativeHumidity for the air (a windSpeed
 // there lights the field over the sea); `views` is a list of { view, march }
 // (packUniforms' view, and render's options: a windSpeed there draws the
@@ -247,17 +248,25 @@ async (input) => {
       device.queue.writeTexture({ texture: ice }, b64(c.ice),
                                 { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
     }
+    let nest = null;
+    if (c.nest) {
+      const { sigma, ...where } = c.nest;
+      const whole = await FS.storeField(
+        device, c.nest.shape, new Uint16Array(b64(sigma).buffer),
+        c.label + ", nest", { bricks: false });
+      nest = { ...where, view: whole.view };
+    }
     const field = new LB.FieldOnDevice(device, {
-      store, bmin: c.bmin, bmax: c.bmax,
+      store, bmin: c.bmin, bmax: c.bmax, nest,
       periodic: c.periodic, zLevels: c.zLevels, iceView: ice?.createView() ?? null });
     if (ocean) field.setSurface(ocean.view);
     const baker = await LB.LightBaker.create(field, sources);
     // The majorant grid again, each pass cut into submits of one workgroup
     // of 64 cells: the same grid however it is cut.
-    const cut = await BR.BrickBuilder.create(device, sources.bricks,
-                                             { periodic: field.periodic });
+    const cut = await BR.BrickBuilder.create(
+      device, sources.bricks, LB.fieldForm(field), field.layouts.scene);
     const cutBuf = cut.build(field.store, baker.cellVoxels, null,
-                             { submitReads: 1 });
+                             { submitReads: 1, scene: field });
     const majorantsCut = new Float32Array(
       await baker._read(cutBuf, baker.cells * 4));
     cutBuf.destroy();

@@ -20,8 +20,7 @@
 // the floor it was made over, since the sea's light is in its cloud and its
 // air: one made over a black floor is refused where the sea is drawn, and
 // the sun screen computes over the floor drawn. There is no land: under the
-// night city the clouds are glimpse's alone (quickscreen.js), and so is a
-// field with a nest.
+// night city the clouds are glimpse's alone (quickscreen.js).
 
 "use strict";
 
@@ -58,9 +57,6 @@ export function witnessWind(floor) {
 export function witnessProblem(scene) {
   if (scene.city) {
     return "Witness has no land surface: the night city is drawn by Glimpse.";
-  }
-  if (scene.nested) {
-    return "Witness draws one field, and this scene has a nest.";
   }
   return null;
 }
@@ -247,7 +243,8 @@ export async function computeLighting(device, scene, recipe,
   }
   const field = new FieldOnDevice(device, {
     store: scene.store, bmin: scene.bmin, bmax: scene.bmax, periodic,
-    zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null });
+    zLevels: scene.zLevels, iceView: hasIce ? scene.iceView : null,
+    nest: scene.nest });
   if (recipe.windSpeed !== null) field.setSurface(scene.oceanView);
   let baker = null;
   try {

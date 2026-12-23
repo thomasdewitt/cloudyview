@@ -27,7 +27,7 @@ _JS = """
     const box = { shape: [8, 8, 4], bmin: [0, 0, 25], bmax: [160, 160, 105],
                   periodic: true };
     const light = (zLevels) => ({ ...box, hasIce: false, zLevels });
-    const field = (zLevels) => ({ ...box, iceView: null, zLevels });
+    const field = (zLevels) => ({ ...box, iceView: null, zLevels, nested: false });
     const taken = (l, f) => {
       try { requireField(l, f); return true; } catch (e) { return e.message; }
     };
@@ -38,6 +38,7 @@ _JS = """
       unevenLightEvenField: taken(light(uneven), field(null)),
       evenLightUnevenField: taken(light(even), field(uneven)),
       otherUneven: taken(light(uneven), field([20, 60, 108, 180])),
+      nestedField: taken(light(even), { ...field(null), nested: true }),
       otherBox: taken(light(even), { ...field(null), bmax: [160, 160, 106] }),
     }));
 """
@@ -60,5 +61,5 @@ def test_even_heights_in_the_file_fit_a_field_that_keeps_none(out):
 
 def test_other_levels_or_another_box_are_refused(out):
     for case in ("unevenLightEvenField", "evenLightUnevenField", "otherUneven",
-                 "otherBox"):
+                 "otherBox", "nestedField"):
         assert "made for another field" in out[case], case

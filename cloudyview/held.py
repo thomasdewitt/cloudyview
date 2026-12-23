@@ -16,7 +16,7 @@ from typing import Optional, Tuple
 from . import scattering, scene
 from .atmosphere import Air
 from .field import CloudField
-from .glimpse import _field_level
+from .glimpse import field_pair
 from .radiance import SUN_IRRADIANCE
 from .soar.lightbake import BakedLight, FieldOnDevice, LightBaker
 from .soar.lightmarch import TAU_DIVISOR, LightMarcher
@@ -37,10 +37,11 @@ class Held:
         self.nest = lambda: None
         fine = None
         if nest is not None:
-            fine = _field_level(nest, "nest", verbose=verbose)
+            if field is None:
+                raise ValueError("a nest lies inside a CloudField, not a volume")
             self.nest = weakref.ref(nest)
         if field is not None:
-            level = _field_level(field, "single", verbose=verbose)
+            level, fine = field_pair(field, nest, verbose=verbose)
             sigma, share, _ = scene.cloud(field, level,
                                           scene.DEFAULT_RELATIVE_HUMIDITY)
             volume = (sigma, share, level.bmin, level.bmax, level.z)

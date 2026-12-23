@@ -29,7 +29,7 @@ it takes to leave every point of cloud evenly: on four demo fields a
 picture's cloud summed to 0.90 to 1.11 times behold's, with thin edges too
 dark and the darkest bases too bright
 (benchmarking/2026-12-16-witness/results.md).
-There is no nest, and the air has one relative humidity throughout.
+The air has one relative humidity throughout.
 
 Rendering needs a GPU; there is no CPU path. Coordinates are
 meteorological: +x east, +y north, +z up.
@@ -83,7 +83,7 @@ DEFAULT_ROUNDS = 8
 # that carries one was written for glimpse, under its old name.
 GLIMPSE_FLAGS = ("--quality", "--lod", "--surface", "--surface-origin",
                  "--city-offset", "--time", "--haze-height-dependent",
-                 "--no-haze-height-dependent", "--nest-group")
+                 "--no-haze-height-dependent")
 
 
 def _bake_progress(progress):
@@ -115,6 +115,7 @@ def bake(
     ocean: bool = True,
     wind_speed: float = DEFAULT_WIND_SPEED,
     periodic: bool = False,
+    nest: Optional[CloudField] = None,
     photons: int = DEFAULT_PHOTONS,
     margin: Optional[float] = None,
     air_grid_m: float = GRID_M,
@@ -132,6 +133,10 @@ def bake(
     relative_humidity : float
         From 0 to 1, one number for the whole air. (behold also takes a
         field; witness's bake does not yet.)
+    nest : CloudField, optional
+        A finer field that lies inside this one, by the metres of both: where
+        it is, the photons meet it in this one's place. The light is still
+        kept in cells of 4 x 4 x 4 of this field's voxels.
     photons : int
         Photons walked from the sun. The light's noise falls as one over
         its square root. They start evenly over the field and the clear
@@ -164,7 +169,7 @@ def bake(
     """
     _require_bake_args(relative_humidity, sun_elevation)
     return _bake_held(
-        held_for(field, periodic, verbose), sun_azimuth=sun_azimuth,
+        held_for(field, periodic, verbose, nest), sun_azimuth=sun_azimuth,
         sun_elevation=sun_elevation, haze=haze,
         relative_humidity=relative_humidity, ice_habit=ice_habit,
         ice_roughness=ice_roughness, wind_speed=wind_speed if ocean else None,
@@ -293,6 +298,7 @@ def witness(
     ocean: Optional[bool] = None,
     wind_speed: Optional[float] = None,
     periodic: Optional[bool] = None,
+    nest: Optional[CloudField] = None,
     photons: Optional[int] = None,
     margin: Optional[float] = None,
     air_grid_m: Optional[float] = None,
@@ -321,6 +327,10 @@ def witness(
         light they are the light's: one given must be what the light was
         baked with, or witness raises, and the bake's own (photons, margin,
         air_grid_m, seed) cannot be given.
+    nest : CloudField, optional
+        A finer field inside this one, as :func:`bake` takes it. A light is of
+        the field and its nest together, so with a light it is the one the
+        light was baked with.
     progress : callable, optional
         Called as progress(share_done, seconds) while the bake runs.
     verbose : bool
@@ -351,7 +361,7 @@ def witness(
                      ocean=ocean, wind_speed=wind_speed,
                      periodic=periodic, photons=photons, margin=margin,
                      air_grid_m=air_grid_m, seed=seed)
-        light = bake(field, progress=progress, verbose=verbose,
+        light = bake(field, nest=nest, progress=progress, verbose=verbose,
                      **{k: v for k, v in asked.items() if v is not None})
     else:
         given = [name for name, value in (
@@ -374,7 +384,7 @@ def witness(
         raise ValueError("this light was baked with ice tables that are not "
                          "one of scattering's habits, so witness cannot "
                          "rebuild them to march it")
-    held = held_for(field, light.periodic, verbose)
+    held = held_for(field, light.periodic, verbose, nest)
     light.require(held.device.fingerprint,
                   light.sun_azimuth if sun_azimuth is None else sun_azimuth,
                   light.sun_elevation if sun_elevation is None
@@ -412,7 +422,8 @@ def witness(
         "witness", field, camera, sun_azimuth=light.sun_azimuth,
         sun_elevation=light.sun_elevation, haze=light.air["haze_dry"],
         relative_humidity=light.air["relative_humidity"], ice=light.ice,
-        periodic=light.periodic, ocean=light.wind_speed is not None,
+        periodic=light.periodic, nest=nest,
+        ocean=light.wind_speed is not None,
         wind_speed=light.wind_speed,
         photons=int(light.photons["sun"]), seed=int(light.stats["seed"]),
         margin=light.margin, air_grid_cell=list(light.air_grid_cell),
@@ -424,12 +435,12 @@ def main(filename: str, output: Optional[str] = None, radiance: bool = False,
          camera: Optional[dict] = None, load: Optional[dict] = None,
          picture: Optional[argparse.Namespace] = None,
          light: Optional[str] = None, save_light: Optional[str] = None,
-         **options) -> None:
+         nest_group: Optional[str] = None, **options) -> None:
     """The witness command: load a file, bake its light or read it from
     `light`, march it, write the results, and the light to `save_light`."""
     options = {k: v for k, v in options.items() if v is not None}
 
-    def render(field, cam):
+    def render(field, nest, cam):
         baked = None
         if light is not None:
             baked = BakedLight.load(light)
@@ -437,15 +448,17 @@ def main(filename: str, output: Optional[str] = None, radiance: bool = False,
         else:
             asked = {k: options.pop(k) for k in list(options)
                      if k not in ("size",)}
-            baked = bake(field, progress=scene.progress_line("bake "),
-                         verbose=True, **asked)
+            baked = bake(field, nest=nest,
+                         progress=scene.progress_line("bake "), verbose=True,
+                         **asked)
         if save_light is not None:
             baked.save(save_light)
             print(f"  Saved: {save_light}")
-        return witness(field, cam, light=baked, verbose=True, **options)
+        return witness(field, cam, nest=nest, light=baked, verbose=True,
+                       **options)
 
     scene.run("witness", render, filename, output, radiance, camera, load,
-              picture)
+              picture, nest_group)
 
 
 def cli(argv=None) -> None:
@@ -496,6 +509,7 @@ def cli(argv=None) -> None:
     scene.add_air_and_ice_arguments(world, defaults=False)
     scene.add_sea_arguments(world, defaults=False)
     scene.add_periodic_argument(world, default=None)
+    scene.add_nest_argument(world)
     baking = parser.add_argument_group("the bake")
     baking.add_argument("--photons", type=int,
                         help=f"photons from the sun; a low sun needs more "
@@ -530,7 +544,8 @@ def cli(argv=None) -> None:
          haze=args.haze, relative_humidity=args.relative_humidity,
          ice_habit=args.ice_habit, ice_roughness=args.ice_roughness,
          ocean=False if args.no_ocean else None, wind_speed=args.wind_speed,
-         periodic=args.periodic, photons=args.photons, margin=args.margin,
+         periodic=args.periodic, nest_group=args.nest_group,
+         photons=args.photons, margin=args.margin,
          air_grid_m=args.air_grid_m, seed=args.seed)
 
 

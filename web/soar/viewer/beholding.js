@@ -24,7 +24,7 @@ import { airNumbers } from "../behold.js";
 import { highlight } from "../highlight.js";
 import { kindOf } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
-import { uneven } from "../levels.js";
+import { fieldForm } from "../lightbake.js";
 import { loadPhase } from "../witnessscreen.js";
 
 // The picture refines, and a stop keeps work, at each round's end: about every
@@ -86,18 +86,11 @@ export const beholding = {
     return Boolean(run.picture) && !this.imageSaved(run);
   },
 
-  /** A note on what behold leaves out of this scene, or null. */
-  get beholdNote() {
-    return this.scene?.nested
-      ? "This scene has a nest: Behold traces the outer field alone."
-      : null;
-  },
-
   /** behold's tracer for this scene, built once per scene. */
   async _beholdTracer() {
     const scene = this.scene;
     const periodic = this.renderer.periodic;
-    const unevenLevels = uneven(scene.zLevels);
+    const { nested, uneven: unevenLevels, bricks } = fieldForm(scene, periodic);
     const held = this._beholdTracerFor;
     if (held && held.scene === scene && held.periodic === periodic) {
       return held.tracer;
@@ -108,13 +101,24 @@ export const beholding = {
     this._beholdSources ??= await loadTracerSources(base);
     const tracer = await PathTracer.create(
       this.device, this._beholdSources,
-      { periodic, unevenLevels, fieldBricks: scene.store.bricks });
+      { periodic, unevenLevels, nested, fieldBricks: bricks });
     tracer.setField({
       store: scene.store, zLevels: scene.zLevels, iceView: scene.iceView,
+      nest: scene.nest, box: { bmin: scene.bmin, bmax: scene.bmax },
     });
     tracer.setOcean(scene.oceanView);
     this._beholdTracerFor = { scene, periodic, tracer };
     return tracer;
+  },
+
+  /** Give back the tracer once no run uses it: the field it holds has changed
+   *  (load.js removeNest). A picture made with it stays. */
+  async _dropBeholdTracer() {
+    const run = this.beholdRun;
+    run?.controller?.abort();
+    await run?.promise;
+    this._beholdTracerFor?.tracer.destroy();
+    this._beholdTracerFor = null;
   },
 
   /** Start a run with the panel's settings, from where the camera is. */
@@ -143,13 +147,16 @@ export const beholding = {
     this.beholdRun = {
       kind: "behold", ...this._imageStart("behold"), highlight: null, over: null,
       negative: null, picture: null, camera: null, saved: null,
-      scene: this.scene, status: "starting", size, spp: this.beholdSpp,
+      scene: this.scene, nest: this.scene.nest, status: "starting", size,
+      spp: this.beholdSpp,
       haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
       crystals: this.stillCrystals, wind: this.beholdWind, seed: 0,
       relative: this.camera.relativePosition(),
       sun: [this.sunAzimuth, this.sunElevation],
       state: { bmin: this.scene.bmin, bmax: this.scene.bmax,
                periodic: this.renderer.periodic, fieldShape: this.scene.store.shape,
+               nested: this.scene.nested, nestBmin: this.scene.nest?.bmin,
+               nestBmax: this.scene.nest?.bmax,
                oceanZ: 0, oceanReflectance: K.DEFAULT_OCEAN_REFLECTANCE,
                ...this.scene.surfaceState() },
       view: {
@@ -166,6 +173,11 @@ export const beholding = {
   async resumeBehold() {
     const run = this.beholdShown;
     if (this._capturing || run?.status !== "stopped") return;
+    if (run.nest !== this.scene.nest) {
+      this.ui.say("This picture is of the field with its nest, which has been " +
+                  "removed, so it cannot be carried on. Render it again.", 8);
+      return;
+    }
     await this._traceBehold();
   },
 
@@ -320,6 +332,7 @@ export const beholding = {
         wind_speed: run.wind,
         peak_share: run.peakShare,
         periodic: run.state.periodic,
+        nest: run.nest?.name ?? null,
         exposure: run.camera.exposure,
         tone_map_gamma: run.camera.gamma,
         tone_map_white_point: run.camera.whitePoint,
@@ -327,7 +340,7 @@ export const beholding = {
       },
       timestamp: new Date().toISOString(),
       reproduction_command: this.beholdCommand({
-        target: { group: this.scene.groupPath ?? null }, relative: run.relative,
+        nest: run.nest?.name ?? null, relative: run.relative,
         camera: run.view.camera, sun: run.sun, size: run.size, spp: run.spp,
         haze: run.haze, humidity: run.humidity, crystals: run.crystals,
         wind: run.wind, seed: run.seed,
