@@ -12,9 +12,8 @@ import numpy as np
 import pytest
 
 import cloudyview as cv
-from cloudyview import scattering
+from cloudyview import held, scattering
 from cloudyview.atmosphere import Air
-from cloudyview.held import release
 from cloudyview.image import LUMINANCE
 from cloudyview.radiance import SUN_IRRADIANCE
 from cloudyview.soar.lightbake import FieldOnDevice, LightBaker
@@ -147,32 +146,41 @@ def small_pair():
     return outer, cv.CloudField(lwc=lwc, iwc=None, x=x, y=x, z=z)
 
 
-def test_witness_agrees_with_behold_on_a_nest_taller_than_its_field():
-    """From the side, where its cloud stands above the low one's: cloud and not
-    the sky beside it, and as bright in witness as in behold."""
+def test_a_nest_taller_than_its_field_is_drawn_whole():
+    """From the side, where the nest's cloud stands above the low one's: cloud and
+    not the sky beside it, and in witness and behold as bright as the same cloud
+    in one fine field. (Witness is at 0.81 of behold on it with the nest and
+    without: a small block of cloud is where its even light is worst.)"""
     outer, nest = small_pair()
-    camera = cv.Camera(position=(0.5, -1.0, 0.75), azimuth=0, elevation=0,
+    lwc = np.repeat(np.repeat(outer.lwc, 2, axis=0), 2, axis=1)
+    lwc[8:24, 8:24] = nest.lwc
+    x = 50.0 * (np.arange(32) + 0.5)
+    one = cv.CloudField(lwc=lwc, iwc=None, x=x, y=x, z=outer.z)
+    camera = cv.Camera(position=(0.0, -3.5, 0.5), azimuth=0, elevation=0,
                        fov=40)
-    size, haze = (48, 32), 1e-5
+    size, got = (48, 32), {}
     try:
-        light = cv.bake(outer, nest=nest, photons=1 << 23, haze=haze)
-        witness = cv.witness(outer, camera, nest=nest, light=light, size=size)
-        behold = cv.behold(outer, camera, nest=nest, size=size, spp=1024,
-                           haze=haze)
-        assert behold.metadata["nest"] == witness.metadata["nest"] == {
-            "source": None, "shape": [16, 16, 40]}
+        for name, field, inside in (("one", one, None), ("pair", outer, nest)):
+            light = cv.bake(field, nest=inside, photons=1 << 23)
+            got[name] = (cv.witness(field, camera, nest=inside, light=light,
+                                    size=size),
+                         cv.behold(field, camera, nest=inside, size=size,
+                                   spp=1024))
+            # The nest's shadows need the grid toward the sun whole.
+            assert held._held.march.tau_divisor == (2 if inside is None else 1)
+        for picture in got["pair"]:
+            assert picture.metadata["nest"] == {"source": None,
+                                                "shape": [16, 16, 40]}
         with pytest.raises(ValueError, match="another field|fingerprint"):
             cv.witness(outer, camera, light=light, size=size)
         with pytest.raises(ValueError, match="nest"):
             cv.behold(outer, camera, nest=outer, size=size, spp=1)
     finally:
-        release()
-    a, b = (np.asarray(p.radiance) @ LUMINANCE for p in (witness, behold))
-    cloud = b[:, 18:30]                      # the columns of the nest
-    clear = b[:, :4]
-    top = 32 // 4
-    print("nest over sky", cloud[top].mean() / clear[top].mean(), "witness/behold",
-          a.mean() / b.mean(), a[:, 18:30].mean() / cloud.mean())
-    assert abs(cloud[top].mean() / clear[top].mean() - 1) > 0.2
-    assert a.mean() == pytest.approx(b.mean(), rel=0.05)
-    assert a[:, 18:30].mean() == pytest.approx(cloud.mean(), rel=0.08)
+        held.release()
+    for one, pair in zip(*(got[k] for k in ("one", "pair"))):
+        one, pair = (np.asarray(p.radiance) @ LUMINANCE for p in (one, pair))
+        assert pair.mean() == pytest.approx(one.mean(), rel=0.03)
+        assert pair[:, 18:30].mean() == pytest.approx(one[:, 18:30].mean(),
+                                                      rel=0.03)
+        high = pair[8]                       # above the low cloud's top
+        assert abs(high[18:30].mean() / high[:4].mean() - 1) > 0.2
