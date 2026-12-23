@@ -22,6 +22,12 @@ from 9 km the glint was a lattice of dots.
 - One filtered read a layer. The one layer took two reads, a level each, placed
   half a coarse texel apart.
 - Slopes are rounded to 1/512: the tile is 5.14 MiB to download, and was 5.17.
+- A camera ray looks at 1.5 pixels' width of the waves (`MC_SEA_FOOTPRINT`), not 1;
+  why is under "Noise" below.
+
+`spectrum.py` plots the spectrum asked for and the shipped tile's own. The tile
+lies about a fifth under it, scaled to the 0.0158, and falls off faster below
+half a metre. The whole surface repeats every 1638.4 m.
 
 **Cost in the app** (`../2026-12-21-overnight/cost.mjs`, glimpse, DYCOMS, 1920 x
 1080, RTX 5080; ms a frame, two loads of each build in turn):
@@ -48,6 +54,26 @@ With the traced reflection of a still, `cost.py` gives 0.94, 0.47 and 1.08. The
 0.47 is not to be believed: the old sea takes 13 ms there with one field shared by
 both and 6 to 9 with a copy each, for a reason not found. The app, above, has no
 difference.
+
+These march timings are from before the footprint was widened. The app was timed
+again after it, old and new in turn twice: the same to within 0.05 ms at High and
+Low and 0.1 ms with the traced reflection.
+
+**Noise.** One ray a pixel, as a frame in flight is before the history smooths it,
+against sixteen; over the mean brightness of the sea. Below it, the detail the
+sixteen show: what is finer than a blur of 3 pixels.
+
+| | 300 m, to the sun | 25 m, to the sun | 25 m, away | 9 km, glint | 3 km, straight down |
+|---|---|---|---|---|---|
+| noise: before | 0.200 | 0.168 | 0.178 | 0.026 | 0.045 |
+| these waves, 1 pixel | 0.283 | 0.194 | 0.191 | 0.029 | 0.061 |
+| 1.25 | 0.237 | 0.187 | 0.186 | 0.027 | 0.049 |
+| **1.5** | 0.204 | 0.181 | 0.181 | 0.025 | 0.038 |
+| detail: before | 0.388 | 0.101 | 0.104 | 0.068 | 0.081 |
+| these waves, 1 pixel | 0.483 | 0.133 | 0.121 | 0.070 | 0.131 |
+| **1.5** | 0.421 | 0.132 | 0.118 | 0.068 | 0.092 |
+
+No flight has been watched for it.
 
 **What it changes besides.** The lightest wind the sea can be drawn at goes from
 1.33 to 2.52 m/s (`WIND_RANGE_M_S`), because the tile alone has more slope than a

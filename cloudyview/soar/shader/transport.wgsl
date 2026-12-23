@@ -555,6 +555,10 @@ fn mc_beckmann_visible(n: vec3<f32>, o: vec3<f32>, alpha2: f32, u1: f32,
 const MC_WATER_N: f32 = 1.34;
 const MC_SEA_F0: f32 = 0.0211118;
 const MC_SEA_TILE_VARIANCE: f32 = 0.0158;
+// How much wider than a pixel a camera ray's look at the waves is. At 1.5 one
+// ray a pixel is about as noisy as over the sea before these waves, and the
+// waves still show more (benchmarking/2026-12-23-better-sea/results.md).
+const MC_SEA_FOOTPRINT: f32 = 1.5;
 // The share of rays that go on from the sea by reflection off a facet; the
 // rest go on from the water below it (mc_sea_onward).
 const MC_SEA_REFLECT_SHARE: f32 = 0.9;
@@ -573,10 +577,11 @@ fn mc_sea_body(water: vec3<f32>, c_in: f32, c_out: f32) -> vec3<f32> {
 // The sea at `at_sea`, met by a ray along `d`: the mean normal of the ray's
 // footprint (xyz) and the variance of the slopes below it (w), the wind's
 // total `sea_alpha2` less what the tile resolves at that footprint. A camera
-// ray's footprint is its pixel's, `pixel_angle` across (radians); any later
-// ray's is taken wide, the whole tile, the same anywhere. A camera ray's own
-// origin may have been moved (pathtrace.wgsl's pt_aim, pt_path), so where it
-// meets the sea, and how far that is, are reckoned from the camera.
+// ray's footprint is MC_SEA_FOOTPRINT times its pixel's, `pixel_angle` across
+// (radians); any later ray's is taken wide, the whole tile, the same anywhere.
+// A camera ray's own origin may have been moved (pathtrace.wgsl's pt_aim,
+// pt_path), so where it meets the sea, and how far that is, are reckoned from
+// the camera.
 fn mc_sea_surface(at_sea: vec3<f32>, d: vec3<f32>, camera: bool,
                   pixel_angle: f32, sea_alpha2: f32) -> vec4<f32> {
     var lod = u.tile_max_lod + SEA_LONG_LEVELS;
@@ -584,7 +589,8 @@ fn mc_sea_surface(at_sea: vec3<f32>, d: vec3<f32>, camera: bool,
     if (camera) {
         let t_camera = (u.surface_z - u.cam_origin.z) / d.z;
         tile_xy = u.cam_origin.xy + d.xy * t_camera;
-        lod = clamp(log2(max(t_camera * pixel_angle / u.tile_cell, 1.0)),
+        lod = clamp(log2(max(MC_SEA_FOOTPRINT * t_camera * pixel_angle
+                             / u.tile_cell, 1.0)),
                     0.0, u.tile_max_lod + SEA_LONG_LEVELS);
     }
     let waves = sea_waves(tile_xy, lod);
