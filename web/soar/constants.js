@@ -1097,10 +1097,9 @@ export const SPEED_WHEEL_FACTOR = 1.25;     // per notch
 export const VERTICAL_SPEED_FRACTION = 0.5;
 export const ELEVATION_LIMITS = [-89.0, 89.0];
 // How close to the sea the camera — and so the bird, which flies off it and
-// has no floor of its own — may get. It is
-// 1.25 ocean FIF outer scales and better than ten times the surface's
-// own peak-to-trough, so nothing here is about clipping through a wave: it is
-// how low you are allowed to fly, and lower is better flying.
+// has no floor of its own — may get. The waves are under a metre high, so
+// nothing here is about clipping through one: it is how low you are allowed to
+// fly, and lower is better flying.
 export const OCEAN_FLOOR_MARGIN_M = 12.5;
 
 // --- sun ------------------------------------------------------------------
