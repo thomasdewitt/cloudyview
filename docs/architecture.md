@@ -212,9 +212,9 @@ distance step for High's, and last takes the reflection from real facets. A stil
 (`WITNESS_STILL`) and a video march without the distance step and with real
 facets from the start.
 
-**The night city** has scales of its own, 0.7, 0.5, 0.4 and 0.25, over a history
-the size of the output (0.75 of it at Minimal), and from Medium down its clouds
-are marched at every second or third pixel. Its times are in
+**The night city** has scales of its own, 1, 0.5, 0.4 and 0.25, over a history
+the size of the output (0.75 of it at Minimal), and in flight its clouds are
+marched at every second or third pixel; a held view marches them all. Its times are in
 `benchmarking/2026-12-21-overnight/city.md`.
 
 **Glimpse's own march** by day, over a nested field, coarsens its steps with the

@@ -60,7 +60,7 @@ export const holding = {
     ];
     const rung = (at, costRatio) => ({
       ...at, stepFactor: preset.stepFactor, lightStepFactor: preset.lightStepFactor,
-      costRatio });
+      cloudStride: 0, costRatio });
     const rungs = [rung({ scale: flight, witness: own }, 1.0)];
     for (const at of steps) {
       rungs.push(rung(at, K.witnessCostAtMost(rungs.at(-1), at)));
@@ -72,16 +72,13 @@ export const holding = {
    *  while glimpse draws keeps its grid by. */
   _glimpseRungs(preset) {
     const { witness } = preset;
+    const flight = this._flightRenderScale;
+    const cloudStride = this.scene.city && this.reproject.on ? preset.cityCloudStride : 0;
     const rungs = [{
-      scale: this._flightRenderScale,
+      scale: flight,
       stepFactor: preset.stepFactor,
       lightStepFactor: preset.lightStepFactor,
-      witness, costRatio: 1.0,
-      // The rung above marches every cloud the flight marches one in stride
-      // squared of (cloudStride). At the tiers that skip any, the clouds are
-      // then about half of a flight frame.
-      cloudsNext: this.scene.city && this.reproject.on && preset.cityCloudStride > 1
-        ? (1 + preset.cityCloudStride ** 2) / 2 : 1,
+      witness, cloudStride, costRatio: 1.0,
     }];
     const steps = [
       // Stepping stones only count while they are on the way. Dragging the
@@ -93,8 +90,10 @@ export const holding = {
       // you here, a settled picture is stepped and lit the same. A hold scale
       // at or below the flight scale simply drops it, which collapses the
       // ladder to "hold just accumulates" — the honest reading of asking for
-      // a still no sharper than the flight.
-      { scale: this._holdRenderScale, sampling: "high" },
+      // a still no sharper than the flight. Not where the flight skips
+      // clouds: a held view marches them all, at the flight's scale then.
+      { scale: cloudStride ? Math.max(flight, this._holdRenderScale)
+                           : this._holdRenderScale, sampling: "high" },
     ];
     for (const step of steps) {
       const below = rungs[rungs.length - 1];
@@ -104,12 +103,14 @@ export const holding = {
           `hold ladder for '${this.qualityTier}' names an unknown sampling ` +
           `tier '${step.sampling}'.`);
       }
-      if (!(step.scale > below.scale)) continue;
+      const finer = step.scale > below.scale
+        || (step.scale === below.scale && below.cloudStride > 0);
+      if (!finer) continue;
       rungs.push({
         scale: step.scale,
         stepFactor: sampling.stepFactor,
         lightStepFactor: sampling.lightStepFactor,
-        witness,
+        witness, cloudStride: 0,
         // What this rung is expected to cost relative to the one below it.
         // Pixels go as the square of the scale. The view march takes a step
         // every stepFactor voxels, so halving the step factor doubles the
@@ -118,8 +119,11 @@ export const holding = {
         // climb at 6.5 times its flight frame and Minimal's at 13, which a
         // slow machine then could not afford. Crude, and deliberately so: it
         // is a gate, not a model, and it only has to be right to within the
-        // factor of safety in HOLD_MAX_FRAME_MS.
-        costRatio: (below.cloudsNext ?? 1) * (step.scale / below.scale) ** 2
+        // factor of safety in HOLD_MAX_FRAME_MS. Over a flight that marches
+        // one cloud in stride squared, this rung marches them all: they are
+        // about half of such a flight's frame.
+        costRatio: (below.cloudStride ? (1 + below.cloudStride ** 2) / 2 : 1)
+          * (step.scale / below.scale) ** 2
           * below.stepFactor / sampling.stepFactor,
       });
     }
@@ -131,10 +135,12 @@ export const holding = {
     const rung = this._holdLadder[this._holdRung];
     const changed = rung.scale !== this.renderScale
       || rung.stepFactor !== this.stepFactor
-      || rung.lightStepFactor !== this.lightStepFactor;
+      || rung.lightStepFactor !== this.lightStepFactor
+      || rung.cloudStride !== this._rungCloudStride;
     this.renderScale = rung.scale;
     this.stepFactor = rung.stepFactor;
     this.lightStepFactor = rung.lightStepFactor;
+    this._rungCloudStride = rung.cloudStride;
     let marchMoved = false;
     for (const screen of [this.witness, this.quick]) {
       const moved = screen?.setSettings(rung.witness, { fillGrid: !this._witnessGridHeld });

@@ -86,7 +86,6 @@ export const pipelines = {
     return [
       this._rayPipeline(SAMPLE_FORMAT, lighting),
       ...(city && this.reproject.on
-          && K.QUALITY_PRESETS[tier].cityCloudStride > 0
         ? this._cloudLayerPipelines(SAMPLE_FORMAT, lighting) : []),
       ...this._surfacePipelines(),
       this._lensPipeline(lighting),

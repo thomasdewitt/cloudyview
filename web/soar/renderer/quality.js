@@ -22,13 +22,10 @@ export const quality = {
   /**
    * How many pixels apart, each way, the night city's clouds are marched
    * (city/cloudlayer.wgsl), or 0 where the march draws every pixel itself:
-   * by day, at the tiers that can (cityCloudStride 0), in a capture, and in
-   * a held view from its second rung on.
+   * by day, in a capture, and in a held view from its second rung on.
    */
   get cloudStride() {
-    if (!this.scene.city || !this.reproject.on || this._offline
-        || this._holdRung > 0) return 0;
-    return K.QUALITY_PRESETS[this.qualityTier].cityCloudStride;
+    return this._offline ? 0 : this._rungCloudStride;
   },
 
   /** What a view held at `tier` climbs to in this scene. */

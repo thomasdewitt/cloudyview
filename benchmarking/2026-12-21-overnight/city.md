@@ -68,6 +68,30 @@ better); sharp is the share of the held picture's fine detail (1 is all).
 
 Strafing and turning the camera give the same order.
 
+## High at full resolution (2026-12-22)
+
+Thomas, flying: "Cyberpunk now looks slightly low res while flying. can that be
+helped?" High drew the city at 0.7 of the screen's a side with a ray for every
+cloud. It now draws it at the screen's own, with the clouds marched at one pixel
+in four as at Medium. ms of the card, `city_split.py`:
+
+| | opening | aerial | base | street | horizon | moonrise |
+|---|---|---|---|---|---|---|
+| RTX 5080, before | 4.7 | 4.0 | 6.6 | 2.7 | 5.6 | 4.8 |
+| RTX 5080, now | 5.8 | 4.2 | 5.7 | 2.9 | 4.8 | 3.4 |
+| Radeon 610M, before | 189 | 243 | 341 | 118 | 370 | 270 |
+| Radeon 610M, now | 249 | 243 | 276 | 164 | 287 | 176 |
+
+At 1920 x 1080, 20 m/s, against the held view: rms 7.4 to 6.5 flying ahead, 7.2
+to 6.0 sideways, 7.6 to 6.7 turning at 25 degrees a second; the held picture's
+fine detail 0.59 to 0.64, 0.65 to 0.72 and 0.56 to 0.60. Medium at 0.7 (clouds at
+one in nine) would be as sharp as the old High, for 15 to 75 % more time on the
+Radeon, and was left at 0.5. A narrower splat (`REPROJECT_SPLAT_SIGMA` 0.35) gives as much
+again, 0.71, and 10 % more change from frame to frame; also left. The app climbs
+from Medium to High after about two seconds of flight on the 5080, not before.
+
+A held view's ladder has a step of its own to a ray for every cloud, at High too.
+
 ## The far city's light at small sizes
 
 The far city got darker as the picture got smaller: seen from the air at

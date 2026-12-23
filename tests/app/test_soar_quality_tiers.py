@@ -63,6 +63,17 @@ _JS = textwrap.dedent("""
       r._buildHoldLadder();
       return r._holdLadder;
     }
+    // The same over the night city, flown with the reprojected history.
+    function cityLadderFor(tier, holdScale) {
+      const r = Object.create(Renderer.prototype);
+      r.qualityTier = tier;
+      r.scene = { city: {} };
+      r.reproject = { on: true };
+      r._flightRenderScale = r._tierFlightScale(tier);
+      r._holdRenderScale = holdScale ?? r._tierHoldScale(tier);
+      r._buildHoldLadder();
+      return r._holdLadder;
+    }
 
     const tiers = %s;
     const smoothingSweep = [0, 0.25, 0.5, 0.75, 1.0];
@@ -103,6 +114,8 @@ _JS = textwrap.dedent("""
       // Minimal, with the hold slider dragged to and below its flight scale.
       handSet: [ladderFor("minimal", 0.125), ladderFor("minimal", 0.1)]
         .map((rungs) => rungs.map((r) => r.scale)),
+      city: Object.fromEntries(tiers.map((t) => [t, cityLadderFor(t)])),
+      cityHandSet: cityLadderFor("medium", 0.25),
     }));
 """) % (CONSTANTS_JS.as_posix(), SPECTRAL_JS.as_posix(),
         (REPO / "web" / "soar" / "renderer.js").as_posix(),
@@ -183,6 +196,22 @@ def test_a_hold_scale_at_or_below_the_flight_scale_collapses_the_ladder(js):
     accumulates — not a rung that climbs downward."""
     for scales in js["handSet"]:
         assert scales == [0.125], scales
+
+
+def test_a_held_view_of_the_city_marches_every_cloud(js):
+    """The flight marches one cloud in stride squared, at every tier; the
+    ladder ends on a rung that skips none, at the hold scale or the flight's
+    where that is no coarser."""
+    for tier in TIERS:
+        rungs, preset = js["city"][tier], js["presets"][tier]
+        assert rungs[0]["cloudStride"] == preset["cityCloudStride"] > 0, tier
+        assert len(rungs) > 1 and all(r["cloudStride"] == 0 for r in rungs[1:]), tier
+        assert rungs[-1]["scale"] == max(preset["cityRenderScale"],
+                                         preset["cityHoldRenderScale"]), tier
+        assert rungs[1]["costRatio"] > 1, tier
+    assert [r["scale"] for r in js["city"]["high"]] == [1.0, 1.0]
+    flown = js["presets"]["medium"]["cityRenderScale"]
+    assert [r["scale"] for r in js["cityHandSet"]] == [flown, flown]
 
 
 def test_parked_samples_are_capped_and_rise_with_the_tier(js):

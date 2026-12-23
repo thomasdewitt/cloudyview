@@ -589,8 +589,7 @@ export const LIGHT_CACHE_SHARE = 2;
 //
 // `cityCloudStride` is what lets them: the clouds over the city are marched
 // for one pixel in every stride squared, and laid under the city's edges
-// (shader/city/cloudlayer.wgsl; 0: a ray for every pixel). It is a flying
-// view's alone. A held view from its second rung on, and every capture,
+// (shader/city/cloudlayer.wgsl). It is a flying view's alone. A held view from its second rung on, and every capture,
 // marches them all. What each tier costs and how near its converged picture
 // it flies is in benchmarking/2026-12-21-overnight/city.md.
 //
@@ -659,13 +658,13 @@ export const LIGHT_CACHE_SHARE = 2;
 export const QUALITY_PRESETS = {
   high: {
     name: "high", label: "High",
-    renderScale: 1.0, cityRenderScale: 0.7, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.0, lightStepFactor: 2.0,
+    renderScale: 1.0, cityRenderScale: 1.0, historyScale: 1.0, cityHistoryScale: 1.0, stepFactor: 2.0, lightStepFactor: 2.0,
     aheadMarch: true, fineGradient: true,
     holdRungs: [], holdRenderScale: 1.0, parkedFrames: 32,
     haze: -0.0380,       // 70 km
     lodStrength: 0.5, autoExposure: true,
     motionSmoothing: 0.55, motionAlphaFloor: 0.30,
-    cityHoldRenderScale: 1.0, cityCloudStride: 0,
+    cityHoldRenderScale: 1.0, cityCloudStride: 2,
     cityLodStrength: 0.01, cityRoofDensity: 1.4,
     witness: { renderScale: 1.0, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 0.3, closeAt: 3e-3, airDtau: 0.05, airDz: 500, sea: "table", grid: "fit" },
   },
@@ -985,7 +984,7 @@ export const AUTO_TIER_COST_RATIO_TO_NEXT = {
 export const CITY_COST_RATIO_TO_NEXT = {
   minimal: 2.4,
   low: 2.8,
-  medium: 5.3,
+  medium: 3.9,
 };
 // witness's: the whole frame in Chrome at 1920 x 1080, each tier's over the
 // one below it, over three views each of DYCOMS, stratified, congestus and
