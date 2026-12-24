@@ -218,20 +218,10 @@ export const capturePanel = {
       ...rows);
   },
 
-  /** Witness's settings: its rays per pixel and how it is marched. */
+  /** Witness's settings: its rays per pixel and, under Advanced, how far it
+   *  is marched toward the sun. */
   _witnessSettings() {
     const app = this.app;
-    const settings = app.witnessStillSettings();
-    const grid = K.witnessGridName(K.witnessGridDivisor(
-      settings.grid, app.scene.shape.reduce((a, n) => a * n, 1)));
-    const march = el("div", "row note",
-                (app.stillLighting?.held === false ? "Loads its lighting first. " : "") +
-                `Marched in steps of ${settings.stepVoxels} voxel; the shadow ` +
-                `toward the sun is read from its grid at ${grid}` +
-                (settings.nearVoxels > 0
-                  ? `, after marching it for the first ${settings.nearVoxels} voxels ` +
-                    "from each point."
-                  : "."));
     // The march toward the sun before the grid: sharper shadow edges where
     // the grid is at half, for minutes a still on the big fields.
     const near = this._stillAdvanced(
@@ -248,7 +238,10 @@ export const capturePanel = {
       onInput: (n) => { app.witnessStillRays = n; },
     });
     const whyNot = app.witnessStillWhyNot();
-    return [rays, march, near, ...(whyNot ? [el("div", "row warn", whyNot)] : [])];
+    return [rays,
+            ...(app.stillLighting?.held === false
+              ? [el("div", "row note", "Loads its lighting first.")] : []),
+            near, ...(whyNot ? [el("div", "row warn", whyNot)] : [])];
   },
 
   /** For the still and the track panel alike: a capture shows the flight

@@ -185,13 +185,15 @@ export const pausePanels = {
    */
   _sunRow() {
     const app = this.app;
-    const sun = sunWords(app.sunAzimuth, app.sunElevation);
+    const night = Boolean(app.scene.city);
+    const sun = sunWords(app.sunAzimuth, app.sunElevation, night);
     if (this.allows("lightingModel")) {
       return item("Lighting model & time of day",
                   `Current: ${K.RENDERER_NAMES[app.renderer.rendererKind]}, ${sun}`,
                   () => this.openLight());
     }
-    const pick = (onClick) => item("Time of day…", `Current: ${sun}`, onClick);
+    const pick = (onClick) => item(night ? "Moon position…" : "Time of day…",
+                                   `Current: ${sun}`, onClick);
     if (!app.renderer.witnessActive) return pick(() => this.openLight());
     if (this._readySuns().some(({ held }) => !held)) {
       return pick(() => this.open("readySuns"));

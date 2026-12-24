@@ -177,7 +177,7 @@ def test_the_labels_and_the_rays(out):
     assert out["witness"]["labels"] == ["Renderer", "Size", "Rays per pixel",
                                         "March toward the sun"]
     assert out["witness"]["powers"] == [[2, 10]]
-    assert out["witness"]["notes"][0].startswith("Loads its lighting first. ")
+    assert out["witness"]["notes"][0] == "Loads its lighting first."
 
 
 def test_a_power_typed_is_the_count_and_anything_else_is_not(out):

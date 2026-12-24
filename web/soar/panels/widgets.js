@@ -200,13 +200,15 @@ export function distance(metres) {
 }
 
 /** A sun in words: its preset's name where it sits on one (the test the sun
- *  panel lights its segment by), else its zenith angle and its direction. */
-export function sunWords(azimuth, elevation) {
+ *  panel lights its segment by), else its zenith angle and its direction.
+ *  Over the night city (`night`) it is the moon. */
+export function sunWords(azimuth, elevation, night = false) {
   const preset = K.SUN_PRESETS.find(
     (p) => Math.abs(elevation - p.elevation) < 0.05
            && Math.abs((azimuth - p.azimuth) % 360.0) < 0.05);
-  return preset ? preset.name
-    : `${(90.0 - elevation).toFixed(0)}° zenith, sun to the ${compassOf(azimuth)}`;
+  return preset ? (night ? preset.moon : preset.name)
+    : `${(90.0 - elevation).toFixed(0)}° zenith, ${night ? "moon" : "sun"} ` +
+      `to the ${compassOf(azimuth)}`;
 }
 
 /** The flip switch's track and knob, without a word on it. */

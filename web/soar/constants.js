@@ -1074,10 +1074,11 @@ export const OCEAN_FLOOR_MARGIN_M = 12.5;
 
 // --- sun ------------------------------------------------------------------
 
+// `moon` is a preset's name over the night city, whose light is the moon.
 export const SUN_PRESETS = [
-  { name: "midday", azimuth: 180.0, elevation: 75.0 },
-  { name: "golden hour", azimuth: 255.0, elevation: 6.0 },
-  { name: "sunset", azimuth: 270.0, elevation: 2.0 },
+  { name: "midday", moon: "high moon", azimuth: 180.0, elevation: 75.0 },
+  { name: "golden hour", moon: "low moon", azimuth: 255.0, elevation: 6.0 },
+  { name: "sunset", moon: "moonset", azimuth: 270.0, elevation: 2.0 },
 ];
 // A periodic light march exits only through the domain top, so a sun at or
 // below the horizon has nowhere to go — the packers raise rather than

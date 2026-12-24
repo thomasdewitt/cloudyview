@@ -113,6 +113,21 @@ def test_the_button_flies_the_less_detailed_clouds(tab, name, ground):
     assert bright > 1.2 * dark and whiter > bright
 
 
+def test_the_night_city_is_lit_by_the_moon(tab):
+    """In words too: neither the menu nor its panel speaks of the sun."""
+    tab.visit("cyberpunk")
+    tab.page.locator("#fly-less:enabled").click()
+    tab.loaded()
+    row = tab.menu().row("sun")
+    assert "Moon position" in row.inner_text() and "moon to the NW" in row.inner_text()
+    row.click()
+    words = tab.page.locator("#menu").inner_text().lower()
+    assert "moon zenith" in words and "moon azimuth" in words
+    assert not any(w in words for w in ("sun", "solar", "midday", "golden", "time of day"))
+    tab.button("Moonset").click()
+    assert "Current: moonset" in tab.menu().row("sun").inner_text()
+
+
 def test_back_to_the_start_page(tab, demos):
     tab.fly(demos.small, "basic")
     tab.menu().row("leave").click()

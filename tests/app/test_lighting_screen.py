@@ -358,7 +358,7 @@ def test_the_choice_is_on_the_screen_in_research_alone(got):
 def test_witness_is_greyed_with_the_reason_where_it_cannot_draw(got):
     case = got["city"]
     assert case["models"] == [[COMPUTE, case["why"], True], [GLIMPSE, "", True]]
-    assert case["sliders"] == ["Solar zenith", "Solar azimuth", "Haze length scale"]
+    assert case["sliders"] == ["Moon zenith", "Moon azimuth", "Haze length scale"]
     assert case["sun"] == [65, 20] and not case["screen"]
     assert got["nestDrawn"] is None
 

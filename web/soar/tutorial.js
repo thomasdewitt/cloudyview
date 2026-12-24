@@ -155,7 +155,8 @@ const MENU_STEPS = [
     touchText: "Render an image of the current view. Images are rendered at " +
                "higher quality.",
   },
-  { menuKey: "sun", text: "Sun location can be changed." },
+  { menuKey: "sun", text: "Sun location can be changed.",
+    cityText: "Moon position can be changed." },
   {
     menuKey: "controls",
     text: "View keyboard shortcuts and flight controls.",
@@ -404,7 +405,8 @@ export class Tutorial {
 
   _show() {
     const step = this.step;
-    this.body.textContent = (this.app.touch && step.touchText) || step.text;
+    this.body.textContent = (this.app.touch && step.touchText) ||
+      (this.app.scene.city && step.cityText) || step.text;
     this.list.replaceChildren(
       ...(step.bullets ?? []).map((line) => el("li", null, line)));
     this.list.hidden = !step.bullets;

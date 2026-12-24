@@ -41,7 +41,7 @@ export const lightPanels = {
 
   _panel_sun() {
     const m = this.menu;
-    m.append(this._header(null, "Time of day"));
+    m.append(this._header(null, this.app.scene.city ? "Moon position" : "Time of day"));
     this._sunControls("sun", m);
     m.append(el("div", "divider"));
     m.append(this._backButton());
@@ -72,12 +72,17 @@ export const lightPanels = {
 
   /** The sun's presets, its two sliders and the readout, put in `m` and
    *  moving the sun as they go (aimedSun); a preset re-opens `panel`, and
-   *  `onMove` is called as a slider moves it. */
+   *  `onMove` is called as a slider moves it. Over the night city the words
+   *  are the moon's. */
   _sunControls(panel, m, onMove = null) {
     const app = this.app;
+    const night = Boolean(app.scene.city);
+    const body = night ? "Moon" : "Solar";
     m.append(segmented(
-      K.SUN_PRESETS.map((p) => [
-        p.name[0].toUpperCase() + p.name.slice(1), p.name]),
+      K.SUN_PRESETS.map((p) => {
+        const name = night ? p.moon : p.name;
+        return [name[0].toUpperCase() + name.slice(1), p.name];
+      }),
       (name) => {
         const p = K.SUN_PRESETS.find((q) => q.name === name);
         const { azimuth, elevation } = app.aimedSun;
@@ -99,12 +104,12 @@ export const lightPanels = {
     const refresh = () => readout.say(
       words(app.aimedSun), [words({ azimuth: WIDEST_AZIMUTH, elevation: 45 })]);
     const opened = app.aimedSun;
-    m.append(sliderRow("Solar zenith", {
+    m.append(sliderRow(`${body} zenith`, {
       min: 0, max: 90 - K.MIN_SUN_ELEVATION_DEG, step: 0.5,
       value: 90.0 - opened.elevation, format: (v) => `${v.toFixed(1)}°`,
       onInput: (v) => { app.setSun({ zenith: v }); refresh(); onMove?.(); },
     }));
-    m.append(sliderRow("Solar azimuth", {
+    m.append(sliderRow(`${body} azimuth`, {
       min: 0, max: 360, step: 1, value: opened.azimuth,
       format: (v) => `${v.toFixed(0)}°`,
       onInput: (v) => { app.setSun({ azimuth: v }); refresh(); onMove?.(); },
