@@ -106,7 +106,7 @@ _VIEWER_JS = """
         scene: { bmax: [20475, 20475, 3875], hasIce: false }, witnessUnavailable: null,
         paused: true, haze: INPUT.flown,
         beholdHazeKm: null,
-        _byHand: new Set(), lightingPhotons: 10_000_000,
+        lightingPhotons: 10_000_000,
         sunAzimuth: 30, sunElevation: 50,
         camera: {}, exposure: 4, toneMapGamma: 1.66, toneMapWhitePoint: 15,
         contrast: 1, frameIndex: 0, sceneTime: 0,
@@ -127,7 +127,7 @@ _VIEWER_JS = """
       return { self, log };
     }
     const look = (self) => self._viewKwargs().haze;
-    const own = (self) => ({ haze: self.haze, byHand: [...self._byHand] });
+    const own = (self) => ({ haze: self.haze });
     const out = {};
 
     // No lighting held: opened at glimpse's haze, and left.
@@ -231,11 +231,11 @@ def test_the_screen_opens_at_glimpses_haze_and_moves_it():
     assert air == lb.air_description(Air(haze_dry=air["haze_dry"], relative_humidity=rh))
 
     left = got["leftGlimpse"]
-    assert left["own"] == {"haze": got["moved"]["look"], "byHand": ["haze"]}
+    assert left["own"] == {"haze": got["moved"]["look"]}
     assert left["preview"] is None
     # The frames averaged are of another sky at each change.
     assert left["log"].count("reset") >= 3
-    assert got["untouched"] == {"look": FLOWN, "own": {"haze": FLOWN, "byHand": []}}
+    assert got["untouched"] == {"look": FLOWN, "own": {"haze": FLOWN}}
     assert got["preview"] == got["leftWitness"]["look"] == 7e-5
 
 
@@ -243,10 +243,9 @@ def test_a_haze_chosen_for_a_lighting_is_glimpses_too():
     got, _ = _viewer_run()
     left = got["left"]
     assert left["own"]["haze"] == pytest.approx(3e-5, rel=1e-9)
-    assert left["own"]["byHand"] == ["haze"]
     assert left["log"][-3:] == ["hold", "draw witness", "open lighting"]
     # The slider not touched, glimpse's haze is what it was.
-    assert got["unmoved"] == {"haze": FLOWN, "byHand": []}
+    assert got["unmoved"] == {"haze": FLOWN}
 
 
 def test_over_witness_the_screen_and_behold_start_in_its_air():
@@ -273,4 +272,4 @@ def test_a_ready_made_lighting_moves_the_sun_and_the_slider_to_its_own():
     assert r["log"].index("sun 100 51.5") < r["log"].index("hold")
     assert r["log"][-3:] == ["hold", "draw witness", "open lighting"]
     assert "destroyed" not in r["log"]
-    assert r["own"] == {"haze": FLOWN, "byHand": []}
+    assert r["own"] == {"haze": FLOWN}

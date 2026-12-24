@@ -17,7 +17,7 @@ from tests.conftest import REPO, soar_gpu_adapter
 SOAR = REPO / "web" / "soar"
 
 LOOKS = [
-    dict(exposure=4.0, gamma=1.66, white_point=15.0, contrast=1.0),
+    dict(exposure=4.0, gamma=1.66, white_point=30.0, contrast=1.0),
     dict(exposure=1.3, gamma=2.2, white_point=6.0, contrast=1.4),
     dict(exposure=7.0, gamma=1.66, white_point=15.0, contrast=0.6),
     dict(exposure=0.5, gamma=1.0, white_point=40.0, contrast=1.0)]

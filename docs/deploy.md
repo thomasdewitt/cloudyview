@@ -153,7 +153,7 @@ same code. The one to worry about has integrated graphics, where that buffer
 and the texture share one memory, or 8 GB in all.
 
 **What to load**, in Research mode, where the menu has "Lighting model" and
-"Quality". By their names in the list, and never the coarse ones: Utah is
+"Quality & picture". By their names in the list, and never the coarse ones: Utah is
 "STEAM high-based convection", congestus "STEAM marine cumulus congestus",
 stratified "STEAM stratified cirrus".
 

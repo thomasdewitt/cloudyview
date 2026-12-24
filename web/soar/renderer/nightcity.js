@@ -59,18 +59,16 @@ export const nightcity = {
   },
 
   /** `screen`'s sample over the city into `colorAttachments`, by `pipelines`
-   *  (Programs.cityPipelines) on `targets` (_ensureCityTargets). With `meter`
-   *  from the exposure meter's uniform block and parameters. */
-  _encodeCity(encoder, targets, screen, pipelines, colorAttachments,
-              { meter = false } = {}) {
+   *  (Programs.cityPipelines) on `targets` (_ensureCityTargets). */
+  _encodeCity(encoder, targets, screen, pipelines, colorAttachments) {
     const passes = pipelines.slice(0, -2);
     const [march, picture] = pipelines.slice(-2);
     const { surface, clouds } = targets;
-    this.surfaceGraph.encode(encoder, meter ? screen.meterScene : screen.frameScene,
+    this.surfaceGraph.encode(encoder, screen.frameScene,
                              this.blockTable.group, passes, surface);
     screen.encode(encoder, [{ view: clouds.view, loadOp: "clear", storeOp: "store",
                               clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
-                  march, { meter, reads: clouds.under });
-    screen.encode(encoder, colorAttachments, picture, { meter, reads: clouds.over });
+                  march, { reads: clouds.under });
+    screen.encode(encoder, colorAttachments, picture, { reads: clouds.over });
   },
 };

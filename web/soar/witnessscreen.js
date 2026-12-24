@@ -523,19 +523,22 @@ export class WitnessScreen {
 
   /** Write the march's parameters for `view` (packUniforms' view: its
    *  camera's fov and its renderSize), the frame's or the meter's, where
-   *  they are not written already. Before each encode. */
+   *  they are not written already. Before each encode. The meter marches as the
+   *  lightest tier does whatever the frame does: a view then reads the same
+   *  held or in flight, and in a still. */
   prepare(view, { meter = false } = {}) {
     if (!this.settings) throw new Error("witness has no settings yet: setSettings first");
     const width = view.renderSize[0];
     const fov = view.camera.fov;
-    const key = `${this.settingsKey}|${width}|${fov}`;
     const which = meter ? "meter" : "frame";
+    const settings = meter ? K.QUALITY_PRESETS.minimal.witness : this.settings;
+    const key = `${meter ? "" : this.settingsKey}|${width}|${fov}`;
     if (this._written[which] === key) return;
     const sea = this.windSpeed !== null;
     this.device.queue.writeBuffer(
       meter ? this.meterParamsBuf : this.paramsBuf, 0,
       this.marcher.screenParams(width, {
-        ...Object.fromEntries(MARCH_SETTINGS.map((k) => [k, this.settings[k]])),
+        ...Object.fromEntries(MARCH_SETTINGS.map((k) => [k, settings[k]])),
         windSpeed: this.windSpeed, fov: sea ? fov : null,
         // The city's sky has the moon in it (city/nightsky.wgsl).
         sunDisc: this.floor !== "city" }));

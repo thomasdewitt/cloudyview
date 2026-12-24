@@ -582,7 +582,7 @@ export class Renderer {
   /** Release the render targets. Pipelines and modules go with the object. */
   destroy() {
     this.water.destroy();
-    this._releaseMeterTargets();
+    this._releaseMeterTarget();
     this._releaseTargetPool();
     this._targets = null;
     this._lastPresented = null;

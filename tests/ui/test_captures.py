@@ -212,11 +212,63 @@ def test_the_panel_over_the_whole_window(tab):
         assert picture.bounding_box() == small and tab.panel == "capture"
     picture.click()
     tab.resume()
-    # Not saved: it is there when the panel is opened again, in its corner.
-    assert tab.js("soar.still.status") == "done"
+    # And it opens again in its corner.
     tab.press("p")
     assert picture.bounding_box()["width"] == small["width"]
-    save(tab, "Download")
+
+
+def test_the_panel_left_opens_again_on_no_picture(tab):
+    tab.press("p")
+    tab.pick("Glimpse")
+    tab.pick("1280 x 720")
+    flown = tab.js("soar.panelCamera")
+    for leave in (tab.resume, tab.menu):
+        render(tab)
+        tab.slide("Exposure", 2)
+        leave()
+        assert tab.js("soar.still") is None
+        tab.press("p") if tab.panel is None else tab.open("capture", "capture")
+        assert tab.page.locator("#menu .render-picture.empty").count() == 1
+        assert not tab.button("Download").is_visible()
+        # Its size is as it was, and the camera the flight's again.
+        assert "1280 x 720" in tab.lit()
+        assert tab.js("soar.panelCamera")["auto"]
+        assert tab.js("soar.panelCamera")["whitePoint"] == flown["whitePoint"]
+
+
+def test_a_behold_picture_not_saved_is_asked_about(tab):
+    """It takes minutes, so it is there from the pause menu, and flying on
+    asks before it goes."""
+    tab.press("p")
+    tab.pick("Behold")
+    tab.pick("1280 x 720")
+    tab.page.get_by_label("Samples per pixel, as a power of 2").fill("12")
+    tab.button("Render in browser").click()
+    tab.until("soar.beholdRun?.picture", "the first picture", WORK_S)
+    tab.button("Back").click()
+    assert tab.panel == "main"
+    tab.open("capture", "capture")
+    assert "of 4096 samples per pixel" in tab.words()
+    asked = []
+
+    def answer(yes):
+        def on(dialog):
+            asked.append(dialog.message)
+            dialog.accept() if yes else dialog.dismiss()
+        tab.page.once("dialog", on)
+
+    answer(False)
+    tab.button("Back").click()
+    tab.button("Resume").click()
+    assert asked == ["The Behold picture has not been saved. Fly on without it?"]
+    assert tab.panel == "main" and tab.js("soar.paused && !soar.beholdRun.gone")
+    answer(True)
+    tab.button("Resume").click()
+    assert len(asked) == 2 and not tab.js("soar.paused") and not tab.js("soar.beholdShown")
+    tab.until("!soar._capturing && soar.beholdRun === null", "the batch in flight to end")
+    tab.press("p")
+    assert tab.page.locator("#menu .render-picture.empty").count() == 1
+    assert tab.button("Render in browser").is_enabled()
 
 
 def test_behold_shows_its_picture_early_and_is_stopped_and_resumed(tab):

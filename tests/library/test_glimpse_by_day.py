@@ -144,7 +144,7 @@ def test_a_flight_is_glimpse_s_pictures_and_wets_its_lens(surface, over):
     offset = over.get("city_offset")
     still = cv.glimpse(field, camera, size=SIZE, quality="low",
                        ice_habit="plate", ice_roughness="smooth",
-                       surface=surface, **over, **SUN)
+                       surface=surface, exposure=s.exposure, **over, **SUN)
     dry = Frames(dataclasses.replace(s, lens_water=False), field, lens=False)
     assert np.array_equal(dry.draw(frame, 0, offset, None), still)
     draws = Frames(s, field, lens=True)

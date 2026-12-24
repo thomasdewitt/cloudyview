@@ -428,9 +428,9 @@ export const loop = {
       }
     }
 
-    // Fire-and-forget: the meter renders ~5k rays on its own uniform buffer
-    // and folds its answer in whenever the readback lands.
-    this._aeTick(now, [outW, outH]);
+    // Fire-and-forget: the meter's answer is folded in whenever the readback
+    // lands.
+    this._aeTick([outW, outH]);
     // Likewise the dart-tip condensate probe (ice-detection mode).
     this._iceTick(now);
 

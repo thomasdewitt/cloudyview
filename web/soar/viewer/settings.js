@@ -5,7 +5,6 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { DEFAULT_HAZE } from "../behold.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { mod360 } from "../spectral.js";
 
@@ -87,11 +86,10 @@ export const settings = {
    * what the march computes, so the frames already averaged are of a
    * different sky and cannot be kept.
    */
-  setHaze(haze, { byHand = true } = {}) {
+  setHaze(haze) {
     if (!(Number.isFinite(haze) && haze >= 0)) {
       throw new Error(`the dry haze is an extinction, 0 or more (m^-1); got ${haze}.`);
     }
-    if (byHand) this._byHand.add("haze");
     this.haze = haze;
     this.renderer.resetAccumulation();
     this._wake("haze");
@@ -122,19 +120,13 @@ export const settings = {
   get holdMode() { return this._holdMode ?? K.DEFAULT_HOLD_MODE; },
 
   /**
-   * The tier's own defaults for the settings that have them, and the one haze
-   * of every tier, skipping any the user has set by hand. Motion smoothing is
-   * carried across in SMOOTHING units rather than alpha, so a tier change
-   * moves the floor without moving where the slider sits.
+   * The defaults of a tier for the settings that have them, skipping any the
+   * user has set by hand. Motion smoothing is carried across in SMOOTHING
+   * units rather than alpha, so a tier change moves the floor without moving
+   * where the slider sits.
    */
   _applyTierDefaults(tier) {
-    if (!this._byHand.has("haze")) {
-      this.setHaze(DEFAULT_HAZE, { byHand: false });
-    }
-    if (!this._byHand.has("autoExposure")) {
-      this.setAutoExposure(K.QUALITY_PRESETS[tier].autoExposure ?? false,
-                           { byHand: false });
-    }
+    if (!this._byHand.has("autoExposure")) this.setAutoExposure(true, { byHand: false });
     const smoothing = this._byHand.has("smoothing")
       ? this.motionSmoothing
       : K.QUALITY_PRESETS[tier].motionSmoothing;
@@ -157,9 +149,8 @@ export const settings = {
   enableAutoTier() {
     if (this._autoTier && !this.qualityCustom) return;
     this._autoTier = true;
-    const tier = this.qualityTier ?? K.DEFAULT_QUALITY_TIER;
-    this._resetQualityOverrides(tier);
-    this._applyTierDefaults(tier);
+    this._resetQualityOverrides();
+    this._applyTierDefaults(this.qualityTier ?? K.DEFAULT_QUALITY_TIER);
     this._beginAutoTier();
     this._wake("auto tier");
   },
@@ -177,7 +168,7 @@ export const settings = {
     clearTimeout(this._confirmTimer);
     this._confirmTimer = null;
     this.qualityTier = tier;
-    this._resetQualityOverrides(tier);
+    this._resetQualityOverrides();
     this.renderer.setQualityTier(tier);
     this._applyTierDefaults(tier);
     this._wake("quality tier");
@@ -189,21 +180,15 @@ export const settings = {
    * _applyTierDefaults after the byHand marks are cleared here, the global
    * ones directly — and the Custom chip goes away.
    */
-  _resetQualityOverrides(tier) {
+  _resetQualityOverrides() {
     this._byHand.clear();
     const r = this.renderer;
     r.parkedSppOverride = null;
     this.setToneMapGamma(K.DEFAULT_TONE_MAP_GAMMA);
     this.setToneMapWhitePoint(K.DEFAULT_TONE_MAP_WHITE_POINT);
     this.setContrast(K.DEFAULT_CONTRAST);
-    // Directly, not through setExposure — that setter reads a drag on the
-    // slider and turns auto-exposure off, which the tier default about to be
-    // applied may immediately turn back on. One the meter found is no
-    // setting, and it goes on from there: back at the default, the picture
-    // would be too bright until it had metered again.
-    if (!this.autoExposure || !K.QUALITY_PRESETS[tier].autoExposure) {
-      this.exposure = K.DEFAULT_EXPOSURE;
-    }
+    // The exposure is the meter's again (_applyTierDefaults), and glides there
+    // from where it is.
     this.qualityCustom = false;
   },
 

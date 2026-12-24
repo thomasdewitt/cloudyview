@@ -1133,25 +1133,18 @@ def render_backdrop(spec: dict, size, quality: int) -> None:
     still = spec["still"]
     size = still_size(still, size)
 
-    def view(size, exposure=1.0):
-        return ViewState(
-            camera_position=list(world), azimuth=still["azimuth"],
-            elevation=still["elevation"], fov=still["fov"], output_size=size,
-            render_size=size, sun_azimuth=spec["sun"]["azimuth"],
-            sun_elevation=spec["sun"]["elevation"], exposure=exposure,
-            scene_time=spec["scene_time"])
-    offset = spec["city_offset"]
+    view = ViewState(
+        camera_position=list(world), azimuth=still["azimuth"],
+        elevation=still["elevation"], fov=still["fov"], output_size=size,
+        render_size=size, sun_azimuth=spec["sun"]["azimuth"],
+        sun_elevation=spec["sun"]["elevation"], scene_time=spec["scene_time"])
     t0 = time.time()
-    exposure = image.metered(
-        render_night(held, view((size[0] // 8, size[1] // 8)),
-                     city_offset=offset, linear=True),
-        image.DEFAULT_WHITE_POINT)
     spec["out"].parent.mkdir(parents=True, exist_ok=True)
     nbytes = write_webp(
-        render_night(held, view(size, exposure), city_offset=offset),
+        render_night(held, view, city_offset=spec["city_offset"]),
         spec["out"], quality)
-    print(f"    {spec['out'].name} {size[0]}x{size[1]}, {nbytes/1e3:.0f} kB, "
-          f"exposure {exposure:.2f} ({time.time() - t0:.0f}s)")
+    print(f"    {spec['out'].name} {size[0]}x{size[1]}, {nbytes/1e3:.0f} kB "
+          f"({time.time() - t0:.0f}s)")
 
 
 # --- driver ----------------------------------------------------------------

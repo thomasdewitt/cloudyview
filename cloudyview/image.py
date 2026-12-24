@@ -28,19 +28,18 @@ SATURATION = 30.0
 # The tone curve's defaults, and how far highlights move to the curve that
 # keeps their colour (TONE_MAP_SHOULDER in tonemap.wgsl).
 DEFAULT_GAMMA = 1.66
-DEFAULT_WHITE_POINT = 15.0
+DEFAULT_WHITE_POINT = 30.0
 DEFAULT_CONTRAST = 1.0
 TONE_MAP_SHOULDER = 0.35
 
-# The automatic exposure, as the app sets it (web/soar/constants.js,
-# AUTO_EXPOSURE_*): the rank above which pixels count as highlights, where
-# under the white point their mean would be put, how much of the way there
-# the exposure goes (all of it darkens a view toward the sun too far), and
-# the range it stays in.
-AUTO_HIGHLIGHT_RANK = 0.99
-AUTO_HIGHLIGHT_FRACTION = 0.90
-AUTO_RESPONSE = 0.5
-AUTO_LIMITS = (1.0, 4.0)
+# The automatic exposure's rule, as the app has it (web/soar/constants.js,
+# AUTO_EXPOSURE_*, which says why): AUTO_KEY over the square root of the view's
+# log-average luminance, within AUTO_LIMITS, taken over about AUTO_CELLS cells
+# of the picture, none of which counts for less than AUTO_DARKEST.
+AUTO_KEY = 2.3
+AUTO_LIMITS = (1.0, 16.0)
+AUTO_DARKEST = 1e-4
+AUTO_CELLS = 64 * 36
 
 
 def relative_radiance(view: RadianceImage) -> np.ndarray:
@@ -51,24 +50,28 @@ def relative_radiance(view: RadianceImage) -> np.ndarray:
     return view.radiance * (np.pi / np.asarray(SUN_IRRADIANCE))
 
 
-def auto_exposure(view: RadianceImage,
-                  white_point: float = DEFAULT_WHITE_POINT) -> float:
+def auto_exposure(view: RadianceImage) -> float:
     """The exposure the app's automatic exposure would settle on."""
-    return metered(relative_radiance(view), white_point)
+    return metered(relative_radiance(view))
 
 
-def metered(light: np.ndarray, white_point: float) -> float:
-    """auto_exposure of the linear light itself, (..., 3)."""
-    y = np.sort((np.minimum(light, SATURATION) @ LUMINANCE).ravel())
-    highlight = float(y[int(AUTO_HIGHLIGHT_RANK * y.size):].mean())
-    if not highlight > 0:
+def metered(light: np.ndarray) -> float:
+    """auto_exposure of the linear light itself, (height, width, 3). A picture
+    of more pixels than the meter has cells is averaged into those first, so
+    that a view is exposed alike whatever its size and its noise."""
+    y = np.minimum(light, SATURATION) @ LUMINANCE
+    if not y.max() > 0:
         raise ValueError("the image holds no light, so there is nothing to "
                          "set an exposure by; give one")
-    lo, hi = AUTO_LIMITS
-    full = AUTO_HIGHLIGHT_FRACTION * white_point / highlight
-    if full >= hi:
-        return hi
-    return max(lo, hi * (full / hi) ** AUTO_RESPONSE)
+    height, width = y.shape
+    scale = np.sqrt(AUTO_CELLS / (width * height))
+    rows, columns = (min(n, max(1, int(np.floor(n * scale + 0.5))))
+                     for n in (height, width))
+    cell = ((np.arange(height) * rows // height)[:, None] * columns
+            + np.arange(width) * columns // width).ravel()
+    mean = np.bincount(cell, y.ravel()) / np.bincount(cell)
+    bright = np.exp(np.log(np.maximum(mean, AUTO_DARKEST)).mean())
+    return float(np.clip(AUTO_KEY / np.sqrt(bright), *AUTO_LIMITS))
 
 
 def tone_map(scene, exposure: float, gamma: float = DEFAULT_GAMMA,
@@ -110,7 +113,7 @@ def to_image(view: RadianceImage, exposure: Optional[float] = None,
         raise TypeError("to_image takes a RadianceImage, as the renderers "
                         f"return; got {type(view).__name__}")
     if exposure is None:
-        exposure = auto_exposure(view, white_point)
+        exposure = auto_exposure(view)
     for name, value in (("exposure", exposure), ("gamma", gamma),
                         ("white_point", white_point), ("contrast", contrast)):
         if not (np.isfinite(value) and value > 0):
