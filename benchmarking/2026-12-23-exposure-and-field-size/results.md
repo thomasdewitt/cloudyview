@@ -33,6 +33,12 @@ Of the statistics tried (the mean, the log average, the mean without the
 brightest 1 %), each fits two views; the log average moves least with how much
 of the picture the sun's surroundings take.
 
+The meter always marches with Minimal's settings and the same noise, so a view
+asks for the same exposure in flight, held and in a still. (With the settings
+of the frame it drifted by 0.3 % as a held view sharpened.) On the Radeon it
+adds about 0.1 ms to a frame of 6 ms at Minimal and the same to one of 18 ms at
+Low, read every seventh frame.
+
 The night city is not metered. The old rule gave 4.0 in all six of its views,
 which is what its lights were made for; it is held there.
 
