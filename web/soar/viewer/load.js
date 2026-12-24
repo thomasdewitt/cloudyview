@@ -353,9 +353,9 @@ export const load = {
       }
     }
     // The first picture is exposed as the view asks, not brought there on
-    // screen.
+    // screen. (In the light there is: the better one is made behind it.)
     if (this.autoExposure) {
-      this.exposure = await this._meterView(this.captureDimensions(), this._viewKwargs());
+      this.exposure = await this._meterNow(this.captureDimensions(), this._viewKwargs());
     }
   },
 

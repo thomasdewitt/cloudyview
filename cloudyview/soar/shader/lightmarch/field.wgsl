@@ -86,8 +86,10 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
     let octant = dot(select(vec3<u32>(0u), vec3<u32>(4u, 8u, 16u), up),
                      vec3<u32>(1u));
     let box = lm_hop_box((cell.hops >> octant) & 15u);
-    // Its far faces.
-    let face = cell.at + select(vec3<i32>(1) - box, box, up);
+    // Its far faces. (Named first: wgpu's Metal translation cannot add to it
+    // as a packed member of the struct.)
+    let at = cell.at;
+    let face = at + select(vec3<i32>(1) - box, box, up);
     var ahead = u.bmin + vec3<f32>(face) * lm.cell_size;
     if (UNEVEN_LEVELS) {
         ahead.z = level_cell_face_z(face.z, lm.cell_voxels);

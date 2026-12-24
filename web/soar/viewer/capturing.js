@@ -303,17 +303,22 @@ export const capturing = {
     return this._meterView(size, { ...this._captureViewKwargs(look), ...overrides });
   },
 
-  /**
-   * The automatic exposure of `view` at `size`: the night city's, or what the
-   * meter reads, waited for. A live reading may still be in flight (one is
-   * ever allowed); it always resolves, so wait it out rather than skipping the
-   * metering. A meter that fails throws, and fails who asked with it.
-   */
+  /** The automatic exposure of `view` at `size` in its own light, all of it: a
+   *  still's must not depend on how far the making of that had got. */
   async _meterView(size, view) {
-    if (this.scene.city) return K.DEFAULT_EXPOSURE;
-    // The light first, all of it, of the view's own sun and haze: the
-    // exposure must not depend on how far the making of it had got.
     await this.renderer.lightReady(view);
+    return this._meterNow(size, view);
+  },
+
+  /**
+   * The automatic exposure of `view` at `size` in the light in hand: the night
+   * city's, or what the meter reads, waited for. A live reading may still be
+   * in flight (one is ever allowed); it always resolves, so wait it out rather
+   * than skipping the metering. A meter that fails throws, and fails who asked
+   * with it.
+   */
+  async _meterNow(size, view) {
+    if (this.scene.city) return K.DEFAULT_EXPOSURE;
     for (;;) {
       const exposure = await this.renderer.meterExposure(size, view);
       if (exposure !== null) return exposure;
