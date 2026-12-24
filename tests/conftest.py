@@ -1,6 +1,12 @@
 """Pytest configuration and fixtures for CloudyView render tests."""
 
+import os
 from pathlib import Path
+
+# One thread for numpy's linear algebra, before anything imports numpy: the
+# tests' matrices are small, and one is as fast as 32 on them. With 32 in each of
+# several workers (-n), they wait on one another for minutes.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import pytest
 

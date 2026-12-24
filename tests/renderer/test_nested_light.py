@@ -102,34 +102,40 @@ def test_behold_of_a_pair_is_that_of_the_fine_field(fields, periodic, uneven):
     assert abs(off.sum()) < 4 * np.sqrt((noise ** 2).sum())
 
 
+def witnessed(sigma, periodic, cell_voxels, seed, **levels_and_nest):
+    """A field's light, its picture, and the cells that hold cloud."""
+    field = FieldOnDevice(sigma, bmin=LOW, bmax=HIGH, periodic=periodic,
+                          **levels_and_nest)
+    baker = LightBaker(field, cell_voxels=cell_voxels)
+    light = baker.bake(
+        sun_irradiance=SUN_IRRADIANCE, liquid=scattering.liquid(), ice=None,
+        air=AIR, margin=None if periodic else 5000.0, photons=1 << 24,
+        rounds=8, seed=seed, wind_speed=5.0, **SUN)
+    assert light.stats["sun"]["violations"] == 0
+    picture = LightMarcher(
+        baker, light, liquid=scattering.liquid(), ice=None).render(
+            view(96, 64), wind_speed=5.0).radiance @ LUMINANCE
+    return light, picture, baker.majorants() > 0
+
+
+@pytest.fixture(scope="module", params=[False, True],
+                ids=["open", "periodic"])
+def fine_alone(fields, request):
+    """(whether it is periodic, witnessed() of the fine field), the light in
+    cells of as many metres as 4 outer voxels."""
+    return request.param, witnessed(fields[0], request.param, 4 * FINER, 2)
+
+
 @pytest.mark.parametrize("uneven", [False, True])
-@pytest.mark.parametrize("periodic", [False, True])
-def test_witness_of_a_pair_is_that_of_the_fine_field(fields, periodic, uneven):
-    """The light is kept in cells of 4 outer voxels, so the fine field's is
-    baked in cells of as many metres."""
-    fine, outer, nest = fields
-    lights, pictures = [], []
-    for seed, nested in ((1, True), (2, False)):
-        field = FieldOnDevice(
-            outer if nested else fine, bmin=LOW, bmax=HIGH, periodic=periodic,
-            z_levels=heights(uneven) if nested else None,
-            nest=nest if nested else None)
-        baker = LightBaker(field, cell_voxels=4 if nested else 4 * FINER)
-        light = baker.bake(
-            sun_irradiance=SUN_IRRADIANCE, liquid=scattering.liquid(), ice=None,
-            air=AIR, margin=None if periodic else 5000.0, photons=1 << 24,
-            rounds=8, seed=seed, wind_speed=5.0, **SUN)
-        assert light.stats["sun"]["violations"] == 0
-        lights.append(light)
-        pictures.append(LightMarcher(
-            baker, light, liquid=scattering.liquid(), ice=None).render(
-                view(96, 64), wind_speed=5.0).radiance @ LUMINANCE)
+def test_witness_of_a_pair_is_that_of_the_fine_field(fields, fine_alone, uneven):
+    _, outer, nest = fields
+    periodic, (fine_light, alone, cloudy) = fine_alone
+    light, pair, _ = witnessed(outer, periodic, 4, 1, z_levels=heights(uneven),
+                               nest=nest)
     if not uneven:                      # else the cells differ in height
-        both = lights[0].complete & lights[1].complete & (
-            baker.majorants() > 0)
-        sums = [(light.sun[both] @ LUMINANCE).sum() for light in lights]
+        both = light.complete & fine_light.complete & cloudy
+        sums = [(one.sun[both] @ LUMINANCE).sum() for one in (light, fine_light)]
         assert sums[0] == pytest.approx(sums[1], rel=5e-3)
-    pair, alone = pictures
     assert pair.mean() == pytest.approx(alone.mean(), rel=1e-2)
     assert np.sqrt(np.mean((pair - alone) ** 2)) < 0.02 * alone.mean()
 

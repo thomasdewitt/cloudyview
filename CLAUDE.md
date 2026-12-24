@@ -8,7 +8,7 @@ This project uses **uv**. A `.venv` and `uv.lock` are present.
 
 ```bash
 uv run witness cloud.nc
-uv run --extra dev python -m pytest tests/ -v
+uv run --extra dev python -m pytest tests/ -n 6 --dist loadfile
 ```
 
 The `dev` extra carries pytest and what the tile bakers under `tools/` need
@@ -62,11 +62,13 @@ website's working tree. Without it the app still opens a file you drop on it.
 ## Checking a change
 
 ```bash
-uv run --extra dev python -m pytest tests/ -v
+uv run --extra dev python -m pytest tests/ -n 6 --dist loadfile
 ```
 
-The whole suite takes several minutes on a laptop GPU. When reading its
-result, look at every `FAILED` line, not the tail.
+That runs six files at once: a minute and a half on the Fedora box, where one
+at a time takes four and a half. It wants some 10 GB of graphics memory; with
+less, or on a laptop, use a lower `-n` or leave it out. When reading the result,
+look at every `FAILED` line, not the tail.
 
 That leaves out `tests/ui`, the interface in a real Chrome under Playwright,
 some nine minutes. Thomas does not want it run often: run the one file of it

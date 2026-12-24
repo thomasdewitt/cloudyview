@@ -1,5 +1,7 @@
 """The slab solution held to known answers, and the path tracer held to it."""
 
+from functools import lru_cache
+
 import numpy as np
 import pytest
 
@@ -57,6 +59,16 @@ def test_rain_is_solved_with_its_peak_taken_as_straight_on():
 
 CELLS = (8, 8, 64)
 DEPTH = 1600.0
+# The slab the path tracer is held to: its optical depth, and the sun's elevation.
+TAU, ELEVATION = 3.0, 50.0
+
+
+@lru_cache
+def exact_slab(kind, straight_on=0.0):
+    """What the slab of droplets or rain sends, per channel: (up, down)."""
+    p = getattr(scattering, kind)()
+    return np.array([radiance_of(p, c, TAU, np.sin(np.radians(ELEVATION)),
+                                 straight_on) for c in range(3)])
 
 
 @pytest.mark.skipif(soar_gpu_adapter() is None,
@@ -71,15 +83,13 @@ def test_the_path_tracer_finds_the_same_light(peak_share, looking, kind):
     1.2 %. (The rain's half is its forward peak, 0.04 degrees wide, which the
     solution takes as straight on too.)"""
     from cloudyview.soar.pathtracer import PathTracer
-    tau, elevation = 3.0, 50.0
     p = getattr(scattering, kind)()
-    exact = np.array([radiance_of(p, c, tau, np.sin(np.radians(elevation)),
-                                  0.5 if kind == "rain" else 0.0)
-                      for c in range(3)])[:, 0 if looking == "down" else 1]
+    exact = exact_slab(kind, 0.5 if kind == "rain" else 0.0)[
+        :, 0 if looking == "down" else 1]
     pt = PathTracer(periodic=True)
     # The field fades to half across the outer half cell of the box
     # (volume.wgsl, edge_taper), which takes a quarter of a cell from a column.
-    sigma = tau / DEPTH / (1 - 0.25 / CELLS[2])
+    sigma = TAU / DEPTH / (1 - 0.25 / CELLS[2])
     raining = kind == "rain"
     pt.upload_volume(np.full(CELLS, sigma, np.float32),
                      rain_fraction=np.ones(CELLS, np.float32) if raining else None)
@@ -92,7 +102,7 @@ def test_the_path_tracer_finds_the_same_light(peak_share, looking, kind):
         camera_position=[400.0, 400.0, 4000.0 if looking == "down" else 300.0],
         azimuth=0.0, elevation=-90.0 if looking == "down" else 90.0, fov=0.5,
         output_size=(64, 64), render_size=(64, 64), sun_azimuth=150.0,
-        sun_elevation=elevation)
+        sun_elevation=ELEVATION)
     r = pt.render(state, view, spp=16384 if peak_share else 131072,
                   air=Air.none(), sun_irradiance=(1, 1, 1), seed=5)
     assert r.complete and r.violations == 0
@@ -133,16 +143,12 @@ def test_a_slab_on_uneven_levels_is_the_exact_slab(looking):
     so within 1.2 %, as above)."""
     from cloudyview import levels
     from cloudyview.soar.pathtracer import PathTracer
-    tau, elevation = 3.0, 50.0
     p = scattering.liquid()
-    exact = np.array([radiance(p.one_minus_mu, p.values[:, c],
-                               1 - p.coalbedo[c], tau,
-                               np.sin(np.radians(elevation)))
-                      for c in range(3)])[:, 0 if looking == "down" else 1]
+    exact = exact_slab("liquid")[:, 0 if looking == "down" else 1]
     bottom, top = levels.box_z(UNEVEN_Z)
     assert bottom == 1000.0 and top < 4000.0
     pt = PathTracer(periodic=True)
-    sigma = np.broadcast_to(uneven_profile(tau), (8, 8, UNEVEN_Z.size))
+    sigma = np.broadcast_to(uneven_profile(TAU), (8, 8, UNEVEN_Z.size))
     pt.upload_volume(np.ascontiguousarray(sigma, np.float32),
                      z_levels=UNEVEN_Z)
     pt.set_phase(p, peak_share=0.5)
@@ -152,7 +158,7 @@ def test_a_slab_on_uneven_levels_is_the_exact_slab(looking):
         camera_position=[400.0, 400.0, 4000.0 if looking == "down" else 300.0],
         azimuth=0.0, elevation=-90.0 if looking == "down" else 90.0, fov=0.5,
         output_size=(64, 64), render_size=(64, 64), sun_azimuth=150.0,
-        sun_elevation=elevation)
+        sun_elevation=ELEVATION)
     r = pt.render(state, view, spp=16384, air=Air.none(),
                   sun_irradiance=(1, 1, 1), seed=6)
     assert r.complete and r.violations == 0
