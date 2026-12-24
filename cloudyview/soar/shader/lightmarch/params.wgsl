@@ -259,6 +259,13 @@ struct LmParams {
     tau_ring: vec2<f32>,
     tau_past: f32,
     tau_levels: f32,
+    // Where the cloud is read from the coarse copies of the field (lm_far;
+    // lm_sigma_from): the angle a texel of them may take up, seen from the
+    // camera, over the first copy's side, so that a distance times this is how
+    // many of its texels wide a read may be (0: the field everywhere); and
+    // the field's levels the copy's height stands for.
+    far_share: f32,
+    far_levels: f32,
 };
 
 @group(2) @binding(0) var<uniform> lm: LmParams;
@@ -322,6 +329,10 @@ const LM_EVEN_WRITTEN: u32 = 5u;
 // what fills it.
 @group(2) @binding(17) var lm_sea_sky: texture_3d<f32>;
 @group(2) @binding(18) var lm_sea_sky_out: texture_storage_3d<rgba16float, write>;
+// The field's extinction averaged over a few voxels a side, laid out as the
+// field's texture is, and each level of it over twice as many
+// (web/soar/farcopy.js).
+@group(2) @binding(19) var lm_far: texture_3d<f32>;
 
 const LM_FOUR_PI: f32 = 12.566370614359172;
 // Past this optical depth toward the sun no beam is left (exp(-c tau) with

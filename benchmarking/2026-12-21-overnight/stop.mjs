@@ -81,8 +81,7 @@ try {
     s.setAutoExposure(false, { byHand: false });
     await new Promise((ok) => setTimeout(ok, 50));
     if (R.witness) await R.witness.gridReady;
-    while ((R._pendingPipelines?.size ?? 0) > 0 || (R.lightBakePending && !R.witnessActive)) {
-      if (R.lightBakePending && !R.witnessActive) R.stepLightBake();
+    while (R.compiling || !R.litFor(s._viewKwargs())) {
       await new Promise((ok) => setTimeout(ok, 20));
     }
     const cam = s.camera;

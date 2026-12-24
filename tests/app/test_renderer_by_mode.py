@@ -134,6 +134,7 @@ _JS = _DOM + """
     console.info = () => {};
     const settled = (search, tier) => {
       const { v, ui } = viewer("basic", {});
+      v.renderer.keepTier = () => {};
       let asked = 0;
       ui.notice = () => {};
       Object.assign(v, autotier, { tierMeasured: {}, canvas: {}, _confirmed: false,
@@ -150,6 +151,7 @@ _JS = _DOM + """
     // `mode`, its probe settled at `tier` with a frame of `ms`.
     const read = async (mode, tier, ms, search = "") => {
       const { v, ui, log } = viewer(mode, { kind: "witness", rate: "measured" });
+      v.renderer.keepTier = () => {};
       ui.notice = () => {};
       Object.assign(v, autotier, { canvas: {}, _confirmed: true, _autoTier: true,
         _applyTierDefaults() {}, tierMeasured: { glimpse: { tier: "low", ms: 20 } } });

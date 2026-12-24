@@ -73,6 +73,10 @@ export class Renderer {
     // itself (setQualityTier's holdGrid) until the viewer lets it be filled
     // (releaseWitnessGrid).
     this._witnessGridHeld = false;
+    // Whether the tier is one the app is only trying (setQualityTier's
+    // `trying`), and whether the flight's scale was set apart from it.
+    this._tryingTier = false;
+    this._flightScaleByHand = false;
     this.canvasFormat = canvasFormat;
     this.periodic = true;
     this.qualityTier = K.DEFAULT_QUALITY_TIER;

@@ -59,7 +59,8 @@ _JS = textwrap.dedent("""
 
     // The light a renderer draws in, as far as a frame asks (WitnessScreen).
     const screen = {
-      frames: 0, seaRevision: 0, field: { shares: { view: null, ice: false, rain: false } },
+      frames: 0, seaRevision: 0,
+      field: { shares: { view: null, ice: false, rain: false }, far: null },
       frameUniformBuf: { label: "uniform" },
       setSettings: () => false,
       litFor: () => true,
@@ -76,7 +77,7 @@ _JS = textwrap.dedent("""
     function stubRenderer(tier) {
       const r = Object.create(Renderer.prototype);
       r.device = device;
-      r.scene = { city: null };
+      r.scene = { city: null, shape: [10, 10, 10] };
       r.periodic = false;
       r.witness = null;
       r.quick = screen;

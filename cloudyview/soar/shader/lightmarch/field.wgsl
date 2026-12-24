@@ -126,6 +126,25 @@ fn lm_empty_ahead(origin: vec3<f32>, d: vec3<f32>, t: f32, t1: f32) -> f32 {
     return run;
 }
 
+// The extinction at p, `away` from the camera along the light's way to it: the
+// field's, or far off its mean over about as wide a cube as lm.far_share
+// allows there, from the coarse copy whose texels are no wider.
+fn lm_sigma_from(p: vec3<f32>, away: f32) -> f32 {
+    let wide = away * lm.far_share;
+    if (wide < 1.0) {
+        return sample_sigma(p);
+    }
+    let q = wrap_to_domain(p);
+    let at = (q - u.bmin) / (u.bmax - u.bmin);
+    let uvw = vec3<f32>((level_coord_z(q.z).x + 0.5) / lm.far_levels, at.y, at.x);
+    // @domain: wide >= 1 (returned above)
+    let copy = min(floor(log2(wide)), f32(textureNumLevels(lm_far) - 1u));
+    if (PERIODIC_DOMAIN) {
+        return textureSampleLevel(lm_far, vol_wrap_samp, uvw, copy).r;
+    }
+    return textureSampleLevel(lm_far, vol_samp, uvw, copy).r;
+}
+
 // The march's step at p, seen from near by: lm.step for a camera ray,
 // lm.on_step for the ray on from the sea; shorter where the field is finer
 // (volume.wgsl level_step_share). The march's step is this and no shorter

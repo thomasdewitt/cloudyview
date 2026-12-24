@@ -19,7 +19,7 @@ export function marchPrograms(device, form, source) {
 }
 
 async function compile(d, form, source) {
-  const p = { screenLayout: screenLayoutOf(d),
+  const p = { screenLayout: screenLayoutOf(d), cloudsLayout: screenLayoutOf(d, { sea: false }),
               _screens: { device: d, form, source, held: new Map() } };
   const layouts = witnessLayouts(d);
   const moduleOf = (directTau) => d.createShaderModule({
@@ -42,7 +42,7 @@ async function compile(d, form, source) {
     entry(0, uni), entry(1, tex3d), entry(2, samp), entry(3, ro), entry(4, hops),
     entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
     entry(6, samp), entry(10, ro), entry(11, tex3d),
-    entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw)];
+    entry(12, samp), entry(13, tex3d), entry(14, samp), entry(15, rw), entry(19, tex3d)];
   p.layout = d.createBindGroupLayout({ label: "lm_pixel", entries: [
     ...ray, entry(7, rw), entry(17, tex3d)] });
   p.seaSkyLayout = d.createBindGroupLayout({ label: "lm_sea_sky_fill",
@@ -76,8 +76,10 @@ async function compile(d, form, source) {
 }
 
 /** lm_screen's group 2: lm_pixel's, seen from the fragment stage, without its
- *  output (binding 7). The march over the night city reads the same. */
-export function screenLayoutOf(device) {
+ *  output (binding 7). The march over the night city reads the same but for the
+ *  sea's table (`sea` false), which its stage has no room to carry unread: a
+ *  stage may have 16 sampled textures, and with it that one has them all. */
+export function screenLayoutOf(device, { sea = true } = {}) {
   const vis = GPUShaderStage.FRAGMENT;
   const entry = (binding, kind) => ({ binding, visibility: vis, ...kind });
   const tex3d = { texture: { sampleType: "float", viewDimension: "3d" } };
@@ -91,7 +93,8 @@ export function screenLayoutOf(device) {
       entry(5, { texture: { sampleType: "float", viewDimension: "2d" } }),
       entry(6, samp), entry(10, ro), entry(11, tex3d), entry(12, samp),
       entry(13, tex3d), entry(14, samp),
-      entry(15, { buffer: { type: "storage" } }), entry(17, tex3d)] });
+      entry(15, { buffer: { type: "storage" } }), entry(19, tex3d),
+      ...(sea ? [entry(17, tex3d)] : [])] });
 }
 
 /** LightMarcher.screenPipeline's work, for marchPrograms' `programs`. */

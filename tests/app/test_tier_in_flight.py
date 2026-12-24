@@ -40,9 +40,37 @@ _JS = """
       renderer: { witnessActive: kind === "witness", qualityTier: tier,
                   rendererKind: kind, screen: {}, cardShared: false,
                   witnessFrameMs: () => null,
-                  setQualityTier(t) { this.qualityTier = t; } } });
+                  setQualityTier(t) { this.qualityTier = t; }, keepTier() {} } });
 
     const out = { order: ORDER, probe: {} };
+
+    // glimpse's probe on a card where Minimal and Low are `dear` times as long
+    // without the coarse copies of the field, which are made once a tier that
+    // reads them is kept: the tiers drawn, and what was kept with what in hand.
+    const copied = (ms, dear) => {
+      const v = viewer("glimpse"), kept = [];
+      let held = false;
+      const timers = [];
+      const timeout = globalThis.setTimeout;
+      globalThis.setTimeout = (f) => { timers.push(f); return 1; };
+      Object.assign(v.renderer, { farCopied: true, keepTier() {
+        held = ["minimal", "low"].includes(this.qualityTier);
+        kept.push([this.qualityTier, held]); } });
+      v._beginAutoTier();
+      v._probe.clock = "queue";
+      const run = () => { for (let i = 0; i < 200 && v._probe; i++) {
+        const t = v.renderer.qualityTier;
+        v._probeFrame(ms[t] * (!held && t in { minimal: 1, low: 1 } ? dear : 1)); } };
+      run();
+      const first = v.qualityTier;
+      for (const f of timers.splice(0)) { f(); if (v._probe) v._probe.clock = "queue"; run(); }
+      globalThis.setTimeout = timeout;
+      return { first, flown: v.qualityTier, kept, measured: v.tierMeasured.glimpse };
+    };
+    out.copied = {
+      // DYCOMS on an M1 at 2560 x 1426, and a card thirty times as fast.
+      m1: copied({ minimal: 4.4, low: 14.3, medium: 106, high: 500 }, 1.86),
+      fast: copied({ minimal: 0.15, low: 0.48, medium: 3.5, high: 15 }, 1.86) };
 
     // Every tier under `slow` 1 ms, and `slow` twice what the rate allows.
     for (const kind of ["glimpse", "witness"]) {
@@ -312,6 +340,19 @@ def test_the_governor_tries_only_what_the_cards_own_time_allows(js):
     not, the trial decides, as before."""
     assert js["worth"] == {"room": "low", "none": "minimal",
                            "untimed": "high", "noClock": "high"}
+
+
+def test_only_a_tier_that_is_kept_has_the_far_copies_and_is_judged_with_them(js):
+    """Judged without its coarse copies of the field, Minimal on an M1 says
+    that Low would miss the rate. It is kept, they are made, and the second look
+    is a look at what is flown: Low. A card that never keeps a tier that reads
+    them is never told to make any."""
+    m1, fast = js["copied"]["m1"], js["copied"]["fast"]
+    assert m1["first"] == "minimal" and m1["flown"] == "low"
+    assert m1["kept"] == [["minimal", True], ["low", True]]
+    assert m1["measured"]["ms"] == pytest.approx(14.3)
+    assert m1["measured"]["farCopied"] is True
+    assert fast["flown"] == "high" and fast["kept"] == [["high", False]]
 
 
 def test_the_probes_clock_is_tried_on_an_idle_card(js):

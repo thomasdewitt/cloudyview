@@ -48,6 +48,11 @@ In glimpse and soar, where things are and what occludes what comes straight
 from the field, the camera and the sun. Do not trade that for speed or looks.
 Brightness and colour are approximations tuned by eye, and are fair game.
 
+One exception, by Thomas's ruling (2026-12-23: "that's exactly the rule to be
+bending in this situation"): in soar by day, glimpse's Low and Minimal in flight
+read far cloud from coarse copies of the field (`web/soar/farcopy.js`). Witness,
+behold, stills, videos and glimpse's higher tiers do not.
+
 ## Running soar locally
 
 ```bash

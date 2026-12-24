@@ -59,12 +59,14 @@ export const CLOSE_AT = 3e-3;
 // the angle a far step is at least as long as (degrees; 0: none), the share
 // of its leg's light under which a ray in cloud is closed, the longest cells
 // of the air, in optical depth and in height (AIR_DTAU, AIR_DZ), and how the
-// sea's reflection is found (seasky.js SEA_MODES).
+// sea's reflection is found (seasky.js SEA_MODES); and the angle (degrees; 0:
+// none) a texel of the coarse copies of the field may take up where the cloud is
+// read from them.
 // witnessscreen.js hands exactly these to screenParams, and a still's
 // metadata records them (viewer/commands.js).
 export const MARCH_SETTINGS = Object.freeze(
   ["stepVoxels", "nearVoxels", "onStepVoxels", "lodDegrees", "closeAt",
-   "airDtau", "airDz", "sea"]);
+   "airDtau", "airDz", "sea", "farDegrees"]);
 // The air's light is read once in every cell of the ray, of at most this
 // optical depth and this height (m) for a ray with all of its light
 // (lightmarch.py AIR_DTAU).
@@ -480,7 +482,7 @@ export function marchParams(layout, {
   rainCoalbedo = null, rainAsymmetry = null, mixed, through,
   sunDisc, beamThinned, evenGain, firstGain, peakShare, sea = null,
   air = null, onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-  seaSky = null, tauLines = null,
+  seaSky = null, tauLines = null, far = null,
 }) {
   const v = {};
   v.image_size = size;
@@ -523,6 +525,10 @@ export function marchParams(layout, {
   v.near_m = nearVoxels * stepVoxel;
   v.tau_steps = tauSteps;
   Object.assign(v, sunLinesParams(tauLines));
+  if (far !== null) {
+    v.far_share = far.share;
+    v.far_levels = far.levels;
+  }
   if (sea !== null) {
     // The sea, as the path tracer takes it (pathtracer.js pathParams).
     v.sea_alpha2 = COX_MUNK[0] + COX_MUNK[1] * sea.windSpeed;
@@ -760,7 +766,7 @@ const OF_THE_FIELD = [
   "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "linesPipeline",
   "upPipeline",
   "seaSkyPipeline", "fluxSampler", "skySampler", "airSampler",
-  "gridSampler", "screenLayout", "_screens"];
+  "gridSampler", "screenLayout", "cloudsLayout", "_screens"];
 
 export class LightMarcher {
   /** The word of lm_capped that a fill's texels are counted in. */
@@ -1031,7 +1037,8 @@ export class LightMarcher {
                  nearVoxels = NEAR_VOXELS, airDtau = AIR_DTAU, airDz = AIR_DZ,
                  grid = true, up = true, windSpeed = null, fov = null,
                  onStepVoxels = null, lodDegrees = 0, closeAt = CLOSE_AT,
-                 tauDivisor = this.tauDivisor, seaSky = null, sea: mode = "guided" } = {}) {
+                 tauDivisor = this.tauDivisor, seaSky = null, sea: mode = "guided",
+                 farDegrees = 0 } = {}) {
     const f = this.field;
     const light = this.light;
     if (!THROUGH.includes(through)) {
@@ -1088,6 +1095,10 @@ export class LightMarcher {
       beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),
+      // While the field has no copy (quickscreen.js holdFarCopy) it is read itself.
+      far: f.far && farDegrees > 0
+        ? { share: Math.tan(radians(farDegrees)) / (f.far.per * f.voxel[0]),
+            levels: f.far.levels } : null,
     });
   }
 
@@ -1419,7 +1430,8 @@ export class LightMarcher {
       { binding: 12, resource: this.airSampler },
       { binding: 13, resource: (this.gridTex ?? this.field.dummy3d).createView() },
       { binding: 14, resource: this.gridSampler },
-      { binding: 15, resource: { buffer: cappedBuf } }];
+      { binding: 15, resource: { buffer: cappedBuf } },
+      { binding: 19, resource: (this.field.far?.tex ?? this.field.dummy3d).createView() }];
   }
 
   /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
@@ -1533,11 +1545,13 @@ export class LightMarcher {
    */
   screenPipeline(variant) { return screenPipeline(this, variant); }
 
-  /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
-  screenGroup(paramsBuf, { beamThinned = true } = {}) {
-    return this.device.createBindGroup({ label: "lm_screen", layout: this.screenLayout,
-      entries: [...this.marchEntries(paramsBuf, { beamThinned }),
-                { binding: 17, resource: this._seaSkyView() }] });
+  /** lm_screen's group 2 over `paramsBuf` (screenParams' words); with `sea`
+   *  false the night city's clouds', which read no table of the sea's. */
+  screenGroup(paramsBuf, { beamThinned = true, sea = true } = {}) {
+    const entries = this.marchEntries(paramsBuf, { beamThinned });
+    if (sea) entries.push({ binding: 17, resource: this._seaSkyView() });
+    return this.device.createBindGroup({
+      label: "lm_screen", layout: sea ? this.screenLayout : this.cloudsLayout, entries });
   }
 
   /** The longest path toward the sun through the field, in voxels

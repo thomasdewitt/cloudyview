@@ -38,6 +38,12 @@ at a fixed *angle*, and draw fewer rays; High and every still do not. No tier
 invents detail the field does not have, and none fills in a picture from
 guesses.
 
+One exception: by day glimpse's Low and Minimal, in flight, read far cloud from
+coarse copies of the field, so that a slow machine flies faster or sharper ("The
+tiers", below). A thin gap in cloud on the horizon may close. A view held at them
+begins so and ends on the field itself. Witness and behold have the truth of it,
+and stills and videos are drawn from the field.
+
 What is approximate is the light, and each renderer says by how much against
 behold, in `benchmarking/`.
 
@@ -263,6 +269,19 @@ marched at every second or third pixel; a held view marches them all. A frame of
 it in flight takes the Radeon 194 to 232, 61 to 70, 34 to 40 and 16 to 21 ms, High
 to Minimal, and the 5080 4 to 5 ms at High
 (`benchmarking/2026-12-23-one-march/results.md`).
+
+**Glimpse's far copies.** By day glimpse's Low and Minimal differ from witness's
+(`farCopied` in `QUALITY_PRESETS`): steps no shorter than 2.4° far off, read from
+averages of the extinction over 2 voxels a side (4 where that would pass 96 MB) and
+coarser (`farcopy.js`), whichever has texels no wider than 0.4° (Low) or 0.6°
+(Minimal). What is saved is spent at Low on pixels: a march at 0.3 and a history at
+0.65. The copies are made behind the frames the first time a tier that reads them is
+kept, and let go when one that does not is; until they are ready the field itself
+is read. Auto quality asks for them before its last word on a slow machine, so a
+fast one never makes them. A field with a nest in it, or whose sides do not divide
+into whole coarse texels, has none, nor has the night city: there the table's
+settings are flown. `benchmarking/2026-12-23-mac/results.md` has what they cost and
+save.
 
 The haze is the same at every tier.
 

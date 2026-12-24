@@ -165,6 +165,100 @@ def test_which_light_draws():
     assert got["unlit"] == [False] * 3 and got["settled"] is True
 
 
+FAR = SCREEN + f"""
+const {{ quick }} = await import("{(WEB / "renderer/quick.js").as_uri()}");
+const {{ quality }} = await import("{(WEB / "renderer/quality.js").as_uri()}");
+globalThis.GPUShaderStage = {{ FRAGMENT: 2 }};
+globalThis.GPUBufferUsage = globalThis.GPUTextureUsage = new Proxy({{}}, {{ get: () => 1 }});
+let made = 0, let_go = 0, bound = 0, full = false;
+const fence = [];
+const pump = async () => {{
+  for (let i = 0; i < 400; i++) {{ await null; fence.splice(0).forEach((go) => go()); }} }};
+const device = {{
+  queue: {{ writeBuffer() {{}}, submit() {{}},
+            onSubmittedWorkDone: () => new Promise((go) => fence.push(go)) }},
+  pushErrorScope() {{}}, popErrorScope: async () => (full ? {{ message: "full" }} : null),
+  createShaderModule: () => ({{}}), createBindGroupLayout: () => ({{}}),
+  createPipelineLayout: () => ({{}}), createRenderPipelineAsync: async () => ({{}}),
+  createBuffer: () => ({{ destroy() {{}} }}), createBindGroup: () => ({{}}),
+  createTexture: () => {{ made += 1; return {{ createView: () => ({{}}),
+                                               destroy() {{ let_go += 1; }} }}; }},
+  createCommandEncoder: () => ({{ finish: () => ({{}}), beginRenderPass: () => ({{
+    setPipeline() {{}}, setBindGroup() {{}}, draw() {{}}, end() {{}} }}) }}) }};
+// A renderer as far as the copies are its business, on a field of `shape`.
+const renderer = (shape = [32, 32, 9], scene = {{}}) => {{
+  const s = screen();
+  Object.assign(s, {{ device, field: {{ far: null, store: {{ shape, bricks: null, view: {{}} }} }},
+                      _farWanted: false, _farRun: null, farFailed: false, _destroyed: false,
+                      _bindGrid() {{ bound += 1; }} }});
+  const r = Object.create(Object.defineProperties({{}}, {{
+    ...Object.getOwnPropertyDescriptors(quality), ...Object.getOwnPropertyDescriptors(quick) }}));
+  return Object.assign(r, {{ scene: {{ shape, ...scene }}, quick: s, witnessActive: false,
+    _offline: null, reproject: {{ on: true }}, applied: 0,
+    _applyEffectiveQuality() {{ this.applied += 1; }}, _resetAccumulation() {{}} }});
+}};
+const at = (r) => [r.quick.field.far !== null, r.quick.farMaking];
+"""
+
+
+def test_the_far_copies_are_made_for_a_kept_tier_that_reads_them():
+    """Not while the app only tries a tier, not for one that reads none, and let
+    go once the flight is at one; a capture's tier changes nothing."""
+    got = run_node(FAR + """
+        const r = renderer(), o = {};
+        r.setQualityTier("minimal", null, { trying: true }); await pump();
+        o.trying = [...at(r), made];
+        r.keepTier(); o.making = [...at(r), r.cardShared]; await pump();
+        o.kept = [...at(r), made, bound];
+        r.setQualityTier("low", null, { trying: true }); r.keepTier(); await pump();
+        o.low = [...at(r), made];                 // the same ones
+        r._offline = {}; r.setQualityTier("high"); await pump();
+        o.capture = at(r);
+        r._offline = null; r.setQualityTier("medium"); await pump();
+        o.above = [...at(r), let_go];
+        r.setQualityTier("low"); r.setQualityTier("high"); await pump();
+        o.unwanted = [...at(r), made - let_go];   // begun, and left
+        console.log(JSON.stringify(o));
+        """, None)
+    assert got["trying"] == [False, False, 0]
+    assert got["making"] == [False, True, True]
+    assert got["kept"] == [True, False, 1, 1]
+    assert got["low"] == [True, False, 1]
+    assert got["capture"] == [True, False]
+    assert got["above"] == [False, False, 1]
+    assert got["unwanted"] == [False, False, 0]
+
+
+def test_a_field_without_far_copies_is_flown_as_witness_flies_it():
+    """Its sides no whole texels, a nest in it, the night city, witness drawing,
+    or no room for them, which is said once and not tried again."""
+    got = run_node(FAR + """
+        const { farCopyShape } = await import("%s");
+        const lod = (r) => [r.flownTier("low").witness.lodDegrees, r._tierFlightScale("low")];
+        const none = [renderer([33, 32, 9]), renderer(undefined, { nest: {} }),
+                      Object.assign(renderer(undefined, { city: {} }), { reproject: { on: false } }),
+                      Object.assign(renderer(), { witnessActive: true })].map(lod);
+        const said = []; console.error = (m) => said.push(m);
+        const r = renderer(); const before = lod(r);
+        full = true; r.setQualityTier("low"); await pump();
+        const after = lod(r), scale = r.flightRenderScale;
+        full = false; r.setQualityTier("low"); await pump();
+        console.log(JSON.stringify({ none, before, after, scale, said, far: at(r),
+          shapes: [[540, 540, 88], [640, 640, 140], [2048, 2048, 385], [6, 6, 3], [5, 4, 4]]
+            .map((s) => farCopyShape(s)) }));
+        """ % (WEB / "farcopy.js").as_uri(), None)
+    assert got["none"] == [[1.2, 0.25]] * 4
+    assert got["before"] == [2.4, 0.3]
+    assert got["after"] == [1.2, 0.25] and got["scale"] == 0.25
+    assert len(got["said"]) == 1 and "coarse copies" in got["said"][0]
+    assert got["far"] == [False, False]
+    assert got["shapes"] == [
+        {"per": 2, "size": [44, 270, 270], "copies": 2},
+        {"per": 2, "size": [72, 320, 320], "copies": 3},
+        {"per": 4, "size": [100, 512, 512], "copies": 3},
+        {"per": 2, "size": [4, 3, 3], "copies": 1}, None]
+
+
 def test_a_program_is_compiled_once_a_device_and_again_after_a_failure():
     got = run_node(f'''
         const {{ once, formKey }} = await import("{(WEB / "programcache.js").as_uri()}");

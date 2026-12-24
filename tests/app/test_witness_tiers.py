@@ -34,6 +34,11 @@ DECIDED = {
     "low": (0.25, 1.0, 4.0, 1.2, 0.5, 1500, "half"),
     "minimal": (0.125, 1.0, 4.0, 1.8, 0.5, 1500, "small"),
 }
+# What glimpse flies in their place by day where far cloud is read from coarse
+# copies of the field (2026-12-23, benchmarking/2026-12-23-mac/results.md):
+# render scale, the distance step, how wide a texel of them may look, both in
+# degrees, and the history's scale.
+FAR_COPIED = {"low": (0.3, 2.4, 0.4, 0.65), "minimal": (0.125, 2.4, 0.6, 0.375)}
 # Settings of "Render scale, still" (the hold scale) a ladder is built for.
 HOLDS = [0.1, 0.125, 0.2, 0.25, 0.275, 0.35, 0.4, 0.5, 0.6, 0.8, 1.0]
 # The demos' fields (voxels a side, as their meta.json gives them).
@@ -73,6 +78,9 @@ _JS = textwrap.dedent("""
     process.stdout.write(JSON.stringify({
       marchSettings: MARCH_SETTINGS,
       witness: Object.fromEntries(INPUT.tiers.map((t) => [t, K.QUALITY_PRESETS[t].witness])),
+      flown: Object.fromEntries([true, false].map((copied) => [copied, Object.fromEntries(
+        INPUT.tiers.map((t) => [t, K.tierFlown(t, copied)]))])),
+      presets: K.QUALITY_PRESETS,
       still: K.WITNESS_STILL, held: K.WITNESS_HELD, near: K.WITNESS_STILL_NEAR, nearDefault: K.DEFAULT_WITNESS_STILL_NEAR,
       divisors, refused,
       built: Object.fromEntries(INPUT.tiers.map((t) => [t, underWitness(t)])),
@@ -114,7 +122,25 @@ def test_the_tiers_are_the_decided_ones(js):
             "renderScale": scale, "stepVoxels": step,
             "onStepVoxels": on, "nearVoxels": 0, "lodDegrees": lod,
             "closeAt": 3e-3, "airDtau": dtau, "airDz": dz, "grid": grid,
-            "sea": "table"}, tier
+            "sea": "table", "farDegrees": 0}, tier
+
+
+def test_only_glimpses_lower_tiers_read_the_far_copies(js):
+    """Where far cloud is may be blurred at glimpse's Low and Minimal and
+    nowhere else: no tier as witness flies it, no held view, no still."""
+    for tier in TIERS:
+        plain, copied = js["flown"]["false"][tier], js["flown"]["true"][tier]
+        assert plain["witness"] == js["witness"][tier], tier
+        if tier not in FAR_COPIED:
+            assert copied == plain, tier
+            continue
+        scale, lod, far, history = FAR_COPIED[tier]
+        assert copied["historyScale"] == history, tier
+        assert copied["witness"] == {**plain["witness"], "renderScale": scale,
+                                     "lodDegrees": lod, "farDegrees": far}, tier
+        assert {**copied, "witness": 0, "historyScale": 0} \
+            == {**plain, "witness": 0, "historyScale": 0}, tier
+    assert js["held"]["farDegrees"] == js["still"]["farDegrees"] == 0
 
 
 def test_every_tier_names_every_setting_of_the_march(js):
@@ -124,7 +150,7 @@ def test_every_tier_names_every_setting_of_the_march(js):
     from one tier fails here, not first in a browser."""
     assert js["marchSettings"] == ["stepVoxels", "nearVoxels", "onStepVoxels",
                                    "lodDegrees", "closeAt", "airDtau",
-                                   "airDz", "sea"]
+                                   "airDz", "sea", "farDegrees"]
     want = sorted(js["marchSettings"] + ["renderScale", "grid"])
     for tier in TIERS:
         assert sorted(js["witness"][tier]) == want, tier
@@ -264,7 +290,7 @@ _FILL_JS = textwrap.dedent("""
     // asked again with it.
     const c = screen(null);
     c.voxels = 1024 * 1024 * 300;
-    const high = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", grid: "fit" };
+    const high = { stepVoxels: 1, nearVoxels: 0, onStepVoxels: 4, lodDegrees: 0, closeAt: 3e-3, airDtau: 0.1, airDz: 500, sea: "table", farDegrees: 0, grid: "fit" };
     c.setSettings(high, { fillGrid: false });
     out.held = [c.gridFilling, c.tauDivisor, [...c.calls]];
     c.setSettings(high);

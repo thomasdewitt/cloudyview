@@ -26,10 +26,10 @@ export const witnessbands = {
     return cost === null || !t ? null : cost * t.w * t.h * 1000;
   },
 
-  /** What a pixel's cost rests on besides the view: the march's settings
-   *  and the grid in hand. */
+  /** What a pixel's cost rests on besides the view: the march's settings, the
+   *  grid in hand, and whether far cloud is read from the coarse copies. */
   _witnessMarchKey(witness) {
-    return `${witness.settingsKey}|${witness.tauDivisor}`;
+    return `${witness.settingsKey}|${witness.tauDivisor}|${witness.farRead}`;
   },
 
   /** The pairs of rows of a picture `h` rows high in the order its bands

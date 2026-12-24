@@ -208,7 +208,7 @@ _JS = textwrap.dedent("""
       const r = Object.create(Renderer.prototype);
       r.device = device;
       r.scene = { bmin: [0, 0, 0], bmax: [1000, 1000, 1000], minVoxelM: 100,
-                  store: { bricks: false } };
+                  shape: [100, 100, 100], store: { bricks: false } };
       r.periodic = false;
       r.qualityTier = "high";
       r._flightRenderScale = 1.0;
@@ -239,7 +239,7 @@ _JS = textwrap.dedent("""
       // witness's screen, at the seams a frame uses.
       r._rendererKind = "witness";
       r.witness = {
-        settingsKey: "s", tauDivisor: 1, frames: 0,
+        settingsKey: "s", tauDivisor: 1, farRead: false, frames: 0,
         frameUniformBuf: { label: "witness-frame" },
         pipeline: () => ({}), under: (v) => v, litFor: () => true, prepare() {},
         sceneState: state,
@@ -390,7 +390,7 @@ _JS = textwrap.dedent("""
       const r = stub();
       r.boundedQueue = true;
       pixelS = SLOW;
-      r._witnessCost = { screen: r.witness, key: "s|1", perPixelS: SLOW };
+      r._witnessCost = { screen: r.witness, key: "s|1|false", perPixelS: SLOW };
       const stop = new AbortController();
       const why = new DOMException("the still was cancelled", "AbortError");
       let bands = 0;
@@ -557,7 +557,7 @@ def test_other_settings_or_another_grid_are_not_measured(frames):
 def test_settings_changed_under_the_probe_leave_nothing_measured(frames):
     assert frames["changedCost"] is None
     assert frames["changedNext"] is False
-    assert frames["changedKey"] == "t|1"
+    assert frames["changedKey"] == "t|1|false"
 
 
 def test_settings_changed_and_back_under_the_probe_do_not_stop_the_page(frames):

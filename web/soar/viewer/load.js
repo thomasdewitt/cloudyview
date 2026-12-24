@@ -161,7 +161,7 @@ export const load = {
       // Before init(), which compiles the march the answer selects.
       renderer.reproject.on = reprojects();
       if (scene.periodicDefault === false) renderer.setPeriodic(false);
-      renderer.setQualityTier(this._startingQualityTier());
+      renderer.setQualityTier(this._startingQualityTier(), null, { trying: this._autoTier });
       // Its light is made while the rest of this is: awaited below.
       if (!this._opensWithWitness(scene)) {
         lit = this._makeGlimpseLight(progress, {

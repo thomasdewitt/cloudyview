@@ -19,7 +19,7 @@ export const history = {
   historySize(outputSize, renderSize) {
     // Never below what a held view climbs to, so the history is one size
     // from flight to the top of the hold ladder.
-    const preset = K.QUALITY_PRESETS[this.qualityTier];
+    const preset = this.flownTier(this.qualityTier);
     const scale = this.historyScaleOverride
       ?? Math.max(this.scene.city ? preset.cityHistoryScale
                                   : preset.historyScale,

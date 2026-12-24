@@ -113,6 +113,8 @@ def test_the_browsers_layouts_keep_to_what_every_device_has():
         assert counts["texture"] >= 8       # the scene's own: the count counts
         for kind, n in counts.items():
             assert n <= _LIMITS[kind], (kind, n)
+    # The clouds' pass, the fullest, has room for one texture more.
+    assert max(counts["texture"] for counts in laid) < _LIMITS["texture"]
 
 
 def test_the_city_reads_what_is_laid_out_for_it():
