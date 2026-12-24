@@ -321,8 +321,10 @@ def test_a_panel_fits(phone, row, size):
         phone.tap(phone.row(row), f"soar.ui.panel === '{'lighting' if row == 'sun' else row}'",
                   "the panel")
     in_window(phone, row or "main")
-    for slider in phone.page.locator("#menu .row > input[type=range]:visible").all():
-        assert slider.bounding_box()["width"] > 90
+    # Upright, a slider has the line under its words to itself.
+    least = 0.75 * phone.page.locator("#menu").bounding_box()["width"] if size == UPRIGHT else 90
+    for slider in phone.page.locator("#menu .row:not(.tight) > input[type=range]:visible").all():
+        assert slider.bounding_box()["width"] > least
 
 
 def test_a_swipe_scrolls_the_panel_and_not_the_page_under_it(phone):
