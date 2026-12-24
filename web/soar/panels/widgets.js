@@ -16,6 +16,18 @@ export const el = (tag, className, text) => {
 };
 
 /**
+ * A line whose words change while a hand is on a slider: `say(words, others)`
+ * puts `words` on it, in the height of the longest of `words` and `others`,
+ * unseen, at the width there is, so that what is under it stays where it is.
+ */
+export function steadyLine(className) {
+  const line = el("div", "steady");
+  line.say = (words, others) => line.replaceChildren(
+    el("div", className, words), ...others.map((o) => el("div", `${className} unseen`, o)));
+  return line;
+}
+
+/**
  * A labelled slider row that reports live and commits continuously.
  *
  * `label` is a string, or a list of strings and nodes when the label carries

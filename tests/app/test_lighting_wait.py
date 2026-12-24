@@ -59,7 +59,10 @@ _JS = _DOM + """
         slider.on.input();
         return says();
       };
-      return { says, drag };
+      // The line as it is, and what its height is kept for.
+      const room = () => ui.menu.all("div").filter((d) => d.className === "row note unseen")
+        .map((d) => d.textContent.length);
+      return { says, drag, room };
     };
     const out = { untimed: panel(51).says() };
     keep([run(51, 10_000_000, 8.1, 7.0)]);
@@ -73,6 +76,10 @@ _JS = _DOM + """
     keep([run(4, 10_000_000, 59.2, 6.6)], field(300));
     out.higher = panel(4, field(300)).drag(30);
     out.stored = JSON.parse(kept.get("soar.lightingTimes")).map((e) => e.runs.length);
+    keep([run(30, 100_000_000, 171.2, 60.6)], field(300));
+    const swept = panel(51, field(300));
+    out.swept = Array.from({ length: 90 }, (_, zenith) => (
+      [swept.drag(zenith).length, Math.max(...swept.room())]));
     const bar = (stage, share) => {
       const c = { stage: { textContent: "" }, bar: { firstChild: { style: {} } } };
       UI.prototype.refreshSunScreen.call({ panel: "witnessComputing", _sunProgress: c,
@@ -111,6 +118,13 @@ def test_the_estimate_names_the_sun_it_was_timed_under(out):
     assert "10 million about 59 s" in higher and "lower sun" not in higher
     # Of the suns timed, the nearest in height.
     assert "sun at 4°: " in out["sunset"] and "10 million about 59 s" in out["sunset"]
+
+
+def test_the_line_keeps_the_height_of_its_longest_words(out):
+    """The sliders are over it in a panel that stands on the window's foot: a
+    line that wrapped under one sun and not the next moved them."""
+    said = [length for length, _ in out["swept"]]
+    assert min(said) < max(said) and all(length <= room for length, room in out["swept"])
 
 
 def test_a_field_not_timed_yet_goes_by_the_one_nearest_in_size(out):

@@ -469,7 +469,7 @@ button.resume kbd {
 }
 .choice-row + .choice-row { margin-top: 10px; }
 .choice-row h3 { margin: 0; }
-.choice-row + .row { margin-top: 8px; }
+.choice-row + .row, .choice-row + .steady { margin-top: 8px; }
 /* A power of two (widgets.js powerRow): the 2, its power typed in the box, and
    what that comes to. */
 .power { font-family: var(--ui-mono); font-size: 14px; color: var(--ink-bright); }
@@ -881,6 +881,10 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 }
 @media (max-width: 760px) { .render-cols { grid-template-columns: 1fr; } }
 .row.note { color: var(--ink-dim); font-size: 12px; display: block; }
+/* What a line says and what else it can say, in one place (widgets.js). */
+.steady { display: grid; }
+.steady > * { grid-area: 1 / 1; align-self: start; }
+.unseen { visibility: hidden; }
 details.advanced { margin-top: 12px; }
 details.advanced > summary {
   color: var(--ink-dim);

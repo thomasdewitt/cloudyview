@@ -199,6 +199,13 @@ def test_then_the_wait_is_known_and_named_for_its_sun(unlit):
     unlit.slide("Solar zenith", 80)
     assert re.search("On this machine with the sun at (50|45)°:", unlit.words())
     assert "A lower sun can take longer." in unlit.words()
+    # What it says of the sun does not move the sliders as it wraps.
+    slider = unlit.page.locator("#menu .row").filter(has_text="Solar zenith")
+    tops = set()
+    for zenith in range(0, 90, 5):
+        unlit.slide("Solar zenith", zenith)
+        tops.add(slider.bounding_box()["y"])
+    assert len(tops) == 1, tops
     unlit.button("Back").click()
 
 

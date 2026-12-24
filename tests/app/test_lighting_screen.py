@@ -37,6 +37,7 @@ _DOM = """
           toggle: (c, on) => (on ? has.add(c) : has.delete(c)) };
       }
       append(...nodes) { this.children.push(...nodes); }
+      replaceChildren(...nodes) { this.children = nodes; }
       setAttribute() {}
       addEventListener(type, f) { this.on[type] = f; }
       click() { this.on.click(); }
