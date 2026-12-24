@@ -627,6 +627,9 @@ export class FieldOnDevice {
     this.periodic = Boolean(periodic);
     this.iceView = iceView;
     this.nest = nest;
+    // The coarse copies of it that far cloud is read from (farcopy.js), where
+    // the screen that draws it holds them (quickscreen.js holdFarCopy).
+    this.far = null;
     if (!this.bmax.every((b, k) => b > this.bmin[k])) {
       throw new Error("bmax must exceed bmin on every axis");
     }
@@ -756,7 +759,7 @@ export class FieldOnDevice {
   destroy() {
     retireAfterSubmittedWork(this.device, ...new Set([
       this.dummy3d, this.dummy2d, this.dummyTable, this.levelTable, this.nestTable,
-      this.uniformBuf]));
+      this.uniformBuf, ...(this.far ? [this.far.tex] : [])]));
   }
 }
 

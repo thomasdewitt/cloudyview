@@ -78,16 +78,21 @@ try {
     let index = 0;
     window.__cost = async (place, tier, sets) => {
       const preset = K.QUALITY_PRESETS[tier];
-      const was = { witness: preset.witness, historyScale: preset.historyScale };
+      const was = { ...preset };
       const { historyScale, ...march } = sets;
       for (const k of Object.keys(march)) {
         if (!(k in preset.witness)) throw new Error("a tier's witness has no " + k);
       }
       preset.witness = { ...preset.witness, ...march };
       if (historyScale !== undefined) preset.historyScale = historyScale;
+      // What glimpse flies in place of those, with its coarse copies of the field.
+      if (preset.farCopied) {
+        preset.farCopied = { ...preset.farCopied, ...(historyScale !== undefined && { historyScale }),
+                             witness: { ...preset.farCopied.witness, ...march } };
+      }
       s.setQualityTier(tier === "minimal" ? "low" : "minimal");
       s.setQualityTier(tier);
-      await R.screen.gridReady; await R.screen.seaReady;
+      await R.screen.gridReady; await R.screen.seaReady; await R.screen.farReady;
       while ((R._pendingPipelines?.size ?? 0) > 0) await new Promise((ok) => setTimeout(ok, 20));
       const c = s.camera;
       R.resetAccumulation();
@@ -114,7 +119,7 @@ try {
       const n = Math.max(1, Math.min(200, Math.ceil(40 / first)));
       const ms = [];
       for (let k = 0; k < ${rounds}; k++) ms.push(await run(n));
-      preset.witness = was.witness; preset.historyScale = was.historyScale;
+      Object.assign(preset, was);
       ms.sort((a, b) => a - b);
       return { ms: ms[ms.length >> 1], least: ms[0], run: n, skipped,
                render: [R._targets.w, R._targets.h], divisor: R.screen.tauDivisor };

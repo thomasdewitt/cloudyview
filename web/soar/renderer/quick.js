@@ -4,6 +4,8 @@
 
 "use strict";
 
+import * as K from "../constants.js";
+import { farCopyShape } from "../farcopy.js";
 import { QuickScreen } from "../quickscreen.js";
 import { NOT_WANTED } from "../witnessscreen.js";
 
@@ -62,8 +64,43 @@ export const quick = {
    *  tier's sampling is put in force for it, and the average begins again. */
   _changeMarch(change) {
     change();
+    if (!this._flightScaleByHand) {
+      this._flightRenderScale = this._tierFlightScale(this.qualityTier);
+    }
     this._applyEffectiveQuality();
     this._resetAccumulation();
+    this._settleFarCopy();
+  },
+
+  /** Whether the tiers are flown as they are where far cloud is read from
+   *  coarse copies of the field (constants.js tierFlown): glimpse by day, over
+   *  a field that can have them. Not one with a nest, whose copies would be of
+   *  the outer level alone. */
+  get farCopied() {
+    const { scene } = this;
+    return !this.witnessActive && !scene.city && !scene.nest
+      && farCopyShape(scene.shape) !== null && !this.quick?.farFailed;
+  },
+
+  /** `tier`'s record as it is flown in this scene by the renderer in use. */
+  flownTier(tier) { return K.tierFlown(tier, this.farCopied); },
+
+  /**
+   * Have glimpse's screen hold the coarse copies of the field where the tier
+   * flown reads them, and let go of them where it does not: not for a tier the
+   * app only tries, nor for a capture's, which reads none and gives the
+   * flight's back. Where they cannot be made the tier is flown as witness flies
+   * it, and the console is told.
+   */
+  _settleFarCopy() {
+    if (!this.quick || this._tryingTier || this._offline) return;
+    const wanted = this.flownTier(this.qualityTier).witness.farDegrees > 0;
+    this.quick.holdFarCopy(wanted)?.catch((err) => {
+      if (this._destroyed) return;
+      console.error("soar: making the coarse copies of the field: " +
+                    `${err?.message || err}`);
+      this._changeMarch(() => {});
+    });
   },
 
   /** Whether glimpse's light in hand is of the field as it is now. */
@@ -90,7 +127,8 @@ export const quick = {
   /** Whether the frames share the card with the making of what they are drawn
    *  with. */
   get cardShared() {
-    return Boolean(this.screen?.gridFilling || this.screen?.seaFilling || this._refitting);
+    return Boolean(this.screen?.gridFilling || this.screen?.seaFilling
+                   || this.screen?.farMaking || this._refitting);
   },
 
   /** Whether the light drawn with is `view`'s, in the field as it is, with

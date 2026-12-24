@@ -41,15 +41,18 @@ export const autotier = {
     if (!this._autoTier) { this._probe = null; return; }
     const floor = K.QUALITY_TIERS_CHEAPEST_FIRST[0];
     if (this.renderer.qualityTier !== floor) {
-      this.renderer.setQualityTier(floor, null, { holdGrid: true });
+      this.renderer.setQualityTier(floor, null, { holdGrid: true, trying: true });
     }
     this._armProbe(floor);
   },
 
-  /** What a tier costs over the one below it, over the night city or not
-   *  (constants.js). */
+  /** What a tier costs over the one below it as it is flown here: over the
+   *  night city, by glimpse with its coarse copies of the field, or as witness
+   *  marches (constants.js). */
   _costRatios() {
-    return this.scene.city ? K.CITY_COST_RATIO_TO_NEXT : K.WITNESS_COST_RATIO_TO_NEXT;
+    if (this.scene.city) return K.CITY_COST_RATIO_TO_NEXT;
+    return this.renderer.farCopied ? K.FAR_COPIED_COST_RATIO_TO_NEXT
+                                   : K.WITNESS_COST_RATIO_TO_NEXT;
   },
 
   /**
@@ -60,7 +63,7 @@ export const autotier = {
    */
   _mayTry(next, tier, measuredMs) {
     const most = this.scene.city ? this._costRatios()[tier]
-                                 : K.witnessTierCostAtMost(tier, next);
+                                 : K.witnessTierCostAtMost(tier, next, this.renderer.farCopied);
     return measuredMs * most <= K.WITNESS_TRY_MAX_MS;
   },
 
@@ -203,7 +206,7 @@ export const autotier = {
       probe.tier = next;
       probe.frame = 0;
       probe.samples = [];
-      this.renderer.setQualityTier(next, null, { holdGrid: true });
+      this.renderer.setQualityTier(next, null, { holdGrid: true, trying: true });
     };
 
     // The queue clock predicts the next tier. The cadence clock cannot (it
@@ -227,7 +230,7 @@ export const autotier = {
     let tier = probe.tier;
     if (!holds && probe.climbedFrom) {
       tier = probe.climbedFrom;
-      this.renderer.setQualityTier(tier, null, { holdGrid: true });
+      this.renderer.setQualityTier(tier, null, { holdGrid: true, trying: true });
     }
     this._probe = null;
     this._settleAutoTier(tier, probe.medians[tier], probe.clock);
@@ -277,6 +280,11 @@ export const autotier = {
   /** Record the probe's verdict and say it out loud. */
   _settleAutoTier(tier, measuredMs, clock) {
     this.qualityTier = tier;
+    // At Low and Minimal glimpse's coarse copies of the field are made now, so
+    // a machine that flies above them never makes any. The tier was judged
+    // without them, up to twice as dear as it is flown: the second opinion
+    // below is taken once they are there (_cardShared), and climbs from that.
+    this.renderer.keepTier();
     // A low verdict gets one silent second opinion before it is announced.
     // Probe noise is one-sided: load turbulence — the volume upload's tail,
     // shader warmup, GC, the compositor — can only make a machine look
@@ -306,7 +314,8 @@ export const autotier = {
     // come with it — not during the probe's walk, which passes through tiers
     // it has no intention of settling on.
     this._applyTierDefaults(tier);
-    this.tierMeasured[this.renderer.rendererKind] = { tier, ms: measuredMs, clock };
+    this.tierMeasured[this.renderer.rendererKind] = {
+      tier, ms: measuredMs, clock, farCopied: Boolean(this.renderer.farCopied) };
     console.info(
       `soar: auto quality ${tier} — ${measuredMs.toFixed(2)} ms/frame probed ` +
       `at ${this.canvas.width}x${this.canvas.height} (${clock} clock)`);

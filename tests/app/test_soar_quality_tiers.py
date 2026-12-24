@@ -50,7 +50,8 @@ _JS = textwrap.dedent("""
     // over the night city, flown with the reprojected history.
     function ladderFor(tier, holdScale, city = null) {
       const r = Object.create(Renderer.prototype);
-      Object.assign(r, { qualityTier: tier, scene: { city }, reproject: { on: true } });
+      Object.assign(r, { qualityTier: tier, scene: { city, shape: [640, 640, 140] },
+                         _rendererKind: "glimpse", reproject: { on: true } });
       r._flightRenderScale = r._tierFlightScale(tier);
       r._holdRenderScale = holdScale ?? r._tierHoldScale(tier);
       r._buildHoldLadder();

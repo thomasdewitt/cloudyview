@@ -31,6 +31,8 @@
 
 import { DEFAULT_RELATIVE_HUMIDITY } from "./behold.js";
 import { requireCrystals, sameCrystals } from "./crystals.js";
+import { farCopy } from "./farcopy.js";
+import { retireAfterSubmittedWork } from "./gpu.js";
 import { kmOfHaze } from "./hazescale.js";
 import { witnessAir } from "./lightbake.js";
 import { GRID_FILL_PLAN_S, GRID_FILL_SLAB_S, LightMarcher } from "./lightmarch.js";
@@ -58,6 +60,9 @@ export class QuickScreen extends WitnessScreen {
   static async create(device, scene, view, { periodic, floor = "sea", sharing = false,
                                              onProgress = null }) {
     const w = new QuickScreen();
+    w._farWanted = false;
+    w._farRun = null;
+    w.farFailed = false;
     w._stand(device, scene, { periodic, floor, hasIce: scene.hasIce });
     const progress = (share) => onProgress?.(share);
     try {
@@ -166,6 +171,56 @@ export class QuickScreen extends WitnessScreen {
     if (same(asked, this._asked)) return;
     this._asked = asked;
     this._work();
+  }
+
+  // --- the coarse copies of the field --------------------------------------
+
+  /**
+   * Hold the coarse copies of the field that far cloud is read from
+   * (farcopy.js), or with `wanted` false let go of them. They are made in the
+   * background and read from the frame after they are whole; until then the
+   * field is. The promise of their making, or null where there is none to do;
+   * it rejects where they could not be made, which is not tried again.
+   */
+  holdFarCopy(wanted) {
+    this._farWanted = wanted;
+    if (!wanted) this._setFar(null);
+    if (this._farRun || !wanted || this.field.far || this.farFailed) return null;
+    const run = (async () => {
+      try {
+        while (this._farWanted && !this.field.far && !this._destroyed) {
+          try {
+            const far = await farCopy(this.device, this.field.store, { onJob: () => {
+              if (this._destroyed || !this._farWanted) throw NOT_WANTED;
+            } });
+            if (this._farWanted && !this._destroyed) this._setFar(far);
+            else retireAfterSubmittedWork(this.device, far.tex);
+          } catch (err) {
+            if (err === NOT_WANTED || this._destroyed) continue;
+            this.farFailed = true;
+            throw err;
+          }
+        }
+      } finally {
+        this._farRun = null;
+      }
+    })();
+    this._farRun = this.scene.readBy(run);
+    return run;
+  }
+
+  /** Whether they are being made: a frame drawn meanwhile shares the card with
+   *  that. */
+  get farMaking() { return this._farRun !== null; }
+  /** Settled once they are, or could not be. */
+  get farReady() { return Promise.resolve(this._farRun).catch(() => {}); }
+
+  _setFar(far) {
+    const was = this.field.far;
+    if (was === far) return;
+    this.field.far = far;
+    this._bindGrid();
+    if (was) retireAfterSubmittedWork(this.device, was.tex);
   }
 
   // --- the work behind the frames: one light at a time ---------------------

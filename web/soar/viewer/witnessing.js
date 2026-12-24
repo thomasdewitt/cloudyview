@@ -350,7 +350,10 @@ export const witnessing = {
       return witness.tier !== floor
         || witness.ms <= K.WITNESS_GIVEN_UNDER_SHARE * K.WITNESS_HOLDS_RATE_MS;
     }
-    if (glimpse) return glimpse.tier !== floor || glimpse.ms <= K.WITNESS_TRIED_UNDER_GLIMPSE_MS;
+    if (glimpse) {
+      const ms = glimpse.ms * (glimpse.farCopied ? K.WITNESS_OVER_FAR_COPIED : 1.0);
+      return glimpse.tier !== floor || ms <= K.WITNESS_TRIED_UNDER_GLIMPSE_MS;
+    }
     return null;
   },
 

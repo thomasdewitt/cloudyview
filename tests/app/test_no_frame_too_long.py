@@ -51,7 +51,7 @@ _JS = """
         _applyTierDefaults() {}, flyRendererPicked() {}, _wake() {}, refuseWitness() {},
         renderer: { witnessActive: kind === "witness", rendererKind: kind, qualityTier: "minimal",
                     screen: {},
-                    setQualityTier(t) { this.qualityTier = t; } },
+                    setQualityTier(t) { this.qualityTier = t; }, keepTier() {} },
       };
       v.frame = (feed) => { const t = v.renderer.qualityTier;
                             if (drawn.at(-1) !== t) drawn.push(t);
@@ -96,11 +96,11 @@ _JS = """
       performance.now = real;
       return { drawn: v.drawn, settled: v.qualityTier };
     };
-    const ladder = (tier, city = false) => {
+    const ladder = (tier, city = false, kind = city ? "glimpse" : "witness") => {
       const r = Object.create(Renderer.prototype);
-      r._rendererKind = city ? "glimpse" : "witness";
+      r._rendererKind = kind;
       r.witness = {};
-      r.scene = { city };
+      r.scene = { city, shape: [640, 640, 140] };
       r.reproject = { on: true };
       r.qualityTier = tier;
       r._flightRenderScale = r._tierFlightScale(tier);
@@ -109,10 +109,13 @@ _JS = """
       return r._holdLadder.map((rung) => rung.costRatio);
     };
     const order = K.QUALITY_TIERS_CHEAPEST_FIRST;
-    const ratios = () => Object.fromEntries(order.slice(1).map(
-      (t, i) => [t, K.witnessTierCostAtMost(order[i], t)]));
+    const ratios = (farCopied = false) => Object.fromEntries(order.slice(1).map(
+      (t, i) => [t, K.witnessTierCostAtMost(order[i], t, farCopied)]));
     const out = { max: K.WITNESS_TRY_MAX_MS, holdMax: K.HOLD_MAX_FRAME_MS, order,
-                  saves: K.WITNESS_LOD_SAVES,
+                  saves: K.WITNESS_LOD_SAVES, farSaves: K.WITNESS_FAR_SAVES,
+                  copied: ratios(true), worth: K.FAR_COPIED_COST_RATIO_TO_NEXT,
+                  copiedLadders: Object.fromEntries(["minimal", "low"].map(
+                    (t) => [t, ladder(t, false, "glimpse")])),
                   shipped: ratios(), shippedLadder: ladder("minimal"),
                   city: K.CITY_COST_RATIO_TO_NEXT,
                   cityLadders: order.map((tier) => ladder(tier, true)) };
@@ -210,9 +213,11 @@ def test_no_step_of_the_tiers_as_they_are_is_too_dear_for_every_card(js):
     limit at that interval would be refused on every card. This says no
     more than that: a card is held to its own measured frame, and a rung is
     reckoned from the frame on the rung below it."""
-    for tier, ratio in [*js["shipped"].items(), *js["city"].items()]:
+    for tier, ratio in [*js["shipped"].items(), *js["copied"].items(),
+                        *js["city"].items()]:
         assert 1000 / 60 * ratio <= js["max"], tier
     for ratio in [*js["shippedLadder"], *js["lowLadder"],
+                  *js["copiedLadders"]["minimal"], *js["copiedLadders"]["low"],
                   *(r for rungs in js["cityLadders"] for r in rungs)]:
         assert 1000 / 60 * ratio <= js["holdMax"]
 
@@ -233,6 +238,21 @@ def test_a_held_view_counts_the_distance_step(js):
     assert math.prod(stepped) == pytest.approx(js["saves"]["1.8"] * math.prod(plain))
     assert STEPPED_MINIMAL * math.prod(stepped[:3]) <= js["holdMax"]
     assert STEPPED_MINIMAL * math.prod(stepped[:4]) > js["holdMax"]
+
+
+def test_a_view_held_from_far_copies_counts_what_they_saved(js):
+    """glimpse's Low and Minimal fly longer steps through coarse copies of the
+    field, and a held view does without both: its ladder counts both. And no
+    step up between tiers is taken to cost less than it was found to."""
+    whole = {t: js["copiedLadders"][t] for t in ("minimal", "low")}
+    lod, far = js["saves"]["2.4"], js["farSaves"]
+    # The scale, the step, the copies, the air's cells and the sea's facets.
+    rest = math.prod(js["shippedLadder"]) / js["saves"]["1.8"]
+    assert math.prod(whole["minimal"]) == pytest.approx(rest * lod * far["0.6"])
+    assert max(whole["low"]) >= lod * far["0.4"] / js["saves"]["0.6"]
+    below = dict(zip(js["order"][1:], js["order"]))
+    for tier, most in js["copied"].items():
+        assert most >= js["worth"][below[tier]] or tier == "high", tier
 
 
 def test_an_angle_nobody_has_timed_is_refused(js):

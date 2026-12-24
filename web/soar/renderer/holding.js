@@ -30,7 +30,7 @@ export const holding = {
    * rungs that would not be finer.
    */
   _buildHoldLadder() {
-    const preset = K.QUALITY_PRESETS[this.qualityTier];
+    const preset = this.flownTier(this.qualityTier);
     const own = preset.witness;
     const { city } = this.scene;
     const flight = this._flightRenderScale;

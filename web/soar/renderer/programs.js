@@ -103,7 +103,7 @@ class Programs {
       graph: new PassGraph(device, "city", this._graph, sceneLayout, tableLayout),
       underCloudsLayout, overCloudsLayout,
       cloudsPipelineLayout: pipelineLayout(
-        sceneLayout, underCloudsLayout, screenLayoutOf(device)),
+        sceneLayout, underCloudsLayout, screenLayoutOf(device, { sea: false })),
       picturePipelineLayout: pipelineLayout(sceneLayout, overCloudsLayout),
       // The live steam reads the picture so far and the table.
       steamPipelineLayout: pipelineLayout(sceneLayout, this.surfaceLayout, tableLayout),

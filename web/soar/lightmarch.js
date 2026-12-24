@@ -31,7 +31,6 @@
 
 "use strict";
 
-import { farCopy } from "./farcopy.js";
 import { UNIFORM_NBYTES } from "./constants.js";
 import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
 import { structLayout } from "./structs.js";
@@ -755,11 +754,11 @@ export function requireField(light, field) {
  *  marchers made beside it. */
 const OF_THE_FIELD = [
   "field", "device", "sources", "paramsLayout", "geom", "hasIce",
-  "hopsTex", "far", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
+  "hopsTex", "layout", "seaSkyLayout", "evenLayout", "tauLayout",
   "upLayout", "pixelPipeline", "evenPipeline", "tauPipeline", "linesPipeline",
   "upPipeline",
   "seaSkyPipeline", "fluxSampler", "skySampler", "airSampler",
-  "gridSampler", "screenLayout", "_screens"];
+  "gridSampler", "screenLayout", "cloudsLayout", "_screens"];
 
 export class LightMarcher {
   /** The word of lm_capped that a fill's texels are counted in. */
@@ -846,8 +845,6 @@ export class LightMarcher {
     if (ownsMajorants) retireAfterSubmittedWork(d, majorantBuf);
     await closeAllocations(d, "witness's grid of the empty cells", geom.cells * 4 * 4,
                            m.hopsTex);
-    // A field with a nest has none: the copies are of the outer level alone.
-    m.far = f.nested ? null : await farCopy(d, f.store);
     Object.assign(m, await marchPrograms(d, fieldForm(f), sources.march));
     const wrap = f.periodic ? "repeat" : "clamp-to-edge";
     m.fluxSampler = d.createSampler({
@@ -1087,9 +1084,10 @@ export class LightMarcher {
       beamThinned, evenGain, firstGain,
       peakShare: this.meta.peak_share, sea, air, onStepVoxels, lodDegrees,
       closeAt, seaSky, tauLines: this._lines(tauDivisor),
-      far: this.far && farDegrees > 0
-        ? { share: Math.tan(radians(farDegrees)) / (this.far.per * f.voxel[0]),
-            levels: this.far.levels } : null,
+      // While the field has no copy (quickscreen.js holdFarCopy) it is read itself.
+      far: f.far && farDegrees > 0
+        ? { share: Math.tan(radians(farDegrees)) / (f.far.per * f.voxel[0]),
+            levels: f.far.levels } : null,
     });
   }
 
@@ -1422,7 +1420,7 @@ export class LightMarcher {
       { binding: 13, resource: (this.gridTex ?? this.field.dummy3d).createView() },
       { binding: 14, resource: this.gridSampler },
       { binding: 15, resource: { buffer: cappedBuf } },
-      { binding: 19, resource: (this.far?.tex ?? this.field.dummy3d).createView() }];
+      { binding: 19, resource: (this.field.far?.tex ?? this.field.dummy3d).createView() }];
   }
 
   /** Group 2 of lm_pixel, writing into `out` (a storage buffer of a vec4 a
@@ -1536,11 +1534,13 @@ export class LightMarcher {
    */
   screenPipeline(variant) { return screenPipeline(this, variant); }
 
-  /** lm_screen's group 2 over `paramsBuf` (screenParams' words). */
-  screenGroup(paramsBuf, { beamThinned = true } = {}) {
-    return this.device.createBindGroup({ label: "lm_screen", layout: this.screenLayout,
-      entries: [...this.marchEntries(paramsBuf, { beamThinned }),
-                { binding: 17, resource: this._seaSkyView() }] });
+  /** lm_screen's group 2 over `paramsBuf` (screenParams' words); with `sea`
+   *  false the night city's clouds', which read no table of the sea's. */
+  screenGroup(paramsBuf, { beamThinned = true, sea = true } = {}) {
+    const entries = this.marchEntries(paramsBuf, { beamThinned });
+    if (sea) entries.push({ binding: 17, resource: this._seaSkyView() });
+    return this.device.createBindGroup({
+      label: "lm_screen", layout: sea ? this.screenLayout : this.cloudsLayout, entries });
   }
 
   /** The longest path toward the sun through the field, in voxels
@@ -1578,6 +1578,6 @@ export class LightMarcher {
                              this.fluxTex, this.profileBuf, this.airTex, this.gridTex,
                              tau ? this.tauTex : null, this.evenTex, this.upTex,
                              this.seaSky?.tex, this.phaseBuf,
-                             field ? this.hopsTex : null, field ? this.far?.tex : null);
+                             field ? this.hopsTex : null);
   }
 }

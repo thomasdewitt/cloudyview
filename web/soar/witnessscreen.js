@@ -391,8 +391,9 @@ export class WitnessScreen {
     const on = { surface: this.floor !== "black" };
     this.frameScene = this.field.sceneGroup(tau, this.frameUniformBuf, on);
     this.meterScene = this.field.sceneGroup(tau, this.meterUniformBuf, on);
-    this.group = this.marcher.screenGroup(this.paramsBuf);
-    this.meterGroup = this.marcher.screenGroup(this.meterParamsBuf);
+    const sea = this.floor !== "city";
+    this.group = this.marcher.screenGroup(this.paramsBuf, { sea });
+    this.meterGroup = this.marcher.screenGroup(this.meterParamsBuf, { sea });
     this._written = { frame: null, meter: null };
   }
 
@@ -442,6 +443,10 @@ export class WitnessScreen {
   /** Whether the grid is being filled: a frame drawn meanwhile shares the
    *  card with the fill. */
   get gridFilling() { return this._gridRun !== null; }
+
+  /** Whether cloud far off is read from coarse copies of the field: only
+   *  glimpse's screen ever holds any (quickscreen.js holdFarCopy). */
+  get farRead() { return this.field.far !== null && this.settings.farDegrees > 0; }
 
   /**
    * Fill the grid at `divisor` where it is not, in the background:

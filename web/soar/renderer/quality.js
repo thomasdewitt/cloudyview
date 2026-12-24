@@ -16,7 +16,7 @@ export const quality = {
   /** The render scale `tier` flies at in this scene: its march's, or its
    *  cityRenderScale. */
   _tierFlightScale(tier) {
-    const preset = K.QUALITY_PRESETS[tier];
+    const preset = this.flownTier(tier);
     return this._cityScales ? preset.cityRenderScale : preset.witness.renderScale;
   },
 
@@ -50,25 +50,37 @@ export const quality = {
    * tier's probe and governor): witness's grid of the depth toward the sun
    * stays as it is, the frames judged on the grid in hand, until the viewer
    * lets the tier's own be filled (releaseWitnessGrid, once the camera is
-   * still). A tier picked by hand has its grid filled at once.
+   * still). A tier picked by hand has its grid filled at once. `trying` is for
+   * one the probe only passes through: glimpse's coarse copies of the field are
+   * neither made for it nor let go, until keepTier.
    */
-  setQualityTier(tier, cameraMoving = null, { holdGrid = false } = {}) {
+  setQualityTier(tier, cameraMoving = null, { holdGrid = false, trying = false } = {}) {
     if (!(tier in K.QUALITY_PRESETS)) {
       throw new Error(`unknown quality tier '${tier}'.`);
     }
     if (cameraMoving !== null) this._cameraMoving = Boolean(cameraMoving);
     this.qualityTier = tier;
     this._witnessGridHeld = Boolean(holdGrid);
+    this._tryingTier = Boolean(trying);
     // Both scales come from the tier. A hand-set scale does not survive a
     // tier change, and never has — the tier is the coarser choice.
     this._flightRenderScale = this._tierFlightScale(tier);
+    this._flightScaleByHand = false;
     this._holdRenderScale = this._tierHoldScale(tier);
     this._applyEffectiveQuality();
+    this._settleFarCopy();
+  },
+
+  /** Stay at the tier last set, where it was only being tried. */
+  keepTier() {
+    this._tryingTier = false;
+    this._settleFarCopy();
   },
 
   setRenderScale(scale) {
     renderTargetSize([1, 1], scale);   // validates, throws on a bad value
     this._flightRenderScale = Number(scale);
+    this._flightScaleByHand = true;
     this._applyEffectiveQuality();
   },
 

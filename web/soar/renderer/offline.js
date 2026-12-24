@@ -87,14 +87,14 @@ export const offline = {
     }
     const { screen } = this;
     if (!screen) throw new Error("beginOffline: there is no light to draw in yet.");
-    this._offline = { scale: this.flightRenderScale,
+    this._offline = { scale: this._flightScaleByHand ? this.flightRenderScale : null,
                       tier: this.qualityTier,
                       parkedSppOverride: this.parkedSppOverride };
     this.setQualityTier(tier);
     this.parkedSppOverride = null;
     this.setRenderScale(1.0);
     // endOffline's setQualityTier puts the tier's back.
-    const settings = witness ?? { ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0, farDegrees: 0,
+    const settings = witness ?? { ...K.QUALITY_PRESETS[tier].witness, lodDegrees: 0,
                                   sea: K.WITNESS_HELD.sea };
     screen.setSettings(settings);
     this._watchWitnessGrid();
@@ -128,7 +128,7 @@ export const offline = {
     this.boundedQueue = false;
     this._queueFences = [];
     this.setQualityTier(saved.tier);
-    this.setRenderScale(saved.scale);
+    if (saved.scale !== null) this.setRenderScale(saved.scale);
     this.parkedSppOverride = saved.parkedSppOverride;
     this.resetAccumulation();
     // Every still is checked for witness's capped loops.

@@ -65,36 +65,45 @@ Twice the detail, and 1.6 to 2.4 times the flicker. By eye the horizon and far
 cloud are sharper and thin cirrus near the sun is speckled. Not a clear gain as it
 stands. What came of it is the next section.
 
-## A trial: far cloud read from a coarser copy of the field
+## Far cloud read from coarser copies of the field
 
-Thomas's go-ahead, for Low and Minimal, on this branch. `web/soar/farcopy.js`
-averages the extinction over 2 voxels a side (4 where that would take over 96 MB),
-with two coarser levels under it, once a field. The march reads, at a distance, the
-level whose texels look no wider than `farDegrees` from the camera, and the field
-itself nearer than that (`lm_sigma_from`, lightmarch/field.wgsl). It takes 9 to 91 MB
-on the fields run. A field with a nest, or whose sides are not whole texels, has none.
+Tried with Thomas's go-ahead, then kept by his ruling for glimpse's Low and Minimal
+by day: it bends "geometry is exact", and "that's exactly the rule to be bending in
+this situation". `web/soar/farcopy.js` averages the extinction over 2 voxels a side
+(4 where that would take over 96 MB), with up to two coarser levels under it. The
+march reads, at a distance, the level whose texels look no wider than `farDegrees`
+from the camera, and the field itself nearer than that (`lm_sigma_from`,
+lightmarch/field.wgsl).
 
-Of the speckle, on stratified at twice the rays (flicker): 1.67 with today's steps,
-2.64 at 4 degrees, 2.01 and 1.77 with 4 and 8 reads a long step in place of 2. So
-it was the single points, but reads of the field cost most of the frame (8 of
-them: up to 1.8 times). With the copy:
+Of the speckle that longer steps alone make, on stratified at twice the rays
+(flicker): 1.67 with today's steps, 2.64 at 4 degrees, 2.01 and 1.77 with 4 and 8
+reads a long step in place of 2. So it was the single points, but reads of the field
+cost most of the frame (8 of them: up to 1.8 times). With the copies:
 
 - 1.2 degrees cures the cirrus and melts the cumulus's edges (Utah's error 8.4 to 9.7).
 - 0.4 keeps the edges. It does little for near cirrus, whose steps are kept to 2.4
   degrees instead, and makes them cheap. More reads a step then bought nothing.
 
-**What the branch now flies.** Low: scale .3 for .25, steps 2.4 degrees for 1.2, copy
-0.4, history .65 for .6. Minimal: its own pixels, steps 2.4 for 1.8, copy 0.6. Back to
-back, ms, opening / under / looking down:
+**What is flown** (`farCopied` in constants.js). Low: scale .3 for .25, steps 2.4
+degrees for 1.2, copies 0.4, history .65 for .6. Minimal: its own pixels, steps 2.4
+for 1.8, copies 0.6. Witness, the night city, stills and videos are as they were.
+
+The finished app against the one at 6893097, back to back, 2560 x 1426, ms, opening /
+under / looking down:
 
 | | Low before | Low now | Minimal before | Minimal now |
 |---|---|---|---|---|
-| dycoms | 31.2 / 26.9 / 14.5 | 14.1 / 16.1 / 9.5 | 9.0 / 9.6 / 5.0 | 4.1 / 4.7 / 3.6 |
-| stratified | 34.0 / 31.2 / 12.6 | 29.0 / 25.2 / 11.5 | 10.1 / 11.1 / 5.2 | 7.7 / 8.1 / 4.5 |
-| twpice | 25.3 / 28.0 / 12.1 | 24.6 / 28.0 / 13.8 | | |
+| dycoms | 28.0 / 32.2 / 14.2 | 12.8 / 16.0 / 9.6 | 10.4 / 10.4 / 5.0 | 4.1 / 5.0 / 3.6 |
+| stratified | 40.2 / 34.3 / 13.0 | 31.1 / 25.0 / 11.8 | 11.8 / 10.2 / 5.3 | 8.3 / 8.1 / 4.5 |
+| twpice | 25.0 / 26.6 / 11.7 | 24.4 / 27.1 / 12.8 | 8.3 / 11.8 / 6.7 | 7.0 / 9.5 / 6.5 |
 
-Low at its old scale .25 with the same steps and copy: dycoms 11.4 / 11.3 / 7.8,
-stratified 21.9 / 20.4 / 9.1, twpice 18.8 / 19.5 / 10.5.
+Low now draws 44 % more pixels. The plain RCE demo, whose sides allow two levels of
+copies and not three, takes 29 ms at Minimal for 37, in flight 34 for 37.
+
+What the copies save by themselves, the same steps read from the field instead:
+dycoms 1.2 to 1.9 times, stratified 1.1 to 1.2. Steps of 2.4 degrees and the copies
+against no distance step at all, at scale .25, opening view: dycoms 211 to 10 ms,
+stratified 225 to 22, twpice 47 to 18.
 
 Low's picture (`looks.sh`), before and now:
 
@@ -106,35 +115,93 @@ Low's picture (`looks.sh`), before and now:
 | twpice | 2.05, 1.98 | .30, .30 | .41, .51 |
 
 About what the pixels alone do to the flicker. Some speckle is left in thin cirrus.
-Minimal's picture is as it was (rms 6.5 to 6.6, 11.7 to 11.7).
+Minimal's picture is as it was (rms 6.5 to 6.6, 11.7 to 11.7). Stratified was scored
+again on the finished app, with 16 frames of the held picture: the same.
 
-In an ordinary window: dycoms at Low 17 ms a frame for 33, card 13.6 for 27;
-stratified at Low card 31 for 37, and auto still picks Minimal there. The city opens
-and flies as before (33 to 35 ms at Low); it reads the same settings.
+### When the copies are made
 
-**Checks.** With the copy off the picture is the old app's but for 0.005 % of its
-bytes, by at most 3 of 255 (the old app repeats itself to the bit). Of the app tests
-that cover this, 7 fail by the change: they pin the tiers as decided, or the list
-of the march's settings. One more, and the ten of `test_lightmarch.py` that ran
-before it was stopped, fail here at 6893097 too: wgpu's shader translation to Metal
-fails in `lm_empty_run`. So **the Python host's side, a stand-in texture, has not
-been run**. `tests/ui` was not run.
+Not at the load: the first time a tier that reads them is kept, behind the frames, in
+jobs that share the card. They take 9 to 91 MB and 60 to 280 ms, are let go when
+a tier that reads none is kept or witness draws, and the field itself is read until
+they are ready. Auto quality's probe asks for them at its first low verdict and takes
+its second look with them, so a fast machine never makes them (`far_life.mjs`):
 
-**Left.** 2.4 degrees' entry in WITNESS_LOD_SAVES is a guess. Uneven levels are
-averaged as if even. An open field's copy has no taper at its sides. Fine congestus
-and Utah were not flown with it. Firefox and other cards: not run. The night
-city's stage now has 16 sampled textures, WebGPU's guaranteed most.
+| auto, 1440 x 860 at 2 | first look | second, with the copies | in flight |
+|---|---|---|---|
+| dycoms | Minimal, 11.9 ms | 8.9 | raised to Low after 5 s, card 16.8 ms |
+| stratified | Minimal, 12.8 ms | 10.8 | raised to Low after 2 s, card 34 ms |
 
-## A possible fault: white sky over the city's streets
+Both stayed at Minimal at 6893097. Made in flight, dycoms's took 195 ms, and no frame
+was longer than 21 ms.
 
-In four of six pictures taken at the end of a cyberpunk flight, all four of them
-down in the street, the gap between the cloud base and the skyline is pure white,
-at Minimal and at Low. One: camera (11854.1, 4187.7, 1.1) m, azimuth 316.0,
-elevation -5.0, exposure 3.28. From 15 m and higher, and from three of
-city_cost.mjs's views, it is not there (`city_views.mjs`). Whether other machines
-show it is not known.
+**The ratios auto quality climbs by.** Low to Medium is 3.0 to 8.4 here with the
+copies, so it is 8.4 (witness's 5.5). Minimal to Low is 2.6 to 4.4; it is left at
+witness's, because a card with so little to do slows its clock and Minimal reads
+too long already. On stratified that climb is to 34 ms a frame, 30 pictures a second.
 
-Where it was, for the city: `temp/mac-2026-12-23/warm/cyberpunk-fly-less-low.jpg`,
-soar.camera.surfacePosition (24024.0, 69072.4), worked out from that run's flights by a
-rule that gives a later run's recorded places to 0.1 m. That later run did not go
-down into the street and has no white.
+### Is far cloud as opaque, where it is?
+
+Otter's question. `through.mjs` draws exp(-depth) over 96 frames and `through.py`
+holds it against the march with no distance step; shares of 1. The mean is over
+pixels with cloud, + thinner; wide is the error left after averaging 8 x 8 pixels.
+
+| | Low before: mean, rms, wide | Low now | Minimal before | Minimal now |
+|---|---|---|---|---|
+| twpice opening | +.001, .011, .006 | -.001, .031, .015 | +.003, .022, .013 | -.005, .044, .023 |
+| twpice under | +.001, .011, .003 | -.005, .041, .012 | +.003, .021, .006 | -.013, .075, .025 |
+| stratified opening | +.001, .005, .003 | -.000, .013, .006 | +.003, .010, .006 | -.002, .016, .008 |
+| stratified under | +.001, .003, .001 | -.002, .012, .004 | +.001, .007, .002 | -.003, .016, .006 |
+| dycoms, both | 0 | 0 | 0 | 0 |
+
+So it is 2 to 4 times the old error a pixel, and nearly none in the mean. It is in thin
+lines: the far edges of clouds a little too wide and thin gaps toward the horizon
+partly closed (more opaque), small near holes the other way. The share of the picture
+under cloud rises by at most .003 at Low and .007 at Minimal.
+
+**Uneven levels** are averaged as if even. In TWP-ICE the larger of a pair is at most
+.503 of it. The worst demo is `rce`: .531 of a pair, and .083 to .172 of eight levels
+where an even share is .125.
+
+## White sky over the city's streets: found and mended
+
+The white is where the cloud at the street's end is opaque and no steam stands in
+front. `fs_over_clouds` (city/cloudlayer.wgsl) took the light left in front of the
+steam as `pow(soft, share)`, there 0 to the 0, which WGSL leaves open. Metal gives
+not-a-number, which the picture shows white; the Radeon and the 5080 do not (Otter).
+The power is now taken only where some of the cloud is in front. It shows in a still,
+`city_still.mjs`, at camera (11854.1, 4187.7, 1.1) m, surfacePosition (24024.0,
+69072.4), azimuth 316, elevation -5: .25 % pure white before and none now, at Low and
+at Minimal, still and held.
+
+The night city's cloud pass, which had come to 16 sampled textures, WebGPU's
+guaranteed most, has 15 again: it never read the sea's table.
+
+## The Python side on a Mac
+
+At 6893097 `glimpse` and `witness` could not run on Metal from Python at all: wgpu
+handed a struct's packed vector to an addition in `lm_empty_run`, which does not
+compile. Named first, it does. With only that put into 6893097, `soar_shader_ab.py`
+finds this branch's pictures the same to the bit: day at High and at Low, city and
+nested, 36 views.
+
+**Tests** (all of `tests/` but `tests/ui`, which was not run). What fails here, fails
+at 6893097 with that one line in it too, with the same numbers where compared:
+
+- `test_pathtracer_js.py` (3) and `test_witness_js.py` (1): the last digit of sums.
+- `test_witness_browser.py` (11) and `test_quicklight_browser.py` (4): Chrome's
+  pictures and lights against Python's, further apart on Metal than the tests allow.
+- `test_lightmarch.py`, no dark pixels in the sea in air, the case `1-many`.
+- The eight golden views of glimpse, which wait for the look to settle.
+- `test_pathtrace.py`, the white furnace, the case `True-field`: too few deep paths.
+
+`tint_check.mjs`: 680 shader variants compile in Chrome.
+
+## Left
+
+- An open field's copies have no taper at its sides.
+- Not flown here: fine Utah (memory), the RCE demos; fine congestus with the copies.
+- The night city with copies: not measured.
+- Auto quality's first verdict takes 4 to 24 s in these windows (RCE the longest),
+  before this change too; the app flies at Minimal meanwhile. Not looked into.
+- The costs auto quality counts by are the M1's for the copies, the Radeon's for the
+  rest. Firefox and other cards: not run.

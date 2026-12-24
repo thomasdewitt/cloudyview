@@ -1,19 +1,20 @@
-// A trial (benchmarking/2026-12-23-mac): the extinction averaged over 2 or 4
-// voxels a side, with coarser copies of that under it, which witness's march
-// reads far off in place of single points of the field
-// (shader/lightmarch/field.wgsl lm_sigma_from).
+// The extinction averaged over 2 or 4 voxels a side, with coarser copies of that
+// under it: what glimpse reads far off, at the tiers that fly it so
+// (constants.js tierFlown), in place of single points of the field
+// (shader/lightmarch/field.wgsl lm_sigma_from). Where far cloud ends is then
+// no longer the field's to the voxel, which is allowed there and nowhere else:
+// benchmarking/2026-12-23-mac/results.md.
 
 "use strict";
 
 import { once } from "./programcache.js";
-import { retireAfterSubmittedWork } from "./gpu.js";
+import { closeAllocations, openAllocations, retireAfterSubmittedWork } from "./gpu.js";
+import { sharedJobS, tauSlabPlanes } from "./lightmarch.js";
 
-/** How many copies there are, each half as fine as the one before. */
-export const FAR_COPIES = 3;
+/** The most copies there are, each half as fine as the one before. */
+const MOST_COPIES = 3;
 /** The most the first may take (bytes): over it, it is of 4 voxels a side. */
 const MOST_BYTES = 96 * 2 ** 20;
-/** The most reads of the field in one submit. */
-const SUBMIT_READS = 2 ** 27;
 
 // The field lies in its texture as (z, y, x), and so does the copy: a pass
 // draws one plane of field x. A texel past the field's top holds clear air.
@@ -83,51 +84,87 @@ function programs(device) {
 }
 
 /**
- * The copy of the field in `store` (fieldstore.js): { tex, per, levels }, `per`
- * the voxels along a side of its first copy's texels and `levels` how many of
- * the field's the texture is high, with the clear ones that make it whole. Null
- * for a field whose sides are not whole texels of the coarsest copy. Submitted,
- * not waited for.
+ * What the copies of a field of `shape` voxels, (nx, ny, nz), are: { per, size,
+ * copies }, `per` the voxels along a side of the first one's texels, `size` its
+ * texture's and `copies` how many there are. Null where the field's sides are
+ * not whole texels of the first, as a field that repeats needs.
  */
-export async function farCopy(device, store) {
-  const [nx, ny, nz] = store.shape;
-  const whole = 2 ** (FAR_COPIES - 1);
+export function farCopyShape([nx, ny, nz]) {
+  const whole = 2 ** (MOST_COPIES - 1);
   const sizeAt = (per) => [Math.ceil(nz / (per * whole)) * whole, ny / per, nx / per];
   const bytes = ([a, b, c]) => a * b * c * 2;
   const per = bytes(sizeAt(2)) <= MOST_BYTES ? 2 : 4;
-  if (nx % (per * whole) || ny % (per * whole)) return null;
-  const size = sizeAt(per);
+  let copies = 0;
+  while (copies < MOST_COPIES && nx % (per << copies) === 0 && ny % (per << copies) === 0) {
+    copies += 1;
+  }
+  return copies ? { per, size: sizeAt(per), copies } : null;
+}
+
+/**
+ * The copies of the field in `store` (fieldstore.js), made beside the frames:
+ * { tex, per, levels }, `levels` how many of the field's the texture is high,
+ * with the clear ones that make it whole. A few planes a job, sized as the
+ * other work that shares the card is (lightmarch.js sharedJobS). onJob() after
+ * each; what it throws ends the making, and its memory is given back.
+ */
+export async function farCopy(device, store, { onJob = null } = {}) {
+  const shape = farCopyShape(store.shape);
+  if (!shape) throw new Error(`a field of ${store.shape.join("x")} voxels has no coarse copy`);
+  const { per, size, copies } = shape;
   const { layout, field, half } = await programs(device);
+  openAllocations(device);
   const tex = device.createTexture({
-    label: "far-copy", size, dimension: "3d", format: "r16float", mipLevelCount: FAR_COPIES,
+    label: "far-copy", size, dimension: "3d", format: "r16float", mipLevelCount: copies,
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
            GPUTextureUsage.COPY_SRC });
+  await closeAllocations(device, "the coarse copies of the field",
+                         size[0] * size[1] * size[2] * 2 * 8 / 7, tex);
   const params = device.createBuffer({
     label: "farcopy", size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(params, 0, new Int32Array([nx, ny, nz, store.bricks ? 1 : 0, per]));
-  for (let m = 0; m < FAR_COPIES; m++) {
-    const from = m === 0 ? store.view
-      : tex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 });
-    const group = device.createBindGroup({ layout, entries: [
-      { binding: 0, resource: { buffer: params } }, { binding: 1, resource: from },
-      { binding: 2, resource: store.indexView }] });
-    const view = tex.createView({ baseMipLevel: m, mipLevelCount: 1 });
-    const planes = size[2] >> m;
-    const reads = (size[0] >> m) * (size[1] >> m) * (m === 0 ? per ** 3 : 8);
-    const some = Math.max(1, Math.floor(SUBMIT_READS / reads));
-    for (let first = 0; first < planes; first += some) {
-      const enc = device.createCommandEncoder({ label: "farcopy" });
-      for (let x = first; x < Math.min(planes, first + some); x++) {
-        const pass = enc.beginRenderPass({ colorAttachments: [{
-          view, depthSlice: x, loadOp: "clear", storeOp: "store" }] });
-        pass.setPipeline(m === 0 ? field : half);
-        pass.setBindGroup(0, group);
-        pass.draw(3, 1, 0, x);
-        pass.end();
+  device.queue.writeBuffer(params, 0, new Int32Array(
+    [...store.shape, store.bricks ? 1 : 0, per]));
+  try {
+    const { queue } = device;
+    const t0 = performance.now();
+    let from = t0;
+    for (let m = 0; m < copies; m++) {
+      const source = m === 0 ? store.view
+        : tex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 });
+      const group = device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: { buffer: params } }, { binding: 1, resource: source },
+        { binding: 2, resource: store.indexView }] });
+      const view = tex.createView({ baseMipLevel: m, mipLevelCount: 1 });
+      const all = size[2] >> m;
+      let n = 1;
+      for (let first = 0; first < all;) {
+        n = Math.min(n, all - first);
+        const enc = device.createCommandEncoder({ label: "farcopy" });
+        for (let x = first; x < first + n; x++) {
+          const pass = enc.beginRenderPass({ colorAttachments: [{
+            view, depthSlice: x, loadOp: "clear", storeOp: "store" }] });
+          pass.setPipeline(m === 0 ? field : half);
+          pass.setBindGroup(0, group);
+          pass.draw(3, 1, 0, x);
+          pass.end();
+        }
+        const ahead = queue.onSubmittedWorkDone().then(() => performance.now());
+        queue.submit([enc.finish()]);
+        const done = queue.onSubmittedWorkDone().then(() => performance.now());
+        const [tAhead, tDone] = await Promise.all([ahead, done]);
+        first += n;
+        const waitS = (tAhead - from) / 1000;
+        n = tauSlabPlanes({ n, ownS: (tDone - tAhead) / 1000, waitS, rest: all - first,
+                            elapsedS: (tDone - t0) / 1000, slabS: sharedJobS(waitS) });
+        from = tDone;
+        onJob?.();
       }
-      device.queue.submit([enc.finish()]);
     }
+  } catch (err) {
+    retireAfterSubmittedWork(device, tex);
+    throw err;
+  } finally {
+    retireAfterSubmittedWork(device, params);
   }
-  retireAfterSubmittedWork(device, params);
   return { tex, per, levels: size[0] * per };
 }

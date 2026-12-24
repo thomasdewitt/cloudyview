@@ -114,6 +114,7 @@ try {
       { deltaSeconds: dt });
     const ready = async () => {
       if (R.witness) { await R.witness.gridReady; await R.witness.seaReady; }
+      await R.screen?.farReady;
       while ((R._pendingPipelines?.size ?? 0) > 0 || (R.lightBakePending && !R.witnessActive)) {
         if (R.lightBakePending && !R.witnessActive) R.stepLightBake();
         await new Promise((ok) => setTimeout(ok, 20));
@@ -134,13 +135,17 @@ try {
     window.__flight = {
       look(tier, sets) {
         const preset = K.QUALITY_PRESETS[tier];
-        const was = { witness: preset.witness, historyScale: preset.historyScale };
+        const was = { ...preset };
         {
           preset.witness = { ...preset.witness };
+          // What glimpse flies in place of those, with its coarse copies of the field.
+          const far = preset.farCopied
+            && (preset.farCopied = { ...preset.farCopied, witness: { ...preset.farCopied.witness } });
           for (const kv of sets.split(";").filter(Boolean)) {
             const [key, value] = kv.split("=");
-            if (key === "historyScale") preset.historyScale = Number(value);
-            else if (key in preset.witness) preset.witness[key] = isNaN(Number(value)) ? value : Number(value);
+            const to = isNaN(Number(value)) ? value : Number(value);
+            if (key === "historyScale") for (const o of [preset, far]) { if (o) o.historyScale = to; }
+            else if (key in preset.witness) for (const o of [preset, far]) { if (o) o.witness[key] = to; }
             else throw new Error("a tier's witness has no " + key);
           }
           s.setQualityTier("high");

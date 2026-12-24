@@ -426,7 +426,8 @@ export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 //                  block"). For flight alone: a still and a video are marched
 //                  without it, and a held view drops it
 //   farDegrees     how wide a texel of the coarse copies of the field may look
-//                  from the camera where the cloud is read from them (0: never)
+//                  from the camera where the cloud is read from them (0: never,
+//                  as in every tier's `witness`; farCopied below)
 //   closeAt        the share of its leg's light under which a ray in cloud is
 //                  closed (lightmarch/ray.wgsl lm_ray): the rest of it is taken
 //                  as going on through cloud like the point it stopped at, so
@@ -443,6 +444,17 @@ export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 //   grid           what the tier asks of the grid of the optical depth toward
 //                  the sun (WITNESS_GRID_RULES); the field's size decides
 //                  (witnessGridDivisor)
+//
+// `farCopied` is what a tier flies otherwise where glimpse reads far cloud from
+// coarse copies of the field (farcopy.js; tierFlown): by day, over a field that
+// can have them. Far off, long steps then meet the cloud's mean and not single
+// points of it, and cost up to 1.9 times less than without (an M1;
+// benchmarking/2026-12-23-mac/results.md). Low spends that on pixels, Minimal
+// on speed. The far cloud's edges are no longer the field's to the voxel, which
+// is allowed at these two in flight; a view held at them ends on the field
+// itself, and stills and videos never read the copies (Thomas, 2026-12-23:
+// "we have the truth from behold (and kinda witness here), so I am
+// fine with doing things like this, no problem, for glimpse lower tiers").
 export const QUALITY_PRESETS = {
   high: {
     name: "high", label: "High",
@@ -466,14 +478,15 @@ export const QUALITY_PRESETS = {
   },
   low: {
     name: "low", label: "Low",
-    historyScale: 0.65,
+    historyScale: 0.6,
     holdRungs: [0.50],
     holdRenderScale: 0.5, parkedFrames: 16,
     autoExposure: true,
     motionSmoothing: 0.60, motionAlphaFloor: 0.20,
     cityRenderScale: 0.4, cityHoldRenderScale: 0.7, cityHistoryScale: 1.0,
     cityCloudStride: 3, cityLodDegrees: 0.06, cityRoofDensity: 0.7,
-    witness: { renderScale: 0.3, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 2.4, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half", farDegrees: 0.4 },
+    witness: { renderScale: 0.25, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.2, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "half", farDegrees: 0 },
+    farCopied: { historyScale: 0.65, witness: { renderScale: 0.3, lodDegrees: 2.4, farDegrees: 0.4 } },
   },
   // The name is plain "Minimal" because it is user-facing
   // in the startup toast, on exactly the machines a jokier name would insult.
@@ -486,10 +499,18 @@ export const QUALITY_PRESETS = {
     motionSmoothing: 0.80, motionAlphaFloor: 0.15,
     cityRenderScale: 0.25, cityHoldRenderScale: 0.5, cityHistoryScale: 0.75,
     cityCloudStride: 2, cityLodDegrees: 0.3, cityRoofDensity: 0.5,
-    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 2.4, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small", farDegrees: 0.6 },
+    witness: { renderScale: 0.125, stepVoxels: 1.0, onStepVoxels: 4.0, nearVoxels: 0, lodDegrees: 1.8, closeAt: 3e-3, airDtau: 0.5, airDz: 1500, sea: "table", grid: "small", farDegrees: 0 },
+    farCopied: { witness: { lodDegrees: 2.4, farDegrees: 0.6 } },
   },
 };
 export const QUALITY_TIER_NAMES = ["high", "medium", "low", "minimal"];
+/** `tier`'s record as it is flown: with its `farCopied` put over it where the
+ *  far cloud is read from coarse copies of the field, else as it stands. */
+export function tierFlown(tier, farCopied) {
+  const { farCopied: own, ...preset } = QUALITY_PRESETS[tier];
+  if (!farCopied || !own) return preset;
+  return { ...preset, ...own, witness: { ...preset.witness, ...own.witness } };
+}
 // What a held view ends on, whatever tier flew there: High's march with the
 // same step at every distance and real facets on the sea.
 export const WITNESS_HELD = Object.freeze({ ...QUALITY_PRESETS.high.witness,
@@ -726,6 +747,19 @@ export const WITNESS_COST_RATIO_TO_NEXT = {
   low: 4.4,
   medium: 5.5,
 };
+// glimpse's where its two lower tiers read far cloud from coarse copies of the
+// field, on an M1 at 2560 x 1426 (benchmarking/2026-12-23-mac/results.md). Low
+// to Medium is 3.0 to 8.4 over three views each of DYCOMS, stratified and
+// TWP-ICE, dearer than witness's by what the copies save at Low: the most of
+// them. Minimal to Low is 2.6 to 4.4 on the first two, 3.3 in the middle, and
+// stays witness's: a card with so little to do slows its clock, and what is
+// read of Minimal in flight is too long already (9.5 ms on DYCOMS for about 6
+// under load). High is marched as witness's is.
+export const FAR_COPIED_COST_RATIO_TO_NEXT = {
+  minimal: WITNESS_COST_RATIO_TO_NEXT.minimal,
+  low: 8.4,
+  medium: WITNESS_COST_RATIO_TO_NEXT.medium,
+};
 // The longest witness frame the automatic tier may try. A driver resets the
 // card under a job that has run for 2 s (amdgpu, measured; Windows's default
 // is the same; benchmarking/2026-12-18-witness-perf/results.md, "No job may
@@ -750,9 +784,12 @@ export const WITNESS_TRY_MAX_MS = 1000.0;
 // each of DYCOMS, stratified, congestus and TWP-ICE, at a quarter of the scale,
 // a half and 1 (at a quarter and a half from 1.2 degrees up), the most of them
 // DYCOMS's (benchmarking/2026-12-22-lighter-flight/results.md). An angle a tier
-// is to have needs its number here. (2.4's is a guess for the trial of
-// farDegrees, benchmarking/2026-12-23-mac, not a measurement.)
-export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.9, 1.2: 6.8, 1.8: 8.1, 2.4: 9 };
+// is to have needs its number here. (2.4's is an M1's, at a quarter, over
+// DYCOMS, stratified and TWP-ICE; benchmarking/2026-12-23-mac/results.md.)
+export const WITNESS_LOD_SAVES = { 0: 1.0, 0.3: 3.9, 0.6: 4.9, 1.2: 6.8, 1.8: 8.1, 2.4: 12.2 };
+// The same for reading the far cloud from the coarse copies (farDegrees), over
+// the same steps without: DYCOMS's, in the same record.
+export const WITNESS_FAR_SAVES = { 0: 1.0, 0.4: 1.7, 0.6: 1.9 };
 // The same for the air's cells, by their longest optical depth (airDtau; those
 // of 0.05 are 500 m high, the others 1500): the most of them stratified's, whose
 // low sun has most air in its light.
@@ -767,8 +804,8 @@ export const WITNESS_SEA_SAVES = 5.7;
  * The most a witness frame `above` can cost over one `below`, each
  * { scale, witness }: its render scale and its march's settings. By the work:
  * the pixels, the steps of whichever ray's shorten more, what `below`'s
- * distance step and its air's cells save that `above`'s do not, and the ray on
- * from the sea where only `above` traces one. Longer ones above are not
+ * distance step, its coarse copies and its air's cells save that `above`'s do
+ * not, and the ray on from the sea where only `above` traces one. Longer ones above are not
  * counted in its favour, since the saving is a most, not a least.
  * Rays are not counted: each is a submit of its own.
  */
@@ -784,17 +821,20 @@ export function witnessCostAtMost(below, above) {
                                            `a distance step of ${lodDegrees} degrees`);
   const air = ({ airDtau }) => recorded(WITNESS_AIR_SAVES, "WITNESS_AIR_SAVES", airDtau,
                                         `cells of the air ${airDtau} deep`);
+  const far = ({ farDegrees }) => recorded(WITNESS_FAR_SAVES, "WITNESS_FAR_SAVES", farDegrees,
+                                           `coarse copies read at ${farDegrees} degrees`);
   const b = below.witness, a = above.witness;
   return (above.scale / below.scale) ** 2
     * Math.max(b.stepVoxels / a.stepVoxels, b.onStepVoxels / a.onStepVoxels)
-    * Math.max(1.0, lod(b) / lod(a)) * Math.max(1.0, air(b) / air(a))
+    * Math.max(1.0, lod(b) / lod(a)) * Math.max(1.0, far(b) / far(a))
+    * Math.max(1.0, air(b) / air(a))
     * (b.sea === "table" && a.sea !== "table" ? WITNESS_SEA_SAVES : 1.0);
 }
 
-/** The same between two tiers as flown. */
-export function witnessTierCostAtMost(from, to) {
+/** The same between two tiers as flown (tierFlown). */
+export function witnessTierCostAtMost(from, to, farCopied) {
   const flown = ({ witness }) => ({ scale: witness.renderScale, witness });
-  return witnessCostAtMost(flown(QUALITY_PRESETS[from]), flown(QUALITY_PRESETS[to]));
+  return witnessCostAtMost(flown(tierFlown(from, farCopied)), flown(tierFlown(to, farCopied)));
 }
 // Whether a machine flies witness "fast enough" for a visitor who is not
 // offered the choice (viewer/witnessing.js witnessHoldsRate; Thomas,
@@ -847,6 +887,13 @@ export const WITNESS_GIVEN_UNDER_SHARE = 0.85;
 // by 1 to 2 % and a later load in the same Chrome moved one reading by 10
 // %. No margin is taken for it. Proposed (2026-12-20), from one card.
 export const WITNESS_TRIED_UNDER_GLIMPSE_MS = WITNESS_HOLDS_RATE_MS;
+// Those ratios are of a glimpse that marched as witness does. One that reads
+// far cloud from coarse copies is quicker at Minimal, and its reading is taken
+// as this many times itself: what Minimal took without them over what it takes
+// was 2.1 / 2.0 / 1.4 on DYCOMS's three views and 1.4 / 1.3 / 1.2 on
+// stratified's (an M1; benchmarking/2026-12-23-mac/results.md). A middling one:
+// a larger would leave cards untried that could have kept witness.
+export const WITNESS_OVER_FAR_COPIED = 1.4;
 export const AUTO_TIER_MARGIN = 0.75;
 // A first verdict BELOW this tier is re-measured once, this long after it
 // settled, before being announced — walking upward from the tier already
