@@ -65,10 +65,8 @@ export const trackPanel = {
     };
     // The video's tier: each rendered frame is what a PARKED view at that
     // tier converges to, at the capture size, accumulated to its parked spp.
-    // "Custom" is the session's hand-set look verbatim, and is what the
-    // panel selects on its own the moment the haze or auto-exposure is
-    // by hand — a named tier is the pure preset and would silently discard
-    // exactly what the user just set.
+    // "Custom" is the live tier at the session's own exposure, and is what the
+    // panel selects by itself once that is by hand: a named tier is metered.
     const tierSeg = segmented(
       [...K.QUALITY_TIER_NAMES.map(
         (n) => [K.QUALITY_PRESETS[n].label.split(" —")[0], n]),

@@ -6,7 +6,6 @@
 
 import * as K from "../constants.js";
 import { Renderer } from "../renderer.js";
-import { DEFAULT_HAZE } from "../behold.js";
 import { FlightCamera } from "../camera.js";
 import { loadDemoScene, loadOceanTile } from "../scene.js";
 import { NO_LIGHTING, lightingsOf, wantedRenderer } from "./witnessing.js";
@@ -44,10 +43,10 @@ export const load = {
    */
   _warmFor(field, periodic) {
     const form = fieldForm(field, periodic);
-    const screens = [FRAME_VARIANT(reprojects()), METER_VARIANT];
-    warmMarch(this.device, form, field.city ? [] : screens,
+    const frame = FRAME_VARIANT(reprojects());
+    warmMarch(this.device, form, field.city ? [] : [frame, METER_VARIANT],
               { night: Boolean(field.city) }).catch(() => {});
-    if (field.city) programsOf(this.device, this.shaders).warmCity(form, screens);
+    if (field.city) programsOf(this.device, this.shaders).warmCity(form, frame);
   },
 
   /**
@@ -163,7 +162,6 @@ export const load = {
       renderer.reproject.on = reprojects();
       if (scene.periodicDefault === false) renderer.setPeriodic(false);
       renderer.setQualityTier(this._startingQualityTier(), null, { trying: this._autoTier });
-      if (!this._byHand.has("haze")) this.haze = DEFAULT_HAZE;
       // Its light is made while the rest of this is: awaited below.
       if (!this._opensWithWitness(scene)) {
         lit = this._makeGlimpseLight(progress, {
@@ -354,6 +352,11 @@ export const load = {
         await this._makeGlimpseLight(progress);
       }
     }
+    // The first picture is exposed as the view asks, not brought there on
+    // screen. (In the light there is: the better one is made behind it.)
+    if (this.autoExposure) {
+      this.exposure = await this._meterNow(this.captureDimensions(), this._viewKwargs());
+    }
   },
 
   /** Whether a field is to open with witness: the page's word (?renderer), the
@@ -458,7 +461,7 @@ export const load = {
 
   /** Open a netCDF file and fly it, releasing the current one. */
   async pickFile() {
-    if (!this._mayDropPicture()) return;
+    if (!this._mayDropPicture("Open another field without it?")) return;
     this.ui.close();
     let file = null;
     try {
@@ -505,17 +508,17 @@ export const load = {
       this.ui.say("Research mode opens files.", 4);
       return;
     }
-    if (!this._mayDropPicture()) return;
+    if (!this._mayDropPicture("Open another field without it?")) return;
     this.endZen();
     if (this.captured) document.exitPointerLock();
     this.ui.close();
     this.openFile(file);
   },
 
-  /** Asked before another field takes the place of a picture not yet saved. */
-  _mayDropPicture() {
+  /** Asked before what would take a picture of minutes that is not saved. */
+  _mayDropPicture(question) {
     return !this.beholdUnsaved || window.confirm(
-      "The Behold picture has not been saved. Open another field without it?");
+      `The Behold picture has not been saved. ${question}`);
   },
 
   /** Fly `file`, releasing the current field: not for a file that is none. */

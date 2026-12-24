@@ -357,7 +357,7 @@ def test_witness_is_greyed_with_the_reason_where_it_cannot_draw(got):
     for name in ("nest", "city"):
         case = got[name]
         assert case["models"] == [[COMPUTE, case["why"], True], [GLIMPSE, "", True]], name
-        assert case["sliders"] == ["Solar zenith", "Solar azimuth"], name
+        assert case["sliders"] == ["Solar zenith", "Solar azimuth", "Haze length scale"], name
         assert case["sun"] == [65, 20] and not case["screen"], name
 
 

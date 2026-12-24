@@ -568,35 +568,33 @@ def test_a_hitch_does_not_end_a_trial(js, kind):
     assert js["trial"][kind]["hitch"]["flown"] == "high"
 
 
-def test_a_tier_picked_keeps_the_exposure_the_meter_found():
-    """Back at the default the picture is too bright until it is metered again.
-    One set by hand is an Advanced setting, which a preset resets; and Minimal
-    has no meter, so it takes the default."""
+def test_a_tier_picked_gives_the_exposure_back_to_the_meter():
+    """One set by hand is an Advanced setting, which a preset resets. The
+    exposure glides from where it is: back at the default, the picture would
+    jump twice."""
     script = """
       globalThis.location = { search: "" };
-      const K = await import("SOAR/constants.js");
       const { settings } = await import("SOAR/viewer/settings.js");
       const { exposure } = await import("SOAR/viewer/exposure.js");
-      const out = { normal: K.DEFAULT_EXPOSURE };
-      const pick = (tier, auto, byHand) => {
+      const out = {};
+      const pick = (auto, byHand) => {
         const v = { renderer: { setQualityTier() {}, resetAccumulation() {} }, exposure: 2.5,
                     _byHand: new Set(byHand), _wake() {} };
         for (const m of [settings, exposure]) {
           Object.defineProperties(v, Object.getOwnPropertyDescriptors(m));
         }
-        v._applyTierDefaults = () => {};
+        Object.defineProperty(v, "motionSmoothing", { value: 0.5 });
+        v.setMotionSmoothing = () => {};
         v.autoExposure = auto;
-        v.setQualityTier(tier);
-        return v.exposure;
+        v.setQualityTier("minimal");
+        return [v.autoExposure, v.exposure];
       };
-      out.metered = pick("high", true, ["haze"]);
-      out.hand = pick("high", false, ["autoExposure"]);
-      out.minimal = pick("minimal", true, []);
+      out.metered = pick(true, []);
+      out.hand = pick(false, ["autoExposure"]);
       console.log(JSON.stringify(out));
     """.replace("SOAR", SOAR.as_uri())
     ran = subprocess.run(["node", "--input-type=module", "-e", script],
                          capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0, ran.stderr
     got = json.loads(ran.stdout)
-    assert got == {"normal": got["normal"], "metered": 2.5,
-                   "hand": got["normal"], "minimal": got["normal"]}
+    assert got == {"metered": [True, 2.5], "hand": [True, 2.5]}

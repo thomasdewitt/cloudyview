@@ -151,13 +151,11 @@ try {
           };
           applySets();
           s.setQualityTier(${JSON.stringify(tier)});
+          // The exposure is held for the run, at what the start asks for: one
+          // that went on being metered would be another in the flight than in
+          // its references.
+          s.exposure = await s._meterView(s.captureDimensions(), s._viewKwargs());
           applySets();
-          // The exposure is held for the run, at what the tier choice just
-          // reset it to. Every tier but Minimal turns auto-exposure on, and
-          // a meter reading the live page started before this run lands
-          // whenever the GPU gets to it: on a slow one that is in the middle
-          // of the flight, which then has one exposure before it and another
-          // after, and references at the second.
           s.setAutoExposure(false, { byHand: false });
           if (${JSON.stringify(flightScale)} !== null) {
             s.setRenderScale(Number(${JSON.stringify(flightScale)}));

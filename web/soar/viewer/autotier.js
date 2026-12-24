@@ -310,9 +310,9 @@ export const autotier = {
       }, K.AUTO_TIER_CONFIRM_DELAY_MS);
       return;
     }
-    // The verdict is final now, so the tier's own haze, smoothing and LOD
-    // come with it — not during the probe's walk, which passes through tiers
-    // it has no intention of settling on.
+    // The verdict is final now, so the tier's own smoothing comes with it —
+    // not during the probe's walk, which passes through tiers it has no
+    // intention of settling on.
     this._applyTierDefaults(tier);
     this.tierMeasured[this.renderer.rendererKind] = {
       tier, ms: measuredMs, clock, farCopied: Boolean(this.renderer.farCopied) };

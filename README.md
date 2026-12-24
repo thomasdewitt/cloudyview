@@ -70,9 +70,9 @@ Options:
 | `--fov`                   | `100`        | Horizontal field of view in degrees                                           |
 | `--sun-azimuth`           | `20`         | Sun azimuth in degrees                                                        |
 | `--sun-elevation`         | `55`         | Sun elevation in degrees                                                      |
-| `--exposure`              | `4.0`        | Tone-map exposure (soar's "render in terminal" writes its metered value here) |
+| `--exposure`              | automatic    | Tone-map exposure (soar's "render in terminal" writes its metered value here) |
 | `--gamma`                 | `1.66`       | Tone-map gamma                                                                |
-| `--white-point`           | `15.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
+| `--white-point`           | `30.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
 | `--haze`                  | `1e-05`      | Extinction of dry haze at the ground, per metre, as for `behold`              |
 | `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | The ice crystals, as for `behold`                         |

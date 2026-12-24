@@ -141,21 +141,19 @@ class Programs {
    * All that a picture of the night city takes for fields of `form`
    * (lightbake.js fieldForm), each itself or a promise of it: its passes' in
    * the order they are drawn (PassGraph.draws), then the march through the
-   * clouds, then the picture over them, `toneMap` or linear radiance (the
-   * exposure meter's), with the motion guide beside it where `guide`. Whether
-   * its passes light for a tone-mapped picture they read from the block
-   * (u.tone_mapped), so one set of those serves both.
+   * clouds, then the picture over them, with the motion guide beside it where
+   * `guide`.
    */
-  cityPipelines(form, { toneMap = true, guide = false } = {}) {
+  cityPipelines(form, { guide = false } = {}) {
     const { graph, cloudsPipelineLayout, picturePipelineLayout } = this.city;
-    const spec = { ...PLAIN, ...formSwitches(form), toneMap, motionGuide: guide };
+    const spec = { ...PLAIN, ...formSwitches(form), toneMap: true, motionGuide: guide };
     const over = { ...spec, program: "citymarch" };
     return [
       ...graph.draws.map((draw) => this._cityPass(draw, { ...spec, program: "city" })),
       this.pipeline("fs_clouds", [CLOUD_LAYER_FORMAT], over,
                     { layout: cloudsPipelineLayout }),
       this.pipeline("fs_over_clouds",
-                    [toneMap ? SAMPLE_FORMAT : ACCUM_FORMAT, ...(guide ? [GUIDE_FORMAT] : [])],
+                    [SAMPLE_FORMAT, ...(guide ? [GUIDE_FORMAT] : [])],
                     over, { layout: picturePipelineLayout }),
     ];
   }
@@ -180,10 +178,11 @@ class Programs {
 
   /** Begin on what the night city draws with whatever the clouds over it are:
    *  its passes but the ones that read the field, and its table's programs;
-   *  and once the field's `form` is known, on the rest. */
-  warmCity(form = null, pictures = []) {
+   *  and once the field's `form` is known, on the rest, for a picture as
+   *  `picture` (cityPipelines). */
+  warmCity(form = null, picture = {}) {
     const plain = { ...PLAIN, program: "city" };
-    const begun = form ? pictures.flatMap((p) => this.cityPipelines(form, p))
+    const begun = form ? this.cityPipelines(form, picture)
       : this.city.graph.draws
         .filter(({ entry }) => switchesRead(entry)?.length === 0)
         .map((draw) => this._cityPass(draw, plain));

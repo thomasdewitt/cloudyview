@@ -196,6 +196,15 @@ at 6893097 with that one line in it too, with the same numbers where compared:
 
 `tint_check.mjs`: 680 shader variants compile in Chrome.
 
+## Merged with monte-carlo-core at b954c27
+
+The figures above are from before the merge. After it, dycoms on auto does the same
+(copies at the first low verdict, Low after 2 s), and 680 variants compile. Drawn on
+the M1, b954c27's night city had lost its tone map in the browser: `cityPipelines` no
+longer asked for it, and the street's mean level was 30 of 255 for 76. Asked for
+again here, and held by `test_programs_kept.py`. The automatic exposure's meter marches
+with Minimal's plain settings, which read no copies.
+
 ## Left
 
 - An open field's copies have no taper at its sides.

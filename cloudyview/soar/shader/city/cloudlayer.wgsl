@@ -162,11 +162,11 @@ fn fs_over_clouds(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
     if (veil.t < stretch.y) {
         let share = clamp((veil.t - stretch.x)
                           / max(stretch.y - stretch.x, 1e-3), 0.0, 1.0);
-        // None of it, no light lost: not left to pow, whose 0 to the 0,
-        // behind opaque cloud, is not a number on Metal.
         t_front = 1.0;
+        // Under opaque cloud a share of 0 would be pow(0, 0), which Metal
+        // makes a NaN: white pixels.
         if (share > 0.0) {
-            // @domain: soft is in [0, 1], the power in (0, 1]
+            // @domain: soft is in [0, 1], the power likewise
             t_front = pow(soft, share);
         }
         front = cloud.rgb * ((1.0 - t_front) / max(cloud.soft, 1e-6));

@@ -31,6 +31,9 @@ import { trackPanel } from "./panels/track.js";
 const DOCKED_PANELS = new Set(
   ["quality", "sun", "readySuns", "terminal", "capture", "track",
    ...SUN_SCREEN_PANELS]);
+/** The render panel and what opens from it. */
+const IMAGE_PANELS = ["capture", "terminal"];
+
 export class UI {
   /** `app` is the viewer; see viewer.js and viewer/ for the surface used
    *  here. */
@@ -332,23 +335,22 @@ export class UI {
     this._exposureRow?.setValue(value);
   }
 
-  /** Leaving the sun screen's panels for anything else leaves the sun
-   *  screen (viewer/sunscreen.js leaveSunScreen); `to` null is closing. */
+  /** Leaving the sun screen's panels for anything else leaves the sun screen
+   *  (viewer/sunscreen.js leaveSunScreen); `to` null is closing. And the render
+   *  panel's its image, where another panel opens; the flight going on lets go
+   *  of it too (viewer/input.js resume). */
   _leaving(to) {
     if (SUN_SCREEN_PANELS.includes(this.panel) && !SUN_SCREEN_PANELS.includes(to)) {
       this.app.leaveSunScreen?.();
+    }
+    if (IMAGE_PANELS.includes(this.panel) && to && !IMAGE_PANELS.includes(to)) {
+      this.app.leaveImage();
     }
   }
 
   close() {
     this._leaving(null);
-    // A behold render is the menu's: flying again stops it, keeping what
-    // the last round made, so the picture is not held frozen behind the
-    // flight.
-    if (this.app.beholdRun?.status === "running") this.app.stopBehold();
     this.setFullPanel(false);
-    // A still is kept for its Download, and once saved let go.
-    if (this.app.still && this.app.imageSaved(this.app.still)) this.app.dropStill();
     this.menu.hidden = true;
     this.panel = null;
     this._syncQualityPreview();

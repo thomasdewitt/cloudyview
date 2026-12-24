@@ -21,7 +21,7 @@ import {
   PIXEL_WORDS, SUN_IRRADIANCE, WIND_RANGE_M_S,
 } from "../pathtracer.js";
 import { airNumbers } from "../behold.js";
-import { highlight } from "../highlight.js";
+import { autoExposure } from "../autoexposure.js";
 import { kindOf } from "../crystals.js";
 import { hazeDryOfKm } from "../hazescale.js";
 import { uneven } from "../levels.js";
@@ -70,7 +70,7 @@ export const beholding = {
   /** The run of the field being flown, or null. */
   get beholdShown() {
     const run = this.beholdRun;
-    return run && run.scene === this.scene ? run : null;
+    return run && !run.gone && run.scene === this.scene ? run : null;
   },
 
   /**
@@ -81,7 +81,7 @@ export const beholding = {
    */
   get beholdUnsaved() {
     const run = this.beholdRun;
-    if (!run) return false;
+    if (!run || run.gone) return false;
     if (run.status === "starting" || run.status === "running") return true;
     return Boolean(run.picture) && !this.imageSaved(run);
   },
@@ -119,6 +119,7 @@ export const beholding = {
 
   /** Start a run with the panel's settings, from where the camera is. */
   async startBehold() {
+    if (this.beholdRun?.gone) await this.dropBehold();
     if (this._capturing) return;
     const size = this.captureDimensions();
     const problem = this.beholdProblem(size);
@@ -141,7 +142,7 @@ export const beholding = {
     };
     this._dropImage(this.beholdRun);
     this.beholdRun = {
-      kind: "behold", ...this._imageStart("behold"), highlight: null, over: null,
+      kind: "behold", ...this._imageStart("behold"), metered: null, over: null,
       negative: null, picture: null, camera: null, saved: null,
       scene: this.scene, status: "starting", size, spp: this.beholdSpp,
       haze: this.beholdAir.hazeDry, humidity: this.beholdAir.relativeHumidity,
@@ -174,17 +175,25 @@ export const beholding = {
     this.beholdRun?.controller?.abort();
   },
 
+  /** Let go of the run and its picture: gone at once from the panel, and
+   *  from the card when the batch in flight has ended. */
+  async dropBehold() {
+    const run = this.beholdRun;
+    if (!run) return;
+    run.gone = true;
+    run.controller?.abort();
+    await run.promise;
+    this._dropImage(run);
+    if (this.beholdRun === run) this.beholdRun = null;
+  },
+
   /**
    * Stop any run, wait for it, and give back the tracer: before the field
    * it traces is released (load.js), so nothing is dispatched against a
    * destroyed volume.
    */
   async releaseBehold() {
-    const run = this.beholdRun;
-    run?.controller?.abort();
-    await run?.promise;
-    this._dropImage(run);
-    this.beholdRun = null;
+    await this.dropBehold();
     this._beholdTracerFor?.tracer.destroy();
     this._beholdTracerFor = null;
     this.ui.refreshImage();
@@ -266,7 +275,7 @@ export const beholding = {
         run.checkpoint = result.checkpoint;
         // The panel's status line says so where it is showing; a toast
         // there would cover it.
-        if (!this.ui.beholdOnPanel) {
+        if (!run.gone && !this.ui.beholdOnPanel) {
           this.ui.say(result.checkpoint
             ? `Stopped at ${result.spp} samples per pixel; Resume carries on.`
             : "Stopped before the first round ended; nothing was kept.", 5);
@@ -275,7 +284,7 @@ export const beholding = {
     } catch (err) {
       run.status = run.checkpoint ? "stopped" : "failed";
       run.error = err.message;
-      if (!this.ui.beholdOnPanel) {
+      if (!run.gone && !this.ui.beholdOnPanel) {
         this.ui.say(`Behold could not render: ${err.message}`, 8);
       }
     } finally {
@@ -292,7 +301,7 @@ export const beholding = {
   async _beholdDevelop(run, mean, spp) {
     const scale = SUN_IRRADIANCE.map((s) => Math.PI / s);
     run.negative.put(mean, scale);
-    run.highlight = highlight(mean, { scale });
+    run.metered = autoExposure(mean, { size: run.size, scale });
     run.done = spp;
     await this._develop(run);
   },

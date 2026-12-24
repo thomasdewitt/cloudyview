@@ -53,7 +53,7 @@ try {
     delete got.png; console.log(name, "still", tier, JSON.stringify(got));
     const held = await tab.eval(`(async () => { ${pose} s.setQualityTier("${tier}"); s._wake?.("city_still");
       await new Promise((ok) => setTimeout(ok, 2500));
-      return { at: [...c.position], surface: [...c.surfacePosition], exposure: s._viewKwargs().exposure, tier: s.renderer.qualityTier }; })()`);
+      return { at: [...c.position], surface: [...c.surfacePosition], camera: (({ exposure, toneMapGamma, toneMapWhitePoint, contrast }) => ({ exposure, toneMapGamma, toneMapWhitePoint, contrast }))(s._viewKwargs()), tier: s.renderer.qualityTier }; })()`);
     const { data } = await tab.send("Page.captureScreenshot", { format: "png" });
     writeFileSync(join(shots, `${name}-held-${tier}.png`), Buffer.from(data, "base64"));
     console.log(name, "held", tier, JSON.stringify(held));

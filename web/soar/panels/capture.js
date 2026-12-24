@@ -187,8 +187,8 @@ export const capturePanel = {
    * what a PARKED view at that tier converges to, at the capture size, with
    * that tier's parked sample count; glimpse --quality reproduces exactly this
    * from the CLI. "Custom" is the session's hand-set look verbatim, and is the
-   * panel's own selection whenever the haze or the auto-exposure is by hand
-   * (see the track panel's note).
+   * panel's own selection whenever the exposure is by hand (see the track
+   * panel's note).
    */
   _glimpseSettings() {
     const app = this.app;

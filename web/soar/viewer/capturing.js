@@ -4,7 +4,6 @@
 "use strict";
 
 import * as K from "../constants.js";
-import { DEFAULT_HAZE } from "../behold.js";
 import { cameraWorldOrigin, worldToRelative } from "../camera.js";
 import {
   trackPayload, resampleTrack, resampledFrameCount, knocksDue,
@@ -14,8 +13,8 @@ import {
   renderStill, imageDataToPng, download, timestampedName, createOfflineTarget,
   renderAccumulated, captureFrames, Readback,
 } from "../capture.js";
-import { exposureOf } from "./developing.js";
 import { timeLeft } from "./beholding.js";
+import { unsetCamera } from "./developing.js";
 import { crystalsOf, sameCrystals } from "../crystals.js";
 import { mod360 } from "../spectral.js";
 
@@ -214,8 +213,9 @@ export const capturing = {
     return { ...K.WITNESS_STILL, nearVoxels: this.witnessStillNear };
   },
 
-  /** A witness still's look: High's parked look, metered (witness reads
-   *  its exposure; the haze is glimpse's and rides along unread), marched with witnessStillSettings at `rays` per pixel. */
+  /** A witness still's look: High's parked look, metered (the haze is glimpse's
+   *  and rides along unread), marched with witnessStillSettings at `rays` per
+   *  pixel. */
   _witnessStillLook(rays) {
     if (!(Number.isInteger(rays) && rays >= 1 && rays <= K.WITNESS_STILL_RAYS_MOST)) {
       throw new Error(`a witness still takes 1 to ${K.WITNESS_STILL_RAYS_MOST} ` +
@@ -223,33 +223,28 @@ export const capturing = {
     }
     return { ...this._captureLook("high"), tier: "witness", rays, meter: true };
   },
-  /**
-   * Whether either of the look settings a capture tier owns is hand-set.
-   * When it is, the capture panels select "Custom" by default: the session's
-   * values verbatim, because a named tier is the PURE preset and would
-   * silently discard exactly what the user just set.
-   */
-  get _lookIsCustom() {
-    return this._byHand.has("haze") || this._byHand.has("autoExposure");
-  },
-
-  /** The still panel's tier. Stored null = not explicitly picked. */
+  /** The still panel's tier. Stored null = not explicitly picked: Custom where
+   *  the exposure is by hand, which a named tier would discard. */
   get captureStillTier() {
-    return this._captureStillTier ?? (this._lookIsCustom ? "custom" : "high");
+    return this._captureStillTier ?? this._defaultCaptureTier;
   },
 
   set captureStillTier(tier) { this._captureStillTier = tier; },
 
   /** The video's, drawn by the renderer flown. */
   get captureVideoTier() {
-    return this._captureVideoTier ?? (this._lookIsCustom ? "custom" : "high");
+    return this._captureVideoTier ?? this._defaultCaptureTier;
   },
 
   set captureVideoTier(tier) { this._captureVideoTier = tier; },
 
+  get _defaultCaptureTier() {
+    return this._byHand.has("autoExposure") ? "custom" : "high";
+  },
+
   /**
    * The QUALITY_PRESETS tier a capture at `tier` renders with. "Custom" is
-   * the session's look on the LIVE tier's march and parked spp —
+   * the session's exposure on the LIVE tier's march and parked spp —
    * there is no custom row in the preset table, deliberately.
    */
   capturePresetTier(tier) {
@@ -263,35 +258,19 @@ export const capturing = {
   /**
    * Everything a capture at `tier` marches that is not the camera: the tier
    * name it will be recorded under, the preset that supplies its march and
-   * spp, and the look — haze and exposure.
+   * spp, the view's haze and ice crystals, and the camera's settings.
    *
-   * A NAMED tier is the pure parked preset, full stop: the one default haze
-   * and the tier's own exposure, with the session's hand-set values
-   * deliberately NOT mixed in. A hand-set look selects the Custom
-   * tier instead, which carries it verbatim, and a named tier means the
-   * same picture on every machine and every session.
-   *
-   * `meter` says the exposure is still to be measured: automatic exposure is
-   * the tier's default, or for Custom is on in the session, so
-   * _meterCaptureExposure replaces `exposure` with the converged target before
-   * the march.
+   * `meter` says the exposure is still to be measured: _meterCaptureExposure
+   * replaces `exposure` before the march. A NAMED tier's always is; Custom's
+   * is the session's, by hand where it is by hand.
    */
   _captureLook(tier) {
-    const shared = { whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
-                     gamma: this.toneMapGamma,
-                     crystals: this.scene?.hasIce ? this.crystals : null };
-    if (tier === "custom") {
-      return {
-        ...shared,
-        tier: "custom", preset: this.capturePresetTier(tier),
-        haze: this.haze, exposure: this.exposure, meter: this.autoExposure,
-      };
-    }
-    this.capturePresetTier(tier);   // validates the name
     return {
-      ...shared,
-      tier, preset: tier, haze: DEFAULT_HAZE, exposure: K.DEFAULT_EXPOSURE,
-      meter: Boolean(K.QUALITY_PRESETS[tier].autoExposure),
+      tier, preset: this.capturePresetTier(tier),
+      haze: this.haze, crystals: this.scene?.hasIce ? this.crystals : null,
+      exposure: this.exposure, meter: tier !== "custom" || this.autoExposure,
+      whitePoint: this.toneMapWhitePoint, contrast: this.contrast,
+      gamma: this.toneMapGamma,
     };
   },
 
@@ -313,29 +292,36 @@ export const capturing = {
    * The exposure a capture applies, decided ONCE at capture start — no
    * glide, no deadband: nobody watches a capture converge, and for a video a
    * per-frame meter would flicker, so one metered still exposure holds for
-   * the whole file. Metered with the CAPTURE's view kwargs (its haze
-   * changes the luminance), against the live renderer state. A live
-   * meter's readback may still be in
-   * flight (one is ever allowed; that is the only null); it always resolves,
-   * so wait it out rather than skipping the metering. A meter that fails
-   * throws, and fails the capture with it. A meter that saw no light keeps
-   * DEFAULT_EXPOSURE, the live loop's own ignore rule.
+   * the whole file. Metered with the CAPTURE's view kwargs.
    */
   async _meterCaptureExposure(look, size, overrides = {}) {
-    if (!look.meter) return look.exposure;
-    return exposureOf(await this._meterCapture(look, size, overrides), look.whitePoint);
+    return look.meter ? this._meterCapture(look, size, overrides) : look.exposure;
   },
 
-  /** What the automatic exposure of a capture at `look` goes by: the meter's
-   *  highlight (exposure.js autoExposureTarget), 0 with no light. */
-  async _meterCapture(look, size, overrides = {}) {
-    // The light first, all of it, of the capture's own sun and haze: the
-    // exposure must not depend on how far the making of it had got.
-    const view = { ...this._captureViewKwargs(look), ...overrides };
+  /** The automatic exposure of a capture at `look`. */
+  _meterCapture(look, size, overrides = {}) {
+    return this._meterView(size, { ...this._captureViewKwargs(look), ...overrides });
+  },
+
+  /** The automatic exposure of `view` at `size` in its own light, all of it: a
+   *  still's must not depend on how far the making of that had got. */
+  async _meterView(size, view) {
     await this.renderer.lightReady(view);
+    return this._meterNow(size, view);
+  },
+
+  /**
+   * The automatic exposure of `view` at `size` in the light in hand: the night
+   * city's, or what the meter reads, waited for. A live reading may still be
+   * in flight (one is ever allowed); it always resolves, so wait it out rather
+   * than skipping the metering. A meter that fails throws, and fails who asked
+   * with it.
+   */
+  async _meterNow(size, view) {
+    if (this.scene.city) return K.DEFAULT_EXPOSURE;
     for (;;) {
-      const highlight = await this.renderer.meterLuminance(size, view);
-      if (highlight !== null) return highlight;
+      const exposure = await this.renderer.meterExposure(size, view);
+      if (exposure !== null) return exposure;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   },
@@ -629,6 +615,7 @@ export const capturing = {
   /** Render in browser: a still by glimpse or witness, held in `this.still`
    *  and shown on the render panel as it comes. */
   async renderImage() {
+    if (this.beholdRun?.gone) await this.dropBehold();
     if (this._capturing) return;
     const kind = this.captureKind;
     if (!K.RENDERERS.includes(kind)) {
@@ -642,8 +629,6 @@ export const capturing = {
       }
     }
     const size = this.captureDimensions();
-    // The capture's look, not the session's: a named tier is the pure parked
-    // preset (Custom carries the session's values); witness's is its own.
     const look = this._stillLook(kind);
     // A still is rendered at the capture size, not the window's, so what is
     // drawn over it is laid out for that. The bird holds the pose it had when
@@ -656,13 +641,13 @@ export const capturing = {
     const still = {
       kind, size, status: "rendering", stage: "", fraction: 0, done: 0, error: null,
       negative: null, over: map ? this._minimapOver(pose, size, look.haze) : null,
-      highlight: null, meter: look.meter, exposure: look.exposure,
+      metered: null, meter: look.meter, exposure: look.exposure,
       picture: null, camera: null, meta: null, saved: null,
     };
     this.still = still;
     const stage = `Rendering a ${size[0]}x${size[1]} still…`;
     const render = async (signal) => {
-      still.highlight = await this._meterCapture(look, size);
+      still.metered = await this._meterCapture(look, size);
       signal.throwIfAborted();
       still.negative = await this._newNegative(size);
       Object.assign(look, this.cameraOf(still));
@@ -722,6 +707,18 @@ export const capturing = {
     this.still = null;
   },
 
+  /**
+   * The render panel is left: its image goes, and the camera's settings made
+   * on it, so that it opens again on none. A Behold picture takes minutes, so
+   * one that is not saved stays for as long as the flight is paused; `unsaved`
+   * lets go of that too.
+   */
+  leaveImage({ unsaved = false } = {}) {
+    this.dropStill();
+    if (unsaved || !this.beholdUnsaved) this.dropBehold();
+    if (!this.beholdShown) this.imageCamera = unsetCamera();
+  },
+
   /** Save the picture on the render panel as a PNG, at its camera's settings,
    *  with what made it. */
   async downloadImage() {
@@ -763,13 +760,13 @@ export const capturing = {
     const size = this.captureDimensions();
     const look = this._stillLook("glimpse");
     try {
-      let highlight = null;
+      let metered = null;
       if (this.cameraOf(look).auto) {
         await this._captureWith("glimpse", "Reading the exposure…", async () => {
-          highlight = await this._meterCapture(look, size);
+          metered = await this._meterCapture(look, size);
         });
       }
-      Object.assign(look, this.cameraOf({ ...look, highlight }));
+      Object.assign(look, this.cameraOf({ ...look, metered }));
       this.terminalCommand = this._stillCommand(size, look);
       this.ui.open("terminal");
     } catch (err) {
