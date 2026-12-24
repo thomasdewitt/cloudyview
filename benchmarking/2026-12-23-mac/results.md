@@ -167,7 +167,8 @@ where an even share is .125.
 The white is where the cloud at the street's end is opaque and no steam stands in
 front. `fs_over_clouds` (city/cloudlayer.wgsl) took the light left in front of the
 steam as `pow(soft, share)`, there 0 to the 0, which WGSL leaves open. Metal gives
-not-a-number, which the picture shows white; the Radeon and the 5080 do not (Otter).
+not-a-number, which the picture shows white. Otter finds
+the same patch on the 5080 at 6893097, gone with the change, and none on the Radeon.
 The power is now taken only where some of the cloud is in front. It shows in a still,
 `city_still.mjs`, at camera (11854.1, 4187.7, 1.1) m, surfacePosition (24024.0,
 69072.4), azimuth 316, elevation -5: .25 % pure white before and none now, at Low and
