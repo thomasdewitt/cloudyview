@@ -29,7 +29,8 @@ N, FINER, VOXEL = 32, 3, 100.0
 FIRST, LAST = 4, N - 4                 # the outer voxels the nest spans
 LOW = np.array([0.0, 0.0, 1000.0])
 HIGH = LOW + N * VOXEL
-AIR = Air(haze_dry=1e-5, relative_humidity=0.8)
+HAZE = 1e-5
+AIR = Air(haze_dry=HAZE, relative_humidity=0.8)
 SUN = dict(sun_azimuth=120.0, sun_elevation=40.0)
 
 
@@ -161,11 +162,11 @@ def test_a_nest_taller_than_its_field_is_drawn_whole():
     size, got = (48, 32), {}
     try:
         for name, field, inside in (("one", one, None), ("pair", outer, nest)):
-            light = cv.bake(field, nest=inside, photons=1 << 23)
+            light = cv.bake(field, nest=inside, photons=1 << 23, haze=HAZE)
             got[name] = (cv.witness(field, camera, nest=inside, light=light,
                                     size=size),
                          cv.behold(field, camera, nest=inside, size=size,
-                                   spp=1024))
+                                   spp=1024, haze=HAZE))
             # The nest's shadows need the grid toward the sun whole.
             assert held._held.march.tau_divisor == (2 if inside is None else 1)
         for picture in got["pair"]:
