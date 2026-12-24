@@ -53,7 +53,7 @@ CLOSE_AT = 3e-3
 # The air's light is read once in every cell of the ray, of at most this
 # optical depth (its densest channel) and this height (m) for a ray with all
 # of its light (lightmarch/air.wgsl, lm_air_open): longer cells are noisier,
-# and the same in the mean.
+# and the same in the mean. Longer ones than these are cut toward the sun.
 AIR_DTAU = 0.05
 AIR_DZ = 500.0
 # The most texels in x or y that a line to the sun may cross between two levels

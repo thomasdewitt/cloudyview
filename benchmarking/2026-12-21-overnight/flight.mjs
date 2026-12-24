@@ -5,9 +5,12 @@
 //   node benchmarking/2026-12-21-overnight/flight.mjs --cdp 9343 --demo congestus \
 //        --out temp/flight/a --vary "now|medium|" --vary "short|medium|renderer.reproject.lifetimeS=0.1" \
 //        [--renderer witness] [--fps 30] [--size 1280x720] [--crop X,Y,W,H] \
-//        [--camera X,Y,Z,AZ,EL] [--speed M_PER_S] [--yaw DEG_PER_S] [--strafe] \
-//        [--moving 30] [--keep 2] [--refs 128] [--web web] [--demos DIR]
+//        [--camera X,Y,Z,AZ,EL[,FOV]] [--sun AZ,EL] [--exposure E] \
+//        [--speed M_PER_S] [--yaw DEG_PER_S] [--strafe] [--moving 30] [--keep 2] \
+//        [--refs 128] [--time] [--web web] [--demos DIR]
 //
+// --sun is for Glimpse, which lights itself anew. --time prints each flight's
+// time for a frame: the median of five runs of its last ten.
 // A --look is the same with a tier's own settings (renderScale, the march's, and
 // historyScale), put into the tier before it is set, as cost.mjs takes them.
 // A --hold is a --look held and not flown: the top of that tier's hold ladder
@@ -40,9 +43,12 @@ const kind = option("--renderer", "witness");
 const [W, H] = option("--size", "1280x720").split("x").map(Number);
 const crop = nums(option("--crop", null)) ?? [0, 0, W, H];
 const camera = nums(option("--camera", null));
+const sun = nums(option("--sun", null));
+const exposure = option("--exposure", null);
 const speed = option("--speed", null);
 const yaw = Number(option("--yaw", "0"));
 const strafe = argv.includes("--strafe");
+const time = argv.includes("--time");
 const fps = Number(option("--fps", "30"));
 const moving = Number(option("--moving", "30"));
 const keep = Number(option("--keep", "2"));
@@ -77,8 +83,12 @@ try {
     s._capturing = true;
     const W = ${W}, H = ${H}, dt = 1 / ${fps}, N = ${moving};
     s.setAutoExposure(false, { byHand: false });
+    const sun = ${JSON.stringify(sun)}, exposure = ${JSON.stringify(exposure)};
+    if (sun) s.setSun({ azimuth: sun[0], elevation: sun[1] });
+    if (exposure !== null) s.exposure = Number(exposure);
     const cam = s.camera;
     const given = ${JSON.stringify(camera)};
+    if (given?.length > 5) cam.fov = given[5];
     const end = given
       ? { pos: given.slice(0, 3), az: given[3], el: given[4] }
       : { pos: camMod.cameraWorldOrigin(cam.start.position, cam.bmin, cam.bmax),
@@ -114,8 +124,7 @@ try {
       { deltaSeconds: dt });
     const ready = async () => {
       if (R.witness) { await R.witness.gridReady; await R.witness.seaReady; }
-      while ((R._pendingPipelines?.size ?? 0) > 0 || (R.lightBakePending && !R.witnessActive)) {
-        if (R.lightBakePending && !R.witnessActive) R.stepLightBake();
+      while (R.compiling || !R.litFor(s._viewKwargs())) {
         await new Promise((ok) => setTimeout(ok, 20));
       }
     };
@@ -161,9 +170,17 @@ try {
           if (k > N - ${keep}) out.push(await grab());
           else if (k % 3 === 0) await s.device.queue.onSubmittedWorkDone();
         }
+        const runs = [];
+        for (let q = 0; q < ${time ? 5 : 0}; q++) {
+          await s.device.queue.onSubmittedWorkDone();
+          const from = performance.now();
+          for (let k = N - 9; k <= N; k++) { pose(k); await draw(2000 + 10 * q + k); }
+          await s.device.queue.onSubmittedWorkDone();
+          runs.push((performance.now() - from) / 10);
+        }
         const scale = R.renderScale;
         undo();
-        return { scale, out };
+        return { scale, out, ms: runs.sort((a, b) => a - b)[2] ?? null };
       },
       async ref(n, tier = "high", sets = null) {
         const undo = sets === null ? () => {} : this.look(tier, sets);
@@ -198,7 +215,8 @@ try {
       : `window.__flight.fly(${JSON.stringify(tier)}, ${JSON.stringify(sets)}, ${look})`);
     writeFileSync(join(out, `${name}.u8`),
                   Buffer.concat(got.out.map((b) => Buffer.from(b, "base64"))));
-    flights.push({ name, tier, sets, scale: got.scale });
+    flights.push({ name, tier, sets, scale: got.scale, ms: got.ms });
+    if (time) console.log(name, got.ms.toFixed(2), "ms");
   }
   writeFileSync(join(out, "ref.u8"),
                 Buffer.from((await tab.eval(`window.__flight.ref(${refs})`)).out[0], "base64"));

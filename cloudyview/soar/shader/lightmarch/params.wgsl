@@ -70,15 +70,15 @@
 // The air dims everything behind it by its optical depth, exactly in every
 // transmittance (the air has no peak to thin). Its light is taken a cell of
 // the ray at a time (LmAirCell): a cell is at most lm.air_dtau in optical
-// depth and lm.air_dz in height, wherever the cloud is and however the march
-// steps through it, and the light, which reads four textures, is read once a
-// cell, at a point drawn along it in proportion to what the point's light
-// counts for at the camera. The cell's mean is its integral at any length; the
-// length is noise against time, and most of the noise is the cloud's shadows,
-// which a cell's one point is either in or out of. The air is left behind at
-// the top of the profile, past which its light is taken in closed form, the
-// beam and J as at the top, over the rest of the air's optical depth. Nothing
-// comes from beyond the air.
+// depth and lm.air_dz in height, and shorter toward the sun (lm_air_open),
+// wherever the cloud is and however the march steps through it, and the light,
+// which reads four textures, is read once a cell, at a point drawn along it in
+// proportion to what the point's light counts for at the camera. The cell's
+// mean is its integral at any length; the length is noise against time, and
+// most of the noise is the cloud's shadows, which a cell's one point is either
+// in or out of. The air is left behind at the top of the profile, past which
+// its light is taken in closed form, the beam and J as at the top, over the
+// rest of the air's optical depth. Nothing comes from beyond the air.
 //
 // Above the grid's top the air is the same in every column, and the cloud
 // shades none of it (the ray toward the sun from there leaves the box
@@ -359,6 +359,11 @@ const LM_CHANCE: f32 = 4.0;
 // The least share of the light a ray may carry for how long its cells of air
 // are (lm_air_open).
 const LM_AIR_LEAST: f32 = 0.0025;
+// The shortest the cells of air are made toward the sun (lm_air_open): this
+// part of a tier's, and not under these, High's, in optical depth and in
+// height (m).
+const LM_AIR_PART: f32 = 0.25;
+const LM_AIR_FINEST: vec2<f32> = vec2<f32>(0.05, 500.0);
 // The height (m) over which a stretch of air is no longer taken as thinning by
 // one exponential (lm_air_stretch).
 const LM_AIR_TALL: f32 = 300.0;

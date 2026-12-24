@@ -177,17 +177,27 @@ struct LmAirCell {
 // The next cell of a ray at height z, from `t` on, where the ray carries
 // `carried` (its scaled transmittance). The less light it carries the longer
 // the cell, by the root of it (as the steps in cloud, lm_ray): what is seen
-// through cloud or haze, or off the sea, counts for little and takes few. Over
+// through cloud or haze, or off the sea, counts for little and takes few. And
+// the brighter the beam makes the air the shorter the cell, down to
+// LM_AIR_PART of its length or LM_AIR_FINEST: `forward` is how many times the
+// light the haze sends along the ray that it would send evenly, and a cloud's
+// shadow is noise by as much (benchmarking/2026-12-23-low-sun/results.md). Over
 // the top of the profile a rising ray's cell is all of the air that is left.
-fn lm_air_open(z: f32, mu: f32, t: f32, carried: vec3<f32>,
+fn lm_air_open(z: f32, mu: f32, t: f32, carried: vec3<f32>, forward: f32,
                cell: ptr<function, LmAirCell>) {
-    let k = lm_molecules(z) + vec3<f32>(lm_haze(z));
+    let haze = lm_haze(z);
+    let k = lm_molecules(z) + vec3<f32>(haze);
     let most = max(max(k.x, k.y), k.z);
+    let longest = vec2<f32>(lm.air_dtau, lm.air_dz);
+    // @domain: 1 at least, over 0
+    let bright = max(mix(1.0, forward, haze / max(k.y, 1e-30)), 1.0);
+    let cells = max(longest / bright,
+                    min(longest, max(LM_AIR_PART * longest, LM_AIR_FINEST)));
     // @domain: held at LM_AIR_LEAST, over 0
     let counts = sqrt(max(max(max(carried.x, carried.y), carried.z),
                           LM_AIR_LEAST));
-    var length = min(lm.air_dtau / max(most, 1e-12),
-                     lm.air_dz / max(abs(mu), 1e-6)) / counts;
+    var length = min(cells.x / max(most, 1e-12),
+                     cells.y / max(abs(mu), 1e-6)) / counts;
     if (mu >= 0.0) {
         // (Within a metre of the top is over it: a step that short may be
         // lost in t's rounding.)

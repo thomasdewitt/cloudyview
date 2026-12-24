@@ -399,7 +399,9 @@ export const UNIFORM_NBYTES = UNIFORM_ROWS * 16;
 //   airDtau, airDz the longest cells of the air, in optical depth and in metres
 //                  of height (lightmarch/air.wgsl): its light is read once in
 //                  each, and longer ones are noisier and the same in the mean
-//                  (benchmarking/2026-12-21-overnight/march.md)
+//                  (benchmarking/2026-12-21-overnight/march.md). Toward the sun
+//                  the lower tiers' are cut, to High's at the shortest
+//                  (benchmarking/2026-12-23-low-sun/results.md)
 //   sea            how the sea's reflection is found (seasky.js SEA_MODES): in
 //                  flight from the table of the light that comes down on the
 //                  sea, with no ray of its own, and in a still, a video and a

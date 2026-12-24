@@ -742,6 +742,42 @@ def test_lines_by_the_walls_of_an_open_field(device, monkeypatch, sun_el,
 
 
 @gpu
+@pytest.mark.parametrize("uneven", [False, True])
+def test_no_band_for_each_level_under_a_low_sun(device, uneven):
+    """Under a sun 6 degrees up a line to it goes some 500 m from one of the
+    grid's levels to the next, over which cloud 400 m across is anything but
+    even. Half way between two levels the depth read is off the marched one by
+    2.4 times what it is at them. Read along the line alone it was off by 5
+    times as much, and near cloud had a band for every level."""
+    x, up = (np.arange(48) + 0.5) * 50.0, (np.arange(32) + 0.5) * 50.0
+    waves = (np.sin(2 * np.pi * x / 800.0)[:, None]
+             + np.sin(2 * np.pi * up / 800.0)[None, :])
+    sigma = np.repeat(np.maximum(waves, 0.0)[:, None, :] * 0.004, 40,
+                      axis=1).astype(np.float32)
+    z = 25.0 + np.cumsum(np.linspace(45.0, 55.0, 32)) if uneven else None
+    m, _ = marcher(device, sigma, (50.0, 50.0, 50.0), True, 90.0, 6.0,
+                   z_levels=z, photons=1 << 12)
+    levels = m.tau_lines.levels
+    assert levels == 32
+    f = m.field
+    middle = (np.arange(levels) + 0.5) / levels
+    if uneven:
+        height = np.interp(middle * 32 - 0.5, np.arange(32), z)
+    else:
+        height = f.bmin[2] + middle * (f.bmax[2] - f.bmin[2])
+    x, y = (v.ravel() for v in np.meshgrid(
+        (np.arange(48) + 0.37) * 50.0, (np.arange(40) + 0.71) * 50.0))
+    off = {}
+    for name, up in (("at", height[8:24]),
+                     ("between", (height[8:24] + height[9:25]) / 2)):
+        points = np.column_stack([np.tile(x, 16), np.tile(y, 16),
+                                  np.repeat(up, x.size)])
+        read, marched = grid_and_march_at(m, points)
+        off[name] = np.sqrt(np.mean((read - marched) ** 2))
+    assert off["between"] < 3.0 * off["at"], off
+
+
+@gpu
 @pytest.mark.parametrize("wind, look_down", [(5.0, 20.0), (12.0, 3.0)])
 def test_the_sea_is_the_tracers(device, wind, look_down):
     """With nothing else in the scene (an empty tiled field, no air, a sky of
