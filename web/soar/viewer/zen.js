@@ -30,7 +30,8 @@ export const zen = {
       this.ui.say(`Zen mode cannot start here: ${err.message}`, 5);
       return;
     }
-    const enteredFullscreen = !document.fullscreenElement;
+    const enteredFullscreen = document.fullscreenEnabled
+      && !document.fullscreenElement;
     // The flight has no edge to turn at, so the field is tiled for it, as
     // the menu's periodic switch tiles it. A field that is not periodic
     // shows a straight cloud edge where its two sides meet.
@@ -45,7 +46,7 @@ export const zen = {
     if (madePeriodic) this._setPeriodic(true);
     this._zen = { flight, minimapMode: this.minimapMode, enteredFullscreen,
                   madePeriodic };
-    this.camera.keys.clear();
+    this.camera.release();
     this.minimapMode = "off";
     if (enteredFullscreen) {
       // Refused when the browser does not count this as the user's own act;
@@ -58,7 +59,7 @@ export const zen = {
       this._lastTime = performance.now();
     }
     this.canvas.parentElement.classList.add("zen");
-    this.ui.say("Zen mode. Z or Esc to leave.", 4, "zen");
+    this.ui.say(`Zen mode. ${this.touch ? "Tap" : "Z or Esc"} to leave.`, 4, "zen");
     this._wake("zen");
   },
 

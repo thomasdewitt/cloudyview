@@ -288,8 +288,9 @@ cloudyview/               the Python package
     ocean/, city/         the surface tiles (binary, pre-baked)
 web/soar/                 the browser app (ES modules, no build step)
   main.js, index.html     the start page
-  viewer.js, viewer/      a flight: loading, the frame loop, input, captures,
-                          witness's lighting, a file a concern
+  viewer.js, viewer/      a flight: loading, the frame loop, input (keys and
+                          mouse, or touch), captures, witness's lighting, a file
+                          a concern
   renderer.js, renderer/  a frame on the GPU, a file a concern
   witnessscreen.js, quickscreen.js   the march on screen, in witness's light or
                           the quick one

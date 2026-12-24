@@ -1049,6 +1049,12 @@ export const DEFAULT_CAMERA = {
 };
 export const FOV_LIMITS = [30.0, 110.0];
 export const MOUSE_SENS = 0.12;             // degrees per pixel
+// The same for a finger, per CSS pixel. A swipe is a phone's width at most,
+// where a mouse has a desk: at the mouse's rate a full one would turn the
+// view by 47 degrees.
+export const TOUCH_SENS = 0.25;
+// How far from its centre the stick has to be, of its radius, to count.
+export const STICK_DEAD_ZONE = 0.15;
 export const DEFAULT_SPEED = 1500.0;        // m/s
 export const SPEED_LIMITS = [0.5, 5000.0];
 export const SPEED_WHEEL_FACTOR = 1.25;     // per notch

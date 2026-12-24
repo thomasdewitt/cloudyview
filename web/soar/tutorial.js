@@ -118,6 +118,32 @@ const FLIGHT_STEPS = [
   },
 ];
 
+/** The flight chapter for a flight by touch (viewer/touch.js). The controls
+ *  are on the screen, so no step has to show one. */
+const TOUCH_FLIGHT_STEPS = [
+  { text: "Drag to look around", when: (kind) => kind === "look" },
+  {
+    text: "Push the stick, bottom left, to move horizontally",
+    when: (kind) => kind === "stick",
+  },
+  { text: "Hold ▲ to fly up", when: (kind, key) => kind === "key" && key === " " },
+  {
+    text: "Hold ▼ to fly down",
+    when: (kind, key) => kind === "key" && key === "Shift",
+  },
+  { text: "Tap + or − to change speed", when: (kind) => kind === "wheel" },
+  { text: "Tap Zen for zen mode", key: "z", when: (kind) => kind === "zen" },
+  {
+    text: "The flight now flies itself. Tap the sky to take it back.",
+    when: (kind) => kind === "tap",
+  },
+  {
+    text: "Tap Menu to view the menu",
+    key: "menu",
+    when: (kind, panel) => kind === "menu" && panel === "main",
+  },
+];
+
 /** The menu chapter: OK-advanced, each one dimming all but its own item. */
 const MENU_STEPS = [
   {
@@ -126,11 +152,15 @@ const MENU_STEPS = [
           "rendered at higher quality. Flight videos may be saved by " +
           "pressing R during flight to start the recording and R again to " +
           "stop.",
+    touchText: "Render an image of the current view. Images are rendered at " +
+               "higher quality.",
   },
   { menuKey: "sun", text: "Sun location can be changed." },
   {
     menuKey: "controls",
     text: "View keyboard shortcuts and flight controls.",
+    touchText: "View flight controls, record a flight for a video, and turn " +
+               "the minimap and the flyer on or off.",
   },
   {
     // Two modes, one sentence each: a list, because that is what it is. Read
@@ -275,7 +305,18 @@ export class Tutorial {
     // An explicit replay overrides "already seen once" — that flag is what
     // stops the coda running twice on its own, not a ban on asking for it.
     this._forceResearch = this._pendingResearch;
-    this._run([...FLIGHT_STEPS, ...MENU_STEPS]);
+    this._runFlight();
+  }
+
+  _runFlight() {
+    this._run([...(this.app.touch ? TOUCH_FLIGHT_STEPS : FLIGHT_STEPS),
+               ...MENU_STEPS]);
+  }
+
+  /** The flight went over to touch or back from it (viewer/touch.js): its
+   *  prompts name the other controls, from the first. */
+  onTouchChange() {
+    if (this.step?.when) this._runFlight();
   }
 
   _run(steps) {
@@ -363,7 +404,7 @@ export class Tutorial {
 
   _show() {
     const step = this.step;
-    this.body.textContent = step.text;
+    this.body.textContent = (this.app.touch && step.touchText) || step.text;
     this.list.replaceChildren(
       ...(step.bullets ?? []).map((line) => el("li", null, line)));
     this.list.hidden = !step.bullets;

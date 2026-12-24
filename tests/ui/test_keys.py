@@ -86,7 +86,7 @@ def test_space_after_a_click_climbs_and_presses_nothing(new_tab, demos):
     height = tab.at[2]
     tab.hold(" ", 0.4)
     assert tab.at[2] > height
-    tab.page.locator("#toolbar button").click()
+    tab.page.locator("#toolbar button", has_text="Fullscreen").click()
     tab.until("document.fullscreenElement", "fullscreen")
     tab.hold(" ", 0.4)
     time.sleep(0.3)

@@ -42,7 +42,9 @@ export const capturePanel = {
     }[kind]());
     if (kind !== "behold") {
       settings.append(this._overlaysSwitch(),
-        el("div", "row note", "For video: press R while flying to record a track."));
+        el("div", "row note", app.touch
+          ? "For video: record the flight, from the menu's Controls."
+          : "For video: press R while flying to record a track."));
     }
     const buttons = el("div", "render-go");
     const camera = cameraRows(app.panelCamera, () => app.panelCamera.auto, {

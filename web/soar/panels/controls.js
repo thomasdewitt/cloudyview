@@ -2,13 +2,14 @@
 
 "use strict";
 
-import { el } from "./widgets.js";
+import { el, item } from "./widgets.js";
 
 export const controlsPanel = {
   _panel_controls() {
     const app = this.app;
     const m = this.menu;
     m.append(this._header(null, "Controls"));
+    if (app.touch) { this._touchControls(); return; }
     const section = (title, rows) => {
       m.append(el("h3", null, title));
       for (const [key, what] of rows) {
@@ -57,6 +58,51 @@ export const controlsPanel = {
         : []),
     ]);
     // Replay lives in the pause menu's session column now — see _panel_main.
+    m.append(this._backButton());
+  },
+
+  /** The same panel for a flight by touch: what the screen's controls do, and
+   *  a button for each thing that only a key does otherwise. */
+  _touchControls() {
+    const app = this.app;
+    const m = this.menu;
+    m.append(el("h3", null, "Flying"));
+    for (const [what, does] of [
+      ["Drag", "Look around"],
+      ["Stick", "Forward, back and sideways; farther out is faster"],
+      ["▲ ▼", "Climb and descend"],
+      ["+ −", "Flight speed"],
+      ...(app.minimap
+        ? [["Tap the map", "Open it; a tap on it then takes you there"]] : []),
+    ]) {
+      const row = el("div", "row control");
+      row.append(el("label", null, what), el("span", null, does));
+      m.append(row);
+    }
+    m.append(el("h3", null, "While flying"));
+    /** Fly on, and do it there. */
+    const inFlight = (act) => () => {
+      app.resume();
+      if (!app.paused) act();         // paused still for a picture not saved
+    };
+    /** Do it, and say here what is on now. */
+    const here = (act) => () => { act(); this.open("controls"); };
+    m.append(
+      item("Zen mode", "The flight flies itself, until a tap",
+           inFlight(() => app.startZen())),
+      item("Record the flight", "Its path, for a video made afterwards",
+           inFlight(() => app.toggleTrackRecording())),
+      item("Minimap", app.minimap
+        ? { corner: "In the corner", full: "Fullscreen", off: "Off" }[app.minimapMode]
+        : app._minimapProblem ?? "Not available for this field",
+           here(() => app.setMinimapMode(app.minimapMode === "off" ? "corner" : "off")),
+           { disabled: !app.minimap }),
+      item("Flyer", app.availableFlyers.length
+        ? `Now: ${app.flyerLabel}`
+        : app._flyerProblem ?? "Not available for this field",
+           here(() => app.cycleFlyer()), { disabled: !app.availableFlyers.length }),
+      item("Stats overlay", this.statsMode === "full" ? "On" : "Off",
+           here(() => this.cycleStats())));
     m.append(this._backButton());
   },
 };

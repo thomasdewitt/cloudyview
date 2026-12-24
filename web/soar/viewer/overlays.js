@@ -51,8 +51,9 @@ export const overlays = {
         this._tabRelease = true;
         document.exitPointerLock();
       }
-      this.ui.say("The minimap is fullscreen. Click to travel, or press M to " +
-                  "close it.", 4);
+      this.ui.say("The minimap is fullscreen. " + (this.touch
+        ? "Tap it to travel, or tap beside it to close it."
+        : "Click to travel, or press M to close it."), 4);
     } else {
       this.ui.say(`Minimap turned ${mode === "corner" ? "on" : "off"}.`);
       if (wasFull && !this.paused && !this.ui.isOpen && !this.captured) {

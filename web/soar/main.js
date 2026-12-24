@@ -155,11 +155,7 @@ async function renderCapability() {
     const card = limits.description || limits.vendor || "your GPU";
     parts.push(`WebGPU is available on <b>${card}</b>. ` +
                fieldSizeSentence(limits));
-    // A phone or a tablet: it can draw the clouds and has nothing to fly with.
-    const handsOff = !matchMedia("(any-pointer: fine)").matches;
-    if (handsOff) parts.unshift("<b>Flying needs a keyboard and a mouse.</b>");
-    dom.capability.className =
-      limits.clampedToSpecFloor || handsOff ? "warn" : "good";
+    dom.capability.className = limits.clampedToSpecFloor ? "warn" : "good";
     dom.capability.innerHTML = parts.join(" ");
   } catch (err) {
     dom.capability.className = "bad";
@@ -948,6 +944,14 @@ async function refreshFlyPair() {
   }
   const more = flyDemo("more");
   if (!more) return;
+
+  // Gigabytes on the card (3 to 4 for these two), which no phone lets a page
+  // have, and the browser says nothing of: it ends the page instead.
+  if (matchMedia("(pointer: coarse)").matches) {
+    dom.flyMore.disabled = true;
+    dom.flyMoreWarn.textContent = "Too large for a phone or a tablet";
+    return;
+  }
 
   // Now the harder claim: not "this is heavy" but "this will not fit". Both
   // halves can be late (the meta comes with the rail, the limits with the

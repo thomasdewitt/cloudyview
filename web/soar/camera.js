@@ -143,6 +143,9 @@ export class FlightCamera {
     this.speed = this.startSpeed;
     this.floorZ = floorZ;
     this.keys = new Set();
+    // The touch stick (viewer/touch.js): [right, forward], each -1..1 and
+    // together no longer than 1. Beside the keys, not in place of them.
+    this.stick = [0.0, 0.0];
     this.speedFlashUntil = 0;
     // What a city collision does to the flight (collide.js), held here
     // because it is flight state. `control` scales the player's move: 1
@@ -276,10 +279,16 @@ export class FlightCamera {
            `${this.azimuth},${this.elevation},${this.fov}`;
   }
 
-  look(dx, dy) {
-    this.azimuth = mod360(this.azimuth + dx * MOUSE_SENS);
+  look(dx, dy, sens = MOUSE_SENS) {
+    this.azimuth = mod360(this.azimuth + dx * sens);
     this.elevation = clamp(
-      this.elevation - dy * MOUSE_SENS, ELEVATION_LIMITS[0], ELEVATION_LIMITS[1]);
+      this.elevation - dy * sens, ELEVATION_LIMITS[0], ELEVATION_LIMITS[1]);
+  }
+
+  /** Let go of every control that moves it. */
+  release() {
+    this.keys.clear();
+    this.stick = [0.0, 0.0];
   }
 
   /** Wheel notches scale flight speed geometrically. */
@@ -309,12 +318,15 @@ export class FlightCamera {
    * normalize to noise) as the view approached vertical.
    */
   move(dt) {
-    if (this.keys.size === 0) return false;
+    const [right, ahead] = this.stick;
+    if (this.keys.size === 0 && !right && !ahead) return false;
     const [, r] = cameraBasis(this.azimuth, this.elevation);
     const f = directionFromAzimuthElevation(this.azimuth, 0.0);
     const d = this.speed * Math.min(dt, 0.1) * this.control;
     const k = this.keys;
-    let dx = 0.0, dy = 0.0, dz = 0.0;
+    let dx = (r[0] * right + f[0] * ahead) * d;
+    let dy = (r[1] * right + f[1] * ahead) * d;
+    let dz = 0.0;
     if (k.has("w")) { dx += f[0] * d; dy += f[1] * d; }
     if (k.has("s")) { dx -= f[0] * d; dy -= f[1] * d; }
     if (k.has("a")) { dx -= r[0] * d; dy -= r[1] * d; }

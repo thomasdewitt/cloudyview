@@ -8,6 +8,7 @@
 //   load.js       loading a field and releasing it, the file picker, dispose
 //   loop.js       the frame loop: _wake, _frame, sleeping
 //   input.js      keys, mouse, pointer lock, pause and resume
+//   touch.js      flying by touch: the stick, the buttons, a drag to look
 //   autotier.js   choosing the quality tier: the startup probe, the governor
 //   settings.js   sun, tone map, haze, LOD, tier and the other setters
 //   exposure.js   exposure and the auto-exposure loop
@@ -29,6 +30,7 @@ import { load } from "./viewer/load.js";
 import { autotier } from "./viewer/autotier.js";
 import { loop } from "./viewer/loop.js";
 import { input } from "./viewer/input.js";
+import { touch } from "./viewer/touch.js";
 import { readLensWater, settings } from "./viewer/settings.js";
 import { exposure } from "./viewer/exposure.js";
 import { ice } from "./viewer/ice.js";
@@ -165,6 +167,10 @@ export class Viewer {
     this.tutorial = null;
     this.paused = true;
     this.captured = false;
+    // Whether the flight is flown by touch, and the finger that is looking:
+    // { id, x, y, far, since }, null with none (viewer/touch.js).
+    this.touch = false;
+    this._looking = null;
     this.frameIndex = 0;
     // The scene clock (s), u.scene_clock, read by what moves in the
     // scene (the city's steam; the sea has no clock and packs 0). It runs only while the view is flying or a track is being
@@ -342,7 +348,7 @@ export class Viewer {
 for (const methods of [
   load, autotier, loop, input, settings, exposure,
   ice, overlays, capturing, developing, beholding, commands, zen, witnessing,
-  sunscreen,
+  sunscreen, touch,
 ]) {
   Object.defineProperties(Viewer.prototype,
                           Object.getOwnPropertyDescriptors(methods));

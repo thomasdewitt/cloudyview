@@ -171,12 +171,14 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
 
 /* --- the menu --- */
 
+/* Heights here are of the window as it shows, dvh: a phone's vh counts what
+   the browser's own bars cover. */
 #menu {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
   width: min(30rem, calc(100vw - 3rem));
-  max-height: calc(100vh - 4rem);
+  max-height: calc(100dvh - 4rem);
   overflow-y: auto;
   scrollbar-color: var(--panel-line-lit) transparent;
   padding: 20px 22px;
@@ -191,7 +193,7 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
   bottom: 24px;
   transform: translateX(-50%);
   width: min(62rem, calc(100vw - 3rem));
-  max-height: min(60vh, calc(100vh - 4rem));
+  max-height: min(60dvh, calc(100dvh - 4rem));
 }
 /* The sun screen, in the same dock. The sun is aimed by the picture above
    it, so it spends width rather than height, and never reaches the middle of
@@ -200,7 +202,7 @@ button.chip.on { border-color: var(--hot); color: var(--hot); }
    stand side by side where the width allows. */
 #menu.sun-screen {
   padding: 14px 22px 0;
-  max-height: calc(50vh - 32px);
+  max-height: calc(50dvh - 32px);
 }
 .sun-screen .panel-head {
   display: flex;
@@ -376,6 +378,13 @@ button.resume kbd {
   font-family: var(--ui-mono);
   font-size: 12px;
   color: var(--ink-bright);
+}
+/* Beside its label and its value a slider has no length left in a window this
+   narrow: it goes under them. */
+@media (max-width: 560px) {
+  .row:has(> input[type="range"]) { flex-wrap: wrap; row-gap: 2px; }
+  .row:has(> input[type="range"]) > label { flex: 1 1 0; }
+  .row > input[type="range"] { order: 1; flex: 1 0 100%; }
 }
 /* The boxes for a number; of the grid-spacing question, one per axis that
    needs it. */
@@ -663,8 +672,8 @@ button.flip.inline:not(.on) .flip-knob { left: 1px; }
    :not(.dock-bottom) — the sun, quality and terminal panels dock to the bottom
    edge, and a menu step can leave one of them open. */
 #viewer.tutorial #menu:not(.dock-bottom) {
-  max-height: calc(100vh - 2rem - var(--tutorial-dock, 2rem));
-  transform: translate(-50%, min(-50%, 50vh - var(--tutorial-dock, 2rem) - 100%));
+  max-height: calc(100dvh - 2rem - var(--tutorial-dock, 2rem));
+  transform: translate(-50%, min(-50%, 50dvh - var(--tutorial-dock, 2rem) - 100%));
 }
 .tutorial-text {
   margin: 0;
@@ -870,7 +879,7 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
 
 /* What is looked at here is the picture in the panel, not the view above it:
    the panel may have the height that takes without its foot scrolled off. */
-#menu.dock-bottom:has(.render-cols) { max-height: min(75vh, calc(100vh - 4rem)); }
+#menu.dock-bottom:has(.render-cols) { max-height: min(75dvh, calc(100dvh - 4rem)); }
 /* The columns start a heading's space below the title, as a heading would. */
 .render-cols {
   display: grid;
@@ -879,7 +888,9 @@ button.tutorial-skip:hover { color: var(--ink); border-bottom-color: var(--hot);
   align-items: start;
   margin-top: 18px;
 }
-@media (max-width: 760px) { .render-cols { grid-template-columns: 1fr; } }
+/* minmax(0, …): the picture is as wide as it is rendered, and a plain 1fr
+   grows to it. */
+@media (max-width: 760px) { .render-cols { grid-template-columns: minmax(0, 1fr); } }
 .row.note { color: var(--ink-dim); font-size: 12px; display: block; }
 details.advanced { margin-top: 12px; }
 details.advanced > summary {
@@ -903,7 +914,7 @@ details.advanced > summary:hover { color: var(--ink-bright); }
 canvas.render-picture {
   display: block;
   width: 100%;
-  max-height: 40vh;
+  max-height: 40dvh;
   object-fit: contain;
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--panel-line);
@@ -928,6 +939,10 @@ canvas.render-picture:not(.empty) { cursor: zoom-in; }
   min-height: 0;
   grid-template: minmax(0, 1fr) / 24rem minmax(0, 1fr);
   align-items: stretch;
+}
+/* One over the other where they do not fit side by side. */
+@media (max-width: 760px) {
+  .full .render-cols { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
 }
 .full .render-cols > .col:first-child { overflow-y: auto; padding-right: 8px; }
 .full .render-cols > .col:last-child { display: flex; flex-direction: column; min-height: 0; }
@@ -955,3 +970,111 @@ canvas.render-picture:not(.empty) { cursor: zoom-in; }
   display: block;
 }
 .render-status:empty { display: none; }
+
+/* --- flying by touch (viewer/touch.js) --- */
+
+.for-touch { display: none; }
+#viewer.touch .for-touch:not([hidden]) { display: block; }
+
+/* A finger on the flight is the flight's: it does not scroll the page, zoom
+   it, or pick out its words. A panel it scrolls, and that ends at the panel's
+   own: the start page is still there, under the flight, and where it scrolled
+   the browser's bars would come and go and the picture change its size. */
+#viewer { touch-action: none; }
+#menu { touch-action: pan-y; overscroll-behavior: contain; }
+html:has(#viewer:not([hidden])), html:has(#viewer:not([hidden])) body { overflow: hidden; }
+#touch, #toolbar { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+/* The controls stand at the thumbs, off the edge of the screen, where a
+   phone's own gestures start, and clear of its notch. */
+#viewer {
+  --edge-left: calc(20px + env(safe-area-inset-left));
+  --edge-right: calc(20px + env(safe-area-inset-right));
+  --edge-bottom: calc(20px + env(safe-area-inset-bottom));
+}
+#ui > #touch { inset: 0; position: absolute; display: none; pointer-events: none; }
+#viewer.touch #ui > #touch { display: block; }
+#viewer.touch.menu-open #ui > #touch,
+#viewer.touch.capturing #ui > #touch,
+#viewer.touch.zen #ui > #touch { display: none; }
+#touch > * { position: absolute; bottom: var(--edge-bottom); pointer-events: auto; }
+
+#touch .stick {
+  left: var(--edge-left);
+  width: 124px;
+  height: 124px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid var(--panel-line-lit);
+  background: rgba(6, 9, 13, 0.35);
+}
+#touch .knob {
+  position: absolute;
+  inset: calc(50% - 26px);
+  border-radius: 50%;
+  border: 1px solid var(--hot);
+  background: rgba(6, 9, 13, 0.6);
+}
+#touch .pad {
+  right: var(--edge-right);
+  display: grid;
+  grid-template-columns: 56px 56px;
+  gap: 8px;
+}
+#touch .pace {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 2px 7px;
+  font-family: var(--ui-mono);
+  font-size: 11.5px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+}
+/* The sign is large and white, so it reads over a sunlit cloud through a
+   ground that lets the cloud be seen. */
+#touch .hold {
+  height: 56px;
+  padding: 0;
+  font-family: var(--ui-font);
+  font-size: 22px;
+  color: #fff;
+  background: rgba(6, 9, 13, 0.6);
+  border: 1px solid var(--panel-line-lit);
+  border-radius: var(--control-radius);
+}
+#touch .hold.held, #touch .stick.held { border-color: var(--hot); }
+
+/* The minimap has the other corner, and a phone held upright has no width for
+   three buttons beside it. */
+#viewer.touch #toolbar {
+  left: var(--edge-left);
+  top: calc(14px + env(safe-area-inset-top));
+  align-items: flex-start;
+}
+#viewer.touch #toolbar .chip { min-height: 40px; padding: 6px 14px; font-size: 13px; }
+@media (orientation: portrait) { #viewer.touch #toolbar { flex-direction: column; } }
+
+/* The hint names the mouse and the keys, and the corner's speed is on the pad. */
+#viewer.touch #hint, #viewer.touch #speed { display: none; }
+#viewer.touch #viewer-progress .item .note, #viewer.touch button.resume kbd { display: none; }
+/* What is said goes above the controls, or between them where there is width. */
+#viewer.touch #menu[hidden] ~ #toast,
+#viewer.touch #ice-readout { bottom: calc(var(--edge-bottom) + 166px); }
+@media (orientation: landscape) {
+  #viewer.touch #menu[hidden] ~ #toast { bottom: calc(var(--edge-bottom) + 48px); }
+  #viewer.touch #ice-readout { bottom: var(--edge-bottom); }
+}
+#viewer.touch #stats {
+  left: 50%;
+  right: auto;
+  bottom: calc(var(--edge-bottom) + 166px);
+  transform: translateX(-50%);
+}
+/* A finger's worth of button; and Safari zooms in on a smaller box than this
+   when it is typed in. */
+#viewer.touch .item { min-height: 44px; }
+#viewer.touch .row.control > label { flex-basis: 5.5rem; }
+#viewer.touch .segmented button { min-height: 36px; }
+#viewer.touch button.tutorial-skip, #viewer.touch button.tutorial-ok { padding: 10px 18px; }
+#viewer.touch #menu input[type="number"] { font-size: 16px; }

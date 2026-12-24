@@ -792,13 +792,16 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
 @keyframes fade { from { opacity: 0; } }
 
 /* One column, and the hero leads — on a phone the wordmark should arrive
-   before a list of cases rather than under it. */
-@media (max-width: 820px) {
+   before a list of cases rather than under it. The same for a phone held
+   sideways: wide enough for two columns, with no height to stand them in. */
+@media (max-width: 820px), (max-height: 460px) {
   html, body { overflow: auto; }
   .frame {
     grid-template-columns: 1fr;
     grid-template-rows: auto auto auto auto;
-    padding: 1rem 1.1rem 1.2rem;
+    /* The sides clear of a phone's notch. */
+    padding: 1rem max(1.1rem, env(safe-area-inset-right))
+             1.2rem max(1.1rem, env(safe-area-inset-left));
     min-height: 100%;
     row-gap: 2rem;
   }

@@ -6,12 +6,14 @@
 // Menus are click-only. Keys are reserved for things you do WHILE flying —
 // where reaching for a menu would mean losing the shot. Esc, Tab, F, F3 (or
 // `), B, I, M, R, Z and P (or F12) are the whole keyboard surface once you
-// are in the air.
+// are in the air. A flight by touch has no keys: the toolbar and the Controls
+// panel have buttons for what they do.
 
 "use strict";
 
 import * as K from "./constants.js";
 import { SUN_SCREEN_PANELS } from "./viewer/sunscreen.js";
+import { onTap } from "./viewer/touch.js";
 import { MODE_KEY, MODES, readMode } from "./panels/modes.js";
 import { distance, el, item } from "./panels/widgets.js";
 import { beholdPanel } from "./panels/behold.js";
@@ -116,19 +118,38 @@ export class UI {
     this.speed = el("div", "panel");
     this.speed.id = "speed";
     this.speed.hidden = true;
+    // Flying by touch, the speed is between the buttons that change it, all
+    // the time (viewer/touch.js puts it there).
+    this.touchSpeed = el("div", "pace");
 
     this.toolbar = el("div", "panel");
     this.toolbar.id = "toolbar";
-    // No "menu" chip here. Its only use would be as a rescue for the state
-    // "mouse free, menu closed, Escape swallowed"; Escape pauses reliably
-    // from the keydown route, and a net left up would hide the next
-    // regression.
+    // The "menu" chip is a flight by touch's alone. Beside a keyboard its only
+    // use would be as a rescue for the state "mouse free, menu closed, Escape
+    // swallowed"; Escape pauses reliably from the keydown route, and a net
+    // left up would hide the next regression.
+    const forTouch = (words, onClick) => {
+      const chip = el("button", "chip for-touch", words);
+      onTap(chip, onClick);
+      return chip;
+    };
+    this.stopRecording = forTouch("■ Stop recording",
+                                  () => this.app.toggleTrackRecording());
+    this.stopRecording.hidden = true;
+    this.toolbar.append(
+      forTouch("☰ Menu", () => {
+        if (this.app.tutorialLets("menu")) this.app.pause();
+      }),
+      forTouch("Zen", () => {
+        if (this.app.tutorialLets("z")) this.app.startZen();
+      }));
     this.fsButton = el("button", "chip", "⛶ Fullscreen");
-    this.fsButton.addEventListener("click", () => {
+    onTap(this.fsButton, () => {
       this.app.toggleFullscreen();
       this.fsButton.blur();     // or Space, which climbs, would press it again
     });
-    this.toolbar.append(this.fsButton);
+    this.fsButton.hidden = !document.fullscreenEnabled;
+    this.toolbar.append(this.fsButton, this.stopRecording);
 
     this.menu = el("div", "panel");
     this.menu.id = "menu";
@@ -273,6 +294,8 @@ export class UI {
     const speed = showSpeed ? `${camera.speed.toFixed(0)} m/s` : "";
     this.speed.textContent = [rec, speed].filter(Boolean).join(" · ");
     this.speed.hidden = !(rec || speed);
+    this.touchSpeed.textContent = `${camera.speed.toFixed(0)} m/s`;
+    this.stopRecording.hidden = !recording;
 
     if (this.statsMode !== "full") {
       this.stats.hidden = true;

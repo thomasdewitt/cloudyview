@@ -353,7 +353,8 @@ export const capturing = {
     // timeline, and a sleeping loop would record a pause as nothing at all.
     this._wake("track recording");
     this.ui.say(
-      "Recording the flight path. Press R to stop. It stops by itself after " +
+      `Recording the flight path. ${this.touch ? "Tap Stop recording" : "Press R"} ` +
+      "to stop. It stops by itself after " +
       `${Math.round(MAX_TRACK_SECONDS / 60)} minutes.`, 4, "recording");
   },
 

@@ -1,4 +1,5 @@
 // Viewer methods (input). Keys, mouse and the pointer lock; pause and resume.
+// Flying by touch is touch.js.
 
 "use strict";
 
@@ -34,24 +35,9 @@ export const input = {
     canvas.addEventListener("click", (e) => {
       // A click takes the mouse and flies on, and there is no flying while
       // a still or a video has the renderer.
-      if (this.ui.isOpen || this._capture) return;
+      if (this.ui.isOpen || this._capture || this.touch) return;
       if (this.minimapMode === "full" && !this.captured && this.minimap) {
-        // The canvas backbuffer and its CSS box differ by the render scale;
-        // the map rect lives in backbuffer pixels.
-        const hit = this.minimap.worldXYFromPixel(
-          e.offsetX * (canvas.width / canvas.clientWidth),
-          e.offsetY * (canvas.height / canvas.clientHeight),
-          this.scene, this.camera);
-        if (hit) {
-          // An absolute reposition, so the camera re-derives its surface
-          // frame too — the map names a place in the tile, and teleport's
-          // fold against the static offset is exactly the place named.
-          this.camera.teleport(hit[0], hit[1]);
-          this._wake("minimap travel");
-          return;
-        }
-        // Clicking off the map is done with it: back to the corner, flying.
-        this.setMinimapMode("corner");
+        this._clickOpenMap(e);
         return;
       }
       if (!this.captured) this._requestCapture();
@@ -80,7 +66,7 @@ export const input = {
         return;
       }
 
-      this.camera.keys.clear();
+      this.camera.release();
       // Escape releases the pointer lock in the browser itself, and Firefox
       // ALSO delivers the keydown. Handling both turned one press into
       // pause-then-resume — the menu appeared and vanished in a frame. So the
@@ -119,6 +105,7 @@ export const input = {
       this.tutorial?.onInput("wheel");
     }, { passive: true, signal });
 
+    this._bindTouch(signal);
     document.addEventListener("keydown", (e) => this._onKeyDown(e), { signal });
     document.addEventListener("fullscreenchange",
       () => this._holdEscapeInFullscreen(), { signal });
@@ -128,7 +115,7 @@ export const input = {
     }, { signal });
 
     window.addEventListener("blur", () => {
-      this.camera.keys.clear();
+      this.camera.release();
       this._wake("blur");
     }, { signal });
 
@@ -149,6 +136,33 @@ export const input = {
     this._resizeObserver = new ResizeObserver(() => this._wake("resize"));
     this._resizeObserver.observe(this.canvas);
     this._watchDevicePixelRatio(signal);
+  },
+
+  /** A click or a tap with the map fullscreen. */
+  _clickOpenMap(e) {
+    const hit = this._mapPlaceAt(e);
+    if (hit) {
+      // An absolute reposition, so the camera re-derives its surface
+      // frame too — the map names a place in the tile, and teleport's
+      // fold against the static offset is exactly the place named.
+      this.camera.teleport(hit[0], hit[1]);
+      this._wake("minimap travel");
+      return;
+    }
+    // Clicking off the map is done with it: back to the corner, flying.
+    this.setMinimapMode("corner");
+  },
+
+  /** The place on the minimap a click or a tap names, as world [x, y] in
+   *  metres; null beside the map. */
+  _mapPlaceAt(e) {
+    // The canvas backbuffer and its CSS box differ by the render scale; the
+    // map rect lives in backbuffer pixels.
+    const { canvas } = this;
+    return this.minimap.worldXYFromPixel(
+      e.offsetX * (canvas.width / canvas.clientWidth),
+      e.offsetY * (canvas.height / canvas.clientHeight),
+      this.scene, this.camera);
   },
 
   /**
@@ -309,13 +323,14 @@ export const input = {
   _syncChrome() {
     const viewer = this.canvas.parentElement;
     viewer.classList.toggle("captured", this.captured);
+    viewer.classList.toggle("touch", this.touch);
     viewer.classList.toggle("menu-open", Boolean(this.ui?.isOpen));
     viewer.classList.toggle("capturing", Boolean(this._capture));
   },
 
   pause(panel = "main") {
     this.paused = true;
-    this.camera.keys.clear();
+    this.camera.release();
     if (this.captured) document.exitPointerLock();
     this.ui.open(panel);
     this._syncChrome();
@@ -333,6 +348,7 @@ export const input = {
    * already tells the user what to do, so the rejection itself is noise.
    */
   _requestCapture() {
+    if (this.touch) return;       // a finger looks by dragging (touch.js)
     const p = this.canvas.requestPointerLock?.();
     if (p?.catch) p.catch(() => {});
   },
@@ -352,11 +368,15 @@ export const input = {
     if (this.minimapMode === "full") this.minimapMode = "corner";
     this._flyOn();
     if (capture) this._requestCapture();
-    else this.ui.say("Click to look around.", 2);
+    else if (!this.touch) this.ui.say("Click to look around.", 2);
     this._wake("resume");
   },
 
   toggleFullscreen() {
+    if (!document.fullscreenEnabled) {      // Safari on an iPhone
+      this.ui.say("This browser cannot show a page in fullscreen.", 4);
+      return;
+    }
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen();
   },
