@@ -70,6 +70,8 @@ _JS = textwrap.dedent("""
     out.otherForm = take();
     out.switched = draw[out.order.indexOf("fs_city_mirror")].code
       .includes("const FIELD_BRICKS: bool = true;");
+    out.toned = draw[out.order.indexOf("fs_over_clouds")].code
+      .includes("const TONE_MAP: bool = true;");
 
     // One that fails says what the compiler said, and says it again until the
     // next field asks afresh.
@@ -127,6 +129,7 @@ def test_a_field_compiles_what_no_field_before_it_did(got):
     assert got["order"] == [*_draws(), "fs_clouds", "fs_over_clouds"]
     assert got["forField"] == ["fs_city_mirror", "fs_clouds", "fs_over_clouds"]
     assert got["switched"]
+    assert got["toned"]                                  # a picture, not its light
     assert got["unguided"] == ["fs_clouds", "fs_over_clouds"]
     assert got["otherForm"] == ["fs_city_mirror", "fs_clouds"]
 
