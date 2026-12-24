@@ -68,6 +68,14 @@ uv run --extra dev python -m pytest tests/ -v
 The whole suite takes several minutes on a laptop GPU. When reading its
 result, look at every `FAILED` line, not the tail.
 
+That leaves out `tests/ui`, the interface in a real Chrome under Playwright,
+some nine minutes. Thomas does not want it run often: run the one file of it
+that covers what you changed in the interface, and all of it before a release.
+
+```bash
+uv run --extra dev --with playwright==1.61.0 python -m pytest tests/ui/test_menu.py
+```
+
 For a change to the shader or a host that should not move pixels:
 
 - `tools/soar_shader_ab.py --save DIR` before, `--against DIR` after: a fixed
