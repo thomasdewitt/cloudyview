@@ -68,6 +68,38 @@ def test_a_demo_on_the_list_flies(tab, demos):
     assert tab.js("soar.scene.demoMeta.id") == demos.small
 
 
+# The mean level of the view as a frame draws it at an exposure of 2, at one of
+# 8, and at that with the white point down from 30 to 4: what passes on the
+# scene's light in place of a picture of it answers to neither.
+LEVELS = """async () => {
+  const { createOfflineTarget } = await import("./capture.js");
+  const { device, renderer } = soar;
+  const size = [256, 144];
+  soar._capturing = true;
+  await new Promise((ok) => setTimeout(ok, 300));
+  const { texture, view, format } = createOfflineTarget(device, size, "levels");
+  const out = [];
+  for (const [exposure, toneMapWhitePoint] of [[2, 30], [8, 30], [8, 4]]) {
+    renderer.resetAccumulation();
+    await renderer.drawFrame(view, format, size,
+      { ...soar._viewKwargs(), frameIndex: 0, exposure, toneMapWhitePoint },
+      { deltaSeconds: null });
+    const buffer = device.createBuffer({ size: 1024 * size[1],
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: 1024 }, size);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const levels = new Uint8Array(buffer.getMappedRange());
+    out.push(levels.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0));
+    buffer.destroy();
+  }
+  texture.destroy();
+  soar._capturing = false;
+  return out;
+}"""
+
+
 @pytest.mark.parametrize("name, ground", [("basic", "ocean"), ("cyberpunk", "city")])
 def test_the_button_flies_the_less_detailed_clouds(tab, name, ground):
     tab.visit(name)
@@ -77,6 +109,8 @@ def test_the_button_flies_the_less_detailed_clouds(tab, name, ground):
     assert tab.js("Boolean(soar.scene.city)") == (ground == "city")
     tab.open("capture", "capture")
     assert tab.button("Behold").is_disabled() == (ground == "city")
+    dark, bright, whiter = tab.js(LEVELS)
+    assert bright > 1.2 * dark and whiter > bright
 
 
 def test_back_to_the_start_page(tab, demos):

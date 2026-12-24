@@ -146,7 +146,7 @@ class Programs {
    */
   cityPipelines(form, { guide = false } = {}) {
     const { graph, cloudsPipelineLayout, picturePipelineLayout } = this.city;
-    const spec = { ...PLAIN, ...formSwitches(form), motionGuide: guide };
+    const spec = { ...PLAIN, ...formSwitches(form), toneMap: true, motionGuide: guide };
     const over = { ...spec, program: "citymarch" };
     return [
       ...graph.draws.map((draw) => this._cityPass(draw, { ...spec, program: "city" })),
