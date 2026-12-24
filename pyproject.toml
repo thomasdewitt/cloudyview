@@ -35,6 +35,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=6.0",
+    # Several test files at once: -n 6 --dist loadfile.
+    "pytest-xdist>=3.6",
     "imageio>=2.28",
     "pillow>=9.0",
     # The ocean and city tile generators under tools/ (and their tests).

@@ -307,7 +307,8 @@ docs/
 ## Checking a change
 
 - `uv run --extra dev python -m pytest tests/` runs everything but `tests/ui`,
-  whose command it prints. GPU tests skip without a real adapter. The tests that
+  whose command it prints. With `-n 6 --dist loadfile` it runs six files at once
+  (about 10 GB of graphics memory). GPU tests skip without a real adapter. The tests that
   hold the browser's renderers to Python's need a Chrome started with
   `--remote-debugging-port=9333` (the command is at the head of
   `tools/tint_check.mjs`); without one they skip, and the run's last lines say how
