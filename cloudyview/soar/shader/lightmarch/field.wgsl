@@ -87,7 +87,10 @@ fn lm_empty_run(p: vec3<f32>, d: vec3<f32>) -> f32 {
                      vec3<u32>(1u));
     let box = lm_hop_box((cell.hops >> octant) & 15u);
     // Its far faces.
-    let face = cell.at + select(vec3<i32>(1) - box, box, up);
+    // `at` by its own name: wgpu hands Metal the struct's packed one, which it
+    // cannot add to.
+    let at = cell.at;
+    let face = at + select(vec3<i32>(1) - box, box, up);
     var ahead = u.bmin + vec3<f32>(face) * lm.cell_size;
     if (UNEVEN_LEVELS) {
         ahead.z = level_cell_face_z(face.z, lm.cell_voxels);
