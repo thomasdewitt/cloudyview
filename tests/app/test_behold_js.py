@@ -144,9 +144,11 @@ def test_no_light_is_black_at_the_default():
     assert exposures((radiance, {"size": [5, 4]})) == [DEFAULT_EXPOSURE]
 
 
-def test_the_saved_command_is_this_render(monkeypatch):
+@pytest.mark.parametrize("nest", [None, "/run/inner"])
+def test_the_saved_command_is_this_render(monkeypatch, nest):
     """The PNG's reproduction command, read by behold's own CLI, asks for
-    the render the browser made: its file, view, air, samples and look."""
+    the render the browser made: its file, view, air, samples and look, and
+    the finer field that was in it, though the app has since let that go."""
     import importlib
     import shlex
     from tests.conftest import REPO as repo
@@ -159,7 +161,8 @@ def test_the_saved_command_is_this_render(monkeypatch):
            "view": {"camera": {"azimuth": 270.0, "elevation": -3.5,
                                "fov": 60.0}},
            "camera": {"exposure": 2.5, "gamma": 1.66, "whitePoint": 15.0,
-                      "contrast": 1.1}}
+                      "contrast": 1.1},
+           "nest": nest and {"name": nest}}
     got = run_node(f"""
         import {{ beholding }} from "{beholding}";
         import {{ commands }} from "{commands}";
@@ -167,8 +170,8 @@ def test_the_saved_command_is_this_render(monkeypatch):
         for (const m of [beholding, commands]) {{
           Object.defineProperties(app, Object.getOwnPropertyDescriptors(m));
         }}
-        app.scene = {{ sourceName: "my cloud.nc", groupPath: null,
-                      liquidVar: "QC" }};
+        app.scene = {{ sourceName: "my cloud.nc", liquidVar: "QC", nest: null,
+                      groupPath: INPUT.nest && "/run/outer" }};
         console.log(JSON.stringify(app.beholdMetadata(INPUT)));
     """, run)
     asked = {}
@@ -190,6 +193,8 @@ def test_the_saved_command_is_this_render(monkeypatch):
     assert (picture.exposure, picture.gamma, picture.white_point,
             picture.contrast) == (2.5, 1.66, 15.0, 1.1)
     assert asked["load"]["liquid_water_var"] == "QC"
+    assert asked["nest_group"] == nest == got["render"]["nest"]
+    assert asked["load"].get("dataset_group") == (nest and "/run/outer")
     assert got["render"]["renderer"] == "behold-web"
     assert (got["render"]["spp"], got["render"]["spp_asked"],
             got["render"]["complete"]) == (512, 1024, False)

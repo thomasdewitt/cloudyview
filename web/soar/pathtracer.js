@@ -20,10 +20,9 @@
 //   round in flight is dropped, since the samples of it that had finished
 //   are the short paths.
 //
-// The field's levels must be evenly spaced: the tracer reads the texture as
-// a regular grid, and a file's uneven levels would put cloud at the wrong
-// height. setField takes the levels' heights, and trace refuses them where
-// cloudyview.levels would not take them as even in the scene's box.
+// setField takes the heights of the field's levels, each read at its own, and
+// trace refuses them where cloudyview.levels would not take them as the scene's
+// box's. A finer field inside it, its nest, is read in its place where it lies.
 
 "use strict";
 
@@ -35,8 +34,9 @@ import { loadPrograms, specializeShader } from "./shader.js";
 import { structLayout } from "./structs.js";
 import { packUniforms } from "./uniforms.js";
 import { brickHeights, checkBox, heightTable, heightTableDummy,
-         heightTableTexture, thinnest, uneven } from "./levels.js";
-import { UNIFORM_NBYTES } from "./constants.js";
+         heightTableTexture, pairLevels, thinnest, uneven } from "./levels.js";
+import { DEFAULT_OCEAN_REFLECTANCE, SURFACE_FRAME_TILES,
+         UNIFORM_NBYTES } from "./constants.js";
 
 // pathtracer.py's constants, pinned to them by test.
 export const LANE_NBYTES = 128;
@@ -294,23 +294,26 @@ export class PathTracer {
    * storage limits: a large film or lane buffer is over the default 128 MB
    * binding). `sources` is loadTracerSources'. `periodic`: the field
    * repeats along x and y, and every scene traced must say the same.
-   * `unevenLevels`: the field's levels are unevenly spaced (levels.js), and
-   * `fieldBricks`: it is stored as its bricks (fieldstore.js FieldStore's
-   * `bricks`); every field set must say the same of both.
+   * `unevenLevels`: the field's levels, or its nest's, are unevenly spaced
+   * (levels.js), `nested`: it has a finer field inside it, and `fieldBricks`:
+   * it is stored as its bricks (fieldstore.js FieldStore's `bricks`); every
+   * field set must say the same of the three.
    */
   static async create(device, sources,
-                      { periodic, unevenLevels = false, fieldBricks }) {
+                      { periodic, unevenLevels = false, nested = false,
+                        fieldBricks }) {
     const t = new PathTracer();
     t.device = device;
     t.periodic = Boolean(periodic);
     t.unevenLevels = Boolean(unevenLevels);
+    t.nested = Boolean(nested);
     t.fieldBricks = fieldBricks;
     const d = device;
     t.paramsLayout = paramsLayout(sources.tracer);
-    t.bricks = await BrickBuilder.create(d, sources.bricks, { periodic: t.periodic });
     const module = d.createShaderModule({
       label: "pathtrace",
       code: specializeShader(sources.tracer, { periodic: t.periodic,
+                                               nested: t.nested,
                                                unevenLevels: t.unevenLevels,
                                                fieldBricks }),
     });
@@ -340,6 +343,9 @@ export class PathTracer {
           texture: { sampleType: "uint", viewDimension: "3d" } },
       ],
     });
+    t.bricks = await BrickBuilder.create(
+      d, sources.bricks, { periodic: t.periodic, nested: t.nested,
+                           uneven: t.unevenLevels }, t.sceneLayout);
     const emptyLayout = d.createBindGroupLayout({ entries: [] });
     t.emptyGroup = d.createBindGroup({ layout: emptyLayout, entries: [] });
     const layout = (label, entries) => d.createBindGroupLayout({
@@ -410,14 +416,31 @@ export class PathTracer {
    * (levels.js), `iceView` its ice fraction (r8unorm) or null, and `brick`
    * the voxels a side of the majorant grid's bricks, which are not the
    * store's. The majorants are built here, on the GPU.
+   *
+   * `nest` is a finer field inside it, or null: { view, shape, bmin, bmax,
+   * zLevels }, as FieldOnDevice's (lightbake.js). It scatters with the outer
+   * one's share of ice. The majorants are of both, so they depend on where it
+   * lies: `box` is then the outer field's { bmin, bmax }, and a scene traced
+   * must have the same two boxes.
    */
-  setField({ store, zLevels, iceView = null, brick = 4 }) {
+  setField({ store, zLevels, iceView = null, brick = 4, nest = null,
+             box = null }) {
     const { shape } = store;
     if (!zLevels || zLevels.length !== shape[2]) {
       throw new Error(`the field has ${shape[2]} levels and ` +
                       `${zLevels?.length ?? "no"} heights (zLevels) were given`);
     }
-    const isUneven = uneven(zLevels);
+    if (Boolean(nest) !== this.nested) {
+      throw new Error(`the field has ${nest ? "a" : "no"} nest and this ` +
+                      `PathTracer was made with nested ${this.nested}`);
+    }
+    if (nest && !box) {
+      throw new Error("a nest needs the box of the field it lies in");
+    }
+    const [pairZ, nestZ] = nest
+      ? pairLevels({ shape, ...box, zLevels, nest })
+      : [uneven(zLevels) ? zLevels : null, null];
+    const isUneven = pairZ !== null;
     if (isUneven !== this.unevenLevels) {
       throw new Error(`the field's levels are ${isUneven ? "uneven" : "even"} ` +
                       `and this PathTracer was made with unevenLevels ` +
@@ -428,20 +451,63 @@ export class PathTracer {
                       `and this PathTracer was made with fieldBricks ` +
                       `${this.fieldBricks}`);
     }
-    const maj = this.bricks.build(store, brick);
     const d = this.device;
     if (this.field) {
-      retireAfterSubmittedWork(d, this.field.majorants, this.field.levelZ);
+      retireAfterSubmittedWork(d, this.field.majorants, this.field.levelZ,
+                               this.field.nestLevelZ);
     }
     if (this.guide) retireAfterSubmittedWork(d, this.guide.buffer);
     this.guide = null;
+    const table = (z, label) => (z ? heightTableTexture(d, heightTable(z), label)
+                                   : heightTableDummy(d));
     this.field = { store, shape: [...shape], zLevels: [...zLevels],
-                   iceView, brick,
-                   brickDims: brickDims(shape, brick), majorants: maj,
-                   levelZ: isUneven
-                     ? heightTableTexture(d, heightTable(zLevels),
-                                          "pathtrace-level-z")
-                     : heightTableDummy(d) };
+                   iceView, brick, nest,
+                   box: nest && { bmin: [...box.bmin], bmax: [...box.bmax] },
+                   brickDims: brickDims(shape, brick), majorants: null,
+                   levelZ: table(pairZ, "pathtrace-level-z"),
+                   nestLevelZ: table(nestZ, "pathtrace-nest-level-z") };
+    let scene = null;
+    if (nest) {
+      this._writeBoxes();
+      const voxel = ({ bmin, bmax }, n) =>
+        [0, 1, 2].map((k) => (bmax[k] - bmin[k]) / n[k]);
+      scene = { voxel: voxel(box, shape), nestVoxel: voxel(nest, nest.shape),
+                sceneGroup: () => this._sceneGroup(false) };
+    }
+    this.field.majorants = this.bricks.build(store, brick, null, { scene });
+  }
+
+  /** The uniform block with the field's box and its nest's, which is all of it
+   *  that the majorants are made by. */
+  _writeBoxes() {
+    const { box, nest, store } = this.field;
+    const state = {
+      ...box, periodic: this.periodic, nested: true, nestBmin: nest.bmin,
+      nestBmax: nest.bmax, oceanZ: 0.0, oceanEnabled: false,
+      oceanReflectance: DEFAULT_OCEAN_REFLECTANCE, oceanFifDx: 0.1,
+      oceanTileExtent: 102.4, surfacePeriodM: SURFACE_FRAME_TILES.ocean * 102.4,
+      oceanMaxLod: 10, clockPeriodS: null, fieldShape: store.shape };
+    this.device.queue.writeBuffer(this.uniformBuf, 0, packUniforms(state, {
+      camera: { position: box.bmin, azimuth: 0.0, elevation: 0.0, fov: 40.0 },
+      outputSize: [64, 64], renderSize: [64, 64],
+      sunAzimuth: 0.0, sunElevation: 90.0 }));
+  }
+
+  /** Throw unless the scene has the nest this field was set with, or none, and
+   *  both boxes where they were: the majorants are of both. */
+  _requireBoxes(state) {
+    const { nest, box } = this.field;
+    if (Boolean(state.nested) !== Boolean(nest)) {
+      throw new Error(`the scene has ${state.nested ? "a" : "no"} nest, and the ` +
+                      `field was set with ${nest ? "one" : "none"}`);
+    }
+    if (!nest) return;
+    const same = (a, b) => a.every((v, k) => Math.abs(v - b[k]) <= 1e-6);
+    if (!same(state.bmin, box.bmin) || !same(state.bmax, box.bmax) ||
+        !same(state.nestBmin, nest.bmin) || !same(state.nestBmax, nest.bmax)) {
+      throw new Error("the field and its nest were set for other boxes than " +
+                      "the scene's");
+    }
   }
 
   /** The sea's wave tile (soar's scene.oceanView), for scenes with the sea. */
@@ -513,12 +579,12 @@ export class PathTracer {
         { binding: 2, resource: this.clampSampler },
         { binding: 3, resource: sea ? this.oceanView : this.dummy2d.createView() },
         { binding: 4, resource: this.oceanSampler },
-        { binding: 5, resource: this.dummy3d.createView() },
+        { binding: 5, resource: f.nest?.view ?? this.dummy3d.createView() },
         { binding: 6, resource: this.wrapSampler },
         { binding: 7, resource: this.dummy3d.createView() },
         { binding: 8, resource: f.iceView ?? this.dummy3d.createView() },
         { binding: 9, resource: f.levelZ.createView() },
-        { binding: 10, resource: f.levelZ.createView() },
+        { binding: 10, resource: f.nestLevelZ.createView() },
         { binding: 11, resource: f.store.indexView },
       ],
     });
@@ -607,10 +673,7 @@ export class PathTracer {
     const d = this.device;
     if (!this.field) throw new Error("call setField() before trace()");
     if (!this.phase) throw new Error("call setPhase() before trace()");
-    if (state.nested) {
-      throw new Error("the path tracer renders one level: a nested scene is " +
-                      "not built yet");
-    }
+    this._requireBoxes(state);
     if (Boolean(state.periodic) !== this.periodic) {
       throw new Error(`the scene is ${state.periodic ? "" : "not "}periodic and ` +
                       `this PathTracer was made with periodic ${this.periodic}`);
@@ -881,7 +944,7 @@ export class PathTracer {
   }
 
   destroy() {
-    const live = [this.field?.majorants, this.field?.levelZ,
+    const live = [this.field?.majorants, this.field?.levelZ, this.field?.nestLevelZ,
                   this.guide?.buffer, this.uniformBuf,
                   this.paramsBuf, this.dummy3d, this.dummy2d, this.dummyBuf,
                   ...(this.phase ? this.phase.buffers.values() : [])];

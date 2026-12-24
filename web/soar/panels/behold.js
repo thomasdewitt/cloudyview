@@ -37,7 +37,6 @@ export const beholdPanel = {
       problem ? el("div", "row warn", problem) : el("div", "row note",
         "Behold path traces the light, so a picture takes minutes, not a " +
         "frame. Keep this tab open while it renders; flying on ends it."),
-      ...(!problem && app.beholdNote ? [el("div", "row note", app.beholdNote)] : []),
     ];
   },
 

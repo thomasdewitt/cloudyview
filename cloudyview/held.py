@@ -16,12 +16,13 @@ from typing import Optional, Tuple
 from . import scattering, scene
 from .atmosphere import Air
 from .field import CloudField
-from .glimpse import _field_level
+from .glimpse import field_pair
 from .radiance import SUN_IRRADIANCE
 from .soar.lightbake import BakedLight, FieldOnDevice, LightBaker
 from .soar.lightmarch import TAU_DIVISOR, LightMarcher
 from .soar.nightcity import NightCity
 from .soar.quicklight import QuickLight
+from .soar.tiers import grid_divisor
 
 
 class Held:
@@ -37,10 +38,11 @@ class Held:
         self.nest = lambda: None
         fine = None
         if nest is not None:
-            fine = _field_level(nest, "nest", verbose=verbose)
+            if field is None:
+                raise ValueError("a nest lies inside a CloudField, not a volume")
             self.nest = weakref.ref(nest)
         if field is not None:
-            level = _field_level(field, "single", verbose=verbose)
+            level, fine = field_pair(field, nest, verbose=verbose)
             sigma, share, _ = scene.cloud(field, level,
                                           scene.DEFAULT_RELATIVE_HUMIDITY)
             volume = (sigma, share, level.bmin, level.bmax, level.z)
@@ -81,11 +83,17 @@ class Held:
         return self.bmax[2] / math.tan(math.radians(sun_elevation))
 
     def march_of(self, light: BakedLight, liquid, ice) -> LightMarcher:
-        """The march of `light`, built when it is not the last one's."""
+        """The march of `light`, built when it is not the last one's. The grid
+        of the optical depth toward the sun has the outer field's voxels, so
+        where there is a nest it is as fine as fits: at half, a nest of 4
+        times finer voxels was 20 % (rms) off behold and at full 8 %, the
+        fine field alone 6 % (benchmarking/2026-12-23-nested-light)."""
         if self.light is not light:
             self.light, self.march = None, None
-            self.march = LightMarcher(self.baker, light, liquid=liquid,
-                                      ice=ice)
+            self.march = LightMarcher(
+                self.baker, light, liquid=liquid, ice=ice,
+                tau_divisor=(grid_divisor("fit", math.prod(self.shape))
+                             if self.device.nested else TAU_DIVISOR))
             self.light = light
         return self.march
 

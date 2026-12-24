@@ -3,7 +3,7 @@
 
 "use strict";
 
-import { el, item, segmented } from "./widgets.js";
+import { el, item } from "./widgets.js";
 
 export const terminalPanel = {
   _panel_terminal() {
@@ -12,18 +12,6 @@ export const terminalPanel = {
     m.append(this._header(null, "Render in terminal"));
     m.append(el("div", "row",
       "Run this command in the folder where the file is saved."));
-    if (app.captureKind === "behold" && app.scene.nested) {
-      // Two fields on screen and behold renders one, so which is wanted
-      // cannot be read off the view: the camera sees both.
-      m.append(el("div", "row",
-        "Behold renders one field, not a nested pair. The other one will " +
-        "be absent from its image."));
-      m.append(segmented(
-        [[`Outer (${app.scene.groupPath || "root group"})`, "outer"],
-         [`Nested (${app.nestName || "root group"})`, "nest"]],
-        (v) => v === app.beholdField,
-        (v) => { app.beholdField = v; app.openTerminal(); }));
-    }
     const command = app.terminalCommand;
     // A flag and its values stay on one line where they fit.
     const shown = el("div", "row command");

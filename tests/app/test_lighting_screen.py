@@ -153,12 +153,13 @@ _JS = _DOM + """
       v.ui.openLight();
       out.modes[mode] = now(v);
     }
-    for (const [name, scene] of [["nest", { nested: true }], ["city", { city: true }]]) {
-      const v = viewer({ scene });
+    {
+      const v = viewer({ scene: { city: true } });
       v.ui.openLight();
       v.app.setSun({ zenith: 70 });
-      out[name] = { ...now(v), why: v.app.witnessUnavailable };
+      out.city = { ...now(v), why: v.app.witnessUnavailable };
     }
+    out.nestDrawn = viewer({ scene: { nested: true } }).app.witnessUnavailable;
     { // Over glimpse, to the sun there is a lighting of, and back to glimpse.
       const v = viewer();
       v.ui.openLight();
@@ -354,11 +355,11 @@ def test_the_choice_is_on_the_screen_in_research_alone(got):
 
 
 def test_witness_is_greyed_with_the_reason_where_it_cannot_draw(got):
-    for name in ("nest", "city"):
-        case = got[name]
-        assert case["models"] == [[COMPUTE, case["why"], True], [GLIMPSE, "", True]], name
-        assert case["sliders"] == ["Solar zenith", "Solar azimuth", "Haze length scale"], name
-        assert case["sun"] == [65, 20] and not case["screen"], name
+    case = got["city"]
+    assert case["models"] == [[COMPUTE, case["why"], True], [GLIMPSE, "", True]]
+    assert case["sliders"] == ["Solar zenith", "Solar azimuth", "Haze length scale"]
+    assert case["sun"] == [65, 20] and not case["screen"]
+    assert got["nestDrawn"] is None
 
 
 def test_the_screen_says_what_draws_and_offers_the_rest(got):

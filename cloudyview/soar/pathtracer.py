@@ -13,6 +13,7 @@ W m^-2 um^-1 (radiance.SUN_IRRADIANCE, the default).
 import math
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Optional
 
 import numpy as np
@@ -458,6 +459,62 @@ class PathTraceResult:
     film: Optional[np.ndarray] = None
 
 
+class Nest:
+    """The finer field of a pair on the GPU, at binding 5: every voxel of it,
+    in half precision, whose box lies inside the outer field's
+    (PathTracer.upload_volume's `nest` and `box`)."""
+
+    def __init__(self, device, nest, box, outer_shape, *, uneven: bool):
+        """`uneven`: the outer field's levels are."""
+        import wgpu                                    # local: GPU only on use
+        sigma = np.asarray(nest.sigma)
+        if sigma.ndim != 3:
+            raise ValueError("the nest is (nx, ny, nz)")
+        limit = device.limits.get("max-texture-dimension-3d", 2048)
+        if max(sigma.shape) > limit:
+            raise ValueError(
+                "The nest's {}x{}x{} exceeds this device's 3D texture limit "
+                "of {} on one axis.".format(*sigma.shape, limit))
+        self.outer = tuple(tuple(float(v) for v in corner) for corner in box)
+        self.bmin = tuple(float(v) for v in nest.bmin)
+        self.bmax = tuple(float(v) for v in nest.bmax)
+        self.voxel = tuple((b - a) / n for a, b, n in
+                           zip(self.bmin, self.bmax, sigma.shape))
+        if not min(self.voxel) > 0:
+            raise ValueError("the nest's bmax must exceed its bmin on every "
+                             "axis")
+        self.outer_voxel = tuple((b - a) / n for a, b, n in
+                                 zip(*self.outer, outer_shape))
+        self.uneven = uneven or levels.uneven(nest.z)
+        self.z = None
+        if self.uneven:
+            nz, lo, hi = sigma.shape[2], self.bmin[2], self.bmax[2]
+            self.z = (levels.even_levels(nz, lo, hi) if nest.z is None else
+                      levels.check_box(nest.z, lo, hi, nz))
+        self.table = None                # its height table (PathTracer's)
+
+        def check(slab):
+            if not np.all(np.isfinite(slab)) or np.any(slab < 0):
+                raise ValueError("the nest's extinction must be finite and "
+                                 "non-negative in half precision")
+        self.tex = device.create_texture(
+            size=sigma.shape[::-1], dimension="3d", format="r16float",
+            usage=(wgpu.TextureUsage.TEXTURE_BINDING
+                   | wgpu.TextureUsage.COPY_DST))
+        fieldbricks.write_r16(device, self.tex, sigma, on_slab=check)
+
+    def boxes(self) -> dict:
+        """What of a SceneState is the nest's."""
+        return dict(nested=True, nest_bmin=list(self.bmin),
+                    nest_bmax=list(self.bmax))
+
+    def scene(self, tracer: "PathTracer") -> SimpleNamespace:
+        """The pair as BrickBuilder reads it."""
+        return SimpleNamespace(
+            uneven=self.uneven, voxel=self.outer_voxel, nest_voxel=self.voxel,
+            scene_layout=tracer._scene_layout, scene_group=tracer._scene_group)
+
+
 class PathTracer:
     """A device, the path tracer's module, and one uploaded scene."""
 
@@ -572,6 +629,7 @@ class PathTracer:
             (1, 1, 1), "2d", "rgba32float", np.zeros(4, np.float32), 16)
         self._level_z_tex = None
         self._z_levels = None           # where they are uneven
+        self._nest = None               # the finer field inside it, if any
         self._store = None
         self._vol_tex = None
         self._majorant_buf = None
@@ -583,16 +641,18 @@ class PathTracer:
         self._peak_share = 0.0
         self._guide = None
 
-    def _pipelines_for(self, bricks: bool, uneven: bool) -> dict:
+    def _pipelines_for(self, bricks: bool, uneven: bool,
+                       nested: bool) -> dict:
         """The pipelines, by entry point, for a field stored as bricks or
-        whole, on uneven levels or even ones: switches of the module, so they
-        are compiled with the first field of each form, and kept."""
-        form = bricks, uneven
+        whole, on uneven levels or even ones, with a finer one inside it or
+        without: switches of the module, so they are compiled with the first
+        field of each form, and kept."""
+        form = bricks, uneven, nested
         if form not in self._compiled:
             d = self.device
             module = d.create_shader_module(code=shader.specialize(
                 shader.assemble("pathtrace"), periodic=self.periodic,
-                nested=False, uneven_levels=uneven,
+                nested=nested, uneven_levels=uneven,
                 field_bricks=bricks))
             self._compiled[form] = {
                 entry: d.create_compute_pipeline(
@@ -619,7 +679,8 @@ class PathTracer:
 
     def upload_volume(self, sigma: np.ndarray, *,
                       ice_fraction: Optional[np.ndarray] = None,
-                      z_levels=None, brick: int = 4, bricks=None) -> None:
+                      z_levels=None, brick: int = 4, bricks=None,
+                      nest=None, box=None) -> None:
         """Upload the (nx, ny, nz) extinction field (m^-1) and the majorant
         of every brick of `brick` cells a side.
 
@@ -634,6 +695,14 @@ class PathTracer:
         `brick` is the majorant grid's. `bricks` is another matter: whether
         the field itself is stored as its bricks that hold cloud (True or
         False; by default fieldbricks.store_as_bricks' rule).
+
+        `nest` is a finer field inside this one, or None: an object with
+        `sigma`, `bmin`, `bmax` and `z` (its levels' heights or None), such
+        as glimpse.NestedLevel. Where it lies it is read in place of this
+        one, and scatters with this one's share of ice there. The majorants
+        are of both, so they depend on where it lies: `box` is then this
+        field's (bmin, bmax), and a scene rendered must have the same two
+        boxes.
         """
         wgpu = self.wgpu
         nx, ny, nz = sigma.shape
@@ -657,18 +726,20 @@ class PathTracer:
         self._vol_tex = self._store.vol
         self._z_levels = (np.asarray(z_levels, np.float64)
                           if levels.uneven(z_levels) else None)
-        self._pipelines = self._pipelines_for(self._store.bricks,
-                                              self._z_levels is not None)
+        if nest is not None and box is None:
+            raise ValueError("a nest needs the box of the field it lies in")
+        self._nest = None
+        if nest is not None:
+            self._nest = Nest(self.device, nest, box, (nx, ny, nz),
+                              uneven=self._z_levels is not None)
+            if self._nest.uneven and self._z_levels is None:
+                # One switch says how both fields' heights are read.
+                self._z_levels = levels.even_levels(nz, box[0][2], box[1][2])
+        self._pipelines = self._pipelines_for(
+            self._store.bricks, self._z_levels is not None, nest is not None)
         self._level_z_tex = None
         if self._z_levels is not None:
-            table = levels.height_table(self._z_levels)
-            rows, width = table.shape[:2]
-            self._level_z_tex = self._texture(
-                (width, rows, 1), "2d", "rgba32float", table.tobytes(),
-                width * 16)
-        # The majorants, from the field as the shader reads it
-        # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
-        self._majorant_buf = self._bricks.build(self._store, brick)
+            self._level_z_tex = self._height_table(self._z_levels)
         self._brick = int(brick)
         self._shape = (nx, ny, nz)
         self._brick_dims = brick_dims((nx, ny, nz), brick)
@@ -688,6 +759,37 @@ class PathTracer:
                     {"texture": self._ice_tex, "origin": (0, 0, i0)}, slab,
                     {"bytes_per_row": iz, "rows_per_image": iy},
                     (iz, iy, slab.shape[0]))
+        # The majorants, from the field as the shader reads it
+        # (shader/bricks.wgsl; brick_majorant and empty_reach say the same).
+        builder = self._bricks
+        if self._nest is not None:
+            self._nest.table = self._height_table(self._nest.z)
+            self._write_boxes(box)
+            builder = BrickBuilder(self.device, periodic=self.periodic,
+                                   scene=self._nest.scene(self))
+        self._majorant_buf = builder.build(self._store, brick)
+
+    def _height_table(self, z):
+        """A level's height table (levels.height_table) as bindings 9 and 10
+        take it; the stand-in for None, even levels."""
+        if z is None:
+            return self._dummy_table
+        table = levels.height_table(z)
+        rows, width = table.shape[:2]
+        return self._texture((width, rows, 1), "2d", "rgba32float",
+                             table.tobytes(), width * 16)
+
+    def _write_boxes(self, box) -> None:
+        """The uniform block with the field's box and its nest's, which is
+        all of it that the majorants are made by."""
+        bmin, bmax = ([float(v) for v in corner] for corner in box)
+        state = SceneState(bmin=bmin, bmax=bmax, periodic=self.periodic,
+                           ocean_enabled=False, **self._nest.boxes())
+        view = ViewState(camera_position=bmin, azimuth=0.0, elevation=0.0,
+                         fov=40.0, output_size=(64, 64), render_size=(64, 64),
+                         sun_azimuth=0.0, sun_elevation=90.0)
+        self.device.queue.write_buffer(self._uniform_buf, 0, pack_uniforms(
+            state, view, field=self._store.shape).tobytes())
 
     def set_phase(self, liquid: "scattering.PhaseFunction",
                   ice: Optional["scattering.PhaseFunction"] = None, *,
@@ -724,9 +826,11 @@ class PathTracer:
                                                    "ocean")
         return self._ocean_tex
 
-    def _scene_group(self):
-        """Group 0 as the tracer binds it: the uniform block, the field
-        and the ice fraction, stand-ins for the rest."""
+    def _scene_group(self, sea: bool = False):
+        """Group 0 as the tracer binds it: the uniform block, the field and
+        its nest, the ice fraction, and with `sea` the sea's wave tile;
+        stand-ins for the rest."""
+        nest = self._nest
         return self.device.create_bind_group(
             layout=self._scene_layout, entries=[
                 {"binding": 0, "resource": {"buffer": self._uniform_buf,
@@ -734,9 +838,13 @@ class PathTracer:
                                             "size": UNIFORM_NBYTES}},
                 {"binding": 1, "resource": self._vol_tex.create_view()},
                 {"binding": 2, "resource": self._clamp_sampler},
-                {"binding": 3, "resource": self._dummy_2d.create_view()},
-                {"binding": 4, "resource": self._clamp_sampler},
-                {"binding": 5, "resource": self._dummy_3d.create_view()},
+                {"binding": 3, "resource": (self._ocean_tile() if sea
+                                            else self._dummy_2d
+                                            ).create_view()},
+                {"binding": 4, "resource": self._ocean_sampler},
+                {"binding": 5, "resource": (nest.tex if nest
+                                            else self._dummy_3d
+                                            ).create_view()},
                 {"binding": 6, "resource": self._wrap_sampler},
                 {"binding": 7, "resource": self._dummy_3d.create_view()},
                 {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
@@ -744,7 +852,9 @@ class PathTracer:
                 {"binding": 9, "resource": (self._level_z_tex
                                             or self._dummy_table
                                             ).create_view()},
-                {"binding": 10, "resource": self._dummy_table.create_view()},
+                {"binding": 10, "resource": (nest.table if nest
+                                             else self._dummy_table
+                                             ).create_view()},
                 {"binding": 11, "resource": self._store.index.create_view()},
             ])
 
@@ -757,6 +867,23 @@ class PathTracer:
                              self._shape[2])
         return self._z_levels
 
+    def _require_boxes(self, state: SceneState) -> None:
+        """Raise unless the scene has the nest this field was uploaded with,
+        or none, and both boxes where they were: the majorants are of both."""
+        nest = self._nest
+        if bool(state.nested) != (nest is not None):
+            raise ValueError(
+                f"the scene {'has' if state.nested else 'has not'} a nest, and "
+                f"the field was uploaded {'with' if nest else 'without'} one")
+        if nest is not None:
+            asked = (state.bmin, state.bmax, state.nest_bmin, state.nest_bmax)
+            held = (*nest.outer, nest.bmin, nest.bmax)
+            if not all(np.allclose(a, b, rtol=0, atol=1e-6)
+                       for a, b in zip(asked, held)):
+                raise ValueError(
+                    f"the field and its nest were uploaded for the boxes "
+                    f"{held}; the scene has {asked}")
+
     def ray_tau(self, state: SceneState, direction,
                 reach_m: Optional[float] = None) -> np.ndarray:
         """The optical depth from the centre of every brick along the unit
@@ -765,6 +892,7 @@ class PathTracer:
         march, pointed anywhere."""
         if self._vol_tex is None:
             raise RuntimeError("call upload_volume() before ray_tau()")
+        self._require_boxes(state)
         wgpu, d = self.wgpu, self.device
         dx, dy, dz = (float(v) for v in direction)
         view = ViewState(
@@ -922,10 +1050,7 @@ class PathTracer:
         if not isinstance(air, atmosphere.Air):
             raise TypeError(f"air is an atmosphere.Air; got "
                             f"{type(air).__name__}")
-        if state.nested:
-            raise NotImplementedError(
-                "the path tracer renders one level: a nested scene is not "
-                "built yet")
+        self._require_boxes(state)
         if bool(state.periodic) != self.periodic:
             raise ValueError(
                 f"the scene is {'' if state.periodic else 'not '}periodic "
@@ -1008,24 +1133,7 @@ class PathTracer:
                      for _ in range(2)]
         film = d.create_buffer(size=pixels * PIXEL_WORDS * 4, usage=rw)
         status = d.create_buffer(size=STATUS_NBYTES, usage=rw)
-        scene_group = d.create_bind_group(layout=self._scene_layout, entries=[
-            {"binding": 0, "resource": {"buffer": self._uniform_buf,
-                                        "offset": 0, "size": UNIFORM_NBYTES}},
-            {"binding": 1, "resource": self._vol_tex.create_view()},
-            {"binding": 2, "resource": self._clamp_sampler},
-            {"binding": 3, "resource": (self._ocean_tile() if sea
-                                        else self._dummy_2d).create_view()},
-            {"binding": 4, "resource": self._ocean_sampler},
-            {"binding": 5, "resource": self._dummy_3d.create_view()},
-            {"binding": 6, "resource": self._wrap_sampler},
-            {"binding": 7, "resource": self._dummy_3d.create_view()},
-            {"binding": 8, "resource": (self._ice_tex or self._dummy_3d
-                                        ).create_view()},
-            {"binding": 9, "resource": (self._level_z_tex
-                                        or self._dummy_table).create_view()},
-            {"binding": 10, "resource": self._dummy_table.create_view()},
-            {"binding": 11, "resource": self._store.index.create_view()},
-        ])
+        scene_group = self._scene_group(sea)
 
         def whole(buf, size):
             return {"buffer": buf, "offset": 0, "size": size}

@@ -56,7 +56,7 @@ async (input) => {
       { bricks: c.bricks });
     const tracer = await PT.PathTracer.create(
       device, sources, { periodic: c.periodic, unevenLevels: c.unevenLevels,
-                         fieldBricks: store.bricks });
+                         nested: c.nest !== null, fieldBricks: store.bricks });
     let iceView = null;
     if (c.ice) {
       // Per block or per voxel (cloudyview/ice_share.py): its own shape.
@@ -68,7 +68,16 @@ async (input) => {
                                 { bytesPerRow: iz, rowsPerImage: iy }, [iz, iy, ix]);
       iceView = ice.createView();
     }
-    tracer.setField({ store, zLevels: c.zLevels, iceView, brick: c.brick });
+    let nest = null;
+    if (c.nest) {
+      const { sigma, ...where } = c.nest;
+      const whole = await FS.storeField(
+        device, c.nest.shape, new Uint16Array(b64(sigma).buffer),
+        c.label + ", nest", { bricks: false });
+      nest = { ...where, view: whole.view };
+    }
+    tracer.setField({ store, zLevels: c.zLevels, iceView, brick: c.brick, nest,
+                      box: { bmin: c.state.bmin, bmax: c.state.bmax } });
     if (c.sea) {
       ocean ??= await loadOceanTile(device, new URL("/soar/ocean", location.href).href,
                                     null, { schema: K.SURFACE_TILE_SCHEMAS.ocean });

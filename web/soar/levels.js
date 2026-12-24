@@ -114,6 +114,20 @@ function searchRight(a, v) {
 }
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 
+/** The heights of a field's levels and of its nest's where either's are
+ *  uneven, else [null, null]: one switch says how both are read, so then one
+ *  whose levels are even, or whose heights are not known, is given the even
+ *  ones of its box. */
+export function pairLevels({ shape, bmin, bmax, zLevels, nest }) {
+  const checked = (f, z) => (z == null ? null
+    : checkBox(z, f.bmin[2], f.bmax[2], f.shape[2]));
+  const outer = checked({ shape, bmin, bmax }, zLevels);
+  const inner = nest && checked(nest, nest.zLevels);
+  if (!((outer && uneven(outer)) || (inner && uneven(inner)))) return [null, null];
+  return [outer ?? evenLevels(shape[2], bmin[2], bmax[2]),
+          nest && (inner ?? evenLevels(nest.shape[2], nest.bmin[2], nest.bmax[2]))];
+}
+
 /** The data coordinate along z of height `h`, in float64. */
 export function coordZ(z, h) {
   z = checkLevels(z);

@@ -92,10 +92,12 @@ and the march: phase functions, the air, the sea's facets.
 sky and the glow of the streets (`shader/city/nightsky.wgsl`), and the march
 draws the clouds alone, over a picture of the city (*A frame of soar*, below).
 
-A field may have a finer one **nested** in it. The march and the quick light
-read the finer one inside its box (`volume.wgsl` `sample_sigma`), and scatter
-its cloud with the outer field's share of ice. Witness's photons and behold take
-one field.
+A field may have a finer one **nested** in it. Every one of these reads the finer
+one inside its box (`volume.wgsl` `sample_sigma`), and scatters its cloud with the
+outer field's share of ice. The grid of majorants is of both (`bricks.wgsl`
+`br_nest_max`), and the light is kept in cells of the outer field's voxels. The
+outer field is cropped to its own cloud and to all of the nest
+(`glimpse.field_pair`, `zcrop.js` `coverBand`).
 
 **Ice detection's** false colour is a switch of the march, so glimpse and
 witness both have it.

@@ -163,8 +163,8 @@ fn fs_over_clouds(@builtin(position) frag_pos: vec4<f32>) -> MarchOut {
         let share = clamp((veil.t - stretch.x)
                           / max(stretch.y - stretch.x, 1e-3), 0.0, 1.0);
         t_front = 1.0;
-        // Under opaque cloud a share of 0 would be pow(0, 0), which Metal
-        // makes a NaN: white pixels.
+        // Under opaque cloud a share of 0 would be pow(0, 0), a NaN on a Mac
+        // and on an RTX 5080 alike: white sky.
         if (share > 0.0) {
             // @domain: soft is in [0, 1], the power likewise
             t_front = pow(soft, share);

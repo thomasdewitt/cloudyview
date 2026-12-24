@@ -153,7 +153,8 @@ def test_witness_is_greyed_with_the_reason(out):
         assert tip(out[name]) == TIP, name
     # Basic mode's menu has no such panel.
     assert tip(out["unlitBasic"]) == "Photon density field not yet computed for Witness."
-    assert "nest" in tip(out["nest"])
+    # A field with a nest is drawn as any other, once it is lit.
+    assert tip(out["nest"]) is None
 
 
 def test_the_settings_are_a_running_renders(out):

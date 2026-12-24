@@ -198,6 +198,20 @@ def crop_empty_z(sigma: np.ndarray, z: np.ndarray):
     return sigma[:, :, lo:hi + 1], z[lo:hi + 1], (lo, hi)
 
 
+def cover_band(lo: int, hi: int, z: np.ndarray, bottom: float,
+               top: float) -> Tuple[int, int]:
+    """The band of levels lo to hi (crop_empty_z's) grown, as far as there are
+    levels, until its box reaches from height `bottom` to `top`: a field is
+    cropped to its own cloud and to all of the finer field inside it, whose
+    cloud may stand higher or lower. (web/soar/zcrop.js coverBand is the same
+    rule: the camera is placed relative to the box.)"""
+    while lo > 0 and z[lo] - 0.5 * (z[lo + 1] - z[lo]) > bottom:
+        lo -= 1
+    while hi < len(z) - 1 and z[hi] + 0.5 * (z[hi] - z[hi - 1]) < top:
+        hi += 1
+    return lo, hi
+
+
 # The tier a picture is made at when none is asked for.
 DEFAULT_QUALITY = "high"
 
@@ -285,12 +299,14 @@ def _x_slabs(shape):
     return [slice(i, min(i + step, shape[0])) for i in range(0, shape[0], step)]
 
 
-def _field_level(field: CloudField, name: str, verbose: bool = False) -> NestedLevel:
+def _field_level(field: CloudField, name: str, verbose: bool = False,
+                 cover: Optional[Tuple[float, float]] = None) -> NestedLevel:
     """Turn a loaded CloudField into a renderable NestedLevel.
 
     Converts condensate to extinction (dropping ice when it is negligible),
     applies EXTINCTION_MULTIPLIER, crops the empty sky above and below the
-    cloud, and derives the absolute-meter AABB.
+    cloud, and derives the absolute-meter AABB. `cover` is heights (m), a
+    bottom and a top, that are kept as well (cover_band).
 
     Memory: the result is one array of the occupied z band, in the
     extinction's own dtype, and nothing field-sized is made on the way to it.
@@ -332,6 +348,9 @@ def _field_level(field: CloudField, name: str, verbose: bool = False) -> NestedL
     # Only z: x and y are not cropped, here or in the browser. The rule is
     # crop_empty_z's, applied to the planes' peaks (as coarsen.occupied_band).
     _, z_crop, (lo, hi) = crop_empty_z(peaks.reshape(1, 1, -1), z)
+    if cover is not None:
+        lo, hi = cover_band(lo, hi, np.asarray(z, np.float64), *cover)
+        z_crop = np.asarray(z[lo:hi + 1], np.float64)
     sigma = None
     for xs in slabs:
         part = extinction(xs, slice(lo, hi + 1))
@@ -356,6 +375,46 @@ def _field_level(field: CloudField, name: str, verbose: bool = False) -> NestedL
               "apart: each is read at its own height.")
     return NestedLevel(sigma=sigma, bmin=bmin, bmax=bmax, name=name,
                        z=level_z)
+
+
+# How far a nest may stand out of the field about it, as a share of that
+# field's side (or by one of its cells, if more): web/soar/field.js's.
+NEST_OVERHANG_FRACTION = 0.01
+
+
+def field_pair(field: CloudField, nest: Optional[CloudField],
+               verbose: bool = False) -> Tuple[NestedLevel,
+                                               Optional[NestedLevel]]:
+    """A field and the finer one inside it, if any, as they are rendered. The
+    field keeps every height the nest has cloud at. Raises for a nest that is
+    not inside it, by the rule of web/soar/field.js validateNestContainment."""
+    if nest is None:
+        return _field_level(field, "single", verbose=verbose), None
+    fine = _field_level(nest, "nest", verbose=verbose)
+    level = _field_level(field, "single", verbose=verbose,
+                         cover=(fine.bmin[2], fine.bmax[2]))
+    span = np.maximum(level.bmax - level.bmin, 1.0)
+    over = np.maximum(np.maximum(level.bmin - fine.bmin,
+                                 fine.bmax - level.bmax), 0.0)
+    boxes = "; ".join(
+        f"{axis}: nest {fine.bmin[i]:.1f} to {fine.bmax[i]:.1f} m, field "
+        f"{level.bmin[i]:.1f} to {level.bmax[i]:.1f} m"
+        for i, axis in enumerate("xyz"))
+    if np.any(over > np.maximum(NEST_OVERHANG_FRACTION * span, level.dx)):
+        raise ValueError(
+            f"the nest must lie inside the field, and it does not ({boxes}). "
+            "Do both carry coordinates from the same origin, in the same "
+            "units?")
+    slack = 1e-9 * span
+    if np.all(fine.bmin <= level.bmin + slack) and np.all(
+            fine.bmax >= level.bmax - slack):
+        raise ValueError(
+            f"the nest covers the whole field, which it would hide ({boxes}): "
+            "render it on its own")
+    if verbose and np.any(over > slack):
+        print("  The nest stands out of the field by up to "
+              f"{over.max():.1f} m; that sliver is not rendered.")
+    return level, fine
 
 
 def glimpse(
@@ -542,6 +601,57 @@ def glimpse(
     return picture.astype(np.float64)
 
 
+def load_pair(filename: str, nest_group: Optional[str], load_kwargs: dict):
+    """A command's field and its nest, (field, nest or None): `load_kwargs`
+    are load()'s keywords for the field.
+
+    `nest_group` names a NetCDF group of the SAME file holding a finer field
+    to render as the nest. The group keywords (dataset_group,
+    liquid_water_group and the others) describe the outer field only; the nest
+    is read from `nest_group` with the same variable, coordinate and dimension
+    names."""
+    if not nest_group:
+        return _load_field(filename, **load_kwargs), None
+    if load_kwargs.get("ice") is not None:
+        # The nest loads from its own group of the MAIN file; a split ice
+        # file describes the outer grid and has no counterpart for the nest,
+        # which would come out silently ice-free.
+        raise ValueError(
+            "--ice-file and --nest-group are not supported together: "
+            "the nest field has no separate ice file to pair with, so "
+            "it would render ice-free without saying so. Merge the ice "
+            "into the file's groups, or drop one of the flags.")
+    if load_kwargs.get("grid_spacing") is not None:
+        # A nest is a finer grid inside the outer one: the outer spacing
+        # does not describe it, and with no meters of its own there is
+        # nothing to place it inside the outer box by.
+        raise ValueError(
+            "--dx/--dy/--dz and --nest-group are not supported together: "
+            "the stated spacing describes the outer grid only, and a nest "
+            "without meters cannot be placed inside it.")
+    if load_kwargs.get("coarsen", 1) not in (None, 1):
+        # The nest is the finer grid inside the outer one, there to be
+        # seen at its own resolution; a coarsened outer field under it is
+        # a pairing no soar view makes.
+        raise ValueError(
+            "--coarsen and --nest-group are not supported together: "
+            "the coarse grid is the outer field's only, and a nest "
+            "inside it at its own resolution is not a view soar has.")
+    field = _load_field(filename, **load_kwargs)
+    print(f"  Nest: loading group {nest_group}")
+    names = {k: v for k, v in load_kwargs.items()
+             if k not in ("dataset_group", "liquid_water_group",
+                          "ice_water_group", "coords_group")}
+    # If the nest will not load, stop: an image of the outer field alone
+    # would look plausible and be the wrong picture.
+    try:
+        return field, _load_field(filename, dataset_group=nest_group, **names)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not load the nest field from group '{nest_group}' "
+            f"of {filename}: {exc}") from exc
+
+
 def main(filename: str, output: str = None, *, nest_group: str = None,
          custom_size: tuple = None, **options) -> None:
     """What the `glimpse` command does with its parsed arguments: load the
@@ -554,10 +664,7 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
     One that is None was not given on the command line and is left out, so
     that the library's default applies.
 
-    `nest_group` names a NetCDF group of the SAME file holding a finer field
-    to render as the nest. The group flags (--group, --liquid-water-group and
-    the others) describe the outer field only; the nest is read from
-    `nest_group` with the same variable, coordinate and dimension names.
+    `nest_group` is load_pair's.
 
     Exits with status 1 on any error.
     """
@@ -574,49 +681,7 @@ def main(filename: str, output: str = None, *, nest_group: str = None,
     # What is left in `options` are glimpse() keywords.
 
     try:
-        if nest_group and "ice" in load_kwargs:
-            # The nest loads from its own group of the MAIN file; a split
-            # ice file describes the outer grid and has no counterpart for
-            # the nest, which would come out silently ice-free.
-            raise ValueError(
-                "--ice-file and --nest-group are not supported together: "
-                "the nest field has no separate ice file to pair with, so "
-                "it would render ice-free without saying so. Merge the ice "
-                "into the file's groups, or drop one of the flags.")
-        if nest_group and "grid_spacing" in load_kwargs:
-            # A nest is a finer grid inside the outer one: the outer spacing
-            # does not describe it, and with no meters of its own there is
-            # nothing to place it inside the outer box by.
-            raise ValueError(
-                "--dx/--dy/--dz and --nest-group are not supported together: "
-                "the stated spacing describes the outer grid only, and a nest "
-                "without meters cannot be placed inside it.")
-        if nest_group and load_kwargs.get("coarsen", 1) != 1:
-            # The nest is the finer grid inside the outer one, there to be
-            # seen at its own resolution; a coarsened outer field under it is
-            # a pairing no soar view makes.
-            raise ValueError(
-                "--coarsen and --nest-group are not supported together: "
-                "the coarse grid is the outer field's only, and a nest "
-                "inside it at its own resolution is not a view soar has.")
-
-        field = _load_field(filename, **load_kwargs)
-        nest = None
-        if nest_group:
-            print(f"  Nest: loading group {nest_group}")
-            name_kwargs = {k: v for k, v in load_kwargs.items()
-                           if k not in ("dataset_group", "liquid_water_group",
-                                        "ice_water_group", "coords_group")}
-            # If the nest will not load, stop: an image of the outer field
-            # alone would look plausible and be the wrong picture.
-            try:
-                nest = _load_field(filename, dataset_group=nest_group,
-                                   **name_kwargs)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Could not load the nest field from group '{nest_group}' "
-                    f"of {filename}: {exc}") from exc
-
+        field, nest = load_pair(filename, nest_group, load_kwargs)
         image = glimpse(field, camera=Camera(**camera_kwargs), nest=nest,
                         verbose=True, **options)
 

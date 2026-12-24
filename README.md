@@ -51,9 +51,8 @@ Draws the picture `witness` does, in a light made in a moment without photons
 (by diffusion inside the cloud, and at each point by what it sees), so there is
 nothing to bake. Sky, haze and sea are witness's; the light in the cloud is
 within some 10 to 30 % of witness's from place to place. It also draws what
-witness does not: a field with a finer one nested in it, and, with `--surface
-city`, soar's night city, whose clouds are lit by the moon, the night sky and
-the streets.
+witness does not: with `--surface city`, soar's night city, whose clouds are lit
+by the moon, the night sky and the streets.
 
 `--size W H` sets the image size (default 600×400). `--quality` sets the tier:
 `minimal`, `low`, `medium` or `high`, as in the app, or `max`, which the app does
@@ -136,8 +135,7 @@ behold's.
 It differs from behold in the light scattered more than once, which it takes
 to leave every point of cloud evenly: on four demo fields a picture's cloud
 summed to 0.90 to 1.11 times behold's, with thin edges too dark and the
-darkest bases too bright. There is no nest, and the air has one relative
-humidity throughout.
+darkest bases too bright. The air has one relative humidity throughout.
 
 | Argument | Default | What it sets |
 |---|---|---|
@@ -147,7 +145,7 @@ humidity throughout.
 | `--margin` | the box's top over the tangent of the sun's elevation | Clear air about an open field, m |
 | `--air-grid` | `1000` | Width of the columns the air's light is kept in, m |
 | `--seed` | `0` | Another sample of the bake's noise |
-| `--size`, the camera, sun, air, ice and sea flags, `--periodic`, the picture | as `behold` | |
+| `--size`, the camera, sun, air, ice and sea flags, `--periodic`, `--nest-group`, the picture | as `behold` | |
 
 ### Behold: Path Tracing
 
@@ -179,6 +177,7 @@ develop behold_example_cloud.npz --exposure 0.5 -o darker.png
 | `--wind-speed` | `5` | Over the sea, m/s |
 | `--no-ocean` | off | Black below, in place of the sea |
 | `--periodic` | off | Repeat the field without end in x and y |
+| `--nest-group GROUP` | — | NetCDF group in the same file holding a finer field, rendered in its place inside the field |
 | `--exposure`, `--gamma`, `--white-point`, `--contrast` | automatic exposure | The picture |
 
 ## Installation for programmatic rendering
@@ -256,7 +255,10 @@ Notes:
   same-named submodules on the package namespace; the modules remain
   importable directly (e.g. `from cloudyview.glimpse import NestedLevel`).
 - A finer field nested inside a coarser one renders as
-  `cv.glimpse(field, camera, nest=fine_field)`.
+  `cv.glimpse(field, camera, nest=fine_field)`, and the same in `cv.witness`,
+  `cv.bake` and `cv.behold`. It is placed by the two fields' own metres, must lie
+  inside the coarser one, and its cloud scatters with the coarser one's share of
+  ice.
 - `cloudyview.image.read_metadata("still.png")` returns what soar embedded
   in a still: the source file, camera, sun and the command that reproduces
   it.

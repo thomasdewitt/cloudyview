@@ -318,6 +318,7 @@ def test_a_mode_without_the_row_is_picked_for(out):
     for mode, got in out["picked"].items():
         assert got.pop("fast") == "witness", mode
         assert got.pop("address") == "witness", f"{mode}: ?renderer= holds"
+        assert got.pop("nest") == "witness", f"{mode}: a nest is no matter"
         assert set(got.values()) == {"glimpse"}, (mode, got)
 
 

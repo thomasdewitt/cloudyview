@@ -87,7 +87,6 @@ export class Viewer {
     // moves it again.
     this._byHand = new Set();
     this.beholdSpp = K.DEFAULT_BEHOLD_SPP;
-    this.beholdField = "outer";   // "outer" or "nest": behold renders one
     this.terminalCommand = null;  // what openTerminal made (capturing.js)
     this.captureSize = null;
     // Which renderer the render panel's image uses: null, the one flown;
