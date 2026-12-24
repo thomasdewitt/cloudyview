@@ -474,7 +474,7 @@ def glimpse(
         The haze of the air: the extinction of its dry haze at the ground
         (m^-1), as witness and behold take it, in air at a relative humidity
         of 0.8. 0 is clean air, which one sees about 340 km through; the
-        default 1e-5 leaves 130 km, 2e-4 leaves 10.
+        default 2.02e-5 leaves 78 km, 2e-4 leaves 10.
     ice_habit, ice_roughness : str, optional
         The ice crystals: scattering.HABITS and scattering.ROUGHNESS, by
         default moderately rough aggregates of columns, which make a faint
@@ -811,7 +811,7 @@ def cli():
                         help="Extinction of the dry haze at the ground (1/m), "
                              "as witness's and behold's: 0 is clean air, seen "
                              "340 km through; 2e-4 leaves 10 km "
-                             f"(default: {DEFAULT_HAZE:g}, 130 km)")
+                             f"(default: {DEFAULT_HAZE:g}, 78 km)")
     add_ice_arguments(parser, defaults=False)
     parser.add_argument("--quality", choices=sorted(QUALITY_PRESETS),
                         help="Render as a still in soar at this quality "

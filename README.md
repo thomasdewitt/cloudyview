@@ -73,7 +73,7 @@ Options:
 | `--gamma`                 | `1.66`       | Tone-map gamma                                                                |
 | `--white-point`           | `30.0`       | Extended-Reinhard white point: the exposed radiance mapping to 1.0            |
 | `--contrast`              | `1.0`        | Display contrast about mid-grey, applied after the gamma encode               |
-| `--haze`                  | `1e-05`      | Extinction of dry haze at the ground, per metre, as for `behold`              |
+| `--haze`                  | `2.02e-05`   | Extinction of dry haze at the ground, per metre, as for `behold`              |
 | `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | The ice crystals, as for `behold`                         |
 | `--periodic`              | off          | Wrap the domain in x and y, as soar does for LES fields                       |
 | `--nest-group GROUP`      | —            | NetCDF group in the same file holding a finer field to render as a nest       |
@@ -171,7 +171,7 @@ develop behold_example_cloud.npz --exposure 0.5 -o darker.png
 | `--camera-position X Y Z` | `0 0 -0.999` | Relative position (±1.0 = domain edge; z = -1 is the sea) |
 | `--camera-azimuth`, `--camera-elevation`, `--fov` | `0`, `35`, `100` | Camera, degrees (0=N, 90=E; `fov` is horizontal) |
 | `--sun-azimuth`, `--sun-elevation` | `20`, `55` | Sun, degrees |
-| `--haze` | `1e-05` | Extinction of dry haze at the ground, per metre |
+| `--haze` | `2.02e-05` | Extinction of dry haze at the ground, per metre |
 | `--relative-humidity` | `0.8` | 0 to 1; haze thickens with it |
 | `--ice-habit`, `--ice-roughness` | `8 columns`, `moderate` | The ice crystals |
 | `--wind-speed` | `5` | Over the sea, m/s |
