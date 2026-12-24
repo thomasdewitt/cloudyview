@@ -29,7 +29,7 @@ the new one.
 
     uv run python tools/prebake_demos.py            # everything
     uv run python tools/prebake_demos.py --only cyberpunk   # just the backdrop
-    uv run python tools/prebake_demos.py --only rce --skip-volume --skip-shares
+    uv run python tools/prebake_demos.py --only rce-cm1 --skip-volume --skip-shares
     uv run python tools/prebake_demos.py --shares-only  # just ice and rain
     uv run python tools/prebake_demos.py --index-only   # regroup, no baking
 """
@@ -343,7 +343,7 @@ DEMOS = [
     # regime, and saying so three times is the point rather than an
     # oversight.
     dict(
-        id="rce",
+        id="rce-cm1",
         group="hydrodynamics",
         title="CM1 RCEMIP",
         field="Radiative–convective equilibrium",

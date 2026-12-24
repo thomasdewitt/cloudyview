@@ -264,7 +264,7 @@ the page renders nothing. (The staging tool already renames mediabunny's
 MIME table, which is what rclone falls back to on macOS.)
 
 ```bash
-curl -sI https://thomasddewitt.com/soar/demos/rce/volume.bin.gz | grep -i content
+curl -sI https://thomasddewitt.com/soar/demos/dycoms/volume.bin.gz | grep -i content
 ```
 
 must **not** carry `Content-Encoding: gzip`. The volume is gzipped on purpose
