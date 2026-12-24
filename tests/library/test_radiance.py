@@ -51,29 +51,30 @@ def test_the_suns_colour_is_white_and_exposure_brightens():
     assert dark.min() == 0 and bright.max() <= 1
 
 
-def test_the_automatic_exposure_gives_way_to_bright_views():
+def test_the_automatic_exposure_makes_up_for_half_of_the_dark():
     lo, hi = image.AUTO_LIMITS
-    assert image.auto_exposure(_view(0.5)) == hi
-    middle = image.auto_exposure(_view(10.0))
-    assert lo < middle < hi
+    exposure = image.auto_exposure(_view(1.0))
+    assert lo < exposure < hi
+    assert image.auto_exposure(_view(0.25)) == pytest.approx(2 * exposure)
+    assert image.auto_exposure(_view(1e-4)) == hi
     # What saturates the camera counts no further.
-    assert image.auto_exposure(_view(1e4)) == image.auto_exposure(_view(1e6)) > lo
-    assert image.auto_exposure(_view(1e6), white_point=4.0) == lo
+    assert image.auto_exposure(_view(1e4)) == image.auto_exposure(_view(1e6)) == lo
     with pytest.raises(ValueError, match="no light"):
         image.auto_exposure(_view(0.0))
 
 
-def test_the_automatic_exposure_has_the_apps_constants():
+def test_the_camera_has_the_apps_constants():
     text = (REPO / "web" / "soar" / "constants.js").read_text()
 
     def value(name):
-        return re.search(rf"export const {name} = ([^;]+);", text).group(1)
+        return eval(re.search(rf"export const {name} = ([^;]+);", text).group(1))
 
-    assert float(value("SATURATION")) == image.SATURATION
-    assert float(value("AUTO_EXPOSURE_PERCENTILE")) == image.AUTO_HIGHLIGHT_RANK
-    assert float(value("AUTO_EXPOSURE_HIGHLIGHT_FRACTION")) == image.AUTO_HIGHLIGHT_FRACTION
-    assert float(value("AUTO_EXPOSURE_RESPONSE")) == image.AUTO_RESPONSE
-    assert value("AUTO_EXPOSURE_LIMITS") == "[1.0, 4.0]" == str(list(image.AUTO_LIMITS))
+    assert value("SATURATION") == image.SATURATION
+    assert value("DEFAULT_TONE_MAP_WHITE_POINT") == image.DEFAULT_WHITE_POINT
+    assert value("AUTO_EXPOSURE_KEY") == image.AUTO_KEY
+    assert value("AUTO_EXPOSURE_DARKEST") == image.AUTO_DARKEST
+    assert value("AUTO_EXPOSURE_METER_RAYS") == image.AUTO_CELLS
+    assert value("AUTO_EXPOSURE_LIMITS") == list(image.AUTO_LIMITS)
 
 
 def test_develop_makes_several_pictures_from_one_file(tmp_path, capsys):

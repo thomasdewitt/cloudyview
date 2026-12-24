@@ -23,9 +23,11 @@ picture.
 There is **one camera**, whichever renderer drew (`shader/tonemap.wgsl`,
 `image.py`). Light above 30 times that of a sunlit white wall saturates it, in
 each colour; what is left goes by exposure, white point, gamma and contrast.
-The automatic exposure (`highlight.js`, `image.py`) sets its exposure from
-the same saturated light in each, so the sun's disc in the picture does not
-darken the rest of it.
+The automatic exposure (`autoexposure.js`, `image.py`) goes by the same
+saturated light in each: a constant over the square root of the picture's
+log-average luminance, so a low sun is seen well and still looks lower than
+noon, and the sun's disc in the picture does not darken the rest of it. The
+night city is not metered; its exposure is the 4 its lights were made for.
 
 ## The rule
 

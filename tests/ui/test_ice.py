@@ -56,25 +56,3 @@ def test_a_field_without_ice_says_so(shared, demos):
     assert note in tab.row("ice").inner_text()
     tab.resume().press("i")
     tab.hear(note)
-
-
-def test_the_quality_panel_offers_what_the_march_drawing_reads(icy):
-    """Glimpse's haze is a slider; witness's is its lighting's, and only said."""
-    def advanced(tab):
-        tab.open("quality", "quality")
-        if "Contrast" not in tab.words():
-            tab.button("Advanced").click()
-        return tab.page.locator("#menu .row", has_text="Haze").locator("input").count()
-
-    tab = icy.draw_with("glimpse").resume()
-    assert advanced(tab) == 1
-    tab.slide("Haze", 0.0)
-    assert "86.4 km" in tab.words()                       # the molecules' own
-    tab.pick("Auto")
-    assert "32.7 km" in tab.words()                       # the default
-    tab.draw_with("witness")
-    assert advanced(tab) == 0
-    air = tab.js("(({ rayleigh, haze }) => ({ rayleigh, haze }))(soar.renderer.witness.light.air)")
-    km = 1e-3 / (air["rayleigh"][1] + air["haze"])
-    assert f"Haze: {km:.1f} km, part of this lighting." in tab.words()
-    tab.button("Advanced").click()

@@ -316,18 +316,18 @@ async function runScene(name, server, dataBase) {
   await step(name, "a control set by hand, and a tier over it", `
     if (!s.ui.allows("quality")) t.skip("mode '" + s.ui.mode + "' has no quality controls");
     s.setQualityTier("low");
-    const was = s.haze;
+    const was = s.motionSmoothing;
     s.pause();
     s.ui.open("quality");
     t.button("Advanced").click();
     const row = [...document.querySelectorAll("#menu .row")].find(
-      (r) => r.querySelector("input[type=range]") && r.textContent.startsWith("Haze"));
+      (r) => r.querySelector("input[type=range]") && r.textContent.startsWith("Motion smoothing"));
     const slider = row.querySelector("input[type=range]");
-    slider.value = 0.5;
+    slider.value = was > 0.5 ? 0.1 : 0.9;
     slider.dispatchEvent(new Event("input"));
-    t.expect(s.haze !== was && s.qualityCustom, "the slider to set the haze and mark the quality Custom");
+    t.expect(s.motionSmoothing !== was && s.qualityCustom, "the slider to set the smoothing and mark the quality Custom");
     s.setQualityTier("low");
-    t.expect(!s.qualityCustom && s.haze === was, "picking a tier to put it back");
+    t.expect(!s.qualityCustom && s.motionSmoothing === was, "picking a tier to put it back");
     t.button("Advanced").click();
     s.ui.close();
     s.resume({ capture: false });

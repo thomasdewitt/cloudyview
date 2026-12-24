@@ -148,8 +148,9 @@ export const lightPanels = {
     const models = el("div", "models");
     models.append(compute, glimpse);
     light.append(models);
-    const rows = s ? [this._photonRow(light), this._sunScreenHaze(light),
-                      this._precomputedRow(light)] : [];
+    const rows = s ? [this._photonRow(light)] : [];
+    this._hazeRow(light);
+    if (s) rows.push(this._precomputedRow(light));
     if (s && app.scene.hasIce) {
       light.append(advanced(
         "Advanced", this._lightAdvancedOpen, (open) => { this._lightAdvancedOpen = open; },
@@ -203,13 +204,14 @@ export const lightPanels = {
     return note;
   },
 
-  /** The haze the lighting is computed in and glimpse draws. */
-  _sunScreenHaze(m) {
+  /** The haze a lighting is computed in and glimpse draws. */
+  _hazeRow(m) {
     const app = this.app;
     m.append(hazeRow("Haze length scale", {
-      km: kmOfAir(app.sunScreenAir), clearest: CLEAR_AIR_KM,
+      km: kmOfAir(app.sunScreenAir ?? app.flownAir), clearest: CLEAR_AIR_KM,
       onInput: (km) => {
-        app.setSunScreenHazeKm(km);
+        if (app.sunScreen) app.setSunScreenHazeKm(km);
+        else app.setHazeKm(km);
         this._refreshLighting?.();
       },
     }));

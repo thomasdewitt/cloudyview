@@ -16,7 +16,7 @@ def add_picture_arguments(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--exposure", type=float,
                        help="what the light is multiplied by; twice as much "
                             "is one stop brighter (default: set from the "
-                            "highlights)")
+                            "picture's light)")
     group.add_argument("--gamma", type=float, default=DEFAULT_GAMMA,
                        help="display gamma")
     group.add_argument("--white-point", type=float,
@@ -30,7 +30,7 @@ def write_picture(view, path, args: argparse.Namespace) -> None:
     """Save `view` as a PNG with the settings add_picture_arguments read."""
     exposure = args.exposure
     if exposure is None:
-        exposure = auto_exposure(view, args.white_point)
+        exposure = auto_exposure(view)
     save_image(to_image(view, exposure, args.gamma, args.white_point,
                         args.contrast), path)
     print(f"{path}  (exposure {exposure:.3g})")

@@ -1,10 +1,10 @@
-"""A live frame, and the exposure meter, draw the view as it stands after
-their last wait on the graphics card (renderer.js drawFrame, meterLuminance).
+"""A live frame draws the view as it stands after its last wait on the graphics
+card (renderer.js drawFrame).
 
-Both can wait for render targets in the middle. A Cancel on the sun screen in
-that wait puts witness back with its own sun; with the view taken before the
-wait, the frame then drew witness under the sun the slider had left, which
-witness refuses, and the app stopped with "Rendering stopped."
+It can wait for render targets in the middle. Witness given back on the sun
+screen in that wait has its own sun; with the view taken before the wait, the
+frame then drew witness under the sun the slider had left, which witness
+refuses, and the app stopped with "Rendering stopped."
 """
 
 import json
@@ -39,26 +39,6 @@ _JS = _RENDERER.split("const runs = {};")[0] + """
     };
     out.frame = await suns((r, view) => r.drawFrame(
       { of: "canvas" }, "rgba8unorm", [8, 8], view, { deltaSeconds: 1 / 60 }));
-    // The meter draws under the view too: a light that notes the sun it is
-    // asked for is enough.
-    out.meter = await suns(async (r, view, wait) => {
-      Object.assign(r, { _meterTex: { width: 0 }, _meterBusy: false,
-                         _releaseMeterTargets() {}, _ensureCityTargets: wait });
-      r.device = { ...device, createBuffer: () => ({}), createTexture: () => ({}) };
-      globalThis.GPUBufferUsage = {}; globalThis.GPUTextureUsage = {}; globalThis.GPUMapMode = {};
-      r.quick = { ...screen, under(v) { out.asked = v.sunElevation;
-                                        throw new Error("far enough"); } };
-      await r.meterLuminance([8, 8], view).catch(() => {});
-    });
-    // And the live meter hands its view over to be read there.
-    {
-      let given;
-      const v = { ...exposure, autoExposure: true, _probe: null, _aeLastMeterMs: -Infinity,
-                  _viewKwargs: () => ({}),
-                  renderer: { meterLuminance: async (size, view) => { given = view; return null; } } };
-      v._aeTick(1e6, [8, 8]);
-      out.handed = typeof given;
-    }
     console.log(JSON.stringify(out));
 """
 
@@ -68,5 +48,4 @@ def test_the_sun_is_the_one_after_the_wait():
         ["node", "--input-type=module", "-e", _JS.replace("SOAR", SOAR.as_uri())],
         capture_output=True, text=True, check=False)
     assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == {"frame": [50], "meter": [50], "asked": 50,
-                                      "handed": "function"}
+    assert json.loads(run.stdout) == {"frame": [50]}

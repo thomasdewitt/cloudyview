@@ -45,7 +45,6 @@ import { witnessing } from "./viewer/witnessing.js";
 import { sunscreen } from "./viewer/sunscreen.js";
 import { zen } from "./viewer/zen.js";
 
-export { autoExposureTarget } from "./viewer/exposure.js";
 
 /**
  * The canvas must not present through an sRGB format. The shader's tone
@@ -77,21 +76,15 @@ export class Viewer {
     // lighting's.
     this.crystals = DEFAULT_CRYSTALS;
     this._holdMode = K.DEFAULT_HOLD_MODE;
-    // The video-camera loop: exposure glides toward what the linear meter
-    // asks for (see constants.js, AUTO_EXPOSURE_*). `exposure` is the live
-    // value the frames are drawn with either way; turning auto off freezes
-    // it where it is, the way a camera's manual mode inherits the metered
-    // setting. Auto is a tier default (off below High) until touched by
-    // hand; the pre-probe initial state matches the default tier's.
+    // What the frames are drawn at, and whether the view's light sets it
+    // (exposure.js).
     this.exposure = K.DEFAULT_EXPOSURE;
-    this.autoExposure =
-      K.QUALITY_PRESETS[K.DEFAULT_QUALITY_TIER].autoExposure ?? false;
-    this._aeLastMeterMs = 0;
+    this.autoExposure = true;
     this._aeSettled = false;
-    // Two settings carry a per-tier default (automatic exposure, motion
-    // smoothing) and the tier is chosen by measurement, so it can change under
-    // the user twice in the first second. A setting the user has touched is
-    // theirs from then on and no tier change moves it again.
+    // The motion smoothing has a per-tier default and the tier is chosen by
+    // measurement, so it can change under the user twice in the first second.
+    // A setting the user has touched is theirs from then on and no tier change
+    // moves it again.
     this._byHand = new Set();
     this.beholdSpp = K.DEFAULT_BEHOLD_SPP;
     this.terminalCommand = null;  // what openTerminal made (capturing.js)
@@ -121,10 +114,11 @@ export class Viewer {
     // Captures pick their own tier — a still leans expensive, a video has
     // hundreds of frames to pay for. A capture at a
     // named tier is what a PARKED view at that tier converges to, at the
-    // capture size: the tier's march, parked spp and look defaults, sampled like the top hold rung. Stored null = "not
-    // explicitly picked", which the captureStillTier/-VideoTier getters
-    // resolve to the usual defaults — or to "custom" (the session's hand-set
-    // look, verbatim) the moment the haze or autoExposure is by hand.
+    // capture size: the tier's march and parked spp, sampled like the top hold
+    // rung. Stored null = "not explicitly picked", which the
+    // captureStillTier/-VideoTier getters
+    // resolve to the usual defaults — or to "custom" (the session's own
+    // exposure) once that is by hand.
     this._captureStillTier = null;
     this._captureVideoTier = null;
     // Whether a capture — still or video — draws the flyer and the minimap

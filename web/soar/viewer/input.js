@@ -75,12 +75,7 @@ export const input = {
         // capture the pointer while paused: the view still pans, because
         // look() is deliberately not gated on pause, but WASD, the bird's
         // clock and the recorder are all frozen.
-        if (this.paused) {
-          this.ui.close();
-          this.paused = false;
-          this._lastTime = performance.now();
-          this._syncChrome();
-        }
+        if (this.paused) this._flyOn();
         this.tutorial?.onInput("capture");
         return;
       }
@@ -342,13 +337,20 @@ export const input = {
     if (p?.catch) p.catch(() => {});
   },
 
-  resume({ capture = true } = {}) {
+  /** End a pause; what the render panel held is of a place flown on from. */
+  _flyOn() {
     this.ui.close();
+    this.leaveImage({ unsaved: true });
     this.paused = false;
-    // A fullscreen map under a re-taken pointer is a screen you can't leave.
-    if (this.minimapMode === "full") this.minimapMode = "corner";
     this._lastTime = performance.now();
     this._syncChrome();
+  },
+
+  resume({ capture = true } = {}) {
+    if (!this._mayDropPicture("Fly on without it?")) return;
+    // A fullscreen map under a re-taken pointer is a screen you can't leave.
+    if (this.minimapMode === "full") this.minimapMode = "corner";
+    this._flyOn();
     if (capture) this._requestCapture();
     else this.ui.say("Click to look around.", 2);
     this._wake("resume");
