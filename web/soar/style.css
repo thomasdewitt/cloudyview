@@ -794,7 +794,7 @@ body.intro .cases { animation: fade 0.8s 0.55s both; }
 /* One column, and the hero leads — on a phone the wordmark should arrive
    before a list of cases rather than under it. The same for a phone held
    sideways: wide enough for two columns, with no height to stand them in. */
-@media (max-width: 820px), (max-height: 460px) {
+@media (max-width: 820px), (max-height: 460px) and (pointer: coarse) {
   html, body { overflow: auto; }
   .frame {
     grid-template-columns: 1fr;

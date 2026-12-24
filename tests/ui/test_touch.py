@@ -350,6 +350,27 @@ def test_a_mouse_takes_the_flight_back_and_a_finger_takes_it_again(phone):
     assert phone.js("!soar.paused") and phone.page.locator("#touch").is_visible()
 
 
+@pytest.mark.parametrize("size", [(1600, 1000), (1000, 430), (500, 800)])
+def test_a_computer_sees_none_of_it(new_tab, demos, size):
+    """With a mouse the app is as it was, in a window as low or as narrow as a
+    phone too."""
+    tab = new_tab({"width": size[0], "height": size[1]})
+    tab.visit("research")
+    tab.page.wait_for_selector("#rail button")
+    columns = tab.js("getComputedStyle(document.querySelector('.frame')).gridTemplateColumns")
+    assert len(columns.split()) == (1 if size[0] <= 820 else 2)
+    tab.fly(demos.small)
+    assert not tab.js("soar.touch") and not tab.page.locator("#touch").is_visible()
+    assert tab.page.locator("#toolbar button:visible").all_inner_texts() == ["⛶ Fullscreen"]
+    tab.menu().open("capture", "capture")
+    assert "press R while flying" in tab.words()
+    wraps = tab.page.eval_on_selector_all(
+        "#menu .row:has(> input[type=range])", "(all) => all.map((r) => getComputedStyle(r).flexWrap)")
+    assert wraps and set(wraps) == {"nowrap"}
+    assert tab.errors == []
+    tab.page.context.close()
+
+
 # --- a new visitor -------------------------------------------------------------
 
 def test_the_start_page_on_a_phone(new_phone):
