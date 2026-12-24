@@ -206,10 +206,37 @@ longer asked for it, and the street's mean level was 30 of 255 for 76. Asked for
 again here, and held by `test_programs_kept.py`. The automatic exposure's meter marches
 with Minimal's plain settings, which read no copies.
 
+## The fields on the finished branch
+
+2026-12-24, at `0d2f75f9`, `fly.mjs --tiers minimal,low` as above, one run each
+(`flights.jsonl`, name `copies`). Median ms between pictures, and the card's ms;
+16.7 is the screen's 60 a second. The far copies are in at both tiers.
+
+| | grid | auto picks | Minimal | Low |
+|---|---|---|---|---|
+| rce | 540 x 540 x 88 | Minimal | 32.5; 31 | 83; 85 |
+| rce-dales | 504 x 504 x 77 | Low | 16.7; 8 | 32.5; 28 |
+| rce-sam | 480 x 480 x 84 | Minimal, after trying Low | 16.7; 11 | 33; 40 |
+| utah-convection-coarse (100 m) | 512 x 512 x 118 | Low | 16.7; 9 | 16.7; 14 |
+| dycoms | 640 x 640 x 140 | Low | 16.7; 9 | 16.7; 14 |
+| marine-congestus-coarse | 1024 x 1024 x 193 | Low | 16.7; 9 | 33; 30 |
+| twpice | 1024 x 1024 x 206 | Low | 16.7; 9 | 33; 31 |
+| stratified | 1024 x 1024 x 300 | Low | 16.7; 8 | 33; 31 |
+| congestus (fine) | 2048 x 2048 x 385 | Low | 16.7; 8 | 34, p95 84; 42 |
+
+- The night city is as in the first table; it reads no copies.
+- rce-sam left to itself was raised to Low at 1.6 s and put back to Minimal at
+  16 s; 32 ms between pictures over that flight.
+- A 50 m Utah would be about 1024 x 1024 x 247. None has been made or flown. Its
+  steps near by would be half as long as at 100 m, so by the count of them Low would
+  take at most about twice the 14 ms: some 30 pictures a second, as the three
+  fields of that size give, and 60 at Minimal. That is a reckoning, not a reading.
+- Swap rose from 2.9 to 3.9 GB over these flights, fine congestus last.
+
 ## Left
 
 - An open field's copies have no taper at its sides.
-- Not flown here: fine Utah (memory), the RCE demos; fine congestus with the copies.
+- Not flown here: fine Utah (memory); cyberpunk, more detailed.
 - The night city with copies: not measured.
 - Auto quality's first verdict takes 4 to 24 s in these windows (RCE the longest),
   before this change too; the app flies at Minimal meanwhile. Not looked into.
