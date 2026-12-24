@@ -1,5 +1,6 @@
 """CLI parsing/help coverage for dataset override flags."""
 
+import functools
 import importlib
 import subprocess
 import sys
@@ -324,6 +325,15 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
     assert load["z_coord_name"] == "zh"
 
 
+@functools.lru_cache
+def cli_help(module_name: str) -> str:
+    """What `--help` prints: the command is started once for all its flags."""
+    result = subprocess.run([sys.executable, "-m", module_name, "--help"],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
 @pytest.mark.parametrize(
     ("module_name", "required_text"),
     [
@@ -336,27 +346,13 @@ def test_behold_cli_passes_dataset_override_args(monkeypatch):
     ],
 )
 def test_cli_help_lists_dataset_override_flags(module_name: str, required_text: str):
-    result = subprocess.run(
-        [sys.executable, "-m", module_name, "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert required_text in result.stdout
-    assert "Input dataset selection:" in result.stdout
+    said = cli_help(module_name)
+    assert required_text in said
+    assert "Input dataset selection:" in said
 
 
 def test_glimpse_help_lists_image_control_flags():
-    result = subprocess.run(
-        [sys.executable, "-m", "cloudyview.glimpse", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
+    said = cli_help("cloudyview.glimpse")
     for flag in ("--gamma", "--white-point", "--contrast", "--haze",
                  "--periodic", "--nest-group"):
-        assert flag in result.stdout
+        assert flag in said

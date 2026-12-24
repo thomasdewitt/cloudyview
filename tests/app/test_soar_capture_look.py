@@ -183,7 +183,8 @@ _JS = textwrap.dedent("""
       cityRoofs: by("cityRoofDensity"),
       parkedFrames: by("parkedFrames"),
     };
-    process.stdout.write(JSON.stringify(out));
+    // Without the exit node waits 10 s, for the saved track's URL to be let go.
+    process.stdout.write(JSON.stringify(out), () => process.exit(0));
 """) % (VIEWER_JS, CONSTANTS_JS)
 
 

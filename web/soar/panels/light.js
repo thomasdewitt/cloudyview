@@ -11,7 +11,11 @@ import { CLEAR_AIR_KM, kmOfAir, spellKm } from "../hazescale.js";
 import { PHOTON_CHOICES } from "../witnessscreen.js";
 import { compassOf } from "../spectral.js";
 import { sunKey } from "../viewer/sunscreen.js";
-import { advanced, choiceRow, crystalRows, el, hazeRow, item, segmented, sliderRow, sunWords } from "./widgets.js";
+import { advanced, choiceRow, crystalRows, el, hazeRow, item, segmented, sliderRow, steadyLine,
+         sunWords } from "./widgets.js";
+
+/** The azimuth that is longest in words: three digits and three letters. */
+const WIDEST_AZIMUTH = 292;
 
 /** sunWords as the start of a line. */
 const sunTitle = (azimuth, elevation) => {
@@ -87,14 +91,13 @@ export const lightPanels = {
       }));
 
     m.append(el("div", "divider"));
-    const readout = el("div", "row");
-    const refresh = () => {
-      const { azimuth, elevation } = app.aimedSun;
-      readout.textContent =
-        `Zenith ${(90.0 - elevation).toFixed(1)}° · elevation ` +
-        `${elevation.toFixed(1)}° · azimuth ` +
-        `${azimuth.toFixed(0)}° (${compassOf(azimuth)})`;
-    };
+    const readout = steadyLine("row");
+    const words = ({ azimuth, elevation }) =>
+      `Zenith ${(90.0 - elevation).toFixed(1)}° · elevation ` +
+      `${elevation.toFixed(1)}° · azimuth ` +
+      `${azimuth.toFixed(0)}° (${compassOf(azimuth)})`;
+    const refresh = () => readout.say(
+      words(app.aimedSun), [words({ azimuth: WIDEST_AZIMUTH, elevation: 45 })]);
     const opened = app.aimedSun;
     m.append(sliderRow("Solar zenith", {
       min: 0, max: 90 - K.MIN_SUN_ELEVATION_DEG, step: 0.5,
@@ -182,26 +185,29 @@ export const lightPanels = {
       PHOTON_CHOICES.map((n) => [`${(n / 1e6).toLocaleString("en-US")} M`, String(n)]),
       (v) => Number(v) === app.lightingPhotons,
       (v) => { app.setLightingPhotons(Number(v)); this.open("lighting"); })));
-    const note = el("div", "row note");
-    m.append(note);
+    const line = steadyLine("row note");
+    m.append(line);
     // The waits are of the timed sun nearest this one in height, and named
     // as that sun's where it is another: they follow the sun as it moves.
-    note.refresh = () => {
-      const { elevation } = app.aimedSun;
-      const timed = app.sunScreenTimed;
-      if (!timed) {
-        note.textContent =
-          "Time estimates appear here once one has been computed on this machine.";
-        return;
-      }
+    const waits = (timed, elevation) => {
       const at = !timed.own || Math.round(timed.elevation) === Math.round(elevation)
         ? "" : ` with the sun at ${Math.round(timed.elevation)}°`;
-      const waits = PHOTON_CHOICES.map(
-        (n) => `${(n / 1e6).toLocaleString("en-US")} million ${app.sunScreenWait(n)}`);
-      note.textContent = `On this machine${at}: ${waits.join(" · ")}.` +
+      const each = PHOTON_CHOICES.map((n) => (
+        `${(n / 1e6).toLocaleString("en-US")} million ${app.sunScreenWait(n, timed)}`));
+      return `On this machine${at}: ${each.join(" · ")}.` +
         (at && timed.elevation > elevation ? " A lower sun can take longer." : "");
     };
-    return note;
+    line.refresh = () => {
+      const { elevation } = app.aimedSun;
+      const times = app.sunScreenTimes;
+      const off = (t) => Math.abs(t.elevation - elevation);
+      line.say(times.length
+        ? waits(times.reduce((a, b) => (off(b) < off(a) ? b : a)), elevation)
+        : "Time estimates appear here once one has been computed on this machine.",
+      // Each at its longest: under a sun below every sun timed.
+      times.map((t) => waits(t, -1)));
+    };
+    return line;
   },
 
   /** The haze a lighting is computed in and glimpse draws. */

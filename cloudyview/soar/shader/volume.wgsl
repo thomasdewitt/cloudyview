@@ -252,7 +252,12 @@ struct SunLines {
 // a texel lies `shear` texels in x and y further against the sun's side per
 // metre of height than sample_sun_places' would. The filter's four lines at
 // a level are the ones round p, and its two levels are up and down the line
-// p itself is on: a shadow is read along its own edge. Tiled, the lines
+// p itself is on: a shadow is read along its own edge. Under a low sun the two
+// are far apart on that line, and the depth between them is not even: read so,
+// near cloud had a band for every level (congestus under a sun 6 degrees up,
+// 96 m from level to level). A line that crosses more than a texel between p's
+// levels is followed for one texel of that, and each level is read there
+// (benchmarking/2026-12-23-low-sun/results.md). Tiled, the lines
 // repeat with the field. Otherwise the columns are a ring longer than the box
 // is wide by `past` texels on each side, in which the line that has left the
 // box on one side makes room for one that enters on the other: as many as a
@@ -264,15 +269,18 @@ fn sample_sun_lines(p: vec3<f32>, grid: SunLines) -> f32 {
     // From the low corner, in texels; and the same along the lines.
     let side = (q.xy - u.bmin.xy) / (u.bmax.xy - u.bmin.xy) * wide;
     let at = (side + grid.past - grid.shear * (q.z - u.bmin.z)) / grid.ring;
-    var z = sun_line_level(q.z);
+    let g = level_coord_z(q.z);
+    var z = (g.x + 0.5) / u.field_dims.z;
+    let own = z * grid.levels - 0.5;
+    let below = floor(own);
+    var by_a_wall = false;
     if (!PERIODIC_DOMAIN) {
         // Where p's line comes in or goes out by a side of the box between
         // its two levels, it gathers its depth between the levels only as far
         // as the side: what is past it is clear.
-        if (any(min(side, wide - side) < vec2<f32>(grid.past - 1.0))) {
+        by_a_wall = any(min(side, wide - side) < vec2<f32>(grid.past - 1.0));
+        if (by_a_wall) {
             let span = ray_box(q, safe_inv_dir(u.sun_dir)) * u.sun_dir.z;
-            let own = z * grid.levels - 0.5;
-            let below = floor(own);
             let enters = max(sun_line_level(q.z + min(span.x, 0.0)) * grid.levels - 0.5,
                              below);
             let leaves = min(sun_line_level(q.z + max(span.y, 0.0)) * grid.levels - 0.5,
@@ -280,6 +288,22 @@ fn sample_sun_lines(p: vec3<f32>, grid: SunLines) -> f32 {
             let part = clamp((own - enters) / max(leaves - enters, 1e-4), 0.0, 1.0);
             z = (below + part + 0.5) / grid.levels;
         }
+    }
+    // The height from one of the grid's levels to the next, at p.
+    let gap = u.field_dims.z / (grid.levels * g.y);
+    let crossed = max(abs(grid.shear.x), abs(grid.shear.y)) * gap;
+    if (crossed > 1.0 && !by_a_wall
+        && below >= 0.0 && below + 1.0 < grid.levels) {
+        let up = (vec2<f32>(below, below + 1.0) - own) * gap
+               * (1.0 - 1.0 / crossed);
+        let low = at - grid.shear * up.x / grid.ring;
+        let high = at - grid.shear * up.y / grid.ring;
+        return mix(
+            textureSampleLevel(light_tau, vol_wrap_samp, vec3<f32>(
+                (below + 0.5) / grid.levels, low.y, low.x), 0.0).r,
+            textureSampleLevel(light_tau, vol_wrap_samp, vec3<f32>(
+                (below + 1.5) / grid.levels, high.y, high.x), 0.0).r,
+            own - below);
     }
     return textureSampleLevel(light_tau, vol_wrap_samp,
                               vec3<f32>(z, at.y, at.x), 0.0).r;

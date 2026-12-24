@@ -108,6 +108,9 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                            lm_first_more(albedo[2], lm.rain_g));
     // Where the air's J is read along this ray, and its open cell.
     let air_uv = lm_air_uv(dir);
+    // How much brighter than evenly the haze sends the beam to the camera; the
+    // ray on from the sea takes its cells as they are (lm_air_open).
+    let haze_sends = select(1.0, 4.0 * MC_PI * mc_hg(1.0 - x, lm.haze_g), camera);
     var cell = LmAirCell(0.0, 0.0, vec3<f32>(0.0), bitcast<u32>(jitter),
                          jitter);
     // How far along the ray the air has been taken. The march goes ahead over
@@ -115,7 +118,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
     // left of the last when the march has come to cloud, which waits for it.
     var aired = 0.0;
     if (air) {
-        lm_air_open(origin.z, dir.z, 0.0, carry.scaled, &cell);
+        lm_air_open(origin.z, dir.z, 0.0, carry.scaled, haze_sends, &cell);
     }
     // One loop does it all, each turn at most one of each kind of work, in
     // this order: finding the ray's next step in cloud, taking a stretch of
@@ -381,7 +384,7 @@ fn lm_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, jitter: f32,
                 }
             }
             lm_air_open(origin.z + dir.z * aired, dir.z, aired, carry.scaled,
-                        &cell);
+                        haze_sends, &cell);
         }
         if (last) {
             break;

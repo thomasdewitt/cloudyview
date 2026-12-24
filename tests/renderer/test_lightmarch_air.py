@@ -155,6 +155,41 @@ def test_clear_air_on_vertical_rays_is_the_integral(device):
                                    err_msg=f"rest, from {z0} m, up {up}")
 
 
+@gpu
+def test_the_airs_cells_are_shorter_toward_the_sun(device):
+    """Under broken cloud and a low sun, a flight's long cells of air are cut
+    where the haze sends the beam at the camera, to High's: a frame toward the
+    sun is no noisier than High's cells make it. Away from the sun they are as
+    long as the tier says, and noisier. Neither moves the mean."""
+    sigma = np.zeros(SHAPE, np.float32)
+    sigma[::4, :, -3:] = sigma[1::4, :, -3:] = 0.05
+    p = scattering.liquid()
+    field = lbk.FieldOnDevice(
+        sigma, bmin=(0.0, 0.0, FLOOR_Z),
+        bmax=(SHAPE[0] * VOXEL, SHAPE[1] * VOXEL,
+              FLOOR_Z + SHAPE[2] * VOXEL), periodic=True, device=device)
+    baker = lbk.LightBaker(field)
+    light = baker.bake(sun_azimuth=90.0, sun_elevation=8.0, sun_irradiance=E,
+                       liquid=p, air=hazy(), photons=1 << 18, rounds=2)
+    march = lmh.LightMarcher(baker, light, liquid=p)
+    noise = {}
+    for name, azimuth in (("toward", 90.0), ("away", 270.0)):
+        view = ViewState(camera_position=[400.0, 400.0, FLOOR_Z + 50.0],
+                         azimuth=azimuth, elevation=0.0, fov=20.0,
+                         output_size=(48, 32), render_size=(48, 32),
+                         sun_azimuth=90.0, sun_elevation=8.0)
+        for cells in ((0.05, 500.0), (0.2, 1500.0)):
+            frames = np.stack([march.render(
+                view, seed=s, sub=1, sun_disc=False, air_dtau=cells[0],
+                air_dz=cells[1]).radiance[..., 1] for s in range(24)])
+            noise[name, cells[0]] = (frames.std(axis=0).mean(), frames.mean())
+    for name in ("toward", "away"):
+        fine, coarse = noise[name, 0.05], noise[name, 0.2]
+        assert coarse[1] == pytest.approx(fine[1], rel=0.02)
+        ratio = coarse[0] / fine[0]
+        assert (ratio < 1.02) if name == "toward" else (ratio > 1.1), noise
+
+
 def the_disc(device, sigma, floor_z, elevation, camera_z):
     """The sun's disc as a camera aimed at it sees it through hazy air: the
     picture with the disc less the one without, for the pixels well inside

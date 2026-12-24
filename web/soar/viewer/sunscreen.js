@@ -253,34 +253,30 @@ export const sunscreen = {
     return null;
   },
 
-  /** The computations on this machine that say how long one takes for the sun
-   *  as it is now (lightingtimes.js runsFor): { runs, elevation, own }, those
-   *  for the sun nearest it in height, as a low sun's light is longer in the
-   *  preparing (on congestus, 8 s in all at 51 degrees and 59 s at 4). null
-   *  before the first. */
-  get sunScreenTimed() {
-    const { runs: all, own } = runsFor(this.scene);
-    if (!all.length) return null;
-    const off = (r) => Math.abs(r.sunElevation - this.aimedSun.elevation);
-    const { sunElevation: elevation } = all.reduce((a, b) => (off(b) < off(a) ? b : a));
-    return { runs: all.filter((r) => r.sunElevation === elevation), elevation, own };
+  /** The computations on this machine that say how long one takes
+   *  (lightingtimes.js runsFor), a { elevation, own, runs } for each height of
+   *  the sun they were made at, as a low sun's light is longer in the
+   *  preparing (on congestus, 8 s in all at 51 degrees and 59 s at 4). */
+  get sunScreenTimes() {
+    const { runs, own } = runsFor(this.scene);
+    return [...new Set(runs.map((r) => r.sunElevation))].map((elevation) => (
+      { elevation, own, runs: runs.filter((r) => r.sunElevation === elevation) }));
   },
 
   /** How long a lighting of `photons` takes on this machine for this case,
-   *  Compute to witness drawing, in words: "about 12 s", or "roughly" that
-   *  going by another case's. null before any computation here has said how
-   *  long one takes (sunScreenTimed, lightingWait). */
-  sunScreenWait(photons) {
-    const timed = this.sunScreenTimed;
+   *  Compute to witness drawing, by the computations `timed` (one of
+   *  sunScreenTimes), in words: "about 12 s", or "roughly" that going by
+   *  another case's (lightingWait). */
+  sunScreenWait(photons, timed) {
     let wait;
     try {
-      wait = lightingWait(timed?.runs ?? [], photons);
+      wait = lightingWait(timed.runs, photons);
     } catch (err) {
       // A label, not worth the sun screen: said in the console, not shown.
       console.error(`soar: the lighting's wait: ${err.message}`);
       return null;
     }
-    return wait && `${timed.own ? wait.kind : "roughly"} ${spell(wait.seconds)}`;
+    return `${timed.own ? wait.kind : "roughly"} ${spell(wait.seconds)}`;
   },
 
   /** Choose the photons the sun screen computes with (PHOTON_CHOICES). */

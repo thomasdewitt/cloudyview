@@ -92,9 +92,8 @@ def points(a, light):
         m = marcher(a, light, kind)
         d = m.device
         module = d.create_shader_module(code=shader.specialize(
-            shader.assemble_program("lightmarch") + AT_POINTS,
-            periodic=f.periodic, nested=False, tone_map=False,
-            uneven_levels=f.uneven, field_bricks=f.store.bricks))
+            shader.assemble("lightmarch") + AT_POINTS, **f.switches(),
+            direct_tau=False))
         pipeline = d.create_compute_pipeline(
             layout=d.create_pipeline_layout(bind_group_layouts=[
                 f.scene_layout, f.empty_layout, m.layout]),
